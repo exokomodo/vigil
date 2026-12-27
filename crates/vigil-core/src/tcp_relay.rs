@@ -2,10 +2,11 @@
 
 use std::net::{IpAddr, SocketAddr};
 
+use crate::http_host::read_request_host;
 use crate::quic::read_crypto_stream;
 use crate::sni::{SniParseResult, extract_client_hello_sni, extract_handshake_sni};
 
-/// The longest TLS greeting that a relay waits for: one full record and its header.
+/// The longest TLS greeting or HTTP head that a relay waits for: one full TLS record and its header.
 pub const MAX_GREETING_BYTES: usize = 5 + 16_384;
 
 /// What a relay does with a new TCP connection or UDP flow.
@@ -16,7 +17,9 @@ pub enum FirstStep {
     /// Accept it from the app, read the TLS greeting and then have the policy decide. Connect only after that. Over UDP
     /// the greeting is that of QUIC, and anything else is refused.
     ReadGreeting,
-    /// Have the policy decide on the address and the port alone.
+    /// Have the policy decide on the address, its names and the port, and then connect. Before anything from the app is
+    /// passed on, read it with [`read_first_bytes`] and have the policy decide on the name in it. The server may speak
+    /// first.
     Decide,
 }
 
@@ -36,6 +39,26 @@ pub fn first_step(destination: SocketAddr) -> FirstStep {
     }
 }
 
+/// Whether an address is on the internet, and not in a home network or another private one.
+#[must_use]
+pub fn is_public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            let [first, second, ..] = v4.octets();
+            // `100.64.0.0/10` is for the networks of providers, and for some private ones.
+            is_other_computer(address)
+                && !v4.is_private()
+                && !(first == 100 && (64..128).contains(&second))
+        }
+        // `fec0::/10` is an old form of `fc00::/7`.
+        IpAddr::V6(v6) => {
+            is_other_computer(address)
+                && !v6.is_unique_local()
+                && v6.segments()[0] & 0xFFC0 != 0xFEC0
+        }
+    }
+}
+
 fn is_other_computer(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(v4) => {
@@ -52,18 +75,35 @@ fn is_other_computer(address: IpAddr) -> bool {
     }
 }
 
-/// What the start of a connection says.
+/// What the start of a connection says about the site.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Greeting {
     /// Wait for more bytes.
     Incomplete,
-    /// A whole TLS greeting, with the site name if it has one.
+    /// All there is to read, with the site name if it has one.
     Complete(Option<String>),
-    /// Not a TLS greeting, or one that is too long.
+    /// It cannot be read, is too long, or is unclear about the site. The connection has to end.
     Unreadable,
 }
 
-/// Read what an app sent first on a connection to port 443.
+/// Read what an app sent first on a connection to any other port than 443.
+///
+/// What begins like a TLS greeting has to be one. On port 80 the `Host` line names the site. Anything else has no name.
+#[must_use]
+pub fn read_first_bytes(port: u16, received: &[u8]) -> Greeting {
+    let read = match received.first() {
+        None => Greeting::Incomplete,
+        Some(0x16) => read_greeting(received),
+        Some(_) if port == 80 => read_request_host(received),
+        Some(_) => Greeting::Complete(None),
+    };
+    if read == Greeting::Incomplete && received.len() >= MAX_GREETING_BYTES {
+        return Greeting::Unreadable;
+    }
+    read
+}
+
+/// Read what an app sent first on a connection to port 443, which has to be a TLS greeting.
 #[must_use]
 pub fn read_greeting(received: &[u8]) -> Greeting {
     match extract_client_hello_sni(received) {
@@ -193,6 +233,57 @@ mod tests {
         assert_eq!(read(&[&vec![0, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42]]), None);
         for length in 0..first.len() {
             let _ = read(&[&first[..length].to_vec(), &second]);
+        }
+    }
+
+    #[test]
+    fn a_name_is_read_on_every_port_and_the_host_line_on_80() {
+        let named = Greeting::Complete(Some("example.org".to_owned()));
+        let greeting =
+            wrap_tls_records(&build_test_client_hello_handshake(Some("example.org")), 100);
+        let request = b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n";
+        for port in [80, 8443, 5223] {
+            assert_eq!(read_first_bytes(port, &greeting), named);
+            assert_eq!(
+                read_first_bytes(port, &greeting[..30]),
+                Greeting::Incomplete
+            );
+            assert_eq!(read_first_bytes(port, &[]), Greeting::Incomplete);
+            assert_eq!(
+                read_first_bytes(port, &[0x16, 9, 9, 9, 9]),
+                Greeting::Unreadable
+            );
+        }
+        assert_eq!(read_first_bytes(80, request), named);
+        assert_eq!(read_first_bytes(8080, request), Greeting::Complete(None));
+        assert_eq!(read_first_bytes(25, b"EHLO"), Greeting::Complete(None));
+
+        let mut endless = request[..20].to_vec();
+        endless.resize(MAX_GREETING_BYTES, b'a');
+        assert_eq!(read_first_bytes(80, &endless), Greeting::Unreadable);
+    }
+
+    #[test]
+    fn home_and_private_networks_are_not_public() {
+        for (address, public) in [
+            ("192.0.2.1", true),
+            ("100.63.0.1", true),
+            ("100.128.0.1", true),
+            ("172.32.0.1", true),
+            ("2001:db8::1", true),
+            ("10.0.0.1", false),
+            ("172.16.0.1", false),
+            ("192.168.1.1", false),
+            ("100.64.0.1", false),
+            ("100.127.255.255", false),
+            ("127.0.0.1", false),
+            ("169.254.1.1", false),
+            ("fd00::1", false),
+            ("fec0::1", false),
+            ("fe80::1", false),
+        ] {
+            let parsed = address.parse().expect("address");
+            assert_eq!(is_public(parsed), public, "{address}");
         }
     }
 }

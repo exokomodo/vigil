@@ -13,8 +13,8 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use vigil_core::PolicyBundle;
-use vigil_relay::{Limits, Relay, Transport};
+use vigil_core::{DnsMessage, PolicyBundle};
+use vigil_relay::{Limits, Question, Relay, Transport};
 
 use crate::{
     EvaluateSniRequest, EvaluateSniResponse, FfiError, Request, WithGrantToBegin,
@@ -113,6 +113,8 @@ struct StatusResponse {
     open_udp: usize,
     over_limit: u64,
     undecided: u64,
+    unnamed: u64,
+    unnamed_udp: u64,
     restarts: u64,
 }
 
@@ -151,22 +153,14 @@ fn handle_next_question(req: &NextQuestionRequest) -> Result<NextQuestionRespons
     })
 }
 
-fn handle_decide(req: DecideRequest) -> Result<WithGrantToBegin<EvaluateSniResponse>, FfiError> {
+fn handle_decide(req: &DecideRequest) -> Result<WithGrantToBegin<EvaluateSniResponse>, FfiError> {
     let running = find(req.relay)?;
     // It may have ended meanwhile, or a call before this one answered.
     let question = running
         .relay
         .question(req.connection)
         .ok_or_else(|| FfiError::new("no_question", &"there is no question about it"))?;
-    let decision = decide_with_grants(EvaluateSniRequest {
-        payload_b64: None,
-        hostname: question.site_name,
-        dst_ip: Some(question.destination.ip().to_string()),
-        dst_port: question.destination.port(),
-        is_udp: question.transport != Transport::Tcp,
-        is_quic: question.transport == Transport::Quic,
-        ..req.decision
-    });
+    let decision = decide_on(&question, &req.decision);
     let waits_for_grant = !req.last_try
         && decision
             .as_ref()
@@ -178,6 +172,63 @@ fn handle_decide(req: DecideRequest) -> Result<WithGrantToBegin<EvaluateSniRespo
         running.relay.answer(req.connection, allowed);
     }
     decision.map_err(FfiError::from)
+}
+
+/// Decide by the name that the app gave. Without one, all names of the address have to be allowed, because nobody knows
+/// which one is meant.
+fn decide_on(
+    question: &Question,
+    request: &EvaluateSniRequest,
+) -> Result<WithGrantToBegin<EvaluateSniResponse>, String> {
+    let decide = |name: Option<&String>| {
+        decide_with_grants(EvaluateSniRequest {
+            payload_b64: None,
+            hostname: name.cloned(),
+            dst_ip: Some(question.destination.ip().to_string()),
+            dst_port: question.destination.port(),
+            is_udp: question.transport != Transport::Tcp,
+            is_quic: question.transport == Transport::Quic,
+            ..request.clone()
+        })
+    };
+    if question.transport == Transport::Quic && question.site_name.is_none() {
+        // The policy can refuse QUIC because its greeting has no name. Those of the address do not change that.
+        let unnamed = decide(None)?;
+        if unnamed.decision.action != "allow" {
+            return Ok(unnamed);
+        }
+    }
+    let names = match &question.site_name {
+        Some(name) => std::slice::from_ref(name),
+        None => &question.address_names[..],
+    };
+    let Some((first, others)) = names.split_first() else {
+        return decide(None);
+    };
+    let mut decision = decide(Some(first))?;
+    for name in others {
+        if decision.decision.action != "allow" {
+            break;
+        }
+        let next = decide(Some(name))?;
+        // Something to report must not get lost.
+        if next.decision.action != "allow" || next.decision.tamper_kind.is_some() {
+            decision = next;
+        }
+    }
+    Ok(decision)
+}
+
+/// Have a relay remember the addresses in `answer`, which an app is about to get.
+///
+/// Without that relay its tunnel has ended, and nobody gets the answer.
+pub fn remember_names(relay: u64, answer: &[u8]) -> Result<(), String> {
+    let Ok(running) = find(relay) else {
+        return Ok(());
+    };
+    DnsMessage::parse(answer)
+        .and_then(|answer| running.relay.remember_names(&answer))
+        .map_err(|e| format!("malformed DNS packet: {e}"))
 }
 
 fn handle_refuse(req: &RefuseRequest) -> Result<Done, FfiError> {
@@ -197,6 +248,8 @@ fn handle_status(req: &RelayRequest) -> Result<StatusResponse, FfiError> {
         open_udp: status.open_udp,
         over_limit: status.over_limit,
         undecided: status.undecided,
+        unnamed: status.unnamed,
+        unnamed_udp: status.unnamed_udp,
         restarts: status.restarts,
     })
 }
@@ -245,7 +298,7 @@ pub unsafe extern "C" fn vigil_ffi_relay_next_question(request_json: *const c_ch
 #[unsafe(no_mangle)]
 #[allow(unsafe_code)]
 pub unsafe extern "C" fn vigil_ffi_relay_decide(request_json: *const c_char) -> *mut c_char {
-    run_ffi_json(request_json, handle_decide)
+    run_ffi_json(request_json, |req| handle_decide(&req))
 }
 
 /// Refuse a connection, for a caller that has no policy to decide by.

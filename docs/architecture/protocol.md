@@ -419,7 +419,7 @@ applies `TamperEventKind::report_rule` to what it receives:
 
 | Lowest severity | Kinds |
 | --- | --- |
-| `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CATEGORIES_CHECKED`, `APP_LIMITS_ENFORCED`, `APPS_BLOCKED`, `CLEAN_UNENROLL` |
+| `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CATEGORIES_CHECKED`, `APP_LIMITS_ENFORCED`, `APPS_BLOCKED`, `UNNAMED_CONNECTIONS`, `CLEAN_UNENROLL` |
 | `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `BROWSER_NOT_COVERED`, `CATEGORY_NOT_BLOCKED`, `APP_LIMIT_NOT_ENFORCED`, `APP_NOT_BLOCKED`, `USAGE_NOT_MEASURED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
 | `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `OTHER_PROFILE_FOUND`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
 | Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING`, `JOURNAL_CHAIN_BROKEN`, `CLOSED_SETUP_REPORTED` |
@@ -563,6 +563,22 @@ reported, but a rise after it is. No event says that a check works again.
 Upgrade the server before the app. The app does not ask whether the server knows this kind. An older one stores it as an
 [unknown kind](#events) and alerts, and keeps the heartbeat and the other events. The release 0.2.0 is older than that rule and
 refuses the whole heartbeat.
+
+### Connections to addresses without a name
+
+The Android app reports `UNNAMED_CONNECTIONS` once a day, with the number of allowed connections and UDP flows to public addresses [that no DNS
+answer named](./platforms.md#connections-without-a-site-name). Some apps do this on their own, so it is `INFO`. The rule is in
+`crates/vigil-core/src/unnamed_connections.rs`. The metadata has numbers only, no addresses, ports or apps:
+
+| Field | Values |
+| --- | --- |
+| `connections` | How many TCP connections there were |
+| `udp` | How many UDP flows there were. Calls between two phones are among them, so a high number can be harmless |
+| `days` | The whole days that the number is for. More than 1 if the phone was off when the day ended |
+
+A day without any is reported with 0. **All are left out if the app could not count**, which does not mean none.
+
+Upgrade the server before the app, for the reason given under [Other users and profiles](#other-users-and-profiles).
 
 ### Content findings
 

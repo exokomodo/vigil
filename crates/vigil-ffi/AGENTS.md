@@ -39,7 +39,8 @@ you are writing a rule here, it belongs in `vigil-core`.
   It is used only for the digest that it was checked against, so it changes no answer. The other is a running relay
   (`src/relay.rs`): connections last longer than a call. Add no third.
 - **A relay is a number to its caller, never a pointer**, so a wrong or old one gives an error. Only `vigil_ffi_relay_decide`
-  can allow a connection, and it goes by the address and the name that the relay read, not by what the caller says.
+  can allow a connection, and it goes by the address and the name that the relay read, not by what the caller says. The relay
+  also holds the names that DNS answers gave for an address. They come from `vigil_ffi_evaluate_dns_packet` with `relay`.
 - **The packets of a relay cross as bytes**, in `vigil_ffi_relay_packet_from_app` and `vigil_ffi_relay_next_packet`, because
   all data of the apps goes through them. Both read or write only during the call, and return -1 for what they cannot use.
 - **Evaluation functions do not check signatures.** They take a plain `policy` and `grants`. The caller must have
@@ -79,8 +80,8 @@ Every one of these changes together:
 
 1. The request and response structs, the handler and the `extern "C"` function in `src/lib.rs`, in
    `src/device.rs` for what a device client needs besides decisions on traffic, in `src/lists.rs` for a blocklist in a file, in `src/relay.rs` for the relay, or in
-   `src/android_usage.rs` for time in apps, `src/journal.rs` for the device journal, `src/other_profiles.rs` for other users and profiles and
-   `src/app_blocks.rs` for blocked apps on Android.
+   `src/android_usage.rs` for time in apps, `src/journal.rs` for the device journal, `src/other_profiles.rs` for other users and profiles,
+   `src/app_blocks.rs` for blocked apps on Android and `src/unnamed_connections.rs` for the daily number of the relay.
 2. The declaration and request comment in `shims/apple/include/vigil_ffi.h`. It is written by hand, and nothing
    checks that it matches the Rust.
 3. The Swift wrapper, `shims/apple/Sources/VigilAppleShims/VigilFFI.swift`.

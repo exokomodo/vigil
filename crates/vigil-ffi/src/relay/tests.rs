@@ -6,14 +6,16 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, UdpSocket};
 use std::thread;
 use std::time::Instant;
 
+use base64::{Engine as _, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 use vigil_core::{
-    GrantScope, GrantUses, UnlockGrant, build_test_client_hello_handshake,
-    build_test_quic_initial_packet, wrap_tls_records,
+    CLASS_IN, DnsRecord, GrantScope, GrantUses, TYPE_A, UnlockGrant, build_query,
+    build_test_client_hello_handshake, build_test_quic_initial_packet, wrap_tls_records,
 };
 
 use super::*;
 use crate::tests::{call_ffi, sample_policy};
+use crate::vigil_ffi_evaluate_dns_packet;
 
 const NOW: u64 = 2_000;
 const SOON: Duration = Duration::from_secs(20);
@@ -155,13 +157,39 @@ impl TestRelay {
         call_ffi(vigil_ffi_relay_decide, &request)
     }
 
+    /// Have an app ask for `name`, and get this computer's address as the answer.
+    fn look_up(&self, name: &str, more: Value) -> Value {
+        let query = build_query(7, name, TYPE_A).expect("query");
+        let mut answer = DnsMessage::parse(&query).expect("readable");
+        answer.header.flags |= 0x8000;
+        answer.answers.push(DnsRecord {
+            name: name.to_owned(),
+            rtype: TYPE_A,
+            rclass: CLASS_IN,
+            ttl: 60,
+            rdata: this_computer().octets().to_vec(),
+        });
+        let mut request = json!({
+            "relay": self.0,
+            "policy": sample_policy(),
+            "query_b64": BASE64_STANDARD.encode(query),
+            "packet_b64": BASE64_STANDARD.encode(answer.to_bytes().expect("answer")),
+            "trusted_now": NOW,
+        });
+        let Value::Object(more) = more else {
+            unreachable!("the tests give objects")
+        };
+        request.as_object_mut().expect("an object").extend(more);
+        call_ffi(vigil_ffi_evaluate_dns_packet, &request)
+    }
+
     /// Connect to port 443 and send a greeting with `name`.
-    fn greet(&self, name: &str) {
+    fn greet(&self, name: impl Into<Option<&'static str>>) {
         let to = SocketAddrV4::new(this_computer(), 443);
         self.send(&segment(to, SYN, 1_000, 0, &[]));
         let (flags, sequence, _) = self.receive();
         assert_eq!(flags, SYN | ACK);
-        let greeting = wrap_tls_records(&build_test_client_hello_handshake(Some(name)), 1_000);
+        let greeting = wrap_tls_records(&build_test_client_hello_handshake(name.into()), 1_000);
         self.send(&segment(to, ACK, 1_001, sequence + 1, &greeting));
     }
 
@@ -197,8 +225,11 @@ fn an_allowed_connection_reaches_the_server_and_a_refused_one_does_not() {
     };
     assert_eq!(data, b"welcome");
     let status = call_ffi(vigil_ffi_relay_status, &json!({ "relay": relay.0 }));
-    let numbers =
-        json!({ "open": 1, "open_udp": 0, "over_limit": 0, "undecided": 0, "restarts": 0 });
+    let unnamed = u64::from(vigil_core::is_public((*to.ip()).into()));
+    let numbers = json!({
+        "open": 1, "open_udp": 0, "over_limit": 0, "undecided": 0, "unnamed": unnamed,
+        "unnamed_udp": 0, "restarts": 0,
+    });
     assert_eq!(status["data"], numbers);
 
     // A policy that changed refuses it.
@@ -221,6 +252,97 @@ fn the_name_in_the_greeting_counts_and_not_what_the_caller_says() {
     assert_eq!(answer["data"]["action"], "block", "{answer}");
     assert_eq!(answer["data"]["sni"], "blocked.example.test");
     relay.until_reset();
+}
+
+/// The policy of the tests without its rule for `blocked.example.test`, as before a change.
+fn policy_before() -> PolicyBundle {
+    let mut policy = sample_policy();
+    policy.domains.deny.clear();
+    policy
+}
+
+#[test]
+fn without_a_name_in_the_greeting_all_names_of_the_address_have_to_be_allowed() {
+    let relay = TestRelay::start();
+    let first = relay.look_up("docs.rs", json!({}));
+    assert_eq!(first["data"]["action"], "allow", "{first}");
+    relay.greet(None);
+    let answer = relay.decide(&relay.connection(), json!({}));
+    assert_eq!(answer["data"]["action"], "allow", "{answer}");
+    assert_eq!(answer["data"]["sni"], "docs.rs");
+
+    let relay = TestRelay::start();
+    relay.look_up("docs.rs", json!({}));
+    let allowed = relay.look_up("blocked.example.test", json!({ "policy": policy_before() }));
+    assert_eq!(allowed["data"]["action"], "allow", "{allowed}");
+    relay.look_up("example.org", json!({}));
+    relay.greet(None);
+    let answer = relay.decide(&relay.connection(), json!({}));
+    assert_eq!(answer["data"]["action"], "block", "{answer}");
+    assert_eq!(answer["data"]["sni"], "blocked.example.test");
+    relay.until_reset();
+}
+
+#[test]
+fn a_name_in_the_greeting_counts_and_not_those_of_the_address() {
+    let relay = TestRelay::start();
+    relay.look_up("blocked.example.test", json!({ "policy": policy_before() }));
+    relay.greet("docs.rs");
+    let answer = relay.decide(&relay.connection(), json!({}));
+    assert_eq!(answer["data"]["action"], "allow", "{answer}");
+
+    let relay = TestRelay::start();
+    relay.look_up("docs.rs", json!({}));
+    relay.greet("blocked.example.test");
+    let answer = relay.decide(&relay.connection(), json!({}));
+    assert_eq!(answer["data"]["action"], "block", "{answer}");
+}
+
+#[test]
+fn only_allowed_answers_are_remembered() {
+    let relay = TestRelay::start();
+    let blocked = relay.look_up("blocked.example.test", json!({}));
+    assert_eq!(blocked["data"]["action"], "block", "{blocked}");
+    relay.greet(None);
+    let connection = relay.connection();
+    let running = find(relay.0).expect("relay");
+    let question = running
+        .relay
+        .question(usize::try_from(connection.as_u64().expect("id")).expect("id"));
+    assert_eq!(question.expect("question").address_names, [""; 0]);
+}
+
+#[test]
+fn a_relay_that_is_gone_or_not_named_changes_no_answer() {
+    let relay = TestRelay::start();
+    let with = relay.look_up("docs.rs", json!({}));
+    for other in [json!(null), json!(u64::MAX)] {
+        assert_eq!(relay.look_up("docs.rs", json!({ "relay": other })), with);
+    }
+    let wrong = relay.look_up("docs.rs", json!({ "relay": "one" }));
+    assert_eq!(wrong["ok"], false);
+}
+
+#[test]
+fn the_name_in_the_first_bytes_is_decided_on_at_other_ports() {
+    let relay = TestRelay::start();
+    let listener = TcpListener::bind((this_computer(), 0)).expect("listener");
+    let SocketAddr::V4(to) = listener.local_addr().expect("address") else {
+        unreachable!("it is an IPv4 socket")
+    };
+    relay.send(&segment(to, SYN, 1_000, 0, &[]));
+    let answer = relay.decide(&relay.connection(), json!({}));
+    assert_eq!(answer["data"]["action"], "allow", "{answer}");
+    let (mut server, _) = listener.accept().expect("a connection");
+    let (_, sequence, _) = relay.receive();
+    let hello = build_test_client_hello_handshake(Some("blocked.example.test"));
+    let hello = wrap_tls_records(&hello, 1_000);
+    relay.send(&segment(to, ACK, 1_001, sequence + 1, &hello));
+    let answer = relay.decide(&relay.connection(), json!({}));
+    assert_eq!(answer["data"]["action"], "block", "{answer}");
+    assert_eq!(answer["data"]["sni"], "blocked.example.test");
+    relay.until_reset();
+    assert_eq!(server.read(&mut [0; 9]).unwrap_or(0), 0);
 }
 
 #[test]
@@ -449,5 +571,42 @@ fn unusable_calls_are_refused() {
         assert_eq!(vigil_ffi_relay_next_packet(relay.0, null, 1_400, 1), -1);
         let short = vigil_ffi_relay_next_packet(relay.0, buffer.as_mut_ptr(), 1_399, 1);
         assert_eq!(short, -1);
+    }
+}
+
+#[test]
+fn udp_without_a_name_is_decided_by_the_names_of_its_address() {
+    let quic = build_test_quic_initial_packet(None, &[1; 8]);
+    for (name, payload, block_quic, action, sni) in [
+        ("docs.rs", &b"call"[..], false, "allow", Some("docs.rs")),
+        (
+            "blocked.example.test",
+            b"call",
+            false,
+            "block",
+            Some("blocked.example.test"),
+        ),
+        (
+            "blocked.example.test",
+            &quic,
+            false,
+            "block",
+            Some("blocked.example.test"),
+        ),
+        ("docs.rs", &quic, false, "allow", Some("docs.rs")),
+        // The name of the address does not make up for the one that the greeting lacks.
+        ("docs.rs", &quic, true, "block", None),
+    ] {
+        let relay = TestRelay::start();
+        relay.look_up(name, json!({ "policy": policy_before() }));
+        relay.send(&datagram(
+            SocketAddrV4::new(this_computer(), 8_443),
+            payload,
+        ));
+        let mut policy = sample_policy();
+        policy.enforcement.block_quic_for_monitored = block_quic;
+        let answer = relay.decide(&relay.connection(), json!({ "policy": policy }));
+        assert_eq!(answer["data"]["action"], action, "{answer}");
+        assert_eq!(answer["data"]["sni"].as_str(), sni, "{answer}");
     }
 }

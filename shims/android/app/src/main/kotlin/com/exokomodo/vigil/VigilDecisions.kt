@@ -51,12 +51,14 @@ internal class VigilDecisions(
 
     /**
      * The decision on a [packet] that a DNS server sent back for [query], or `null` when there is none. The query was
-     * counted already, or is not [counted].
+     * counted already, or is not [counted]. The [relay] of the tunnel, if there is one, remembers the addresses that an
+     * allowed answer gives.
      */
     fun dnsAnswer(
         now: VigilRuntimeState.Snapshot,
         query: ByteArray,
         packet: ByteArray,
+        relay: Long?,
         counted: Boolean = true,
     ): JSONObject? =
         decide(
@@ -71,6 +73,7 @@ internal class VigilDecisions(
                 grantUsesJson = it.grantUsesJson,
                 packet = packet,
                 query = query,
+                relay = relay,
                 listPath = it.listPath,
                 trustedNow = it.trustedNowUnixSecs,
                 clockTampered = it.clockTampered,

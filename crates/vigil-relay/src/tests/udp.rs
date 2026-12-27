@@ -1,6 +1,6 @@
 //! UDP from an app to real sockets on this computer. The relay sends to no loopback address, so these need a network.
 
-use std::net::UdpSocket;
+use std::net::{IpAddr, UdpSocket};
 
 use super::*;
 use crate::packet::{Ends, read_datagram, write_datagram};
@@ -381,4 +381,46 @@ fn after_an_error_inside_flows_are_decided_on_afresh() {
     nothing_comes(&server);
     relay.answer(again, true);
     assert_eq!(take(&server).0, b"two");
+}
+
+#[test]
+fn a_flow_has_the_names_of_its_address_and_public_ones_without_are_counted() {
+    let relay = start(Limits::default());
+    let server = outside();
+    let IpAddr::V4(here) = server.local_addr().expect("address").ip() else {
+        unreachable!("it is an IPv4 socket")
+    };
+    let open = |port| {
+        relay.packet_from_app(&from_app(to(&server, port), b"x"));
+        let asked = question(&relay);
+        relay.answer(asked.connection, true);
+        take(&server);
+        until("the count", || relay.status().open_udp > 0);
+        (asked.address_names, relay.status().unnamed_udp)
+    };
+    let counted = u64::from(vigil_core::is_public(here.into()));
+    assert_eq!(open(40_000), (vec![], counted));
+
+    let answer = dns_answer("a.test", here.octets());
+    relay.remember_names(&answer).expect("readable");
+    assert_eq!(open(40_001), (vec!["a.test".to_owned()], counted));
+    assert_eq!(relay.status().unnamed, 0, "that is for TCP");
+
+    relay.packet_from_app(&from_app(to(&server, 40_002), b"x"));
+    relay.answer(question(&relay).connection, false);
+    until("the refusal", || relay.status().open_udp == 3);
+    assert_eq!(relay.status().unnamed_udp, counted);
+}
+
+#[test]
+fn a_quic_greeting_that_cannot_be_read_is_refused_on_every_port() {
+    let relay = start(Limits::default());
+    let server = outside();
+    let mut damaged = build_test_quic_initial_packet(Some("example.org"), &[1; 8]);
+    *damaged.last_mut().expect("a byte") ^= 1;
+    relay.packet_from_app(&from_app(to(&server, 40_000), &damaged));
+    let asked = question(&relay);
+    assert_eq!((asked.transport, asked.site_name), (Transport::Quic, None));
+    relay.answer(asked.connection, true);
+    nothing_comes(&server);
 }

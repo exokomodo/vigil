@@ -358,6 +358,8 @@ pub enum TamperEventKind {
     UsageNotMeasured,
     /// The phone has a user or profile besides the one that Vigil covers, or the device could not find out.
     OtherProfileFound,
+    /// How many connections in a day went to an address that no DNS answer named.
+    UnnamedConnections,
     /// Moderator-authorized offline break-glass unlock redeemed.
     OfflineUnlockUsed,
     /// Moderator-authorized clean device unenrollment completed.
@@ -403,6 +405,7 @@ impl TamperEventKind {
             Self::AppNotBlocked => "APP_NOT_BLOCKED",
             Self::UsageNotMeasured => "USAGE_NOT_MEASURED",
             Self::OtherProfileFound => "OTHER_PROFILE_FOUND",
+            Self::UnnamedConnections => "UNNAMED_CONNECTIONS",
             Self::OfflineUnlockUsed => "OFFLINE_UNLOCK_USED",
             Self::CleanUnenroll => "CLEAN_UNENROLL",
             Self::CriticalDeadman => "CRITICAL_DEADMAN",
@@ -417,12 +420,13 @@ impl TamperEventKind {
     #[must_use]
     pub const fn report_rule(self) -> EventReportRule {
         let (device_may_report, min_severity) = match self {
-            // Browsers try QUIC on their own, and a clean release is what a moderator asked for.
+            // Browsers try QUIC on their own, some apps connect to fixed addresses, and a clean release is what a moderator asked for.
             Self::BypassQuicAttempt
             | Self::BrowsersCovered
             | Self::CategoriesChecked
             | Self::AppLimitsEnforced
             | Self::AppsBlocked
+            | Self::UnnamedConnections
             | Self::CleanUnenroll => (true, TelemetrySeverity::Info),
             // `BypassDohAttempt` covers iCloud Private Relay lookups, which Apple devices make
             // without anyone asking.

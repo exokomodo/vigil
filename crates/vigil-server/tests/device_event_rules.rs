@@ -865,3 +865,24 @@ async fn a_report_about_blocked_apps_alerts_only_about_a_problem_and_the_latest_
         assert_eq!(blocks()[0]["report"], json!(null), "unknown, not blocked");
     }
 }
+
+#[tokio::test]
+async fn the_number_of_connections_without_a_name_is_kept_and_alerts_nobody() {
+    let h = harness();
+    let kind = TamperEventKind::UnnamedConnections;
+    let numbers = json!({ "connections": 12, "udp": 3, "days": 1 });
+    let report = event("evt_1", kind, TelemetrySeverity::Info, numbers);
+    h.heartbeat(1, &[report]).await;
+    let report = event("evt_2", kind, TelemetrySeverity::Info, json!({}));
+    h.heartbeat(2, &[report]).await;
+    let stored = pair("UNNAMED_CONNECTIONS", "INFO");
+    assert_eq!(h.stored_kinds(), [stored.clone(), stored]);
+    let stored: Vec<Value> = h.stored().iter().map(metadata).collect();
+    assert!(
+        stored
+            .iter()
+            .any(|m| m["connections"] == 12 && m["udp"] == 3 && m["days"] == 1)
+    );
+    assert!(stored.iter().any(|m| m.get("connections").is_none()));
+    assert_eq!(h.alerted(), []);
+}

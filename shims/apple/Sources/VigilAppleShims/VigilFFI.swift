@@ -147,12 +147,14 @@ public final class VigilFFI: Sendable {
     }
 
     /// With `query`, `packet` is what came back for that query, and `responsePacketB64` is the whole answer to give.
+    /// The TCP `relay` of the same tunnel, if there is one, remembers the addresses in it.
     public func evaluateDNSPacket(
         policyJSON: String,
         grantsJSON: String = "[]",
         grantUsesJSON: String? = nil,
         packet: Data,
         query: Data? = nil,
+        relay: UInt64? = nil,
         listsBlkB64: String? = nil,
         trustedNow: UInt64,
         clockTampered: Bool = false
@@ -172,6 +174,9 @@ public final class VigilFFI: Sendable {
         }
         if let query {
             fields.append("\"query_b64\":\"\(query.base64EncodedString())\"")
+        }
+        if let relay {
+            fields.append("\"relay\":\(relay)")
         }
         let req = "{\(fields.joined(separator: ","))}"
         return try invokeDecoded(req, fn: vigil_ffi_evaluate_dns_packet)
@@ -390,6 +395,11 @@ public final class VigilFFI: Sendable {
     /// Say which apps an Android phone has to suspend and which to open again.
     public func checkApps(requestJSON: String) throws -> String {
         return try invokeRaw(requestJSON, fn: vigil_ffi_check_apps)
+    }
+
+    /// Add to the number of connections to addresses that no DNS answer named, and say once a day what to report.
+    public func countUnnamedConnections(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_count_unnamed_connections)
     }
 
     /// Check that the pinned server signed the answer for this device, and take over its time.

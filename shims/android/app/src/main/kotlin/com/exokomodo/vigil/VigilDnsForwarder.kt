@@ -109,6 +109,8 @@ internal class VigilDnsForwarder(
     private val path: () -> VigilNetworkPath?,
     private val health: VigilDnsHealth,
     private val onNoAnswer: (reason: String) -> Unit,
+    /** The relay of the same tunnel, or `null` if there is none. */
+    private val relay: () -> Long?,
     private val limits: VigilDnsLimits = VigilDnsLimits(),
     private val port: Int = 53,
 ) : Closeable {
@@ -263,7 +265,8 @@ internal class VigilDnsForwarder(
 
     /** What Rust says about [packet], with the policy, the grants and the time as they are now. */
     private fun check(query: ByteArray, packet: ByteArray, counted: Boolean): JSONObject =
-        snapshot()?.let { decisions.dnsAnswer(it, query, packet, counted) } ?: throw NoAnswer("the answer could not be checked")
+        snapshot()?.let { decisions.dnsAnswer(it, query, packet, relay(), counted) }
+            ?: throw NoAnswer("the answer could not be checked")
 
     /** Only for these actions the packet of Rust is an answer. Anything else is dropped. */
     private fun checkedAnswer(checked: JSONObject): ByteArray =

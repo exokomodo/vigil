@@ -118,12 +118,13 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_check_other_profiles` | Say whether the number of other users and profiles on an Android phone has to be reported |
 | `vigil_ffi_list_apps_to_check` | Name the apps that an Android phone has to look at, because the policy blocks them or Vigil suspended them |
 | `vigil_ffi_check_apps` | Say which of those apps to suspend, which to open again, and what to report |
+| `vigil_ffi_count_unnamed_connections` | Add up the [connections to addresses that no DNS answer named](#connections-without-a-site-name), and say once a day what to report |
 | `vigil_ffi_verify_grant` | Check a signed grant, its device, its time and its use |
 | `vigil_ffi_begin_grant_use` | Begin the use of a grant |
 | `vigil_ffi_relay_start`, `vigil_ffi_relay_stop` | Start and end a [relay](#carrying-connections) |
 | `vigil_ffi_relay_packet_from_app`, `vigil_ffi_relay_next_packet` | Hand over a packet of an app, and wait for one for the apps. These two take bytes and not JSON |
 | `vigil_ffi_relay_next_question` | Wait for a connection that needs a decision |
-| `vigil_ffi_relay_decide` | Decide on it like `vigil_ffi_evaluate_sni`, by the address and the name that the relay read, and tell the relay |
+| `vigil_ffi_relay_decide` | Decide on it like `vigil_ffi_evaluate_sni`, by the address and the name that the relay read or remembers, and tell the relay |
 | `vigil_ffi_relay_refuse` | Refuse it, for a caller without a policy |
 | `vigil_ffi_relay_recheck` | Have open connections decided on again |
 | `vigil_ffi_relay_status` | What the relay does now, in numbers |
@@ -188,10 +189,14 @@ connections are asked about, and when, is in `crates/vigil-core/src/tcp_relay.rs
 | Connection | What happens |
 | --- | --- |
 | To port 443 | The app's connection is accepted. The relay waits for the whole TLS greeting and asks with the site name in it. Only a yes makes it connect to the server. A greeting that does not come within 10 seconds, is longer than 16 KiB or cannot be read ends the connection |
-| To another port, also 80 for plain HTTP | The relay asks with the address and the port. It reads no name from the data, so there the DNS check is what knows the site. The app's connection is accepted when the server accepts |
+| To another port | The relay asks with the address and the port. After a yes it connects, and the app's connection is accepted when the server accepts. What the app sends first waits in the relay. If there is a site name in it, the relay asks again with that, and only a yes passes it on |
 | To port 53 | Refused, because nobody would check those DNS answers |
 | To the phone itself, link-local, multicast and other addresses that are no computer's | Refused |
 
+- **The name** on another port than 443 is the one in a TLS greeting, or on port 80 the one in the `Host` line of the first HTTP request.
+  It has to be there 10 seconds after the first byte, in 16 KiB at most. A TLS greeting that cannot be read and a request that names two
+  different sites end the connection. What begins in another way has no name.
+- **A server that speaks first**, as for mail, is heard at once. Only what the app sends waits for the name.
 - **Open connections are decided on again** when the caller says that the policy, a grant or a pause changed, and once a
   minute, because a grant can end by itself and the clock can turn out to be wrong. A no ends the connection with a reset. Until the
   answer comes, for 10 seconds at most, the connection goes on. An answer to a question from before the change does not
@@ -206,6 +211,22 @@ connections are asked about, and when, is in `crates/vigil-core/src/tcp_relay.rs
   the address that the apps have in the tunnel, it refuses the connection.
 - It logs nothing. Its status has numbers only, no names and no addresses.
 
+#### Connections without a site name
+
+The relay remembers which names the allowed DNS answers gave for an address. A tunnel passes its relay along with each answer
+that it has checked, so the relay knows the addresses before the app does. If an app gives no name, the names of the
+address decide. **All of them have to be allowed**, because nobody knows which one is meant. A name in the greeting or the
+`Host` line counts before them.
+
+- A name is remembered for as long as the answer says, for an hour at least and a day at most, because apps use an address for
+  longer than they should. There is room for 2,048 addresses with 8 names each. The memory is empty after the tunnel starts.
+- After a new rule, a connection without a name can be refused for up to a day because of another site at the same address. One with a name on port 443
+  is not. On other ports the address is decided on first, so there it can happen with a name too.
+- The same goes for UDP. With `block_quic_for_monitored`, QUIC without a name in its greeting stays blocked, whatever the names of the address are.
+- Without a name and without a remembered one, the rules for addresses and ports decide.
+- **Allowed connections to public addresses that no DNS answer named are counted**, whether the app gave a name or not. Addresses in home and other private
+  networks are left out. UDP flows have a number of their own, because calls between two phones are among them. The Android app reports [both once a day](./protocol.md#connections-to-addresses-without-a-name).
+
 An app that connects to port 443 gets a connection before the relay knows whether the server answers. If it does not, the
 app sees a connection that ends, and may not try the site's other addresses. So the relay refuses an address at once
 if the network has no way to it, such as a public IPv6 address when the phone has only a local one. It does not notice IPv6
@@ -216,9 +237,9 @@ address and port outside is a flow, and it is decided on as a whole. No datagram
 
 | Flow | What happens |
 | --- | --- |
-| Starts as a QUIC connection does, on any port | The relay waits for the whole greeting, which can take more than one datagram, and asks with the site name in it. One that is not whole within 10 seconds is dropped. With `block_quic_for_monitored`, the policy blocks it |
+| Starts as a QUIC connection does, on any port | The relay waits for the whole greeting, which can take more than one datagram, and asks with the site name in it. One that is not whole within 10 seconds or cannot be read is dropped. With `block_quic_for_monitored`, the policy blocks it |
 | To port 443, but without a QUIC greeting that can be read | The relay asks, so that the caller can report what the policy says about it, and drops it whatever the answer is. Otherwise a blocked connection could go on in a new flow without a name |
-| Anything else, such as calls and games | The relay asks with the address and the port |
+| Anything else, such as calls and games | The relay asks with the address, the port and [the names of the address](#connections-without-a-site-name) |
 | To port 53, to the phone itself, multicast and so on | Dropped, as for TCP |
 
 - **Limits.** 512 flows. Up to 16 datagrams and 16 KiB of each wait for its decision, so 8 MiB at most. What is over a limit is dropped.
@@ -975,6 +996,8 @@ cargo build --release -p vigil-daemon
 - `VigilStatus.kt` says for the start screen whether the phone is protected and who the ally is.
 - `VigilOtherProfiles.kt` reports users and profiles that Vigil does not cover.
 - `VigilAppBlocks.kt` and `VigilAndroidApps.kt` suspend the apps that the policy blocks at every hour.
+- `VigilUnnamedConnections.kt` reports once a day how many connections and UDP flows went to
+  [addresses that no DNS answer named](#connections-without-a-site-name).
 - `VigilDeviceClient.kt` enrolls the device, sends heartbeats and fetches newer policies. `VigilHeartbeatReceiver.kt` says
   when. `VigilLists.kt` fetches and keeps category lists.
 
@@ -1217,6 +1240,9 @@ still checks each query and each answer, and the block for the apps stays. The l
 - If Android does not let the VPN service leave Vigil itself out of the tunnel, no relay starts, and the app reports it.
 - The ally gets a `FIREWALL_RULE_TAMPER` event when the relay cannot start or ends all connections because of an error inside. Connections over the
   limit are in the system log only, because any app that opens many causes that. The user is told only when it cannot start. Otherwise apps say that there is no connection.
+- The daily number of [connections to addresses that no DNS answer named](#connections-without-a-site-name) is saved with each heartbeat. If
+  Android ends the app, those since the last one are not in it. Some messengers and games connect to fixed addresses, and an
+  app that remembered an address from before the VPN started counts too. A device at home with a public IPv6 address counts as well.
 - DNS over TCP to the tunnel is not answered. An answer longer than 4,096 bytes is dropped.
 - Tamper events wait in a local preferences file for the next heartbeat, also severe ones. It holds at most 500 entries. When it is full, the mildest are removed first and counted by severity and
   kind, and the next heartbeat says how many. A new entry more severe than `WARN` is on disk before the call returns. Milder entries, and the count of a

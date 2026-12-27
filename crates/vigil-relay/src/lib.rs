@@ -26,6 +26,7 @@ use mio::{Events, Poll, Token, Waker};
 use engine::{Engine, Outside};
 use shared::Shared;
 pub use shared::{MAX_WAITING_PACKETS, Question, Status, Transport};
+use vigil_core::{DnsError, DnsMessage};
 
 const WAKE: Token = Token(0);
 
@@ -36,7 +37,7 @@ pub struct Limits {
     pub connections: usize,
     /// The longest packet that the tunnel takes.
     pub mtu: usize,
-    /// For the whole TLS greeting.
+    /// For the whole TLS greeting or HTTP head. On other ports than 443 it begins with the first byte.
     pub greeting: Duration,
     /// For the answer to a [`Question`].
     pub decision: Duration,
@@ -151,6 +152,15 @@ impl Relay {
     pub fn recheck(&self) {
         self.shared.request_recheck();
         self.wake();
+    }
+
+    /// Remember which addresses a DNS answer gave for a name, for a limited time. Call it before an app gets the answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DnsError`] if an address in it cannot be read. The app must not get the answer then.
+    pub fn remember_names(&self, answer: &DnsMessage) -> Result<(), DnsError> {
+        self.shared.remember_names(answer)
     }
 
     /// What the relay does now, in numbers.

@@ -2,6 +2,7 @@
 //! anti-bypass, offline challenge-response, wire-protocol, and clock-tamper
 //! verification primitives for Vigil.
 
+pub mod address_names;
 pub mod android_usage;
 pub mod antibypass;
 pub mod app_blocks;
@@ -23,6 +24,7 @@ pub mod excluded_sites;
 pub mod grant_check;
 pub mod grant_limits;
 pub mod grant_use;
+mod http_host;
 pub mod input_check;
 pub mod jcs;
 pub mod journal;
@@ -55,10 +57,12 @@ pub mod sni;
 pub mod starter_sites;
 pub mod tcp_relay;
 pub mod unlisted_sites;
+pub mod unnamed_connections;
 pub mod url_filter;
 pub mod usage;
 pub mod usage_collect;
 
+pub use address_names::AddressNames;
 pub use android_usage::{
     ANDROID_EVENT_TYPES, AndroidEvent, AndroidReading, AndroidUsage, UsageProblemReason,
     UsageProblemReport,
@@ -115,10 +119,10 @@ pub use dns::{
     CLASS_IN, ClientQuery, DNS_HEADER_LEN, DnsError, DnsHeader, DnsMessage, DnsQuestion, DnsRecord,
     MAX_DNS_MESSAGE_LEN, MAX_DNS_QUESTIONS, MAX_DNS_RECORDS_PER_SECTION, RCODE_FORMERR,
     RCODE_NOERROR, RCODE_NOTIMP, RCODE_NXDOMAIN, SVCB_PARAM_ECH, SafeSearchMap, SafeSearchProvider,
-    TYPE_A, TYPE_AAAA, TYPE_CNAME, TYPE_HTTPS, TYPE_SVCB, build_nxdomain_response, build_query,
-    build_safesearch_answer, build_safesearch_cname_response, build_safesearch_query,
-    build_zero_ip_response, extract_alias_targets, is_reply_packet, parse_query, read_client_query,
-    strip_ech_from_response,
+    TYPE_A, TYPE_AAAA, TYPE_CNAME, TYPE_HTTPS, TYPE_SVCB, answered_addresses,
+    build_nxdomain_response, build_query, build_safesearch_answer, build_safesearch_cname_response,
+    build_safesearch_query, build_zero_ip_response, extract_alias_targets, is_reply_packet,
+    parse_query, read_client_query, strip_ech_from_response,
 };
 pub use enrollment::{
     Enrollment, EnrollmentAnswer, EnrollmentError, EnrollmentRequest, check_release_holders,
@@ -229,13 +233,15 @@ pub use sni::{
 };
 pub use starter_sites::is_starter_site;
 pub use tcp_relay::{
-    FirstStep, Greeting, MAX_GREETING_BYTES, first_step, read_greeting, read_quic_greeting,
+    FirstStep, Greeting, MAX_GREETING_BYTES, first_step, is_public, read_first_bytes,
+    read_greeting, read_quic_greeting,
 };
 pub use unlisted_sites::{
     CATEGORY_KNOWN_SITE, CATEGORY_PAGE_PART, CATEGORY_PAGE_STEP, CATEGORY_SYSTEM, MAX_HELPER_HOSTS,
     MAX_LEARNING_SECS, MAX_UNLISTED_SITES_POLICY_BYTES, PageHost, UnlistedSites,
     UnlistedSitesError, UnlistedSitesMode, check_unlisted_sites,
 };
+pub use unnamed_connections::{UnnamedConnections, UnnamedConnectionsReport};
 pub use url_filter::{
     KeywordList, KeywordListRegistry, ParsedUrl, SEARCH_QUERY_PARAMS, UrlDecisionReason,
     UrlFilterDecision, UrlFilterError, UrlFilterEvaluator, contains_whole_term,

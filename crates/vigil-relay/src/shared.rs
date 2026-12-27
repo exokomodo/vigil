@@ -1,10 +1,12 @@
 //! What the callers and the relay's thread hand each other.
 
 use std::collections::{HashMap, VecDeque};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+
+use vigil_core::{AddressNames, DnsError, DnsMessage};
 
 /// Packets that may wait in each direction. TCP sends again what does not fit, and UDP may lose it.
 pub const MAX_WAITING_PACKETS: usize = 1_024;
@@ -26,8 +28,12 @@ pub struct Question {
     /// Where the app wants to connect to.
     pub destination: SocketAddr,
     pub transport: Transport,
-    /// The site name in the TLS greeting. Only TCP connections to port 443 and QUIC can have one.
+    /// The site name in what the app sent first. On other ports than 443 a TCP connection is decided on once before that
+    /// is read, and again after it.
     pub site_name: Option<String>,
+    /// The names that DNS answers gave for the address when the app began to connect. They count if there is no
+    /// `site_name`.
+    pub address_names: Vec<String>,
 }
 
 /// Counts since the start. They hold no names and no addresses.
@@ -41,6 +47,10 @@ pub struct Status {
     pub over_limit: u64,
     /// Connections and flows ended because no decision came in time.
     pub undecided: u64,
+    /// Allowed TCP connections to public addresses that no DNS answer had named.
+    pub unnamed: u64,
+    /// The same for UDP flows. Calls between two phones are among them.
+    pub unnamed_udp: u64,
     /// How often an error made the relay end all connections and start afresh.
     pub restarts: u64,
 }
@@ -65,6 +75,8 @@ pub struct Counters {
     pub open_udp: AtomicUsize,
     pub over_limit: AtomicU64,
     pub undecided: AtomicU64,
+    pub unnamed: AtomicU64,
+    pub unnamed_udp: AtomicU64,
     pub restarts: AtomicU64,
 }
 
@@ -76,11 +88,27 @@ pub struct Shared {
     asked: Condvar,
     stopped: AtomicBool,
     recheck: AtomicBool,
+    names: Names,
     pub counters: Counters,
     #[cfg(test)]
     pub panic_next: AtomicBool,
     #[cfg(test)]
     pub turns: AtomicU64,
+}
+
+/// What the DNS answers said. It outlives a restart of the relay's connections.
+struct Names {
+    known: Mutex<AddressNames>,
+    clock: Instant,
+}
+
+impl Default for Names {
+    fn default() -> Self {
+        Self {
+            known: Mutex::default(),
+            clock: Instant::now(),
+        }
+    }
 }
 
 /// A panic elsewhere leaves nothing half done in these queues.
@@ -208,6 +236,16 @@ impl Shared {
         self.recheck.swap(false, Ordering::AcqRel)
     }
 
+    pub fn remember_names(&self, answer: &DnsMessage) -> Result<(), DnsError> {
+        let now = self.names.clock.elapsed().as_secs();
+        lock(&self.names.known).remember(answer, now)
+    }
+
+    pub fn names_of(&self, address: IpAddr) -> Vec<String> {
+        let now = self.names.clock.elapsed().as_secs();
+        lock(&self.names.known).of(address, now)
+    }
+
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
         // With the locks held, so that nobody checks `stopped` just before and then sleeps.
@@ -228,6 +266,8 @@ impl Shared {
             open_udp: count.open_udp.load(Ordering::Relaxed),
             over_limit: count.over_limit.load(Ordering::Relaxed),
             undecided: count.undecided.load(Ordering::Relaxed),
+            unnamed: count.unnamed.load(Ordering::Relaxed),
+            unnamed_udp: count.unnamed_udp.load(Ordering::Relaxed),
             restarts: count.restarts.load(Ordering::Relaxed),
         }
     }

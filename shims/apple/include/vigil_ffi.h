@@ -56,9 +56,10 @@ char *vigil_ffi_validate_moderator_key(const char *request_json);
  * not answer the query, so keep waiting; "retry_tcp" for an answer that was cut, so ask the same server over TCP. Who
  * cannot do that gives response_packet_b64, which tells the app that the answer was cut. The query is decided on again,
  * so a policy that changed meanwhile counts.
+ * A tunnel with a relay passes that as relay, so that it remembers which addresses an allowed answer gives for the name.
  * Anything but a standard query with one question gets the action "block" with the reason "not_a_plain_query", and
  * response_packet_b64 is the refusal to give.
- * Request JSON: { policy, grants?, grant_uses?, packet_b64, query_b64?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
+ * Request JSON: { policy, grants?, grant_uses?, packet_b64, query_b64?, relay?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_dns_packet(const char *request_json);
 
@@ -332,6 +333,14 @@ char *vigil_ffi_list_apps_to_check(const char *request_json);
 char *vigil_ffi_check_apps(const char *request_json);
 
 /**
+ * Add connections and udp, which is how much unnamed and unnamed_udp in vigil_ffi_relay_status rose since the last call,
+ * and say once a day what to report. Queue the event before you save state.
+ * Request JSON: { state?, connections, udp?, trusted_now }
+ * Response data: { state, tamper_kind, tamper_severity, tamper_metadata }
+ */
+char *vigil_ffi_count_unnamed_connections(const char *request_json);
+
+/**
  * Check that the pinned server signed the answer for this device, and take over its time.
  * Pass answer as it arrived, with every field. request_body_b64 is the body_b64 of finish_heartbeat that was sent, and
  * answer_record what you saved, or {} at first. They go together. With them, the answer has to be the one to this very
@@ -401,6 +410,8 @@ char *vigil_ffi_relay_next_question(const char *request_json);
 /**
  * Decide on a connection like vigil_ffi_evaluate_sni, and tell the relay. Rust fills in hostname, dst_ip, dst_port and
  * is_udp itself, and does not look at those of the caller. An error envelope refuses the connection.
+ * If the app gave no name, all names that DNS answers gave for the address have to be allowed. data.sni is then the one that
+ * decided. A connection can be asked about again once the app sent a name.
  * If data.grant_to_begin is not null, the connection still waits. Begin the use of that grant and call this again with
  * last_try, also if it could not be begun.
  * The error code "no_question" means that the connection ended or was answered already. It is nothing to report.
@@ -422,9 +433,10 @@ char *vigil_ffi_relay_recheck(const char *request_json);
 
 /**
  * What the relay does now, in numbers: open TCP connections, UDP flows (those refused lately included), and since the start those that were refused over the limit, those
- * that ended without a decision, and errors inside that ended all connections.
+ * that ended without a decision, the allowed ones to public addresses that no DNS answer named (TCP and UDP apart), and
+ * errors inside that ended all connections.
  * Request JSON: { relay }
- * Response data: { open, open_udp, over_limit, undecided, restarts }
+ * Response data: { open, open_udp, over_limit, undecided, unnamed, unnamed_udp, restarts }
  */
 char *vigil_ffi_relay_status(const char *request_json);
 

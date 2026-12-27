@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::net::IpAddr;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -55,6 +56,10 @@ pub const RCODE_NOTIMP: u16 = 4;
 
 /// RFC 9460 `SvcParamKey` for Encrypted Client Hello (`ech`).
 pub const SVCB_PARAM_ECH: u16 = 5;
+/// `SvcParamKey` for IPv4 addresses of the site.
+const SVCB_PARAM_IPV4HINT: u16 = 4;
+/// `SvcParamKey` for IPv6 addresses of the site.
+const SVCB_PARAM_IPV6HINT: u16 = 6;
 
 /// Bundled `CC0-1.0` `SafeSearch` rewrite table from `data/safesearch.toml`.
 const BUNDLED_SAFESEARCH_TOML: &str = include_str!("../../../data/safesearch.toml");
@@ -93,6 +98,10 @@ pub enum DnsError {
     /// Malformed `SVCB`/`HTTPS` resource record data.
     #[error("malformed SVCB/HTTPS rdata: {0}")]
     MalformedSvcb(&'static str),
+
+    /// An address in an answer has the wrong length.
+    #[error("malformed address in a DNS answer")]
+    MalformedAddress,
 
     /// Failed to load or parse `SafeSearch` configuration TOML.
     #[error("failed to parse SafeSearch map: {0}")]
@@ -410,6 +419,47 @@ pub fn extract_alias_targets(msg: &DnsMessage) -> Result<Vec<String>, DnsError> 
     Ok(targets)
 }
 
+/// The addresses that a response gives an app to connect to, each with its time to live. They are in `A` and `AAAA`
+/// records and in the address hints of `SVCB` and `HTTPS` records.
+///
+/// # Errors
+///
+/// Returns [`DnsError`] if one cannot be read.
+pub fn answered_addresses(msg: &DnsMessage) -> Result<Vec<(IpAddr, u32)>, DnsError> {
+    fn read<const N: usize>(bytes: &[u8]) -> Result<Vec<IpAddr>, DnsError>
+    where
+        IpAddr: From<[u8; N]>,
+    {
+        let (addresses, rest) = bytes.as_chunks::<N>();
+        if addresses.is_empty() || !rest.is_empty() {
+            return Err(DnsError::MalformedAddress);
+        }
+        Ok(addresses.iter().map(|&address| address.into()).collect())
+    }
+
+    let mut found = Vec::new();
+    for rr in &msg.answers {
+        let mut addresses = Vec::new();
+        match rr.rtype {
+            TYPE_A => addresses = read::<4>(&rr.rdata)?,
+            TYPE_AAAA => addresses = read::<16>(&rr.rdata)?,
+            TYPE_HTTPS | TYPE_SVCB => {
+                let mut offset = svcb_target_end(&rr.rdata)?;
+                while let Some((key, value)) = next_svcb_param(&rr.rdata, &mut offset)? {
+                    match key {
+                        SVCB_PARAM_IPV4HINT => addresses.extend(read::<4>(value)?),
+                        SVCB_PARAM_IPV6HINT => addresses.extend(read::<16>(value)?),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        found.extend(addresses.into_iter().map(|address| (address, rr.ttl)));
+    }
+    Ok(found)
+}
+
 /// Build a DNS `NXDOMAIN` block response matching the incoming query's ID and question.
 ///
 /// # Errors
@@ -667,30 +717,36 @@ fn strip_ech_from_svcb_rdata(rdata: &[u8]) -> Result<(Vec<u8>, bool), DnsError> 
     out.extend_from_slice(target_name_bytes);
 
     let mut stripped = false;
-    while offset < rdata.len() {
-        if offset + 4 > rdata.len() {
-            return Err(DnsError::MalformedSvcb("truncated SvcParam header"));
-        }
-        let param_key = u16::from_be_bytes([rdata[offset], rdata[offset + 1]]);
-        let param_len = usize::from(u16::from_be_bytes([rdata[offset + 2], rdata[offset + 3]]));
-        let value_start = offset + 4;
-        let value_end = value_start
-            .checked_add(param_len)
-            .ok_or(DnsError::MalformedSvcb("SvcParam length overflow"))?;
-        if value_end > rdata.len() {
-            return Err(DnsError::MalformedSvcb("truncated SvcParam value"));
-        }
-
+    while let Some((param_key, value)) = next_svcb_param(rdata, &mut offset)? {
         if param_key == SVCB_PARAM_ECH {
             stripped = true;
         } else {
-            out.extend_from_slice(&rdata[offset..value_end]);
+            // With its key and length.
+            out.extend_from_slice(&rdata[offset - value.len() - 4..offset]);
         }
-
-        offset = value_end;
     }
 
     Ok((out, stripped))
+}
+
+/// The key and the value of the `SvcParam` at `offset`, which moves on to the next. `None` after the last.
+fn next_svcb_param<'a>(
+    rdata: &'a [u8],
+    offset: &mut usize,
+) -> Result<Option<(u16, &'a [u8])>, DnsError> {
+    let rest = &rdata[*offset..];
+    if rest.is_empty() {
+        return Ok(None);
+    }
+    let Some((&[key_0, key_1, length_0, length_1], rest)) = rest.split_first_chunk() else {
+        return Err(DnsError::MalformedSvcb("truncated SvcParam header"));
+    };
+    let length = usize::from(u16::from_be_bytes([length_0, length_1]));
+    let value = rest
+        .get(..length)
+        .ok_or(DnsError::MalformedSvcb("truncated SvcParam value"))?;
+    *offset += 4 + length;
+    Ok(Some((u16::from_be_bytes([key_0, key_1]), value)))
 }
 
 /// Where the `TargetName` of an `SVCB`/`HTTPS` rdata payload ends. It starts at the third byte and is not
@@ -1043,6 +1099,23 @@ fn write_rr(rr: &DnsRecord, out: &mut Vec<u8>) -> Result<(), DnsError> {
     Ok(())
 }
 
+/// An answer for `name` with records of a type, rdata and time to live.
+#[cfg(test)]
+pub(crate) fn build_test_answer(name: &str, records: &[(u16, Vec<u8>, u32)]) -> DnsMessage {
+    let mut answer =
+        DnsMessage::parse(&build_query(1, name, TYPE_A).expect("query")).expect("parse");
+    answer.header.flags |= 0x8000;
+    let record = |(rtype, rdata, ttl): &(u16, Vec<u8>, u32)| DnsRecord {
+        name: name.to_owned(),
+        rtype: *rtype,
+        rclass: CLASS_IN,
+        ttl: *ttl,
+        rdata: rdata.clone(),
+    };
+    answer.answers = records.iter().map(record).collect();
+    answer
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1387,6 +1460,50 @@ mod tests {
         ] {
             response.answers = vec![record(TYPE_HTTPS, rdata)];
             assert!(extract_alias_targets(&response).is_err());
+        }
+    }
+
+    #[test]
+    fn an_answer_gives_its_addresses_and_hints() {
+        let v6 = [0x20, 1, 0xD, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        // Priority 1, the owner itself as the target, and each parameter with its key and length.
+        let hints = |v4: &[u8], length: u8| {
+            let mut rdata = vec![0, 1, 0, 0, 1, 0, 3, 2, b'h', b'2', 0, 4, 0, length];
+            rdata.extend(v4);
+            rdata.extend([0, 6, 0, 16]);
+            rdata.extend(v6);
+            rdata
+        };
+        let two = hints(&[192, 0, 2, 2, 192, 0, 2, 3], 8);
+        let answer = build_test_answer(
+            "example.org",
+            &[
+                (TYPE_CNAME, vec![1, b'a', 0], 1),
+                (TYPE_A, vec![192, 0, 2, 1], 2),
+                (TYPE_AAAA, v6.to_vec(), 3),
+                (TYPE_HTTPS, two, 4),
+            ],
+        );
+        let v6 = IpAddr::from(v6);
+        let expected = [
+            ([192, 0, 2, 1].into(), 2),
+            (v6, 3),
+            ([192, 0, 2, 2].into(), 4),
+            ([192, 0, 2, 3].into(), 4),
+            (v6, 4),
+        ];
+        assert_eq!(answered_addresses(&answer).expect("readable"), expected);
+
+        for (rtype, rdata) in [
+            (TYPE_A, vec![192, 0, 2]),
+            (TYPE_A, vec![]),
+            (TYPE_A, vec![192, 0, 2, 1, 192, 0, 2, 2, 5]),
+            (TYPE_AAAA, vec![192, 0, 2, 1]),
+            (TYPE_HTTPS, hints(&[192, 0, 2, 2, 1], 5)),
+            (TYPE_HTTPS, vec![0, 1, 0, 0, 4, 0, 9]),
+        ] {
+            let answer = build_test_answer("example.org", &[(rtype, rdata, 1)]);
+            assert!(answered_addresses(&answer).is_err());
         }
     }
 }

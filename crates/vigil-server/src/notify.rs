@@ -169,81 +169,51 @@ impl AlertKind {
 
     const fn headline(self) -> &'static str {
         match self {
-            Self::Event(TamperEventKind::CriticalDeadman) => "Device missed its heartbeat deadline",
-            Self::Event(TamperEventKind::GatewayWitnessMissing) => {
-                "Home device silent on the DNS gateway"
-            }
-            Self::Event(TamperEventKind::MdmProfileRemoved) => "MDM profile removed",
-            Self::Event(TamperEventKind::BrowserNotCovered) => {
-                "A browser is not confirmed to be covered by Vigil"
-            }
-            Self::Event(TamperEventKind::CategoryNotBlocked) => {
-                "A category that the policy denies is not blocked"
-            }
-            Self::Event(TamperEventKind::AppLimitNotEnforced) => {
-                "A strict app limit was not enforced"
-            }
-            Self::Event(TamperEventKind::AppNotBlocked) => {
-                "An app that the policy blocks can, or may, still be opened"
-            }
-            Self::Event(TamperEventKind::UsageNotMeasured) => "Time in apps is not being measured",
-            Self::Event(TamperEventKind::OtherProfileFound) => {
-                "A phone has, or may have, another user or profile that Vigil does not cover"
-            }
-            Self::Event(TamperEventKind::ClosedSetupReported) => {
-                "A device whose setup was closed is reporting after all"
-            }
-            Self::Event(TamperEventKind::UninstallAttempt) => {
-                "An attempt to remove Vigil, or a release that was refused"
-            }
-            Self::Event(TamperEventKind::VpnLockdownRevoked) => "The VPN lockdown was turned off",
-            Self::Event(TamperEventKind::AccessibilityRevoked) => {
-                "The accessibility guard was turned off"
-            }
-            Self::Event(TamperEventKind::FirewallRuleTamper) => {
-                "The firewall rules or the list of sites have a problem"
-            }
-            Self::Event(TamperEventKind::DaemonKilledRestarted) => {
-                "Vigil was stopped and restarted"
-            }
-            Self::Event(TamperEventKind::SafeModeBoot) => "A device started in safe mode",
-            Self::Event(TamperEventKind::ClockTamper) => "The clock of a device was changed",
-            Self::Event(TamperEventKind::PolicyRollbackAttempt) => {
-                "A device reported an older or conflicting set of rules or keys"
-            }
-            Self::Event(TamperEventKind::BypassDohAttempt) => {
-                "A lookup past the filter was blocked"
-            }
-            Self::Event(TamperEventKind::BypassVpnAttempt) => {
-                "A VPN or Tor connection that is not allowed was blocked"
-            }
-            Self::Event(TamperEventKind::BypassQuicAttempt) => {
-                "A QUIC connection past the filter was blocked"
-            }
-            Self::Event(TamperEventKind::BypassDnsAttempt) => {
-                "A direct lookup past the filter was blocked"
-            }
-            Self::Event(TamperEventKind::UnauthorizedBrowserLaunched) => {
-                "A browser that is not allowed was opened"
-            }
-            Self::Event(TamperEventKind::BrowsersCovered) => {
-                "Browsers are covered again, or fewer have a problem"
-            }
-            Self::Event(TamperEventKind::CategoriesChecked) => "The denied categories were checked",
-            Self::Event(TamperEventKind::AppsBlocked) => {
-                "The apps that the policy blocks were checked"
-            }
-            Self::Event(TamperEventKind::AppLimitsEnforced) => "Strict app limits can be enforced",
-            Self::Event(TamperEventKind::OfflineUnlockUsed) => "An offline code was used",
-            Self::Event(TamperEventKind::CleanUnenroll) => {
-                "A device was released. Vigil no longer protects it"
-            }
-            Self::Event(TamperEventKind::LocalAiFlagged) => "A device reported a content finding",
-            Self::Event(TamperEventKind::JournalChainBroken) => {
-                "The offline journal of a device did not verify"
-            }
+            Self::Event(kind) => event_headline(kind),
             Self::Notice(kind) => kind.headline(),
         }
+    }
+}
+
+const fn event_headline(kind: TamperEventKind) -> &'static str {
+    use TamperEventKind as Kind;
+    match kind {
+        Kind::CriticalDeadman => "Device missed its heartbeat deadline",
+        Kind::GatewayWitnessMissing => "Home device silent on the DNS gateway",
+        Kind::MdmProfileRemoved => "MDM profile removed",
+        Kind::BrowserNotCovered => "A browser is not confirmed to be covered by Vigil",
+        Kind::CategoryNotBlocked => "A category that the policy denies is not blocked",
+        Kind::AppLimitNotEnforced => "A strict app limit was not enforced",
+        Kind::AppNotBlocked => "An app that the policy blocks can, or may, still be opened",
+        Kind::UsageNotMeasured => "Time in apps is not being measured",
+        Kind::OtherProfileFound => {
+            "A phone has, or may have, another user or profile that Vigil does not cover"
+        }
+        Kind::ClosedSetupReported => "A device whose setup was closed is reporting after all",
+        Kind::UninstallAttempt => "An attempt to remove Vigil, or a release that was refused",
+        Kind::VpnLockdownRevoked => "The VPN lockdown was turned off",
+        Kind::AccessibilityRevoked => "The accessibility guard was turned off",
+        Kind::FirewallRuleTamper => "The firewall rules or the list of sites have a problem",
+        Kind::DaemonKilledRestarted => "Vigil was stopped and restarted",
+        Kind::SafeModeBoot => "A device started in safe mode",
+        Kind::ClockTamper => "The clock of a device was changed",
+        Kind::PolicyRollbackAttempt => {
+            "A device reported an older or conflicting set of rules or keys"
+        }
+        Kind::BypassDohAttempt => "A lookup past the filter was blocked",
+        Kind::BypassVpnAttempt => "A VPN or Tor connection that is not allowed was blocked",
+        Kind::BypassQuicAttempt => "A QUIC connection past the filter was blocked",
+        Kind::BypassDnsAttempt => "A direct lookup past the filter was blocked",
+        Kind::UnauthorizedBrowserLaunched => "A browser that is not allowed was opened",
+        Kind::BrowsersCovered => "Browsers are covered again, or fewer have a problem",
+        Kind::CategoriesChecked => "The denied categories were checked",
+        Kind::AppsBlocked => "The apps that the policy blocks were checked",
+        Kind::AppLimitsEnforced => "Strict app limits can be enforced",
+        Kind::UnnamedConnections => "Connections to addresses without a site name were counted",
+        Kind::OfflineUnlockUsed => "An offline code was used",
+        Kind::CleanUnenroll => "A device was released. Vigil no longer protects it",
+        Kind::LocalAiFlagged => "A device reported a content finding",
+        Kind::JournalChainBroken => "The offline journal of a device did not verify",
     }
 }
 
