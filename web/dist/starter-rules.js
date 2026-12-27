@@ -1,0 +1,66 @@
+// Makes the first rules for somebody from a starter profile, and signs them in this browser. Like sign_policy in
+// crates/vigil-core/src/crypto.rs, which both are tested against. Nothing here sends or stores anything.
+import { decodeSigningKey, publicHalf, sha256, signWithSeed } from "./key-text.js";
+const POLICY_PREFIX = "exokomodo-vigil:policy:v1\n";
+/** Canonical JSON (RFC 8785). JavaScript already writes numbers and strings, and sorts keys, as that asks for. */
+export function canonicalJson(value) {
+    if (Array.isArray(value))
+        return `[${value.map(canonicalJson).join(",")}]`;
+    if (typeof value !== "object" || value === null)
+        return JSON.stringify(value);
+    const fields = Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1));
+    return `{${fields.map(([key, field]) => `${JSON.stringify(key)}:${canonicalJson(field)}`).join(",")}}`;
+}
+/** The ID of the person in the part of the address after `#`, which the browser does not send. */
+export function userInAddress(address) {
+    const id = new URL(address).hash.slice(1);
+    return isUserId(id) ? id : null;
+}
+export function isUserId(text) {
+    return /^usr_[A-Za-z0-9_-]{1,64}$/.test(text);
+}
+/** Whether the rules block apps at certain hours, for which the time zone matters. */
+export function hasHours({ policy }) {
+    return schedulesOf(policy).length > 0;
+}
+function objectOf(value) {
+    return typeof value === "object" && value !== null ? Object.fromEntries(Object.entries(value)) : {};
+}
+function schedulesOf(policy) {
+    const { schedules } = objectOf(policy.apps);
+    return Array.isArray(schedules) ? schedules : [];
+}
+/** The first rules for all devices of a person, as they are signed. */
+export function firstRules(profile, userId, nowSecs, timeZone, random) {
+    const { policy } = profile;
+    const schedules = schedulesOf(policy).map((schedule) => ({ ...objectOf(schedule), timezone: timeZone }));
+    return canonicalJson({
+        ...policy,
+        apps: { ...objectOf(policy.apps), schedules },
+        policy_id: `pol_${String(policy.policy_id)}_${nowSecs}_${random}`,
+        user_id: userId,
+        issued_at: nowSecs,
+        not_before: nowSecs,
+        // The profile is issued at 0, so this is how long it lasts.
+        expires_at: nowSecs + Number(policy.expires_at),
+    });
+}
+/** Signs rules with a key in its text form. Throws `KeyTextError` if that is not a key. */
+export async function signRules(payload, keyText) {
+    const seed = await decodeSigningKey(keyText);
+    try {
+        const encoder = new TextEncoder();
+        const message = new Uint8Array([
+            ...encoder.encode(POLICY_PREFIX),
+            ...(await sha256(encoder.encode(payload))),
+        ]);
+        return {
+            payload_jcs: payload,
+            moderator_key_id: (await publicHalf(seed)).keyId,
+            signature_ed25519: await signWithSeed(seed, message),
+        };
+    }
+    finally {
+        seed.fill(0);
+    }
+}

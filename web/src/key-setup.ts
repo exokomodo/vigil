@@ -1,22 +1,12 @@
 import {
+  KEY_PROBLEMS,
   KeyTextError,
-  type KeyTextProblem,
   type SigningKeyPublicHalf,
   SIGNING_KEY_PREFIX,
   createSigningKey,
   decodeSigningKey,
   publicHalf,
 } from "./key-text.js";
-
-const PROBLEMS: Record<KeyTextProblem, string> = {
-  empty: "Paste or fill in your key first.",
-  not_a_vigil_key: `This is not a Vigil signing key. The key starts with ${SIGNING_KEY_PREFIX}`,
-  wrong_kind: `This is another kind of Vigil key. A signing key starts with ${SIGNING_KEY_PREFIX}`,
-  unsupported_version: "This key has a format that this page does not know.",
-  truncated: "The key is cut short. Some characters at the end are missing.",
-  too_long: "The key is too long. Check that it was pasted once and nothing else was.",
-  mistyped: "One or more characters in the key are wrong.",
-};
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -156,7 +146,7 @@ async function confirmKey(): Promise<void> {
     goToStep(doneStep);
   } catch (err) {
     if (!(err instanceof KeyTextError)) throw err;
-    setStatus(PROBLEMS[err.problem], "error");
+    setStatus(KEY_PROBLEMS[err.problem], "error");
   }
 }
 

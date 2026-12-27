@@ -1,0 +1,308 @@
+{
+  "about": "The first rules that the page at /rules-setup signs. The key is public, so never use it.",
+  "key_text": "vigil_mod_v1_248H248H248H248H248H248H248H248H248H248H248H248H248T6H4J28",
+  "now": 1797600000,
+  "profiles": [
+    {
+      "name": "Standard Accountability",
+      "policy": {
+        "anti_bypass": {
+          "allowed_vpn_endpoints": [],
+          "block_doh_endpoints": true,
+          "block_icloud_private_relay": true,
+          "block_third_party_dns": true,
+          "block_unauthorized_vpn": true
+        },
+        "apps": {
+          "deny": [],
+          "limits": [
+            {
+              "apps": [
+                "category:social",
+                "category:video"
+              ],
+              "daily_budget_minutes": 120,
+              "id": "social-video-budget",
+              "include_websites": true,
+              "mode": "soft"
+            }
+          ],
+          "schedules": []
+        },
+        "categories": {
+          "deny": [
+            "adult",
+            "explicit-video",
+            "proxy-bypass",
+            "ai-companions"
+          ]
+        },
+        "domains": {
+          "allow": [],
+          "deny": []
+        },
+        "enforcement": {
+          "block_quic_for_monitored": true,
+          "fail_closed_on_clock_tamper": true,
+          "heartbeat_grace_sec": 14400,
+          "heartbeat_interval_sec": 900,
+          "min_protection_tier": "TIER_2_HARDENED",
+          "strip_ech_records": true
+        },
+        "expires_at": 7776000,
+        "issued_at": 0,
+        "keywords": {
+          "search_query_deny_lists": [
+            "cc0-explicit-terms-v1"
+          ],
+          "url_path_deny": []
+        },
+        "local_ai": {
+          "confidence_threshold": 0.88,
+          "consecutive_frames": 2,
+          "enabled": false,
+          "extra_excluded_apps": [],
+          "mode": "metadata_only",
+          "monitored_app_categories": [
+            "browsers",
+            "social"
+          ],
+          "sample_interval_ms": 5000
+        },
+        "not_before": 0,
+        "policy_id": "standard",
+        "policy_version": 1,
+        "safesearch": {
+          "bing": "strict",
+          "duckduckgo": "strict",
+          "google": "strict",
+          "youtube": "moderate"
+        },
+        "schema_version": 1,
+        "user_id": ""
+      },
+      "summary": "Blocks the adult, explicit-video and ai-companions categories, enforces Google/Bing/DuckDuckGo Strict SafeSearch and YouTube Moderate mode, disables iCloud Private Relay/third-party DoH, and checks heartbeats every 15 minutes (4h grace). Warns after 2 hours a day of social and video apps and websites."
+    },
+    {
+      "name": "Strict Guardrail",
+      "policy": {
+        "anti_bypass": {
+          "allowed_vpn_endpoints": [],
+          "block_doh_endpoints": true,
+          "block_icloud_private_relay": true,
+          "block_third_party_dns": true,
+          "block_unauthorized_vpn": true
+        },
+        "apps": {
+          "deny": [],
+          "limits": [
+            {
+              "apps": [
+                "category:social",
+                "category:video"
+              ],
+              "cool_down_minutes": 15,
+              "daily_budget_minutes": 60,
+              "id": "social-video-budget",
+              "include_websites": true,
+              "max_opens_per_day": 20,
+              "mode": "strict"
+            }
+          ],
+          "schedules": []
+        },
+        "categories": {
+          "deny": [
+            "adult",
+            "explicit-video",
+            "proxy-bypass",
+            "ai-companions",
+            "anonymizer",
+            "search-engines"
+          ]
+        },
+        "domains": {
+          "allow": [],
+          "deny": []
+        },
+        "enforcement": {
+          "block_quic_for_monitored": true,
+          "fail_closed_on_clock_tamper": true,
+          "heartbeat_grace_sec": 1800,
+          "heartbeat_interval_sec": 300,
+          "min_protection_tier": "TIER_2_HARDENED",
+          "strip_ech_records": true
+        },
+        "expires_at": 7776000,
+        "issued_at": 0,
+        "keywords": {
+          "search_query_deny_lists": [
+            "cc0-explicit-terms-v1",
+            "cc0-bypass-terms-v1"
+          ],
+          "url_path_deny": [
+            "/nsfw",
+            "/proxy"
+          ]
+        },
+        "local_ai": {
+          "confidence_threshold": 0.88,
+          "consecutive_frames": 2,
+          "enabled": false,
+          "extra_excluded_apps": [],
+          "mode": "metadata_only",
+          "monitored_app_categories": [
+            "browsers",
+            "social"
+          ],
+          "sample_interval_ms": 5000
+        },
+        "not_before": 0,
+        "policy_id": "strict",
+        "policy_version": 1,
+        "safesearch": {
+          "bing": "strict",
+          "block_image_search": true,
+          "block_video_search": true,
+          "duckduckgo": "strict",
+          "google": "strict",
+          "youtube": "strict"
+        },
+        "schema_version": 1,
+        "user_id": ""
+      },
+      "summary": "Denies adult, explicit-video, ai-companions, proxy-bypass and anonymizer categories, and search engines other than Google and DuckDuckGo. Enforces Strict YouTube Restricted Mode, turns off image and video search, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Limits social and video apps and websites to 1 hour a day, and the apps to 20 opens a day with a 15-minute cool-down."
+    },
+    {
+      "name": "Focus & Rest Curfew",
+      "policy": {
+        "anti_bypass": {
+          "allowed_vpn_endpoints": [],
+          "block_doh_endpoints": true,
+          "block_icloud_private_relay": true,
+          "block_third_party_dns": true,
+          "block_unauthorized_vpn": true
+        },
+        "apps": {
+          "deny": [],
+          "limits": [
+            {
+              "apps": [
+                "category:social",
+                "category:video"
+              ],
+              "cool_down_minutes": 10,
+              "daily_budget_minutes": 90,
+              "id": "social-video-budget",
+              "include_websites": true,
+              "mode": "strict"
+            }
+          ],
+          "schedules": [
+            {
+              "apps": [
+                "category:social",
+                "category:video"
+              ],
+              "block_end_local": "07:00",
+              "block_start_local": "22:00",
+              "days": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri",
+                "sat",
+                "sun"
+              ],
+              "id": "nightly-rest-curfew",
+              "timezone": "UTC"
+            }
+          ]
+        },
+        "categories": {
+          "deny": [
+            "adult",
+            "explicit-video",
+            "proxy-bypass",
+            "ai-companions"
+          ]
+        },
+        "domains": {
+          "allow": [],
+          "deny": []
+        },
+        "enforcement": {
+          "block_quic_for_monitored": true,
+          "fail_closed_on_clock_tamper": true,
+          "heartbeat_grace_sec": 7200,
+          "heartbeat_interval_sec": 600,
+          "min_protection_tier": "TIER_2_HARDENED",
+          "strip_ech_records": true
+        },
+        "expires_at": 7776000,
+        "issued_at": 0,
+        "keywords": {
+          "search_query_deny_lists": [
+            "cc0-explicit-terms-v1"
+          ],
+          "url_path_deny": []
+        },
+        "local_ai": {
+          "confidence_threshold": 0.88,
+          "consecutive_frames": 2,
+          "enabled": false,
+          "extra_excluded_apps": [],
+          "mode": "metadata_only",
+          "monitored_app_categories": [
+            "browsers",
+            "social"
+          ],
+          "sample_interval_ms": 5000
+        },
+        "not_before": 0,
+        "policy_id": "focus",
+        "policy_version": 1,
+        "safesearch": {
+          "bing": "strict",
+          "duckduckgo": "strict",
+          "google": "strict",
+          "youtube": "moderate"
+        },
+        "schema_version": 1,
+        "user_id": ""
+      },
+      "summary": "Combines Standard accountability rules with a local evening curfew blocking distracting browser/social categories between 22:00 and 07:00 while failing closed if system time is tampered. Limits social and video apps and websites to 90 minutes a day, and the apps to a 10-minute cool-down."
+    }
+  ],
+  "random": "00ff00ff00ff00ff",
+  "seed_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+  "signed": [
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"anti_bypass\":{\"allowed_vpn_endpoints\":[],\"block_doh_endpoints\":true,\"block_icloud_private_relay\":true,\"block_third_party_dns\":true,\"block_unauthorized_vpn\":true},\"apps\":{\"deny\":[],\"limits\":[{\"apps\":[\"category:social\",\"category:video\"],\"daily_budget_minutes\":120,\"id\":\"social-video-budget\",\"include_websites\":true,\"mode\":\"soft\"}],\"schedules\":[]},\"categories\":{\"deny\":[\"adult\",\"explicit-video\",\"proxy-bypass\",\"ai-companions\"]},\"domains\":{\"allow\":[],\"deny\":[]},\"enforcement\":{\"block_quic_for_monitored\":true,\"fail_closed_on_clock_tamper\":true,\"heartbeat_grace_sec\":14400,\"heartbeat_interval_sec\":900,\"min_protection_tier\":\"TIER_2_HARDENED\",\"strip_ech_records\":true},\"expires_at\":1805376000,\"issued_at\":1797600000,\"keywords\":{\"search_query_deny_lists\":[\"cc0-explicit-terms-v1\"],\"url_path_deny\":[]},\"local_ai\":{\"confidence_threshold\":0.88,\"consecutive_frames\":2,\"enabled\":false,\"extra_excluded_apps\":[],\"mode\":\"metadata_only\",\"monitored_app_categories\":[\"browsers\",\"social\"],\"sample_interval_ms\":5000},\"not_before\":1797600000,\"policy_id\":\"pol_standard_1797600000_00ff00ff00ff00ff\",\"policy_version\":1,\"safesearch\":{\"bing\":\"strict\",\"duckduckgo\":\"strict\",\"google\":\"strict\",\"youtube\":\"moderate\"},\"schema_version\":1,\"user_id\":\"usr_sam\"}",
+        "signature_ed25519": "D5hjFXELl9Gu5OExc_zfs7S-0_xK7o7fW_fE359tYgLYO1YtGuMrWtyt44D-AZStCwomBSh_Rxrs_DqajmJwCw"
+      },
+      "profile": "standard"
+    },
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"anti_bypass\":{\"allowed_vpn_endpoints\":[],\"block_doh_endpoints\":true,\"block_icloud_private_relay\":true,\"block_third_party_dns\":true,\"block_unauthorized_vpn\":true},\"apps\":{\"deny\":[],\"limits\":[{\"apps\":[\"category:social\",\"category:video\"],\"cool_down_minutes\":15,\"daily_budget_minutes\":60,\"id\":\"social-video-budget\",\"include_websites\":true,\"max_opens_per_day\":20,\"mode\":\"strict\"}],\"schedules\":[]},\"categories\":{\"deny\":[\"adult\",\"explicit-video\",\"proxy-bypass\",\"ai-companions\",\"anonymizer\",\"search-engines\"]},\"domains\":{\"allow\":[],\"deny\":[]},\"enforcement\":{\"block_quic_for_monitored\":true,\"fail_closed_on_clock_tamper\":true,\"heartbeat_grace_sec\":1800,\"heartbeat_interval_sec\":300,\"min_protection_tier\":\"TIER_2_HARDENED\",\"strip_ech_records\":true},\"expires_at\":1805376000,\"issued_at\":1797600000,\"keywords\":{\"search_query_deny_lists\":[\"cc0-explicit-terms-v1\",\"cc0-bypass-terms-v1\"],\"url_path_deny\":[\"/nsfw\",\"/proxy\"]},\"local_ai\":{\"confidence_threshold\":0.88,\"consecutive_frames\":2,\"enabled\":false,\"extra_excluded_apps\":[],\"mode\":\"metadata_only\",\"monitored_app_categories\":[\"browsers\",\"social\"],\"sample_interval_ms\":5000},\"not_before\":1797600000,\"policy_id\":\"pol_strict_1797600000_00ff00ff00ff00ff\",\"policy_version\":1,\"safesearch\":{\"bing\":\"strict\",\"block_image_search\":true,\"block_video_search\":true,\"duckduckgo\":\"strict\",\"google\":\"strict\",\"youtube\":\"strict\"},\"schema_version\":1,\"user_id\":\"usr_sam\"}",
+        "signature_ed25519": "Ga_YkWaPNuFXlTQgoOzoDhJHwqAAMLwloAH4ZT5pFoVmxXARGwN-jGAs5Hv8Jhbd68-YP4JIANAS25YYYtihAA"
+      },
+      "profile": "strict"
+    },
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"anti_bypass\":{\"allowed_vpn_endpoints\":[],\"block_doh_endpoints\":true,\"block_icloud_private_relay\":true,\"block_third_party_dns\":true,\"block_unauthorized_vpn\":true},\"apps\":{\"deny\":[],\"limits\":[{\"apps\":[\"category:social\",\"category:video\"],\"cool_down_minutes\":10,\"daily_budget_minutes\":90,\"id\":\"social-video-budget\",\"include_websites\":true,\"mode\":\"strict\"}],\"schedules\":[{\"apps\":[\"category:social\",\"category:video\"],\"block_end_local\":\"07:00\",\"block_start_local\":\"22:00\",\"days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\"sat\",\"sun\"],\"id\":\"nightly-rest-curfew\",\"timezone\":\"Europe/Oslo\"}]},\"categories\":{\"deny\":[\"adult\",\"explicit-video\",\"proxy-bypass\",\"ai-companions\"]},\"domains\":{\"allow\":[],\"deny\":[]},\"enforcement\":{\"block_quic_for_monitored\":true,\"fail_closed_on_clock_tamper\":true,\"heartbeat_grace_sec\":7200,\"heartbeat_interval_sec\":600,\"min_protection_tier\":\"TIER_2_HARDENED\",\"strip_ech_records\":true},\"expires_at\":1805376000,\"issued_at\":1797600000,\"keywords\":{\"search_query_deny_lists\":[\"cc0-explicit-terms-v1\"],\"url_path_deny\":[]},\"local_ai\":{\"confidence_threshold\":0.88,\"consecutive_frames\":2,\"enabled\":false,\"extra_excluded_apps\":[],\"mode\":\"metadata_only\",\"monitored_app_categories\":[\"browsers\",\"social\"],\"sample_interval_ms\":5000},\"not_before\":1797600000,\"policy_id\":\"pol_focus_1797600000_00ff00ff00ff00ff\",\"policy_version\":1,\"safesearch\":{\"bing\":\"strict\",\"duckduckgo\":\"strict\",\"google\":\"strict\",\"youtube\":\"moderate\"},\"schema_version\":1,\"user_id\":\"usr_sam\"}",
+        "signature_ed25519": "H3eTnjZb2itWVHSMvlTptQ8wYB5pZjOc2QkikggyVmWwaPSBJhdG-eHvimMOVB6g2jBBgwXEzKejqtZ1zCCfDg"
+      },
+      "profile": "focus"
+    }
+  ],
+  "time_zone": "Europe/Oslo",
+  "user_id": "usr_sam"
+}

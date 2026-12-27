@@ -252,6 +252,34 @@ const WORDINGS = {
         secret: true,
         byStatus: { 404: "No settings were made. Vigil does not know this person." },
     },
+    load_moderators: {
+        failed: "It is not known who is there for this person, because it could not be loaded.",
+        view: "mod",
+    },
+    register_moderator: {
+        failed: "The moderator was not registered.",
+        view: "mod",
+        unsure: "the moderator was registered. Try again: if the email address is in use, they were",
+        secret: true,
+        byStatus: {
+            400: "The moderator was not registered. Check the public key and the email address, and use a password of at least 15 characters.",
+            409: "The moderator was not registered. Somebody already has this email address or public key. If it is the same person, ask them for their moderator ID and give them a role below.",
+        },
+    },
+    give_role: {
+        failed: "The role was not changed.",
+        view: "mod",
+        unsure: "the role was changed",
+        byStatus: {
+            403: "The role was not changed. Only a primary ally can add or change a primary ally, and a read-only viewer cannot change roles.",
+            404: "The role was not changed. There is no moderator with that ID. They see it when they sign in.",
+            409: "The role was not changed, because nobody would be left who can act for this person.",
+        },
+    },
+    load_readiness: {
+        failed: "It is not known whether protection works, because it could not be loaded.",
+        view: "mod",
+    },
     load_alerts: {
         failed: "Could not load where your alerts go, so it is not known whether they reach you.",
         view: "mod",

@@ -63,8 +63,9 @@ browser_ext: &browser_ext
 web:
   - *browser_ext
   - web/**
-  # Shared with the console's key format tests.
+  # Shared with the console's tests of the key format and of the first rules.
   - crates/vigil-core/testdata/key_text_kat.json
+  - crates/vigil-server/testdata/starter_rules_kat.json
   # web-ext, for the extension package check.
   - package.json
   - package-lock.json
