@@ -195,6 +195,29 @@ reason, `KnownSitesMissing`, so that the missing list is still reported. A clock
 denials, the denied categories and 1, but never blocked by 4 or 7. A caller hands over the list of known sites with
 `PolicyEvaluator::set_known_sites`, which refuses one with another digest. A caller that hands over none gets "blocked".
 
+#### What a page may do
+
+The DNS filter cannot tell whether somebody opened a host or a page loaded it, so it answers for every helper host.
+`PolicyEvaluator::page_host` decides whether a host may be the address of a page, for a browser that can ask:
+
+| Answer | When | As a page |
+| --- | --- | --- |
+| `site` | Allowed as anything but a helper host, or before `starts_at` | Opens |
+| `step` | A helper host in `step_hosts`, or `page-step` on the list and nothing else that helps | Opens only as a step of a site that is open |
+| `part` | Every other helper host | Never opens |
+| `denied` | Blocked by its name or a denied category | Never opens |
+| `not_listed` | Step 7 above | Never opens |
+| `list_missing` | Step 1 or 4 above | Never opens |
+
+`part_hosts` and `step_hosts` count before the list here, because the ally signed them for this person. An address made
+of numbers is on no list. Without the section there is no answer.
+
+The Linux daemon answers this for the browser extension over [their local socket](./platforms.md#unlisted-sites). The
+extension sends `{ "host": "img.example" }` and gets `{ "host": "img.example", "page": "part" }`, with `null` for no
+answer. It may ask only after a message with `"answers_hosts": true`, because an older daemon ends the connection over a
+message that it does not know, or over a name of more than 253 bytes. The answer is not signed. It may be a reason to block a page, and never one to open a page
+that something else blocks.
+
 #### Signing it
 
 A client from before the section would accept a signature under `v1` and ignore the section, and so allow every site.

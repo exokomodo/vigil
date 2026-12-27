@@ -14,10 +14,10 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{
     AntiBypassDetector, Blocklist, BypassFinding, ClientQuery, ClockHealth, Decision,
-    DecisionReason, DnsMessage, MAX_DNS_MESSAGE_LEN, PolicyBundle, PolicyEvaluator, SafeSearchMap,
-    TYPE_A, TelemetryCounters, TelemetryEvent, UnlockGrant, build_nxdomain_response, build_query,
-    build_safesearch_cname_response, extract_alias_targets, is_reply_packet, normalize_domain,
-    parse_query, read_client_query, records_use, strip_ech_from_response,
+    DecisionReason, DnsMessage, MAX_DNS_MESSAGE_LEN, PageHost, PolicyBundle, PolicyEvaluator,
+    SafeSearchMap, TYPE_A, TelemetryCounters, TelemetryEvent, UnlockGrant, build_nxdomain_response,
+    build_query, build_safesearch_cname_response, extract_alias_targets, is_reply_packet,
+    normalize_domain, parse_query, read_client_query, records_use, strip_ech_from_response,
 };
 
 use crate::category_list::PolicyLists;
@@ -124,6 +124,11 @@ impl EnforcementRuntime {
             .any(|grant| ledger.permits(grant, self.clock_health.trusted_now()))
     }
 
+    fn categories_of(&self, name: &str) -> Vec<&str> {
+        let categories = self.domain_categories.get(name).into_iter().flatten();
+        categories.map(String::as_str).collect()
+    }
+
     /// Whether `name` is blocked, which is what the lookup of `asked` leads to, or `asked` itself. A
     /// single-use grant is used only when nothing else allows the name.
     ///
@@ -137,13 +142,7 @@ impl EnforcementRuntime {
         safesearch: &SafeSearchMap,
         ledger: &GrantLedger,
     ) -> bool {
-        let categories: Vec<&str> = self
-            .domain_categories
-            .get(name)
-            .into_iter()
-            .flatten()
-            .map(String::as_str)
-            .collect();
+        let categories = self.categories_of(name);
         let list = self.lists.categories.as_deref().map(Blocklist::view);
         let decision = self.evaluator.evaluate_alias_requiring_blocklist(
             asked,
@@ -323,6 +322,26 @@ impl DnsProxy {
                 self.grant_ledger
                     .begun_elsewhere(grant, ends_at, rt.clock_health.trusted_now())
             })
+    }
+
+    /// What a browser may do with `host` as the address of a page, or `None` if the policy does not block unlisted
+    /// sites. This keeps, counts and logs nothing, and begins no use of a grant.
+    #[allow(clippy::missing_panics_doc)]
+    #[must_use]
+    pub fn page_host(&self, host: &str) -> Option<PageHost> {
+        let rt = self.runtime.read().expect("dns runtime read lock");
+        let list = rt.lists.categories.as_deref().map(Blocklist::view);
+        let categories = rt.categories_of(host);
+        let found = rt
+            .evaluator
+            .page_host(host, &categories, list.as_ref(), rt.clock_health)?;
+        // As for its lookups.
+        let is_unlisted = matches!(found, PageHost::NotListed | PageHost::ListMissing);
+        Some(if is_unlisted && self.is_server_host(host) {
+            PageHost::Site
+        } else {
+            found
+        })
     }
 
     /// Replace the active [`UnlockGrant`] set on the current policy evaluator.

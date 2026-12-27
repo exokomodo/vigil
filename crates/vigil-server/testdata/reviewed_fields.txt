@@ -293,6 +293,7 @@ field BrowserMessage.uses: BTreeMap<&'a str, u64>
 field BrowserReport.extension: Option<BTreeMap<String, ExtensionState>>
 field BrowserReport.not_covered: BTreeMap<String, BrowserProblem>
 field BrowserReport.resolved: BTreeMap<String, BrowserResolution>
+field BrowserRequest::Host.host: String
 field BrowserRequest::Use.begun: String
 field BrowserTime.server_time_sig_ed25519: &'a str
 field BudgetToday.id: String
@@ -486,6 +487,7 @@ field HeldPasscodeRecord.id: String
 field HeldPasscodeRecord.kind: String
 field HeldPasscodeView.holder_name: String
 field HoldersRecord.holders: Vec<String>
+field HostAnswer.host: &'a str
 field HyprlandWindow.class: Option<String>
 field KeyHolderChange.device_id: String
 field KeyHolderChange.holders: Vec<String>
