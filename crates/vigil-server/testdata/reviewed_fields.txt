@@ -483,6 +483,7 @@ field HeartbeatPayload.client_version: String
 field HeartbeatPayload.device_id: String
 field HeartbeatPayload.os_version: String
 field HeartbeatPayload.platform: String
+field HeartbeatResponse.answer_sig_ed25519: Option<String>
 field HeartbeatResponse.pending_grant_ids: Vec<String>
 field HeartbeatResponse.server_time_sig_ed25519: String
 field HeldPasscodeRecord.device_id: String

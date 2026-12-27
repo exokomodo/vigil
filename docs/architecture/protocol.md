@@ -31,6 +31,7 @@ valid for another. Every prefix ends with a newline byte.
 | Heartbeat | Device | `exokomodo-vigil:heartbeat:v1\n` | SHA-256 of the canonical payload | `protocol.rs` |
 | Device request | Device | `exokomodo-vigil:device-req:v1\n` | Method, path, timestamp, body hash | `protocol.rs` |
 | Server time | Server | `exokomodo-vigil:server-time:v1\n` | Device ID, time, policy version | `protocol.rs` |
+| Answer to a heartbeat | Server | `exokomodo-vigil:heartbeat-answer:v1\n` | Device ID, request hash, answer hash | `protocol.rs` |
 | Log checkpoint | Server | `exokomodo-vigil:log-checkpoint:v1\n` | SHA-256 of the canonical payload | `log_chain.rs` |
 | Key check-up | Moderator | `exokomodo-vigil:key-check:v1\n` | SHA-256 of the canonical payload | `key_check.rs` |
 | Journal entry | Device | `exokomodo-vigil:journal:v1\n` | SHA-256 of the canonical entry without `entry_hash` and `signature_ed25519` | `journal.rs` |
@@ -54,6 +55,9 @@ payload behaves differently by type:
   changes the bytes that are checked, so verification fails until both sides are updated, unless the
   field is omitted when absent. A heartbeat with an [unknown event kind](#events) or with [usage](#usage) is the exception: it is verified
   over the JSON that was received.
+
+- An answer to a heartbeat is signed and [verified](#answer-to-a-heartbeat) over the JSON as it was sent. A new field is
+  covered, and a device that does not know it still accepts the answer.
 
 ## Signed envelopes
 
@@ -808,8 +812,8 @@ The heartbeat response (`HeartbeatResponse`) contains `server_unix_ts`, `latest_
 `pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_extension_reports`, `reads_browser_versions`, `reads_category_reports`, `reads_limit_reports`, sometimes `next_heartbeat_sec`, and a server signature over the device ID, time and policy
 version. The enrollment response carries the same kind of signature.
 
-`next_heartbeat_sec` is the server's wish for [a sooner heartbeat](./server.md#dead-mans-switch). The signature does not
-cover it. `next_heartbeat_wait` in `vigil-core` therefore lets it only shorten the usual wait, and never below 60 seconds.
+`next_heartbeat_sec` is the server's wish for [a sooner heartbeat](./server.md#dead-mans-switch). The signature of the
+time does not cover it. `next_heartbeat_wait` in `vigil-core` therefore lets it only shorten the usual wait, and never below 60 seconds.
 Rules that ask for more frequent heartbeats than that still count. A server that has no wish leaves the field out, as older
 ones do, and an older daemon ignores it.
 
@@ -834,6 +838,22 @@ offline codes and app sessions move back by as much, so that none of them lasts 
 
 Times are whole seconds. The daemon places the anchor just after the answer arrived, so that rounding, the
 time the request took and the work before it never put trusted time ahead of the server's.
+
+### Answer to a heartbeat
+
+The heartbeat response also has `answer_sig_ed25519`, a server signature that ties all of the answer to the request it
+answers. After the prefix, the signed text has three lines, without a newline at the end:
+
+1. the device ID,
+2. the SHA-256 of the request body, exactly as it was sent, in lowercase hex,
+3. the SHA-256 of the canonical answer without `answer_sig_ed25519`, in lowercase hex. The signature of the time is in it.
+
+`verify_heartbeat_answer` in `vigil-core` checks both signatures. A signature of the answer that is there and does not
+match refuses the whole answer. An answer without it comes from an older server and is marked as such.
+
+The signature of the time stays as it was, because the browser extension and older clients check only that one. No
+client checks the signature of the answer yet. They ignore it, so the server can be upgraded first, as
+[usual](../upgrades.md#upgrade-order).
 
 ## Offline codes
 

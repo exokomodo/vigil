@@ -14,7 +14,7 @@ use vigil_core::{
     DeviceKeypair, GrantScope, HealthFlags, HeartbeatPayload, ModeratorKeypair, OfflineSecret,
     ProtectionTier, ServerKeypair, SignedEnvelope, TamperEventKind, TelemetryCounters,
     TelemetryEvent, TelemetrySeverity, UnlockGrant, sign_device_request, sign_grant,
-    sign_heartbeat,
+    sign_heartbeat, verify_heartbeat_answer,
 };
 use vigil_server::clock::{ManualServerClock, ServerClock};
 use vigil_server::db::{AccessRequestRecord, Database, NewDevice};
@@ -218,15 +218,25 @@ impl Harness {
             usage: None,
         };
         let body = serde_json::to_vec(&sign_heartbeat(payload, keypair).expect("sign"));
+        let body = body.expect("body");
         let (status, answer) = self
             .device_sends(
                 "POST",
                 "/api/v1/heartbeat",
-                body.expect("body"),
+                body.clone(),
                 (device_id, keypair),
             )
             .await;
         assert_eq!(status, StatusCode::OK);
+        // Whatever it says, the whole answer is signed for this request and this device.
+        let signed_for = |device: &str, request: &[u8]| {
+            let key = self.state.server_keypair.public_key();
+            verify_heartbeat_answer(key, device, request, answer.to_string().as_bytes())
+                .is_ok_and(|read| read.answers_request)
+        };
+        assert!(signed_for(device_id, &body));
+        assert!(!signed_for(device_id, &body[1..]));
+        assert!(!signed_for("dev_other", &body));
         answer
     }
 

@@ -28,6 +28,12 @@ pub const DEVICE_REQUEST_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:device-req:v1\
 /// Domain separation prefix for server-signed timestamp anchors.
 pub const SERVER_TIME_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:server-time:v1\n";
 
+/// Domain separation prefix for the server's answer to one heartbeat.
+pub const HEARTBEAT_ANSWER_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:heartbeat-answer:v1\n";
+
+/// The field of [`HeartbeatResponse`] that [`sign_heartbeat_answer`] fills in, and does not cover.
+const ANSWER_SIGNATURE_FIELD: &str = "answer_sig_ed25519";
+
 /// Device Ed25519 public identity key registered during enrollment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DevicePublicKey {
@@ -370,9 +376,13 @@ pub struct HeartbeatResponse {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_limit_reports: bool,
     /// Seconds after which the server would like the next heartbeat, because somebody waits for an answer
-    /// to a request. No signature covers it, so a device only uses it through [`next_heartbeat_wait`].
+    /// to a request. A device only uses it through [`next_heartbeat_wait`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_heartbeat_sec: Option<u64>,
+    /// Server Ed25519 signature over the device ID, the request that this answers and all other fields, from
+    /// [`sign_heartbeat_answer`]. An older server leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_sig_ed25519: Option<String>,
 }
 
 /// Shortest wait between heartbeats that a server can ask for.
@@ -534,6 +544,85 @@ pub fn verify_server_time(
 ) -> Result<(), CryptoError> {
     let msg = build_server_time_message(device_id, server_unix_ts, latest_policy_version);
     server_public_key.verify_raw(&msg, sig_b64)
+}
+
+/// Sign `answer` as the server's answer to the heartbeat request with the body `request_body`, as it was received.
+/// Every field has to be set before, because the signature covers them all.
+///
+/// # Errors
+///
+/// Returns [`CryptoError::Jcs`] if canonicalization fails.
+pub fn sign_heartbeat_answer(
+    server_keypair: &ServerKeypair,
+    device_id: &str,
+    request_body: &[u8],
+    answer: &mut HeartbeatResponse,
+) -> Result<(), CryptoError> {
+    let content = serde_json::to_value(&*answer)?;
+    let msg = build_heartbeat_answer_message(device_id, request_body, content)?;
+    answer.answer_sig_ed25519 = Some(server_keypair.sign_raw(&msg));
+    Ok(())
+}
+
+/// A server's answer to a heartbeat, from [`verify_heartbeat_answer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedHeartbeatAnswer {
+    /// What the server answered.
+    pub answer: HeartbeatResponse,
+    /// Whether the server signed all of it as the answer to this very request. If not, it has no such signature, as
+    /// from an older server, and only the time and the policy version are signed.
+    pub answers_request: bool,
+}
+
+/// Verify `answer_json`, as it was received, as the answer to the heartbeat request with the body `request_body`, as
+/// it was sent. The content is checked as it arrived, so fields that this version does not know are covered too.
+///
+/// # Errors
+///
+/// Returns [`CryptoError::InvalidPayloadJson`] if the answer cannot be read, and [`CryptoError::InvalidSignature`] if
+/// the signature of the time is invalid, or that of the answer is there and invalid. Nothing in the answer may be
+/// used then.
+pub fn verify_heartbeat_answer(
+    server_public_key: &ServerPublicKey,
+    device_id: &str,
+    request_body: &[u8],
+    answer_json: &[u8],
+) -> Result<VerifiedHeartbeatAnswer, CryptoError> {
+    let content: serde_json::Value = serde_json::from_slice(answer_json)?;
+    let answer = HeartbeatResponse::deserialize(&content)?;
+    verify_server_time(
+        server_public_key,
+        device_id,
+        answer.server_unix_ts,
+        answer.latest_policy_version,
+        &answer.server_time_sig_ed25519,
+    )?;
+    if let Some(signature) = &answer.answer_sig_ed25519 {
+        let msg = build_heartbeat_answer_message(device_id, request_body, content)?;
+        server_public_key.verify_raw(&msg, signature)?;
+    }
+    Ok(VerifiedHeartbeatAnswer {
+        answers_request: answer.answer_sig_ed25519.is_some(),
+        answer,
+    })
+}
+
+fn build_heartbeat_answer_message(
+    device_id: &str,
+    request_body: &[u8],
+    mut content: serde_json::Value,
+) -> Result<Vec<u8>, CryptoError> {
+    if let Some(fields) = content.as_object_mut() {
+        fields.remove(ANSWER_SIGNATURE_FIELD);
+    }
+    let content = to_canonical_string(&content)?;
+    let mut msg = HEARTBEAT_ANSWER_DOMAIN_PREFIX.to_vec();
+    msg.extend_from_slice(device_id.as_bytes());
+    msg.push(b'\n');
+    msg.extend_from_slice(hex_encode(&Sha256::digest(request_body)).as_bytes());
+    msg.push(b'\n');
+    msg.extend_from_slice(hex_encode(&Sha256::digest(content.as_bytes())).as_bytes());
+    Ok(msg)
 }
 
 fn build_heartbeat_signing_message(payload: &impl Serialize) -> Result<Vec<u8>, CryptoError> {
@@ -935,6 +1024,135 @@ mod tests {
             SIGNATURE,
         )
         .expect("verify stored server time signature");
+    }
+
+    const REQUEST: &[u8] = br#"{"device_id":"dev_01KAT","seq":7}"#;
+
+    fn signed_answer(keypair: &ServerKeypair, device_id: &str) -> serde_json::Value {
+        let mut answer: HeartbeatResponse = serde_json::from_value(serde_json::json!({
+            "server_unix_ts": 1_797_533_701,
+            "latest_policy_version": 42,
+            "pending_grant_ids": ["grn_1"],
+            "server_time_sig_ed25519": sign_server_time(keypair, device_id, 1_797_533_701, 42),
+            "usage_schema_version": 1,
+            "reads_limit_reports": true,
+            "next_heartbeat_sec": 60,
+        }))
+        .expect("answer");
+        sign_heartbeat_answer(keypair, device_id, REQUEST, &mut answer).expect("sign");
+        serde_json::to_value(answer).expect("json")
+    }
+
+    fn check_answer(
+        answer: &serde_json::Value,
+        request: &[u8],
+    ) -> Result<VerifiedHeartbeatAnswer, CryptoError> {
+        let keypair = ServerKeypair::from_secret_bytes(&KAT_SERVER_SEED);
+        let answer = answer.to_string();
+        verify_heartbeat_answer(
+            keypair.public_key(),
+            "dev_01KAT",
+            request,
+            answer.as_bytes(),
+        )
+    }
+
+    #[test]
+    fn known_answer_heartbeat_answer_signature() {
+        const SIGNATURE: &str = "xWQs3xm2PwR_cNISB2bdW7c6G_jyK3FknRejq8IfdrBtziQFWAgttGpIZ1VAUAPyNdK9e5rHd7exGCYieIX_Dg";
+        let keypair = ServerKeypair::from_secret_bytes(&KAT_SERVER_SEED);
+        let answer = signed_answer(&keypair, "dev_01KAT");
+        assert_eq!(answer[ANSWER_SIGNATURE_FIELD], SIGNATURE);
+        let verified = check_answer(&answer, REQUEST).expect("verify");
+        assert!(verified.answers_request);
+        assert_eq!(verified.answer.next_heartbeat_sec, Some(60));
+    }
+
+    #[test]
+    fn an_answer_counts_only_for_its_request_its_device_and_its_content() {
+        let keypair = ServerKeypair::from_secret_bytes(&KAT_SERVER_SEED);
+        let answer = signed_answer(&keypair, "dev_01KAT");
+        let refused = |answer: &serde_json::Value, request: &[u8]| {
+            matches!(
+                check_answer(answer, request),
+                Err(CryptoError::InvalidSignature)
+            )
+        };
+        // The answer to an earlier heartbeat, sent again.
+        assert!(refused(&answer, br#"{"device_id":"dev_01KAT","seq":8}"#));
+        assert!(refused(&answer, b""));
+        assert!(refused(&signed_answer(&keypair, "dev_other"), REQUEST));
+        assert!(refused(
+            &signed_answer(&ServerKeypair::generate(), "dev_01KAT"),
+            REQUEST
+        ));
+
+        for (field, value) in [
+            ("pending_grant_ids", serde_json::json!([])),
+            ("usage_schema_version", serde_json::json!(2)),
+            ("reads_limit_reports", serde_json::json!(false)),
+            ("next_heartbeat_sec", serde_json::json!(3_600)),
+            // Fields that this version does not know, or that were left out.
+            ("from_a_later_version", serde_json::json!(true)),
+            ("reads_browser_reports", serde_json::json!(false)),
+            (ANSWER_SIGNATURE_FIELD, serde_json::json!("")),
+            (
+                ANSWER_SIGNATURE_FIELD,
+                answer["server_time_sig_ed25519"].clone(),
+            ),
+        ] {
+            let mut changed = answer.clone();
+            changed[field] = value;
+            assert!(check_answer(&changed, REQUEST).is_err(), "{field}");
+        }
+        for field in ["pending_grant_ids", "next_heartbeat_sec"] {
+            let mut shortened = answer.clone();
+            shortened.as_object_mut().expect("object").remove(field);
+            assert!(check_answer(&shortened, REQUEST).is_err(), "{field}");
+        }
+        // Not text is not the same as missing.
+        let mut number = answer.clone();
+        number[ANSWER_SIGNATURE_FIELD] = serde_json::json!(1);
+        assert!(check_answer(&number, REQUEST).is_err());
+    }
+
+    #[test]
+    fn an_answer_with_the_signature_of_another_time_is_refused() {
+        let keypair = ServerKeypair::from_secret_bytes(&KAT_SERVER_SEED);
+        let mut answer: HeartbeatResponse =
+            serde_json::from_value(signed_answer(&keypair, "dev_01KAT")).expect("answer");
+        answer.server_time_sig_ed25519 = sign_server_time(&keypair, "dev_01KAT", 1, 42);
+        sign_heartbeat_answer(&keypair, "dev_01KAT", REQUEST, &mut answer).expect("sign");
+        let answer = serde_json::to_value(answer).expect("json");
+        assert!(matches!(
+            check_answer(&answer, REQUEST),
+            Err(CryptoError::InvalidSignature)
+        ));
+    }
+
+    #[test]
+    fn answers_of_older_and_newer_servers_are_read() {
+        let keypair = ServerKeypair::from_secret_bytes(&KAT_SERVER_SEED);
+        let mut older = signed_answer(&keypair, "dev_01KAT");
+        older
+            .as_object_mut()
+            .expect("object")
+            .remove(ANSWER_SIGNATURE_FIELD);
+        let read = check_answer(&older, REQUEST).expect("an older server's answer");
+        assert!(!read.answers_request);
+        assert_eq!(serde_json::to_value(read.answer).expect("json"), older);
+
+        // A later server signs a field that this version does not know. Order and spacing do not matter.
+        let mut newer = older;
+        newer["from_a_later_version"] = serde_json::json!({ "b": 1, "a": [true] });
+        let msg = build_heartbeat_answer_message("dev_01KAT", REQUEST, newer.clone());
+        newer[ANSWER_SIGNATURE_FIELD] = serde_json::json!(keypair.sign_raw(&msg.expect("message")));
+        let spaced = serde_json::to_vec_pretty(&newer).expect("json");
+        let read = verify_heartbeat_answer(keypair.public_key(), "dev_01KAT", REQUEST, &spaced);
+        assert!(read.expect("a newer server's answer").answers_request);
+
+        // A device from before the signature reads an answer with it.
+        serde_json::from_value::<OldHeartbeatResponse>(newer).expect("an old device reads it");
     }
 
     // Which signatures are refused is part of compatibility too.
