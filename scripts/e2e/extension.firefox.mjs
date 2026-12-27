@@ -1,9 +1,11 @@
 // Drives Firefox through Marionette, its own protocol for tests: JSON after its length, over TCP.
 
+import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { Page, until, untilStarted } from "./extension.shared.mjs";
 
@@ -109,8 +111,12 @@ export class Browser {
     }
   }
 
-  backgroundRuns() {
-    return this.inBrowser("return extension.backgroundState === 'running';");
+  backgroundState() {
+    return this.inBrowser("return extension.backgroundState;");
+  }
+
+  async backgroundRuns() {
+    return (await this.backgroundState()) === "running";
   }
 
   /** Stops the background script, as the browser does when it is idle. */
@@ -119,9 +125,12 @@ export class Browser {
     const options = "{ disableResetIdleForTest: true }";
     // A late event of the page before starts it again, so it may have to be stopped more than once.
     await until("the background script has stopped", async () => {
-      const runs = await this.backgroundRuns();
-      if (runs) await this.inBrowser(`return extension.terminateBackground(${options}).then(() => true);`);
-      return !runs;
+      const state = await this.backgroundState();
+      if (state === "running") {
+        await this.inBrowser(`return extension.terminateBackground(${options}).then(() => true);`);
+      }
+      // It can also be starting.
+      return state === "stopped";
     });
   }
 
@@ -148,6 +157,27 @@ export class Browser {
     await rm(this.profile, { recursive: true, force: true });
   }
 }
+
+export const OWN_CHECKS = {
+  async "the background script stays stopped while nobody uses the computer"(browser) {
+    const seconds = `Cc["@mozilla.org/widget/useridleservice;1"].getService(Ci.nsIUserIdleService).idleTime / 1000`;
+    // The extension counts the user as away after a minute. Nobody types in this test, so most of it is over.
+    await until("the user is away", async () => (await browser.inBrowser(`return ${seconds};`)) > 61, 70_000);
+    await browser.stopBackground();
+    await browser.inBrowser(`
+      extension.startsInTest = 0;
+      extension.on("background-script-started", () => (extension.startsInTest += 1));
+      return true;`);
+    const end = Date.now() + 5_000;
+    while (Date.now() < end) {
+      await browser.stopBackground();
+      await sleep(100);
+    }
+    // The alarm of each minute may start it, and once more if it was stopped before it knew that the user is away.
+    const starts = await browser.inBrowser("return extension.startsInTest;");
+    assert.ok(starts <= 2, `it was started ${starts} times in 5 seconds`);
+  },
+};
 
 function connectTo(port) {
   return new Promise((resolve) => {
