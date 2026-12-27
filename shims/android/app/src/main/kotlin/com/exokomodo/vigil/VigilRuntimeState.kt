@@ -67,6 +67,10 @@ internal object VigilRuntimeState {
     /** As on disk. `null` when they are not known, and then no grant applies. */
     private var grantUses: JSONObject? = null
 
+    /** Called after each change of the policy, the grants or their uses, so that open connections follow it. */
+    @Volatile
+    var onChange: () -> Unit = {}
+
     /** The clock as Rust returned it last. It is never stored: after a restart, `resume_clock` makes a new one. */
     private var clock: JSONObject? = null
 
@@ -145,12 +149,14 @@ internal object VigilRuntimeState {
     @Synchronized
     fun useGrants(verified: List<VigilVerifiedGrant>) {
         grants = verified
+        onChange()
     }
 
     /** Take over the uses that are on disk now. */
     @Synchronized
     fun useGrantUses(saved: JSONObject?) {
         grantUses = saved
+        onChange()
     }
 
     @Synchronized
@@ -165,6 +171,7 @@ internal object VigilRuntimeState {
     @Synchronized
     fun enforce(policy: VigilVerifiedPolicy, listPath: String?) {
         enforced = Enforced(policy, listPath)
+        onChange()
     }
 
     /** The policy in force, or `null` when there is none. */

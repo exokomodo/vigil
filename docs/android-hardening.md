@@ -80,7 +80,7 @@ phone.
    without their name. Without this access the console shows the time as unknown, and the moderator gets an alert, a more severe
    one if the access was there and was taken away.
 
-> **Do not set up a phone that you need.** The app finds the addresses of sites but does not forward other traffic yet, so the phone has no internet afterwards, and only a factory reset removes the locks.
+> **Do not set up a phone that you need.** Websites load, but the app does not forward calls, games and other UDP yet, nobody has tried it on a real phone, and only a factory reset removes the locks.
 
 ---
 

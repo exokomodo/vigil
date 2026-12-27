@@ -297,8 +297,21 @@ fn relay_to(server: SocketAddr, limits: Limits) -> (Arc<Relay>, Arc<AtomicUsize>
                 count.fetch_add(1, Ordering::SeqCst);
                 mio::net::TcpStream::connect(server)
             }),
-            // `2001:db8:dead::/48` is where no way leads.
-            has_route: |to| !to.ip().to_string().starts_with("2001:db8:dead:"),
+            // `2001:db8:dead::/48` is where no way leads, and the ways to `203.0.113.0/24` and `2001:db8:cafe::/48` lead
+            // back into the tunnel.
+            way_to: |to| {
+                let to = to.ip().to_string();
+                let from = if to.starts_with("2001:db8:dead:") {
+                    return None;
+                } else if to.starts_with("203.0.113.") {
+                    "198.18.0.2"
+                } else if to.starts_with("2001:db8:cafe:") {
+                    "fd00:7669:6769:6c::2"
+                } else {
+                    "192.0.2.200"
+                };
+                Some(from.parse().expect("address"))
+            },
         },
     );
     (Arc::new(relay.expect("relay")), opened)
@@ -497,6 +510,23 @@ fn some_destinations_are_refused_without_a_question() {
     }
     assert_eq!(opened.load(Ordering::SeqCst), 0);
     assert_eq!(questions.try_iter().count(), 0);
+}
+
+#[test]
+fn the_relay_opens_nothing_that_would_go_back_into_the_tunnel() {
+    let (relay, opened) = relay_to(echo(), Limits::default());
+    let _questions = allow_all(&relay);
+    let mut phone = Phone::new(&relay, Trouble::default());
+    for destination in [
+        "203.0.113.1:443",
+        "203.0.113.1:80",
+        "[2001:db8:cafe::1]:443",
+        "[2001:db8:cafe::1]:80",
+    ] {
+        let app = phone.connect(destination);
+        phone.until_reset(app);
+    }
+    assert_eq!(opened.load(Ordering::SeqCst), 0);
 }
 
 #[test]

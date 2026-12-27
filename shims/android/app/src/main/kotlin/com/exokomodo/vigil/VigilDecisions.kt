@@ -11,6 +11,7 @@ internal enum class VigilFfiOperation(val label: String) {
     DNS_QUERY("a DNS query"),
     DNS_ANSWER("a DNS answer"),
     CONNECTION("a connection"),
+    TCP_RELAY("TCP connections"),
     CLOCK("a packet"),
 }
 
@@ -85,20 +86,37 @@ internal class VigilDecisions(
             )
         }
 
+    /**
+     * The decision on a [connection] of a TCP [relay], which Rust has told the relay already. `null` when it was
+     * refused because of an error, or when it ended meanwhile.
+     */
+    fun relayed(now: VigilRuntimeState.Snapshot, relay: Long, connection: Long): JSONObject? {
+        var lastTry = false
+        return decide(VigilFfiOperation.CONNECTION, now, VigilCounts.SNI_BLOCKED, "transport_bypass_blocked", true) {
+            VigilNative.decideRelayed(it, relay, connection, lastTry).also { lastTry = true }
+        }
+    }
+
+    /** With [closes], a second call has to follow a `grant_to_begin` even if its use could not be begun. */
     private fun decide(
         operation: VigilFfiOperation,
         now: VigilRuntimeState.Snapshot,
         blockedCounter: String,
         defaultReason: String,
+        closes: Boolean = false,
         ask: (VigilRuntimeState.Snapshot) -> JSONObject,
     ): JSONObject? {
         val decision = try {
             val first = VigilNative.dataOf(ask(now))
-            val again = first.stringOrNull("grant_to_begin")
+            val grant = first.stringOrNull("grant_to_begin")
+            val again = grant
                 ?.takeIf(beginGrantUse)
                 ?.let { VigilRuntimeState.snapshot() }
+                ?: now.takeIf { closes && grant != null }
             if (again == null) first else VigilNative.dataOf(ask(again))
         } catch (refusal: VigilRefusal) {
+            // The app ended the connection before the answer.
+            if (refusal.code == "no_question") return null
             onError(operation, refusal.message)
             return null
         } catch (problem: Exception) {

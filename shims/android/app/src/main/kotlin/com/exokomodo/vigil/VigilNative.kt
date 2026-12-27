@@ -46,6 +46,15 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_check_other_profiles(requestJson: String): Pointer?
     fun vigil_ffi_verify_grant(requestJson: String): Pointer?
     fun vigil_ffi_begin_grant_use(requestJson: String): Pointer?
+    fun vigil_ffi_relay_start(requestJson: String): Pointer?
+    fun vigil_ffi_relay_next_question(requestJson: String): Pointer?
+    fun vigil_ffi_relay_decide(requestJson: String): Pointer?
+    fun vigil_ffi_relay_refuse(requestJson: String): Pointer?
+    fun vigil_ffi_relay_recheck(requestJson: String): Pointer?
+    fun vigil_ffi_relay_status(requestJson: String): Pointer?
+    fun vigil_ffi_relay_stop(requestJson: String): Pointer?
+    fun vigil_ffi_relay_packet_from_app(relay: Long, packet: ByteArray, length: Int): Int
+    fun vigil_ffi_relay_next_packet(relay: Long, buffer: ByteArray, capacity: Int, timeoutMs: Int): Int
     fun vigil_ffi_string_free(ptr: Pointer?)
 }
 
@@ -289,6 +298,79 @@ object VigilNative {
     /** Begin the use of a grant, or go on with it. The same checks are made again, and it must be valid now. */
     fun beginGrantUse(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_begin_grant_use(it) }
+
+    /** Start a TCP relay for a tunnel with this [mtu], and get its number. Throws [VigilRefusal], as all of these do. */
+    internal fun startRelay(mtu: Int): Long =
+        dataOf(invokeJson(JSONObject().put("mtu", mtu).toString()) { lib.vigil_ffi_relay_start(it) }).getLong("relay")
+
+    /** Wait for a connection that needs a decision, and get its number, or `null` if there was none in time. */
+    internal fun nextRelayQuestion(relay: Long, timeoutMs: Int): Long? {
+        val req = JSONObject().put("relay", relay).put("timeout_ms", timeoutMs)
+        val data = dataOf(invokeJson(req.toString()) { lib.vigil_ffi_relay_next_question(it) })
+        return if (data.isNull("connection")) null else data.getLong("connection")
+    }
+
+    /**
+     * Have Rust decide on a [connection] of a relay and tell the relay. An error refuses the connection.
+     *
+     * If the answer has a `grant_to_begin`, the connection waits for one more call. It has to come with [lastTry],
+     * whether the use of the grant could be begun or not.
+     */
+    internal fun decideRelayed(
+        now: VigilRuntimeState.Snapshot,
+        relay: Long,
+        connection: Long,
+        lastTry: Boolean,
+    ): JSONObject {
+        val req = JSONObject()
+            .put("relay", relay)
+            .put("connection", connection)
+            .put("last_try", lastTry)
+            .put("policy", JSONObject(now.policyJson))
+            .put("grants", JSONArray(now.grantsJson))
+            .put("trusted_now", now.trustedNowUnixSecs)
+            .put("clock_tampered", now.clockTampered)
+        req.putOpt("lists_blk_path", now.listPath)
+        req.putOpt("grant_uses", now.grantUsesJson?.let(::JSONObject))
+        return invokeJson(req.toString()) { lib.vigil_ffi_relay_decide(it) }
+    }
+
+    /** Refuse a [connection] of a relay, because there is no policy to decide by. */
+    internal fun refuseRelayed(relay: Long, connection: Long) {
+        val req = JSONObject().put("relay", relay).put("connection", connection)
+        dataOf(invokeJson(req.toString()) { lib.vigil_ffi_relay_refuse(it) })
+    }
+
+    /** Have all connections of a relay decided on again. */
+    internal fun recheckRelay(relay: Long) {
+        dataOf(invokeJson(ofRelay(relay)) { lib.vigil_ffi_relay_recheck(it) })
+    }
+
+    internal fun relayStatus(relay: Long): VigilRelayStatus {
+        val data = dataOf(invokeJson(ofRelay(relay)) { lib.vigil_ffi_relay_status(it) })
+        return VigilRelayStatus(
+            open = data.getLong("open"),
+            overLimit = data.getLong("over_limit"),
+            undecided = data.getLong("undecided"),
+            restarts = data.getLong("restarts"),
+        )
+    }
+
+    /** End a relay and all its connections. */
+    internal fun stopRelay(relay: Long) {
+        dataOf(invokeJson(ofRelay(relay)) { lib.vigil_ffi_relay_stop(it) })
+    }
+
+    private fun ofRelay(relay: Long): String = JSONObject().put("relay", relay).toString()
+
+    /** Hand a packet of an app to a relay. A relay that is gone drops it. */
+    internal fun relayPacketFromApp(relay: Long, packet: ByteArray) {
+        lib.vigil_ffi_relay_packet_from_app(relay, packet, packet.size)
+    }
+
+    /** Wait for a packet for the apps. Returns its length in [buffer], 0 if none came, or less if the relay is gone. */
+    internal fun nextRelayPacket(relay: Long, buffer: ByteArray, timeoutMs: Int): Int =
+        lib.vigil_ffi_relay_next_packet(relay, buffer, buffer.size, timeoutMs)
 
     private inline fun invokeJson(requestJson: String, call: (String) -> Pointer?): JSONObject {
         val ptr = call(requestJson)

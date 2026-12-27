@@ -8,7 +8,7 @@
  *
  * Ownership contract:
  * - All input `request_json` parameters are borrowed NUL-terminated UTF-8 strings.
- * - Every function returns a heap-allocated NUL-terminated UTF-8 JSON envelope:
+ * - Every function but the two for the packets of a relay returns a heap-allocated NUL-terminated UTF-8 JSON envelope:
  *       {"ok":true,"data":{...}}  or  {"ok":false,"error":"..."}
  * - Callers MUST release every non-NULL returned string with `vigil_ffi_string_free`.
  */
@@ -306,6 +306,78 @@ char *vigil_ffi_verify_grant(const char *request_json);
  * Response data: { grant_uses, ends_at }
  */
 char *vigil_ffi_begin_grant_use(const char *request_json);
+
+/*
+ * The TCP relay of a VPN tunnel. It takes the TCP packets of the apps, and connects to a server only after
+ * vigil_ffi_relay_decide allowed it. `relay` is a number from vigil_ffi_relay_start. With one that is wrong or old, the
+ * JSON functions give an error with the code "no_relay". All of these may be called from any thread. A tunnel needs three:
+ * - one hands each TCP packet from the tunnel to vigil_ffi_relay_packet_from_app;
+ * - one writes what vigil_ffi_relay_next_packet returns to the tunnel;
+ * - one gets the connections from vigil_ffi_relay_next_question and has each decided on. Without an answer within
+ *   10 seconds, the connection ends.
+ */
+
+/**
+ * Start a relay. mtu is that of the tunnel, from 1280 to 65535.
+ * Request JSON: { mtu }
+ * Response data: { relay }
+ */
+char *vigil_ffi_relay_start(const char *request_json);
+
+/**
+ * Wait for the next connection that needs a decision, for 60 seconds at most.
+ * Request JSON: { relay, timeout_ms }
+ * Response data: { connection }, which is null if there was none in time.
+ */
+char *vigil_ffi_relay_next_question(const char *request_json);
+
+/**
+ * Decide on a connection like vigil_ffi_evaluate_sni, and tell the relay. Rust fills in hostname, dst_ip, dst_port and
+ * is_udp itself, and does not look at those of the caller. An error envelope refuses the connection.
+ * If data.grant_to_begin is not null, the connection still waits. Begin the use of that grant and call this again with
+ * last_try, also if it could not be begun.
+ * The error code "no_question" means that the connection ended or was answered already. It is nothing to report.
+ * Request JSON: { relay, connection, last_try?, policy, grants?, grant_uses?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
+ */
+char *vigil_ffi_relay_decide(const char *request_json);
+
+/**
+ * Refuse a connection, for a caller that has no policy.
+ * Request JSON: { relay, connection }
+ */
+char *vigil_ffi_relay_refuse(const char *request_json);
+
+/**
+ * Have all open connections decided on again. Call it after each change of the policy, the grants or their uses.
+ * Request JSON: { relay }
+ */
+char *vigil_ffi_relay_recheck(const char *request_json);
+
+/**
+ * What the relay does now, in numbers: open connections, and since the start those that were refused over the limit, those
+ * that ended without a decision, and errors inside that ended all connections.
+ * Request JSON: { relay }
+ * Response data: { open, over_limit, undecided, restarts }
+ */
+char *vigil_ffi_relay_status(const char *request_json);
+
+/**
+ * End a relay and all its connections. Every call that waits for it returns.
+ * Request JSON: { relay }
+ */
+char *vigil_ffi_relay_stop(const char *request_json);
+
+/**
+ * Hand over a whole IP packet that an app sent. packet is borrowed for the call.
+ * Returns 0, or -1 if there is no such relay.
+ */
+int32_t vigil_ffi_relay_packet_from_app(uint64_t relay, const uint8_t *packet, uint32_t length);
+
+/**
+ * Wait for the next IP packet for the apps, for 60 seconds at most, and copy it to buffer. capacity is at least the mtu.
+ * Returns the length of the packet, 0 if none came in time, or -1 if there is no such relay or capacity is too small.
+ */
+int32_t vigil_ffi_relay_next_packet(uint64_t relay, uint8_t *buffer, uint32_t capacity, uint32_t timeout_ms);
 
 /**
  * Release a UTF-8 JSON string returned by any `vigil_ffi_*` function.

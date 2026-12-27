@@ -34,6 +34,8 @@ Swift.
   `VigilFfiErrorReporter` in Kotlin. Do not swallow an error with `try?` or `getOrNull`.
 - **Give every forwarded DNS query a deadline** with `VigilUpstreamExchange` in Swift or `VigilDnsForwarder` in Kotlin, and
   report one without an answer through `VigilUpstreamFailureReporter`.
+- **On Android, all TCP goes through `VigilTcpRelay`**, whose decisions are made and applied in Rust. Never open a connection for an
+  app in Kotlin. A change of the policy, the grants or their uses calls `recheck`, through `VigilRuntimeState.onChange`.
 - **On Android, send a DNS server only `forward_packet_b64`**, and give the app only what Rust returned for the answer.
 - **Report a packet dropped because it cannot be parsed**, through `VigilUnparsedPacketReporter`.
 - **Bound a report that traffic can repeat with `VigilReportLimiter`.** The first of a kind is sent at once. Later
@@ -85,8 +87,8 @@ make test/unit/shims/apple           # the tests; needs Xcode, and builds vigil-
 ```
 
 `make check` compiles the package for macOS on a Mac and skips it elsewhere. It never builds for iOS. The "Swift
-Package Build" job builds for both on every pull request to `main` that touches `shims/apple/`, `crates/vigil-ffi/`
-or `crates/vigil-core/`. That proves that it compiles, not that a network extension runs: the repository has no Xcode
+Package Build" job builds for both on every pull request to `main` that touches `shims/apple/`, `crates/vigil-ffi/`,
+`crates/vigil-relay/` or `crates/vigil-core/`. That proves that it compiles, not that a network extension runs: the repository has no Xcode
 project, extension target or entitlements. The job also runs the tests in `shims/apple/Tests/`, which cover only code
 that needs no network extension. `vigil-menubar` shows what
 `vigil-daemon status` prints and must not work out a status of its own.
@@ -104,7 +106,7 @@ make build/shims/android       # needs JDK 17, ANDROID_HOME with an NDK, and the
 make test/unit/shims/android   # needs JDK 17 and ANDROID_HOME
 ```
 
-- **Keep Android out of `VigilDeviceClient.kt`, `VigilDecisions.kt`, `VigilDeviceOwnerLocks.kt`, `VigilDnsForwarder.kt`, `VigilOtherProfiles.kt`, `VigilUsage.kt` and `VigilIpPacket.kt`.** The client takes the key, the server, the clocks and the health through
+- **Keep Android out of `VigilDeviceClient.kt`, `VigilDecisions.kt`, `VigilDeviceOwnerLocks.kt`, `VigilDnsForwarder.kt`, `VigilOtherProfiles.kt`, `VigilTcpRelay.kt`, `VigilUsage.kt` and `VigilIpPacket.kt`.** The client takes the key, the server, the clocks and the health through
   interfaces, so the unit tests run it on a computer against the real `vigil-ffi`. What only Android can answer goes in
   `VigilHeartbeatReceiver.kt`, `VigilKeystoreKey.kt`, `VigilUsageAccess.kt` or one of the services, which no test covers.
 - **Change the stored state only through `change` in `VigilDeviceClient`.** The VPN service begins uses of grants while a
@@ -118,7 +120,7 @@ make test/unit/shims/android   # needs JDK 17 and ANDROID_HOME
 - **Pass a list to JSON as a `JSONArray`.** Android's `JSONObject.put` turns a Kotlin list into text, while the `org.json` of
   the unit tests does not, so no test notices.
 - **`make check` does not build this module.** The "Android Shim Build" job assembles the debug app and runs the
-  unit tests on every pull request to `main` that touches `shims/android/`, `crates/vigil-ffi/` or `crates/vigil-core/`. If you cannot build it yourself, say in the
+  unit tests on every pull request to `main` that touches `shims/android/`, `crates/vigil-ffi/`, `crates/vigil-relay/` or `crates/vigil-core/`. If you cannot build it yourself, say in the
   pull request that only CI has compiled the change.
 - **To change the Gradle version**, run the wrapper task with `--gradle-version` and `--gradle-distribution-sha256-sum`,
   and commit everything it rewrites. Never edit the wrapper files by hand. CI rejects a wrapper jar that Gradle did

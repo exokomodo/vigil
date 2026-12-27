@@ -10,7 +10,7 @@ you are writing a rule here, it belongs in `vigil-core`.
 
 ## The contract
 
-- **One shape.** Every function except `vigil_ffi_string_free` takes one NUL-terminated UTF-8 JSON string and
+- **One shape.** Every function except `vigil_ffi_string_free` and the two for the packets of a relay takes one NUL-terminated UTF-8 JSON string and
   returns another: `{"ok":true,"data":{...}}` or `{"ok":false,"error":"..."}`. Binary values travel as standard
   base64 inside the JSON. An error may also have a `code`, and the `tamper_kind`, severity and metadata to report.
 - **The caller frees every returned string**, once, with `vigil_ffi_string_free`. The input is borrowed for the
@@ -35,8 +35,13 @@ you are writing a rule here, it belongs in `vigil-core`.
 - **A moderator key is valid or an error.** `vigil_ffi_validate_moderator_key` uses the parser that verification
   uses. A shim pins a key only after it succeeds.
 - **No state is kept between calls.** Callers pass the version floor, the replay counter and the time each time,
-  and have to store the values that come back. The one exception is the last blocklist read from a file, in `src/lists.rs`.
-  It is used only for the digest that it was checked against, so it changes no answer. Add no other.
+  and have to store the values that come back. There are two exceptions. One is the last blocklist read from a file, in `src/lists.rs`.
+  It is used only for the digest that it was checked against, so it changes no answer. The other is a running relay
+  (`src/relay.rs`): connections last longer than a call. Add no third.
+- **A relay is a number to its caller, never a pointer**, so a wrong or old one gives an error. Only `vigil_ffi_relay_decide`
+  can allow a connection, and it goes by the address and the name that the relay read, not by what the caller says.
+- **The packets of a relay cross as bytes**, in `vigil_ffi_relay_packet_from_app` and `vigil_ffi_relay_next_packet`, because
+  all data of the apps goes through them. Both read or write only during the call, and return -1 for what they cannot use.
 - **Evaluation functions do not check signatures.** They take a plain `policy` and `grants`. The caller must have
   got the policy from `vigil_ffi_verify_policy`, and each grant from `vigil_ffi_verify_grant`. They look at
   `single_use` only if the request has `grant_uses`. A new function that takes grants goes through
@@ -57,7 +62,8 @@ own `#[allow(unsafe_code)]`.
 - Put `#[allow(unsafe_code)]` on the single function or statement, never on a module or the crate.
 - Every `unsafe` block has a `// SAFETY:` comment saying why it is sound, and every `unsafe fn` has a `# Safety`
   section saying what the caller must guarantee.
-- Read input through `read_c_str`, by way of `run_ffi_json`. Do not write a second pointer-reading path.
+- Read input through `read_c_str`, by way of `run_ffi_json`. Do not write another pointer-reading path. The packets of a relay
+  have the only one.
 
 ## Changing a function
 
@@ -72,7 +78,7 @@ A shipped app may contain an older shim than the library, or the reverse.
 Every one of these changes together:
 
 1. The request and response structs, the handler and the `extern "C"` function in `src/lib.rs`, in
-   `src/device.rs` for what a device client needs besides decisions on traffic, in `src/lists.rs` for a blocklist in a file, or in
+   `src/device.rs` for what a device client needs besides decisions on traffic, in `src/lists.rs` for a blocklist in a file, in `src/relay.rs` for the TCP relay, or in
    `src/android_usage.rs` for time in apps and `src/other_profiles.rs` for other users and profiles on Android.
 2. The declaration and request comment in `shims/apple/include/vigil_ffi.h`. It is written by hand, and nothing
    checks that it matches the Rust.
@@ -82,7 +88,7 @@ Every one of these changes together:
 
 ## Testing
 
-Unit tests in `src/lib.rs` and `src/device/tests.rs` call the exported functions through real C
+Unit tests in `src/lib.rs`, `src/relay/tests.rs` and `src/device/tests.rs` call the exported functions through real C
 strings and free the results. Cover the success case, a refusal, and invalid input for each function.
 `cargo test -p vigil-ffi` runs them. `make check` compiles the Swift callers only on macOS and never the Kotlin ones.
 CI compiles both, but neither build checks the names and types against this crate.

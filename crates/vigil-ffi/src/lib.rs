@@ -2,7 +2,7 @@
 //! DNS/SNI/QUIC inspection, URL keyword filtering, anti-bypass detection, and offline
 //! challenge-response verification to [`vigil_core`].
 //!
-//! All `extern "C"` functions accept UTF-8 NUL-terminated C strings (`const char*`),
+//! All `extern "C"` functions but the two for the packets of a relay accept UTF-8 NUL-terminated C strings (`const char*`),
 //! catch unwinds before crossing the FFI boundary, and return a newly allocated
 //! NUL-terminated UTF-8 JSON envelope (`char*`) that callers must release via
 //! [`vigil_ffi_string_free`].
@@ -15,6 +15,7 @@ mod android_usage;
 mod device;
 mod lists;
 mod other_profiles;
+mod relay;
 
 use std::ffi::{CStr, CString, c_char};
 use std::net::IpAddr;
@@ -1532,7 +1533,7 @@ mod tests {
         serde_json::from_str(&parsed).expect("valid JSON FFI output")
     }
 
-    fn sample_policy() -> PolicyBundle {
+    pub(crate) fn sample_policy() -> PolicyBundle {
         PolicyBundle {
             schema_version: 1,
             policy_id: "pol_ffi_test".to_owned(),
