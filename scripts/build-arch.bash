@@ -19,6 +19,7 @@ bin=$(realpath "$1")
 mkdir -p "$2"
 out=$(realpath "$2")
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+name=vigil-daemon
 package=crates/vigil-daemon/arch
 
 work=$(mktemp -d)

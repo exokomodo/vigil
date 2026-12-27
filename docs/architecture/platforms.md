@@ -36,6 +36,8 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
   [SELinux](#selinux), so this cannot notice that SELinux refuses something.
 - `make test/deb/server` runs the package of the server in a container: installing, a daily backup, upgrades, one of them
   without room for a backup, a database of release 0.2.0, removing and purging.
+- `make test/rpm/server` runs the same checks on the package for Fedora, except for purging, which `rpm` does not have.
+  It also checks that an upgrade without room for a backup leaves the old version installed and running.
 - The Rust tests use in-memory stand-ins for the firewall on every platform. They show that the shared logic
   works there, not that anything is enforced.
 - `make test/e2e/linux` runs the real programs in network namespaces of their own: enrollment, blocked names and
@@ -823,6 +825,11 @@ the firewall table was still there after `firewalld` had reloaded and restarted,
 `systemd-resolved` back. Not tried: accounts that SELinux confines, such as `staff_u` and `user_u`, the `mls` policy, a
 system without the `unconfined` module, a desktop session, other versions of Fedora, and its Atomic desktops such as
 Silverblue.
+
+The server runs as `unconfined_service_t` too. On the same day the checks of `make test/rpm/server` passed in such a
+machine, without a refusal in the audit log. The reverse proxy in front of it is confined, as `httpd_t`. Caddy worked with
+the settings of the [server guide](../self-hosting.md#with-the-fedora-package), but without a certificate, because its package
+sets `httpd_can_network_connect` and, with `semanage`, the label of its own port 2019. nginx was refused the connection to port 8080.
 
 **Known limits today.**
 

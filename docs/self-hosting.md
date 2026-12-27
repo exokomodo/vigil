@@ -32,7 +32,7 @@ Decide who runs it:
 
 These things are manual today: there is no page in the console to create another moderator's account, and no way to
 change a password. The steps below use the command line for them. The installation is manual too, unless you use the
-[Debian package](#with-the-debian-package).
+[Debian package](#with-the-debian-package) or the [Fedora package](#with-the-fedora-package).
 
 ## 1. Install the server
 
@@ -90,6 +90,38 @@ sudo systemctl restart vigil-server vigil-backup.timer
 ```
 
 This needs the database at `/var/lib/vigil-server/vigil.db`. The package does not back up one that is elsewhere.
+
+### With the Fedora package
+
+There is no download. Build it on a computer that runs Fedora, with Rust, Node.js, `gcc`, `make` and `rpm-build`:
+
+```sh
+make build/rpm/server
+sudo dnf install ./target/rpm-server/vigil-server-<version>-1.x86_64.rpm
+```
+
+The package is not signed, so `dnf` says that it skipped a check. It installs the same files as
+[the Debian package](#with-the-debian-package). Go on there with the second command. What follows it applies here too,
+except for this:
+
+- **If the database cannot be copied, nothing is upgraded.** The old version runs on. Make room or repair what the
+  package names, and run the same command again.
+- **There is no purge.** `dnf remove` stops the server, keeps the database, the key file, the settings, the tokens and the
+  backups, and says where they are.
+- **Use [Caddy](#caddy) for HTTPS**, and install it with the commands below. Fedora's package of Caddy tells SELinux what
+  Caddy needs, but only if the first of them came before it. Otherwise Caddy does not start. SELinux does not let nginx
+  reach the server, so nginx answers with `502 Bad Gateway`.
+- **SELinux** can stay on. The package changes nothing about it.
+  [What was tried](./architecture/platforms.md#selinux) was a system with Fedora's own policy.
+
+```sh
+sudo dnf install policycoreutils-python-utils
+sudo dnf install caddy
+sudo systemctl enable --now caddy
+```
+
+The other commands on this page install programs with `apt-get`. Use `dnf` in their place. The names can differ: `gpg` is in
+`gnupg2`, and `sqlite3` in `sqlite`, which comes with the package.
 
 ### Get the program
 
@@ -1327,7 +1359,8 @@ and its approval, looser rules, a silent computer and its alerts, a release sign
 build of the day before.
 
 The Debian package came later. `make test/deb/server` installs, upgrades, removes and purges it in a Debian 13 container,
-also with a database of release 0.2.0. Nobody has followed the page with it yet.
+also with a database of release 0.2.0. `make test/rpm/server` runs the same checks on the Fedora package in a Fedora
+container, except for purging. Nobody has followed the page with either yet.
 
 **Not tested:**
 

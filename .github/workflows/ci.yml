@@ -373,6 +373,10 @@ jobs:
       - name: Build, install, upgrade and remove the package
         run: make test/rpm PROFILE=debug SUDO=sudo
 
+      - name: Do the same with the package of the server
+        if: ${{ !cancelled() }}
+        run: make test/rpm/server PROFILE=debug SUDO=sudo
+
   release-targets:
     name: Release Build (${{ matrix.target }})
     needs: changes
