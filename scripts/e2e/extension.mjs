@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { grantText, newSigner } from "../../browser-ext/tests/signing.mjs";
 import { until } from "./extension.shared.mjs";
@@ -71,7 +72,7 @@ const SETTINGS = {
   domains_deny: ["denied.test", "*.denied.test", "yandex.com"],
   url_path_deny: ["/blocked-path/"],
   custom_search_terms: ["forbidden words"],
-  search_query_deny_lists: ["cc0-gambling-terms-v1"],
+  search_query_deny_lists: ["cc0-gambling-terms-v1", "cc0-explicit-terms-v1"],
   block_image_search: true,
 };
 
@@ -118,6 +119,16 @@ const CHECKS = {
   async "a denied path is blocked, and the rest of the website is not"(browser) {
     await (await browser.open("http://fine.test/blocked-path/page")).assertBlocked("url_path_deny");
     await (await browser.open("http://fine.test/other")).assertShown("http://fine.test/other");
+  },
+
+  async "a page that labels itself as adult is blocked, unless the ally allowed it"(browser) {
+    for (const path of ["/labelled", "/labelled-late"]) {
+      await (await browser.open(`http://fine.test${path}`)).assertBlocked("adult_label");
+    }
+    // A label in the body can be somebody else's text.
+    for (const url of ["http://allowed-again.denied.test/labelled", "http://fine.test/labelled-in-body"]) {
+      await (await browser.open(url)).assertShown(url);
+    }
   },
 
   async "a denied search is blocked, and another is not"(browser) {
@@ -326,6 +337,11 @@ function tiles(kind) {
 
 const PLAYER = '<iframe allow="autoplay; fullscreen"></iframe><iframe title="notice"></iframe>';
 
+const LABEL = '<meta name="rating" content="RTA-5042-1996-1400-1577-RTA">';
+
+/** What the head of a page has besides. */
+const HEADS = new Map([["/labelled", LABEL]]);
+
 /** What each page has besides. Every other path is a plain page. */
 const CONTENTS = new Map([
   [
@@ -337,6 +353,7 @@ const CONTENTS = new Map([
   ...["linked", "passed-on", "named", "shop", "files", "icons"].map((kind) => [`/${kind}`, tiles(kind)]),
   ...["videos", "own-videos", "clock"].map((kind) => [`/${kind}`, `${tiles(kind)}${PLAYER}`]),
   ["/empty", '<input type="search">'],
+  ["/labelled-in-body", LABEL],
   ["/with-other-frame", '<iframe src="http://route.test/"></iframe>'],
 ]);
 
@@ -348,7 +365,12 @@ const server = createServer(async (request, response) => {
   const { pathname } = new URL(request.url, "http://page.test");
   if (pathname === "/found") posted.push((await request.toArray()).join(""));
   response.setHeader("content-type", "text/html");
-  response.end(`<!doctype html><title>page</title><p id="page">page</p><img alt="">${CONTENTS.get(pathname) ?? ""}`);
+  response.write(`<!doctype html><title>page</title>${HEADS.get(pathname) ?? ""}`);
+  if (pathname === "/labelled-late") {
+    await sleep(300);
+    response.write(LABEL);
+  }
+  response.end(`<p id="page">page</p><img alt="">${CONTENTS.get(pathname) ?? ""}`);
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 

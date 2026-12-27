@@ -433,7 +433,7 @@ const searchesInUrl = (rawUrl, parsed) => [
 export function hasSearch(rawUrl) {
     return searchesInUrl(rawUrl, parseUrlComponents(rawUrl)).some(([, text]) => normalizeSearchText(text) !== "");
 }
-function domainMatchesPattern(host, rawPattern) {
+export function domainMatchesPattern(host, rawPattern) {
     const pattern = normalizeDomain(rawPattern);
     if (!pattern)
         return false;

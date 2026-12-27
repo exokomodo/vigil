@@ -998,6 +998,12 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   so. Then `pictures.css` hides the pictures and the video players in frames, and the page itself stays.
 - `help.ts` holds the places to get help that `blocked.html` shows when a search matched the gambling or the explicit
   list. They are among the `help_sites` in `data/list-sources.toml`.
+- `content.ts` looks for the label with which a page says that it is for adults: `<meta name="rating">` with `adult` or
+  with the RTA label, the two forms that
+  [Google reads](https://developers.google.com/search/docs/specialty/explicit/guidelines). It looks in the head only,
+  until the page has loaded, and tells `background.ts` only that there is a label. `adult-label.ts` decides: the page is
+  blocked wherever the list of explicit search words is on, which is the default. Pages of `domains_allow`, of an ally's
+  exception and of the `help_sites` stay open. Nothing is reported.
 - `daemon-link.ts` gets an ally's grants and the signed policy from the daemon, if the managed settings have the
   public keys of the ally and the server (`ally_public_key`, `server_public_key`) and the `device_id`. The browser
   starts `vigil-browser-helper` for that. `grants.ts` checks each signature, and the time that the server signed.
@@ -1034,6 +1040,10 @@ reimplements `verify_grant`, `verify_policy` and `verify_server_time`, so a chan
   [ten browsers below](#browsers-without-the-extension), not with Chrome or Edge. Some browsers
   [share a file](../linux-hardening.md#exceptions-in-the-browser-extension). A page
   that is open when a grant ends stays until it is loaded again or changes its address.
+- A page without a label is not recognised as adult by this rule, and labelling is up to each website. On 2026-12-26 the
+  front pages of 23 well-known adult websites were requested, without a browser. Of the 20 that answered with a page, 17
+  were labelled: 16 in the head, and one only in an HTTP header, which the extension does not see. None of 57 well-known
+  other websites and none of 27 places to get help was. Pages behind a sign-in or an age check were not looked at.
 - When it blocks one of the search engines above, the block page names those of DuckDuckGo, Google and Bing that its
   own settings leave open. It does not know what the policy blocks on the network.
 - An engine may change its addresses. The switches of the signed policy reach only an extension that is

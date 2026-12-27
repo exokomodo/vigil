@@ -9,6 +9,7 @@ import type { MediaSearchBlock } from "./media-search.js";
 export type BlockReason =
   | Exclude<UrlEvaluationResult["reason"], "active_grant" | "default_allow">
   | MediaSearchBlock["reason"]
+  | "adult_label"
   | "policy_unreadable";
 
 const SENTENCES: Readonly<Record<BlockReason, string>> = {
@@ -17,6 +18,7 @@ const SENTENCES: Readonly<Record<BlockReason, string>> = {
   search_query_keyword_deny: "The search contains a word or phrase that is blocked.",
   image_search_deny: "Searching for images is blocked.",
   video_search_deny: "Searching for videos is blocked.",
+  adult_label: "This page labels itself as adult.",
   policy_unreadable: "The settings of the extension cannot be read. Until they can, it blocks every page.",
 };
 

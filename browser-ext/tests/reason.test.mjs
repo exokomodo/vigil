@@ -18,6 +18,7 @@ for (const [label, { describeReason }] of [
       "search_query_keyword_deny",
       "image_search_deny",
       "video_search_deny",
+      "adult_label",
       "policy_unreadable",
     ];
     const sentences = reasons.map(describeReason);

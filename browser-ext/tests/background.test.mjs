@@ -307,6 +307,30 @@ test("a site that the ally allows opens, for as long as the daemon is there", as
   assert.equal(await later, "domain_deny");
 });
 
+test("a page with an adult label is blocked, and the ally can open it", async () => {
+  const site = { type: "allow_domain", value: "labelled.test" };
+  const label = async (browser, url) => {
+    const { blockedUrl } = await browser.ask({ type: "vigil:check_label" }, { url });
+    return blockedUrl && new URL(blockedUrl).searchParams.get("reason");
+  };
+  const browser = await startBackground();
+  await browser.answer({ ...KEYS });
+  browser.endWait();
+  assert.equal(await label(browser, "https://labelled.test/"), "adult_label");
+  assert.equal(await label(browser, "https://www.saa-recovery.org/"), null, "a place to get help");
+  await sendFromDaemon(browser, [signedGrant(site)]);
+  assert.equal(await label(browser, "https://labelled.test/"), null);
+  assert.equal(await label(browser, "https://other.test/"), "adult_label");
+
+  const without = await startBackground();
+  await without.answer({ search_query_deny_lists: [] });
+  assert.equal(await label(without, "https://labelled.test/"), null);
+
+  const unreadable = await startBackground();
+  await unreadable.answer({ domains_deny: "text" });
+  assert.equal(await label(unreadable, "https://labelled.test/"), "policy_unreadable");
+});
+
 test("a pause opens everything, also image search", async () => {
   const browser = await startBackground();
   await browser.answer(RULES);
@@ -759,7 +783,7 @@ test("other keys end the connection, and other rules do not", async () => {
 });
 
 /** Run the content script in an embedded frame, or in a tab when `isTop` is set. */
-function startDocument({ isTop = false } = {}) {
+function startDocument({ isTop = false, readyState = "loading", labels = [] } = {}) {
   const style = new Map();
   class HTMLElement {
     style = {
@@ -819,10 +843,27 @@ function startDocument({ isTop = false } = {}) {
     sendMessage: (message, cb) => frame.sent.push({ message, cb }),
     onMessage: frame.onMessage,
   });
+  /** The head as far as it has arrived, of which the script reads only the ratings. */
+  frame.labels = labels;
+  frame.observers = [];
+  const head = {
+    querySelectorAll(selector) {
+      assert.equal(selector, 'meta[name="rating" i]');
+      return frame.labels.map((content) => ({ getAttribute: () => content }));
+    },
+  };
+  class MutationObserver {
+    constructor(look) {
+      this.look = look;
+    }
+    observe = () => void frame.observers.push(this);
+    disconnect = () => void (frame.observers = frame.observers.filter((other) => other !== this));
+  }
   frame.script = {
     URL,
     window,
-    document: { documentElement: new HTMLElement(), readyState: "loading", addEventListener() {} },
+    document: { documentElement: new HTMLElement(), head, readyState, addEventListener() {}, removeEventListener() {} },
+    MutationObserver,
     HTMLElement,
     HTMLFormElement,
     HTMLInputElement: Field,
@@ -863,15 +904,57 @@ for (const isTop of [false, true]) test(`a document stays hidden until its addre
   assert.equal(unanswered.style.get("visibility"), "hidden");
 });
 
+const askedForLabel = (page) => page.sent.filter(({ message }) => message.type === "vigil:check_label");
+
+test("a page that labels itself as adult is hidden until it is judged", () => {
+  for (const label of ["adult", " Adult ", "RTA-5042-1996-1400-1577-RTA", "rta-5042-1996-1400-1577-rta"]) {
+    const page = startDocument();
+    page.sent[0].cb({ blockedUrl: null });
+    assert.equal(page.style.has("visibility"), false);
+    assert.equal(askedForLabel(page).length, 0);
+
+    page.labels = ["general", label];
+    page.observers[0].look();
+    assert.equal(page.style.get("visibility"), "hidden", label);
+    assert.equal(page.observers.length, 0, "it is judged once");
+    // Structured, because it comes from another realm. The page says nothing else about itself.
+    assert.deepEqual({ ...askedForLabel(page)[0].message }, { type: "vigil:check_label" });
+
+    askedForLabel(page)[0].cb(undefined);
+    assert.equal(page.style.get("visibility"), "hidden", "without an answer it stays hidden");
+    askedForLabel(page)[0].cb({ blockedUrl: "blocked" });
+    assert.equal(page.replacedBy, "blocked");
+  }
+});
+
+test("a label that is there from the start is found too, and an exception shows the page", () => {
+  for (const readyState of ["loading", "complete"]) {
+    const page = startDocument({ readyState, labels: ["adult"] });
+    page.sent[0].cb({ blockedUrl: null });
+    assert.equal(page.style.get("visibility"), "hidden");
+    askedForLabel(page)[0].cb({ blockedUrl: null });
+    assert.equal(page.style.has("visibility"), false);
+    assert.equal(page.replacedBy, null);
+  }
+});
+
+test("any other rating is no label", () => {
+  const labels = ["", "general", "safe for kids", "not adult", "adults", "14 years", null, "RTA", "adult".repeat(10_000)];
+  const page = startDocument({ readyState: "complete", labels });
+  page.sent[0].cb({ blockedUrl: null });
+  assert.equal(askedForLabel(page).length, 0);
+  assert.equal(page.style.has("visibility"), false);
+});
+
 test("a page is watched only after it is allowed, and only when a search is off", () => {
   const page = startDocument();
   const asked = () => page.sent.filter(({ message }) => message.type === "vigil:must_watch_pictures");
   assert.equal(asked().length, 0);
   page.sent[0].cb({ blockedUrl: null });
   assert.equal(asked().length, 1);
-  // The stand-in has no MutationObserver, so watching would fail here.
   asked()[0].cb({ watchPictures: false });
   asked()[0].cb(undefined);
+  assert.equal(page.observers.length, 1, "only the one for a label");
 
   const blocked = startDocument();
   blocked.sent[0].cb({ blockedUrl: "blocked" });
