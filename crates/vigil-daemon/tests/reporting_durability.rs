@@ -764,7 +764,7 @@ async fn a_daemon_that_was_ended_after_the_server_refused_the_release_does_not_r
     let mut agent = world.restart(tmp.path(), now).await.expect("restart");
     assert!(agent.is_released());
     agent.finish_release(now).await.expect("nothing to send");
-    assert!(world.event_kinds().is_empty());
+    assert_eq!(world.event_kinds(), [""; 0]);
     assert!(tmp.path().join("state.json.release-not-counted").exists());
 }
 
