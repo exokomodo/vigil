@@ -89,6 +89,11 @@ test("the page says in words what is about to be published", () => {
   assert.doesNotMatch(summaryLines(searches, USERS, DEVICES).join(), /Content analysis/);
   const excluded = rules({ local_ai: { excluded_sites: ["example.com", "example.org"] } });
   assert.match(summaryLines(excluded, USERS, DEVICES).join(), /never looks at these sites: example\.com, example\.org\. No Vigil client/);
+  assert.doesNotMatch(lines, /Prompts/);
+  const prompts = (interrupts) => summaryLines(rules({ interrupts }), USERS, DEVICES).at(-1);
+  assert.match(prompts({ steps: ["pause", "ally_prompt"] }), /^Prompts .*: pause, then reach your ally\. .*What is blocked stays blocked\.$/);
+  assert.match(prompts({ steps: ["breathe"] }), /"breathe", which this version of Vigil does not know/);
+  assert.match(prompts({ steps: ["block", "pause"] }), /not ones that Vigil accepts/);
   assert.match(summaryLines(rules({ categories: {} }), USERS, DEVICES).join(), /No category of sites is blocked/);
 });
 

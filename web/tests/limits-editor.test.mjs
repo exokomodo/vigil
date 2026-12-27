@@ -2,8 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 
-import { BOUNDS, canonical, editableRules, limitProblem, notMeasured, readTyped, typedLimit, withLimits } from "../dist/limit-rules.js";
-import { fileNames, refusal, signCommand } from "../dist/limits-editor.js";
+import {
+  BOUNDS,
+  canonical,
+  exactPolicy,
+  limitProblem,
+  nextVersion,
+  notMeasured,
+  readLimits,
+  readTyped,
+  typedLimit,
+  withLimits,
+} from "../dist/limit-rules.js";
+import { fileNames, refusal, signCommand } from "../dist/rules-file.js";
 
 const EVENING = {
   id: "social-evening",
@@ -35,9 +46,11 @@ const POLICY = {
 };
 
 function editable(policy = POLICY) {
-  const read = editableRules(canonical(policy));
+  const exact = exactPolicy(canonical(policy));
+  assert.ok(!("problem" in exact), exact.problem);
+  const read = readLimits(exact.policy);
   assert.ok(!("problem" in read), read.problem);
-  return read;
+  return { ...exact, ...read };
 }
 
 function typed(changes = {}) {
@@ -151,14 +164,16 @@ test("editing one rule keeps the others, and settings that this page does not kn
 test("the new rules differ only in the limits, the version and the ID", () => {
   const rules = editable();
   const changed = { ...GAMES, daily_budget_minutes: 20 };
-  assert.deepEqual(withLimits(rules, [EVENING, changed], "pol_new"), {
+  const next = nextVersion(withLimits(rules.policy, [EVENING, changed]));
+  assert.match(next.policy_id, /^pol_[0-9a-f]{32}$/);
+  assert.deepEqual(next, {
     ...POLICY,
-    policy_id: "pol_new",
+    policy_id: next.policy_id,
     policy_version: 8,
     apps: { ...POLICY.apps, limits: [EVENING, changed] },
   });
   const { limits, ...others } = POLICY.apps;
-  assert.deepEqual(withLimits(rules, [], "pol_new").apps, others);
+  assert.deepEqual(withLimits(rules.policy, []).apps, others);
   assert.equal(canonical(rules.policy), canonical(POLICY));
   assert.deepEqual(editable({ ...POLICY, apps: others }).limits, []);
 });
@@ -172,12 +187,12 @@ test("rules that this page would change by reading them are not edited", () => {
     canonical(POLICY).replace('"later":', '"later":1,"later":'),
     JSON.stringify(POLICY, null, 1),
   ]) {
-    assert.match(editableRules(payload).problem, /without changing something/, payload);
+    assert.match(exactPolicy(payload).problem, /without changing something/, payload);
   }
 });
 
 test("limits that this page cannot read are never replaced by none", () => {
-  const withApps = (apps) => editableRules(canonical({ ...POLICY, apps }));
+  const withApps = (apps) => readLimits({ ...POLICY, apps });
   for (const apps of [
     null,
     [],

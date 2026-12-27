@@ -24,6 +24,7 @@ import { setupReadiness } from "./readiness.js";
 import { recordViewText } from "./record-views.js";
 import { enrollerHtml } from "./device-enroller.js";
 import { setupLimitsEditor } from "./limits-editor.js";
+import { setupPromptsEditor } from "./prompts-editor.js";
 import { setupExcludedSites, setupSiteForm } from "./excluded-sites.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
@@ -145,6 +146,7 @@ const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
 const releaseDevice = setupReleaseDevice(answerConsole);
 const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
 const limitsEditor = setupLimitsEditor({ request: apiFetch, setStatus });
+const promptsEditor = setupPromptsEditor({ request: apiFetch, setStatus });
 const ruleChanges = setupRuleChanges("user", { request: userFetch, setStatus: setUserStatus });
 const modRuleChanges = setupRuleChanges("mod", { request: apiFetch, setStatus });
 const modReviews = setupModeratorReviews({
@@ -237,6 +239,7 @@ async function loadDashboard(notice) {
         renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
         publishRules.show(data.moderator_id, users, distinct, data.unlisted_sites ?? []);
         limitsEditor.show(data.moderator_id, users, distinct);
+        promptsEditor.show(data.moderator_id, users, distinct);
         void releaseDevice.show(data.moderator_id, users, distinct, data.release_keys ?? []);
         addDevice.show(data.moderator_id, users, data.devices);
         void moderators.show(data.moderator_id, users);
@@ -258,6 +261,7 @@ async function loadDashboard(notice) {
         syncSelectedUserRole(undefined);
         publishRules.showUnavailable();
         limitsEditor.showUnavailable();
+        promptsEditor.showUnavailable();
         releaseDevice.showUnavailable();
         addDevice.showUnavailable();
         moderators.showUnavailable();
@@ -271,6 +275,7 @@ async function loadDashboard(notice) {
             sessionToken = null;
             publishRules.clear();
             limitsEditor.clear();
+            promptsEditor.clear();
             siteForm.clear();
             releaseDevice.clear();
             addDevice.clear();
@@ -1278,6 +1283,7 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(siteForm.form, siteForm.submit);
     onSubmit(publishRules.form, publishRules.submit);
     onSubmit(limitsEditor.form, limitsEditor.submit);
+    onSubmit(promptsEditor.form, promptsEditor.submit);
     onSubmit(releaseDevice.form, releaseDevice.submit);
     onSubmit(addDevice.personForm, addDevice.submitPerson);
     onSubmit(addDevice.deviceForm, addDevice.submitDevice);
