@@ -147,11 +147,11 @@ test("the form shows what a site loosens and forgets the answer when the sites c
   assert.doesNotMatch(shown(), /Can be added/);
 });
 
-test("both views say that nothing uses the list yet", () => {
+test("both views say that no client analyses pages yet, and what the list does today", () => {
   const page = fs.readFileSync(new URL("../dist/index.html", import.meta.url), "utf8");
   const cards = page.split("<h2>Sites That Content Analysis Never Looks At</h2>").slice(1);
   assert.equal(cards.length, 2);
   for (const card of cards) {
-    assert.match(card.slice(0, 200), /No Vigil client analyses pages yet.*protects nobody today/);
+    assert.match(card.slice(0, 500), /No Vigil client analyses pages yet.*one use: on a search engine.*before it is sent.*connected to Vigil on Linux/);
   }
 });

@@ -1,5 +1,5 @@
 // The sites that content analysis never looks at: which ones the rules have, and how an ally adds some. The list is part of
-// the signed rules, so this page changes nothing by itself. No client analyses pages yet, and index.html says so.
+// the signed rules, so this page changes nothing by itself. No client analyses pages yet, and index.html says so and what the list does today.
 
 import { readDomain } from "./ask-access.js";
 import { type Step, signSteps, stepList } from "./block-suggestions.js";
@@ -191,7 +191,7 @@ export function setupSiteForm(page: SitesConsole) {
       ...shown,
       textEl("h3", "Can be added"),
       listOf(sites.map((site) => `${site}, with every name below it`)),
-      textEl("p", "This loosens the rules: once a client analyses pages, Vigil will not look at any page of these sites. Nothing changed yet. Only you can add them, with your signing key. If a device has rules of its own, change those too."),
+      textEl("p", "This loosens the rules: once a client analyses pages, Vigil will not look at any page of these sites. If one is a search engine, a browser extension that is connected to Vigil on Linux will not check a search there before it is sent. Nothing changed yet. Only you can add them, with your signing key. If a device has rules of its own, change those too."),
       stepList(addSteps(sites), page),
     ];
   }

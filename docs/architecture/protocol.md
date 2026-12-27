@@ -114,7 +114,7 @@ payload when empty, so a policy without it keeps its bytes, hash and signature.
 - The console checks sites for an ally, says how to add them, and shows the list to the user and their allies.
   [Nothing there changes the policy](./server.md#sites-left-out-of-content-analysis).
 
-**No client analyses content yet, so nothing uses the list.** The browser extension checks the policy and keeps the list.
+**No client analyses content yet.** The browser extension checks the policy and keeps the list. It uses the list only to [leave out search engines while somebody types](./platforms.md#browser-extension).
 A client older than the field accepts the policy and ignores the list. That is safe only because no such client reads
 page text, so the first one that does has to know the field.
 

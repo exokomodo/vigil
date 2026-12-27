@@ -161,7 +161,7 @@ export function summaryLines(rules, users, devices) {
         ...(rules.excludedSites.length === 0
             ? []
             : [
-                `Content analysis never looks at these sites: ${rules.excludedSites.join(", ")}. No Vigil client analyses pages yet, so nothing uses this list today.`,
+                `Content analysis never looks at these sites: ${rules.excludedSites.join(", ")}. No Vigil client analyses pages yet. Today the list has one use: on a search engine that is in it, a browser extension that is connected to Vigil on Linux does not check a search before it is sent.`,
             ]),
     ];
 }

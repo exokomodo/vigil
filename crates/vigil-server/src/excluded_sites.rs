@@ -1,7 +1,8 @@
 //! The sites that a user's rules leave out of content analysis, for the user and for their moderators, and a check of
 //! sites that a moderator wants to add.
 //!
-//! The list is in the signed policy, so nothing here changes it. No client analyses pages yet.
+//! The list is in the signed policy, so nothing here changes it. No client analyses pages yet. The browser
+//! extension uses the list for searches that are typed and not sent.
 
 use std::sync::Arc;
 
