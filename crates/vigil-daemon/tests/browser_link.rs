@@ -7,7 +7,7 @@ mod common;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{T0, UPTIME, World};
 use serde_json::{Value, json};
@@ -165,9 +165,11 @@ async fn the_extension_gets_the_signed_grants_and_the_signed_time() {
     verify_server_time(server, agent.device_id(), T0 + 10, version, signature)
         .expect("signed by the server");
 
+    let asked = Instant::now();
     beat(&world, &mut agent, UPTIME + 70, T0 + 70).await;
     let later = |message: &Value| message["time"]["server_unix_ts"] == T0 + 70;
-    let latest = message_where(&mut messages, later).await;
+    let mut latest = message_where(&mut messages, later).await["time"].take();
+    let arrived = Instant::now();
 
     // The server's clock is set back. The extension keeps the time that it has.
     world.clock.set(T0 + 30);
@@ -175,11 +177,19 @@ async fn the_extension_gets_the_signed_grants_and_the_signed_time() {
     assert!(report.expect("heartbeat").acknowledged);
 
     // A browser that starts later gets everything at once.
+    let least = arrived.elapsed().as_secs();
     let (mut second, mut second_messages) = start_helper(&socket);
-    assert_eq!(
-        next_message(&mut second_messages).await["time"],
-        latest["time"]
+    let mut again = next_message(&mut second_messages).await["time"].take();
+    // The age goes on by a real clock, also while this test runs. The daemon got the time after it asked and before the
+    // first browser had it.
+    let age = again["age_secs"].take().as_u64().expect("age");
+    let most = asked.elapsed().as_secs();
+    assert!(
+        (least..=most).contains(&age),
+        "{age} s old, not {least} to {most}"
     );
+    latest["age_secs"].take();
+    assert_eq!(again, latest);
     // The browser hangs up by closing standard input.
     drop(second.stdin.take());
     let status = timeout(PATIENCE, second.wait()).await.expect("ends");
