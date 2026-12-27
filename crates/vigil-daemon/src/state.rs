@@ -18,6 +18,7 @@ use crate::journal::{JOURNAL_FILE, Journal};
 use crate::limit_watch::LimitWatch;
 use crate::outbox::Outbox;
 use crate::usage_today::UsageDay;
+use crate::use_reports::UseReports;
 
 /// Version of the file layout. A daemon refuses a file with a number it does not know, and says so apart
 /// when the file is from a newer daemon.
@@ -153,6 +154,9 @@ pub struct DaemonState {
     /// Uses of single-use grants. Files from before they were recorded do not have it.
     #[serde(default)]
     pub grant_uses: GrantUses,
+    /// The grants for one use that the server still hears about. Files from before that was reported do not have it.
+    #[serde(default)]
+    pub use_reports: UseReports,
     /// Hashes of the releases and key holder changes that were refused, so that each is reported once.
     #[serde(default)]
     pub refused_releases: BTreeSet<String>,
@@ -223,6 +227,7 @@ impl DaemonState {
             unreadable_grants: BTreeSet::new(),
             refused_policy: None,
             grant_uses: GrantUses::default(),
+            use_reports: UseReports::default(),
             refused_releases: BTreeSet::new(),
             last_heartbeat_ack_at: None,
             app_limits: AppLimitTracker::default(),

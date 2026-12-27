@@ -6,7 +6,7 @@ mod common;
 use std::path::Path;
 use std::time::Instant;
 
-use common::{Link, T0, UPTIME, World};
+use common::{ALLY, Link, T0, UPTIME, World};
 use vigil_core::{
     GrantScope, PolicyBundle, StarterProfileKind, TYPE_A, UnlockGrant, build_query,
     build_starter_policy, parse_query, sign_grant,
@@ -280,4 +280,104 @@ async fn state_saved_before_uses_were_recorded_still_loads() {
     store(&world, grant(&agent, "grt_once", site()));
     beat(&world, &mut agent, 1, T0 + 11).await;
     assert!(opens(&agent, SITE).await);
+}
+
+/// What the server knows of the use of [`SITE`]'s grant: when it last heard of it, and when the use ends.
+fn reported(world: &World) -> Option<(u64, Option<u64>)> {
+    let found = world.state.db.find_assigned_request("grt_once", ALLY);
+    let granted = found.expect("read").expect("request").granted;
+    let reported = granted.expect("granted").reported_use;
+    reported.map(|r| (r.reported_at, r.ends_at))
+}
+
+fn approve(world: &World, agent: &DaemonAgent, expires_at: u64) {
+    let mut grant = grant(agent, "grt_once", site());
+    grant.expires_at = expires_at;
+    let envelope = sign_grant(&grant, &world.moderator).expect("sign");
+    world.ask(agent.device_id(), "grt_once");
+    world.approve_request("grt_once", grant, envelope);
+}
+
+#[tokio::test]
+async fn the_server_hears_whether_a_grant_was_used_and_when_its_use_ends() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = blocking_daemon(&world, tmp.path()).await;
+    approve(&world, &agent, T0 + 5 * HOUR);
+    beat(&world, &mut agent, UPTIME + 10, T0 + 10).await;
+    assert_eq!(reported(&world), None, "fetched with this heartbeat");
+    beat(&world, &mut agent, UPTIME + 70, T0 + 70).await;
+    assert_eq!(reported(&world), Some((T0 + 70, None)));
+
+    assert!(opens(&agent, SITE).await);
+    let end = Some(T0 + 70 + HOUR);
+    beat(&world, &mut agent, UPTIME + 130, T0 + 130).await;
+    assert_eq!(reported(&world), Some((T0 + 130, end)));
+    assert!(
+        world
+            .events()
+            .iter()
+            .all(|(_, event)| !event.to_string().contains("grt_once")),
+        "no event names it"
+    );
+}
+
+#[tokio::test]
+async fn an_unused_grant_is_reported_until_the_server_heard_of_it_after_its_end() {
+    let mut world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = blocking_daemon(&world, tmp.path()).await;
+    let expires_at = T0 + 600;
+    approve(&world, &agent, expires_at);
+    beat(&world, &mut agent, UPTIME + 10, T0 + 10).await;
+    beat(&world, &mut agent, UPTIME + 70, T0 + 70).await;
+    assert_eq!(reported(&world), Some((T0 + 70, None)));
+
+    // The grant ends while there is no server, and the daemon restarts before there is one again.
+    world.set_link(Link::Down).await;
+    let failed = agent.send_heartbeat(UPTIME + 700, T0 + 700).await;
+    failed.expect_err("offline");
+    drop(agent);
+    assert_eq!(
+        vigil_state(tmp.path())["use_reports"],
+        serde_json::json!({ "grt_once": expires_at })
+    );
+    world.set_link(Link::Up).await;
+    let restarted = world.restart(tmp.path(), T0 + 800).await;
+    let mut agent = restarted.expect("restart");
+    beat(&world, &mut agent, 10, T0 + 810).await;
+    assert_eq!(
+        reported(&world),
+        Some((T0 + 70, None)),
+        "a daemon that started asks first what the server reads"
+    );
+    beat(&world, &mut agent, 70, T0 + 870).await;
+    assert_eq!(reported(&world), Some((T0 + 870, None)));
+    assert_eq!(
+        vigil_state(tmp.path())["use_reports"],
+        serde_json::json!({})
+    );
+    beat(&world, &mut agent, 130, T0 + 930).await;
+    assert_eq!(reported(&world), Some((T0 + 870, None)), "no longer named");
+}
+
+#[tokio::test]
+async fn an_older_server_is_not_told_about_uses_and_still_accepts_every_heartbeat() {
+    let mut world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = blocking_daemon(&world, tmp.path()).await;
+    approve(&world, &agent, T0 + 5 * HOUR);
+    world.set_link(Link::HidesGrantUses).await;
+    beat(&world, &mut agent, UPTIME + 10, T0 + 10).await;
+    assert!(opens(&agent, SITE).await);
+    beat(&world, &mut agent, UPTIME + 70, T0 + 70).await;
+    beat(&world, &mut agent, UPTIME + 130, T0 + 130).await;
+    assert_eq!(reported(&world), None, "it would refuse the heartbeat");
+
+    // Once the server is updated, it hears of the use that began before.
+    world.set_link(Link::Up).await;
+    beat(&world, &mut agent, UPTIME + 190, T0 + 190).await;
+    beat(&world, &mut agent, UPTIME + 250, T0 + 250).await;
+    let end = Some(T0 + 10 + HOUR);
+    assert_eq!(reported(&world), Some((T0 + 250, end)));
 }
