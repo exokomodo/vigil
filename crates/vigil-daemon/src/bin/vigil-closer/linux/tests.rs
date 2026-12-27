@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{BufRead as _, BufReader};
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
-use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+use std::os::unix::process::ExitStatusExt as _;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 
@@ -155,7 +155,7 @@ fn a_process_that_differs_from_the_order_is_left_alone() {
 #[test]
 fn a_process_that_no_order_may_end_is_left_alone() {
     let mut program = Program::sleep();
-    for (status, cgroup, refusal) in [
+    let cases = [
         ("Uid:\t0\t0\t0\t0\n", SESSION, CloserRefusal::SystemAccount),
         (
             "Uid:\t998\t998\t998\t998\n",
@@ -175,7 +175,8 @@ fn a_process_that_no_order_may_end_is_left_alone() {
         ),
         (PERSON, "", CloserRefusal::CannotRead),
         ("", SESSION, CloserRefusal::CannotRead),
-    ] {
+    ];
+    for (place, (status, cgroup, refusal)) in cases.into_iter().enumerate() {
         program.write("status", PERSON);
         program.write("cgroup", SESSION);
         let mut order = program.order();
@@ -184,7 +185,7 @@ fn a_process_that_no_order_may_end_is_left_alone() {
         if let Some(observed) = observe(program.dir.path(), program.pid()) {
             order = CloseOrder::new(program.pid(), &observed);
         }
-        assert_eq!(program.close(&order), refused(refusal), "{status}{cgroup}");
+        assert_eq!(program.close(&order), refused(refusal), "case {place}");
     }
     program.assert_untouched();
 }
@@ -192,12 +193,13 @@ fn a_process_that_no_order_may_end_is_left_alone() {
 #[test]
 fn a_program_that_is_never_closed_is_left_alone() {
     let programs = tempfile::tempdir().expect("tempdir");
-    let sleep = ["/usr/bin/sleep", "/bin/sleep"].into_iter();
-    let sleep = sleep.map(Path::new).find(|path| path.exists());
+    // Not `sleep` under another name: where one program is all the coreutils, it goes by its name and ends at once.
+    let bash = ["/usr/bin/bash", "/bin/bash"].into_iter();
+    let bash = bash.map(Path::new).find(|path| path.exists());
     for name in ["orca", "swaylock", "gnome-shell", "xterm"] {
         let path = programs.path().join(name);
-        symlink(sleep.expect("sleep"), &path).expect("link");
-        let mut program = Program::start(Command::new(path).arg0("sleep").arg("60"));
+        symlink(bash.expect("bash"), &path).expect("link");
+        let mut program = Program::start(Command::new(path).args(["-c", "read line"]));
         let never = refused(CloserRefusal::NeverClosed);
         assert_eq!(program.close(&program.order()), never, "{name}");
         program.assert_untouched();

@@ -313,8 +313,12 @@ mod tests {
             process.session_uid = Some(uid);
             CloseOrder::new(42, &process).objection(&process)
         };
+        // The messages give the place in the list, because the log of a test is no place for account numbers.
+        let first_without = |uids: &[u32], expected: Option<CloserAnswer>| {
+            uids.iter().position(|uid| refusal(*uid) != expected)
+        };
         // Root, a system account, a sign-in screen, a service with an account of its own, nobody, and no account.
-        for uid in [
+        let system = [
             0,
             1,
             999,
@@ -325,14 +329,12 @@ mod tests {
             65_534,
             65_535,
             u32::MAX,
-        ] {
-            let expected = Some(CloserAnswer::Refused(CloserRefusal::SystemAccount));
-            assert_eq!(refusal(uid), expected, "{uid}");
-        }
+        ];
+        let refused = Some(CloserAnswer::Refused(CloserRefusal::SystemAccount));
+        assert_eq!(first_without(&system, refused), None);
         // The last two are from systemd-homed and from a directory service.
-        for uid in [1000, 1001, 60_001, 1_234_567_890] {
-            assert_eq!(refusal(uid), None, "{uid}");
-        }
+        let people = [1000, 1001, 60_001, 1_234_567_890];
+        assert_eq!(first_without(&people, None), None);
     }
 
     #[test]
@@ -437,7 +439,7 @@ mod tests {
     fn a_message_that_is_not_exactly_an_order_is_refused() {
         let good = r#"{"close":{"pid":42,"start_time":1,"uid":1000,"comm_b64":"Z2FtZQ=="}}"#;
         assert!(CloserRequest::parse(&message(good)).is_ok());
-        for (from, to) in [
+        let replaced = [
             ("}}", r#","signal":9}}"#),
             ("}}", r#","pid":43}}"#),
             (r#","uid":1000"#, ""),
@@ -452,13 +454,14 @@ mod tests {
             // Sixteen bytes, which Linux never keeps.
             ("Z2FtZQ==", "MDEyMzQ1Njc4OWFiY2RlZg=="),
             ("close", "run"),
-        ] {
+        ];
+        for (place, (from, to)) in replaced.into_iter().enumerate() {
             let changed = good.replacen(from, to, 1);
             assert_ne!(changed, good);
             assert_eq!(
                 CloserRequest::parse(&message(&changed)),
                 Err(CloserRefusal::Malformed),
-                "{changed}"
+                "change {place}"
             );
         }
         let whole = message(good);

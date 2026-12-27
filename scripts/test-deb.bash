@@ -328,29 +328,45 @@ inside() {
   useradd --create-home sam
   person=$(id -u sam)
   name=quiet-game
-  cp /usr/bin/sleep "/test/${name}"
-  install -m 4755 /usr/bin/sleep /test/with-root
+  # Copies of bash that wait. A copy of `sleep` ends at once where one program is all the coreutils, as in Ubuntu.
+  mkfifo --mode 666 /test/never
+  echo 'read -r _ <>/test/never' >/test/wait.bash
+  cp /bin/bash "/test/${name}"
+  install -m 4755 /bin/bash /test/with-root
   run_as_sam() { systemd-run --quiet --uid sam --unit "$1" --slice "$2" --property KillMode=process "${@:3}"; }
   pid_of() { systemctl show --property MainPID --value "$1"; }
   # `systemd-run` returns before the program has its name.
   runs() { [[ $(cat "/proc/$(pid_of "$1")/comm") == "$2" ]]; }
-  run_as_sam game "user-${person}.slice" --property Type=exec "/test/${name}" 600
-  wait_for "a program of a person runs" 5 runs game "${name}"
+  # Waits until a unit runs the program. If it does not, the log says why.
+  starts() {
+    local what=$1 unit=$2 deadline=$((SECONDS + 5))
+    until runs "${unit}" "$3" 2>/dev/null; do
+      if ((SECONDS >= deadline)); then
+        systemctl status --no-pager --lines 20 "${unit}" || true
+        journalctl --no-pager --lines 20 --unit "${unit}"
+        fail "${what} (waited 5 s)"
+      fi
+      sleep 0.1
+    done
+    ok "${what}"
+  }
+  run_as_sam game "user-${person}.slice" --property Type=exec "/test/${name}" /test/wait.bash
+  starts "a program of a person runs" game "${name}"
   pid=$(pid_of game)
   [[ $(ask _vigil "$(order_for "${pid}")") == '"closed"' && ! -e /proc/${pid} ]] || fail "it was not ended"
   ok "a program of a person ends"
 
   # As a service, with the account of the person.
-  run_as_sam background system.slice --property Type=exec "/test/${name}" 600
-  wait_for "a service of a person runs" 5 runs background "${name}"
+  run_as_sam background system.slice --property Type=exec "/test/${name}" /test/wait.bash
+  starts "a service of a person runs" background "${name}"
   service=$(pid_of background)
   [[ $(ask _vigil "$(order_for "${service}")") == '{"refused":"outside_session"}' ]] || fail "a service was not refused"
   [[ $(ask _vigil "$(order_for "$(property MainPID)")") == '{"refused":"system_account"}' ]] || fail "the daemon was not refused"
   [[ $(ask _vigil "$(order_for "$(pid_of dbus.service)")") == '{"refused":"system_account"}' ]] || fail "D-Bus was not refused"
   run_as_sam stubborn "user-${person}.slice" bash -c 'trap "" TERM; exec sleep 600'
-  run_as_sam becomes-root "user-${person}.slice" bash -c 'trap "exec /test/with-root 600" TERM; while :; do sleep 0.2; done'
-  wait_for "a program that ignores the request runs" 5 runs stubborn sleep
-  wait_for "a program that starts another one runs" 5 runs becomes-root bash
+  run_as_sam becomes-root "user-${person}.slice" bash -c 'trap "exec /test/with-root -p /test/wait.bash" TERM; while :; do sleep 0.2; done'
+  starts "a program that ignores the request runs" stubborn sleep
+  starts "a program that starts another one runs" becomes-root bash
   stubborn=$(pid_of stubborn)
   becomes_root=$(pid_of becomes-root)
   sleep 1
