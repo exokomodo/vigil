@@ -140,8 +140,8 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 
 A database from an earlier version may also have `offline_release_codes`. Nothing reads or changes it any more.
 
-No table has a column for images or page content. A test fails when a column that can hold text is added without
-review.
+No table has a column for images or page content. A test fails when a column is added without review, or without a mark
+that says whether [the operator is meant to read it](./private-data.md).
 
 ## Routes and authentication
 

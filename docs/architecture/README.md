@@ -10,6 +10,7 @@ Start with [ARCHITECTURE.md](../../ARCHITECTURE.md) for the overview.
 | [protocol.md](./protocol.md) | What goes over the wire, what is signed, and how is replay prevented? |
 | [trust-and-keys.md](./trust-and-keys.md) | Who holds which key, and what can each key authorize? |
 | [server.md](./server.md) | What does the server store, and how is each route authenticated? |
+| [private-data.md](./private-data.md) | What can the operator of the server read, and what is meant to become private? |
 | [platforms.md](./platforms.md) | What enforces filtering on each platform, and how is it built? |
 | [features.md](./features.md) | Is a given feature implemented, partial or planned? |
 

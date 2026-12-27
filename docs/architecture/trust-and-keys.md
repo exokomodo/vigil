@@ -81,7 +81,8 @@ key, and the public signing key. If the keys are absent or do not match, neither
 
 Secrets are encrypted by `encrypt_secret` in `crates/vigil-server/src/db.rs`, using a SHA-256 counter
 keystream with an HMAC-SHA256 tag. Only offline secrets and alert channel settings are encrypted.
-Events, check-ins, suggestions of what to block and policies are stored in the clear. End-to-end encryption is planned in #38.
+Events, check-ins, suggestions of what to block and policies are stored in the clear. End-to-end encryption is planned in #38,
+and [private-data.md](./private-data.md) says for what.
 
 ### Lost keys
 

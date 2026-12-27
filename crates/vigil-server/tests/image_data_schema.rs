@@ -3,6 +3,9 @@
 //! The columns are read from a new database and the fields from the source of every crate, so a new one
 //! fails these tests until it is listed in `testdata/reviewed_fields.txt`. One that is named after media
 //! or holds a frame fails even when it is listed.
+//!
+//! The list has every column, also those for numbers, and says for each whether the operator of the server may go on
+//! reading it. `docs/architecture/private-data.md` explains the marks.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -12,6 +15,10 @@ use rusqlite::Connection;
 use vigil_server::db::Database;
 
 const REVIEWED: &str = include_str!("../testdata/reviewed_fields.txt");
+
+/// What the list says about a column: whether it is to become unreadable for the operator (#38). It does not say that
+/// anything is encrypted.
+const MARKS: [&str; 3] = [" clear", " partly", " private"];
 
 const MEDIA_WORDS: [&str; 24] = [
     "bitmap",
@@ -317,21 +324,26 @@ fn is_media_field(field: &Field) -> bool {
         || field.aliases.iter().any(|alias| names_media(alias))
 }
 
-/// Compare what exists with the lines in the reviewed list that start with `prefix`.
+/// A line of the reviewed list about a column without its mark, or `None` if it has none.
+fn without_mark(line: &str) -> Option<&str> {
+    MARKS.iter().find_map(|mark| line.strip_suffix(mark))
+}
+
+/// Compare what exists with the lines in the reviewed list that start with `prefix`, whatever their marks.
 fn assert_reviewed(prefix: &str, found: &BTreeSet<String>) {
     let reviewed: BTreeSet<_> = REVIEWED
         .lines()
         .filter(|line| line.starts_with(prefix))
-        .map(str::to_owned)
+        .map(|line| without_mark(line).unwrap_or(line).to_owned())
         .collect();
     let new: Vec<_> = found.difference(&reviewed).cloned().collect();
     let gone: Vec<_> = reviewed.difference(found).cloned().collect();
     assert!(
         new.is_empty() && gone.is_empty(),
         "Vigil never stores or sends image data.\n\
-         These can hold content and have not been reviewed. If they cannot carry an image, and the \
-         server checks what a device or user writes there, add them to \
-         crates/vigil-server/testdata/reviewed_fields.txt:\n{}\n\n\
+         These have not been reviewed. If they cannot carry an image, and the server checks what a \
+         device or user writes there, add them to crates/vigil-server/testdata/reviewed_fields.txt. \
+         A column needs a mark after it, as docs/architecture/private-data.md says:\n{}\n\n\
          These no longer exist and must be removed from it:\n{}\n",
         new.join("\n"),
         gone.join("\n"),
@@ -367,7 +379,7 @@ fn every_serialized_field_that_can_hold_content_is_reviewed() {
 }
 
 #[test]
-fn every_database_column_that_can_hold_content_is_reviewed() {
+fn every_database_column_is_reviewed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("vigil.db");
     Database::open(&path, [0; 32]).expect("create");
@@ -385,17 +397,31 @@ fn every_database_column_that_can_hold_content_is_reviewed() {
         .expect("columns");
     assert!(columns.iter().any(|(table, ..)| table == "tamper_events"));
 
-    let content = columns.iter().filter(|(.., kind)| kind != "INTEGER");
-    let found = content
-        .inspect(|(table, column, _)| {
+    let found = columns
+        .iter()
+        .inspect(|(table, column, kind)| {
             assert!(
-                !names_media(table) && !names_media(column),
+                kind == "INTEGER" || (!names_media(table) && !names_media(column)),
                 "{table}.{column}"
             );
         })
         .map(|(table, column, kind)| format!("column {table}.{column} {kind}"))
         .collect();
     assert_reviewed("column ", &found);
+}
+
+#[test]
+fn every_database_column_is_marked_clear_or_private() {
+    let unmarked: Vec<_> = REVIEWED
+        .lines()
+        .filter(|line| line.starts_with("column ") && without_mark(line).is_none())
+        .collect();
+    assert!(
+        unmarked.is_empty(),
+        "Say whether the operator of the server may read these. Add `clear`, `partly` or `private` to the line in \
+         crates/vigil-server/testdata/reviewed_fields.txt, as docs/architecture/private-data.md explains:\n{}\n",
+        unmarked.join("\n"),
+    );
 }
 
 #[test]

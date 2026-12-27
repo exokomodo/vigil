@@ -103,7 +103,7 @@ the crate named in the section heading.
 | F-076 | DNS over TLS and WireGuard setup | Partial | `src/dns_gateway.rs`. No listener or command |
 | F-077 | Gateway witness check | Partial | `src/dns_gateway.rs`. The binary never runs it. Only queries to a profile bound to a device count, and nothing checks that the profile ID is secret |
 | F-078 | Apple MDM check-in and commands | Partial | `src/mdm.rs`. Requests need the enrollment secret and an `Mdm-Signature` by the identity certificate pinned to it; who issued the certificate is not checked. Commands of a moderator who lost their role are cancelled, and a profile is removed only after a release. Does not send push notifications |
-| F-079 | End-to-end encryption of user data | Planned | #38 |
+| F-079 | End-to-end encryption of user data | Planned | #38. [What it is meant to cover](./private-data.md) |
 | F-080 | Organizations | Planned | #46 |
 | F-081 | Subscriptions on the hosted service | Planned | #47 |
 | F-119 | Moderator assignment roles, with a read-only `viewer` | Implemented | `src/api.rs` (`ensure_moderator_signing_role`), `src/db.rs` (`check_assignment_change`), `web/src/app.ts` |
