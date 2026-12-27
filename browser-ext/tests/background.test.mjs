@@ -1381,9 +1381,10 @@ function startEngine({ judgesTyping = true, ...options } = {}) {
       return page;
     },
     /** Types into `box`, so that it holds `text` with the cursor at the `|`. */
-    type(box, text, { from = text.indexOf("|"), ...details } = {}) {
-      box.value = text.replace("|", "");
-      Object.assign(box, { selectionStart: from, selectionEnd: text.indexOf("|") });
+    type(box, text, { from, ...details } = {}) {
+      const [before, after] = text.split("|");
+      box.value = before + after;
+      Object.assign(box, { selectionStart: from ?? before.length, selectionEnd: before.length });
       page.fire("input", { target: box, isComposing: false, ...details });
     },
   });
