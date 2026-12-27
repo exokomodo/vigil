@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only for `make test/e2e/android`. This is an app of its own, and nothing of it is in the Vigil app. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <application android:usesCleartextTraffic="true">
+        <activity
+            android:name="com.exokomodo.vigil.e2e.ProbeActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|uiMode"
+            android:exported="true"
+            android:launchMode="singleTask" />
+    </application>
+</manifest>

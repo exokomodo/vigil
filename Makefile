@@ -238,6 +238,14 @@ test/e2e/browser-ext/chromium: ## The same in Chromium only (CHROMIUM=path)
 test/e2e/browser-ext/firefox: ## The same in Firefox only (FIREFOX=path)
 	$(SUDO) scripts/e2e/extension.bash firefox "$(FIREFOX)" browser-ext
 
+# With VIGIL_E2E_LOGS=path the logs of a run that failed are kept there.
+.PHONY: test/e2e/android
+test/e2e/android: build/shims/android ## Run the Android app in an emulator (Linux with KVM, needs the SDK's emulator, see scripts/e2e/android.bash)
+	$(CARGO) build -p vigil-server -p vigil-cli
+	./shims/android/gradlew -p shims/android :app:assembleDebugAndroidTest
+	scripts/e2e/android.bash "$${CARGO_TARGET_DIR:-target}/debug" shims/android/app/build/outputs/apk/debug/app-debug.apk \
+		shims/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+
 # SUDO=sudo runs only the test as root, not the build. Needs debootstrap and systemd-nspawn, so `test` leaves it out.
 .PHONY: test/deb
 test/deb: build/deb ## Install, upgrade and remove the .deb in a container (Linux only, SUDO=sudo unless root)

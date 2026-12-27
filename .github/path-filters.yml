@@ -94,7 +94,7 @@ apple:
   - Cargo.toml
   - Cargo.lock
   - rust-toolchain.toml
-android:
+android: &android
   - *ci
   - *licenses
   - shims/android/**
@@ -107,3 +107,7 @@ android:
   - Cargo.toml
   - Cargo.lock
   - rust-toolchain.toml
+# The app together with the server and vigilctl.
+android_emulator:
+  - *android
+  - *rust
