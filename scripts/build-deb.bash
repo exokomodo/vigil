@@ -88,6 +88,13 @@ uuid=$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "${gnome}/metadata.json")
 [[ -n ${uuid} ]] || fail "the GNOME extension has no ID."
 install -D -m 0644 -t "${root}/usr/share/gnome-shell/extensions/${uuid}" \
   "${gnome}/metadata.json" "${gnome}/unknown.svg" "${gnome}/"*.js
+# Plasma finds it there. Each user adds it to a panel. Two of its files are links to those of the GNOME extension, and
+# install copies what they lead to.
+plasma=crates/vigil-daemon/desktop/plasma
+widget=$(sed -n 's/^ *"Id": "\(.*\)",$/\1/p' "${plasma}/metadata.json")
+[[ -n ${widget} ]] || fail "the Plasma widget has no ID."
+install -D -m 0644 -t "${root}/usr/share/plasma/plasmoids/${widget}" "${plasma}/metadata.json"
+install -D -m 0644 -t "${root}/usr/share/plasma/plasmoids/${widget}/contents/ui" "${plasma}/contents/ui/"*
 install -D -m 0644 LICENSE "${root}/usr/share/doc/vigil-daemon/copyright"
 # A release builds the server in the same command.
 node scripts/third-party-licenses.mjs --output "${root}/usr/share/doc/vigil-daemon/THIRD-PARTY-LICENSES.txt" \

@@ -181,6 +181,11 @@ inside() {
   all_filled "${gnome}"/{metadata.json,extension.js,front.js,icon.js,picture.js,switch.js,prefs.js,unknown.svg} ||
     fail "the GNOME extension is incomplete"
   ok "the GNOME extension is there, with the icon of the screen time"
+  local plasma=/usr/share/plasma/plasmoids/com.exokomodo.vigil.screentime
+  all_filled "${plasma}"/{metadata.json,contents/ui/{main.qml,watch.mjs,picture.mjs,unknown.svg}} ||
+    fail "the Plasma widget is incomplete"
+  [[ -z $(find "${plasma}" -type l) ]] || fail "the Plasma widget has links in it"
+  ok "the Plasma widget is there"
   grep -q 'disclaims copyright' /usr/share/doc/vigil-daemon/THIRD-PARTY-LICENSES.txt ||
     fail "the licence texts of the dependencies are missing, or SQLite's is"
   ok "the licence texts of the dependencies are there"
@@ -189,6 +194,7 @@ inside() {
   packages purge vigil-daemon
   [[ ! -e /var/lib/vigil && ! -e /etc/vigil ]] && none_exists "${chromium[@]}" "${firefox_based[@]}" || fail "files were left"
   [[ ! -e ${gnome} ]] || fail "the GNOME extension was left"
+  [[ ! -e ${plasma} ]] || fail "the Plasma widget was left"
   grep -q DisablePocket "${firefox}" && grep -q DisablePocket "${flatpak_firefox}" || fail "a Firefox policy that is not Vigil's was deleted"
   getent passwd _vigil >/dev/null || fail "the account was deleted"
   ok "only the account and the other Firefox policy remain"
