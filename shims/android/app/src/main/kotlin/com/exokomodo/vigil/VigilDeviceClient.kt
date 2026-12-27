@@ -273,22 +273,10 @@ internal class VigilDeviceClient(
 
     private fun enroll(extras: VigilProvisioningExtras) {
         val devicePk = key.createIfMissing()
-        val prepared = VigilNative.dataOf(
-            VigilNative.prepareEnrollment(
-                JSONObject()
-                    .put("enrollment_token", extras.enrollmentToken)
-                    .put("device_name", facts.deviceName())
-                    .put("platform", PLATFORM)
-                    .put("device_pk_b64", devicePk)
-                    .put("protection_tier", facts.protectionTier())
-                    .put("moderator_pk_b64", extras.moderatorPkB64)
-                    // The QR code names no other holder. Rust accepts no threshold below 2, so nobody can release
-                    // the device until the holders were changed.
-                    .put("release_holder_pks_b64", JSONArray(listOf(extras.moderatorPkB64)))
-                    .put("release_threshold", 2)
-                    .toString(),
-            ),
-        )
+        val prepared = prepareEnrollment(extras, devicePk, facts)
+        if (prepared.getBoolean("only_one_holder")) {
+            log("only one key holder is pinned, so nobody can release this device until others are added")
+        }
         val askedAt = facts.monotonicSecs()
         val reply = transport.send(
             extras.serverUrl,
@@ -440,6 +428,10 @@ internal class VigilDeviceClient(
             grantEndsInSecs = appBlocks.check()
         }
 
+        // A wrong clock must not hold this back. It is the server's time, or later if that was not accepted, so
+        // nothing that is over is taken.
+        syncRelease(answered.getLong("high_water_unix_ts"))
+
         val clockWasSettled = !reading.getBoolean("clock_verified") && answered.getBoolean("clock_verified")
         val more = if (acknowledged) clockWasSettled || policyChanged || !events.isEmpty() else batch.moreAfterRefusal
         if (more) return null
@@ -469,8 +461,7 @@ internal class VigilDeviceClient(
             return
         }
         synchronized(stateLock) {
-            val known = state().optJSONArray("refused_grants") ?: JSONArray()
-            val reported = (0 until known.length()).map(known::getString)
+            val reported = reportedBefore("refused_grants")
             val refused = LinkedHashSet<String>()
             val verified = mutableListOf<VigilVerifiedGrant>()
             for (place in 0 until envelopes.length()) {
@@ -485,22 +476,117 @@ internal class VigilDeviceClient(
                 } catch (refusal: VigilRefusal) {
                     log("a grant does not apply: ${refusal.code}")
                     // One for another device, that is over or that was used is no tampering.
-                    val kind = refusal.tamperKind ?: continue
-                    // It has the digest of the grant, so it tells one from another.
-                    val metadata = refusal.tamperMetadata.toString()
-                    if (refused.add(metadata) && metadata !in reported) {
-                        events.add(
-                            kind,
-                            refusal.tamperSeverity ?: "HIGH_TAMPER",
-                            "Refused a grant: ${refusal.message}",
-                            refusal.tamperMetadata,
-                        )
-                    }
+                    if (refusal.tamperKind == null) continue
+                    noteRefusal("a grant", refusal, reported, refused)
                 }
             }
-            if (refused != reported.toSet()) change { it.with("refused_grants", JSONArray(refused)) }
+            if (refused != reported) change { it.with("refused_grants", JSONArray(refused)) }
             VigilRuntimeState.useGrants(verified)
         }
+    }
+
+    /** What was refused last time and is stored under [name], so that nothing is reported twice. */
+    private fun reportedBefore(name: String): Set<String> {
+        val known = state().optJSONArray(name) ?: return emptySet()
+        return (0 until known.length()).mapTo(LinkedHashSet(), known::getString)
+    }
+
+    /** Add what was refused to [refused], and report it unless it is among those that were [reported] before. */
+    private fun noteRefusal(what: String, refusal: VigilRefusal, reported: Set<String>, refused: MutableSet<String>) {
+        // It has the digest of the payload, so it tells one from another.
+        val metadata = refusal.tamperMetadata ?: JSONObject().put("error", refusal.message)
+        val text = metadata.toString()
+        if (!refused.add(text) || text in reported) return
+        events.add(
+            refusal.tamperKind ?: "POLICY_ROLLBACK_ATTEMPT",
+            refusal.tamperSeverity ?: "HIGH_TAMPER",
+            "Refused $what: ${refusal.message}",
+            metadata,
+        )
+    }
+
+    /**
+     * Tell the server which key holders this device pinned, and ask for a change of them or a release. Rust checks
+     * both against the pinned ones. What it refuses is reported once, unless it is only early or late.
+     *
+     * A release that counts ends nothing yet: the app cannot take its locks off (#205).
+     */
+    private fun syncRelease(trustedNow: Long) {
+        val reported = reportedBefore("refused_releases")
+        val refused = LinkedHashSet<String>()
+        for (round in 1..MAX_HOLDER_CHANGES) {
+            val answer = askForRelease()
+            if (answer == null) {
+                // The server may still offer what was refused before.
+                refused += reported
+                break
+            }
+            val holders = checkCosigned("a change of the key holders", answer.opt("key_holder_change"), reported, refused) {
+                VigilNative.verifyKeyHolderChange(cosigned(it, trustedNow))
+            }?.getJSONObject("holders")
+            if (holders != null) {
+                change { it.with("holders", holders) }
+                log("the keys that can release this device changed")
+                continue
+            }
+            val release = checkCosigned("a release", answer.opt("release"), reported, refused) {
+                VigilNative.verifyRelease(cosigned(it, trustedNow))
+            }
+            if (release != null) log("enough key holders signed a release, and this version cannot end Vigil yet")
+            break
+        }
+        if (refused != reported) change { it.with("refused_releases", JSONArray(refused)) }
+    }
+
+    /** What Rust says about an [entry] of the server, or `null` if there is none or it does not count. */
+    private fun checkCosigned(
+        what: String,
+        entry: Any?,
+        reported: Set<String>,
+        refused: MutableSet<String>,
+        check: (Any) -> JSONObject,
+    ): JSONObject? {
+        if (entry == null || entry == JSONObject.NULL) return null
+        return try {
+            VigilNative.dataOf(check(entry))
+        } catch (refusal: VigilRefusal) {
+            log("$what does not count: ${refusal.message}")
+            if (refusal.code != "not_in_force") noteRefusal(what, refusal, reported, refused)
+            null
+        }
+    }
+
+    private fun cosigned(entry: Any, trustedNow: Long): String =
+        JSONObject()
+            .put("envelope", entry)
+            .put("holders", state().getJSONObject("holders"))
+            .put("device_id", state().getString("device_id"))
+            .put("trusted_now", trustedNow)
+            .toString()
+
+    /** The answer of the server, or `null`. It is asked again after the next heartbeat. */
+    private fun askForRelease(): JSONObject? {
+        val body = state().getJSONObject("holders").toString().toByteArray()
+        val reply = transport.send(
+            state().getString("server_url"),
+            RELEASE_PATH,
+            signedHeaders("POST", RELEASE_PATH, Base64.getEncoder().encodeToString(body), facts.wallUnixSecs()),
+            body,
+        )
+        val answer = (reply as? VigilReply.Answer)
+            ?.takeIf { it.status == 200 }
+            ?.let { runCatching { JSONObject(it.body) }.getOrNull() }
+        if (answer == null) {
+            val status = (reply as? VigilReply.Answer)?.status
+            log(
+                if (status == 404 || status == 405) {
+                    "this server is too old to release the device; it has to be updated"
+                } else {
+                    "could not ask for a release"
+                },
+            )
+        }
+        return answer
     }
 
     /** Ask the server for the policy that it says is newer. Returns whether another one is in force now. */
@@ -805,6 +891,10 @@ internal class VigilDeviceClient(
         private const val PLATFORM = "android"
         private const val POLICY_PATH = "/api/v1/policy/latest"
         private const val GRANTS_PATH = "/api/v1/grants/active"
+        private const val RELEASE_PATH = "/api/v1/release/sync"
+
+        /** Most changes of the key holders taken over in one go, as on Linux. The rest follow with the next heartbeat. */
+        private const val MAX_HOLDER_CHANGES = 4
         private const val LIST_PATH = "/api/v1/device/category-lists/"
         private const val DAY_SECS = 86_400L
 
@@ -819,5 +909,25 @@ internal class VigilDeviceClient(
 
         /** Android may end an app whose broadcast takes a minute, and one more request can take half of that. */
         private const val MAX_RUN_SECS = 15L
+
+        /**
+         * Have Rust check the keys to pin and build the enrollment. Nothing is sent, so [VigilProvisioning] asks this
+         * before it stores anything.
+         */
+        fun prepareEnrollment(extras: VigilProvisioningExtras, devicePk: String, facts: VigilDeviceFacts): JSONObject =
+            VigilNative.dataOf(
+                VigilNative.prepareEnrollment(
+                    JSONObject()
+                        .put("enrollment_token", extras.enrollmentToken)
+                        .put("device_name", facts.deviceName())
+                        .put("platform", PLATFORM)
+                        .put("device_pk_b64", devicePk)
+                        .put("protection_tier", facts.protectionTier())
+                        .put("moderator_pk_b64", extras.moderatorPkB64)
+                        .put("release_holder_pks_b64", JSONArray(extras.holderKeys))
+                        .put("release_threshold", extras.threshold)
+                        .toString(),
+                ),
+            )
     }
 }

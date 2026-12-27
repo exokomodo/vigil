@@ -896,6 +896,7 @@ field ValidateModeratorKeyResponse.moderator_key_id: String
 field VerifyBlocklistFileRequest.expected_sha256: String
 field VerifyBlocklistFileRequest.path: PathBuf
 field VerifyCosignedRequest.device_id: String
+field VerifyCosignedRequest.envelope: serde_json::Value
 field VerifyEnrollmentRequest.moderator_pk_b64: String
 field VerifyEnrollmentResponse.device_id: String
 field VerifyEnrollmentResponse.device_short_id_hex: String

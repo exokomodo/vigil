@@ -105,12 +105,14 @@ char *vigil_ffi_verify_offline_response(const char *request_json);
 
 /**
  * Check that enough of the pinned key holders signed the release of this device. Only `ok` releases it.
+ * A refusal with the code "not_in_force" is only early or late. Any other has a tamper kind to report.
  * Request JSON: { envelope, holders, device_id, trusted_now }
  */
 char *vigil_ffi_verify_release(const char *request_json);
 
 /**
  * Check that enough of the pinned key holders signed a new set. `data.holders` is the set to pin.
+ * A refusal has the same codes and tamper kind as that of a release.
  * Request JSON: { envelope, holders, device_id, trusted_now }
  */
 char *vigil_ffi_verify_key_holder_change(const char *request_json);

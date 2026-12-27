@@ -29,14 +29,14 @@ use lists::{GivenList, VerifyBlocklistFileRequest, handle_verify_blocklist_file}
 use serde::{Deserialize, Serialize};
 use vigil_core::{
     AntiBypassDetector, Blocklist, BlocklistRef, Challenge, ClientQuery, ClockHealth,
-    ClockTamperReason, CosignedEnvelope, Decision, DecisionReason, DnsMessage, GrantUses,
-    ModeratorPublicKey, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator,
-    PolicyTarget, PolicyVersionGuard, QuicInspectResult, ReleaseGrant, ReleaseKeyHolders,
-    SafeSearchMap, SignedEnvelope, SniParseResult, TamperEventKind, TelemetrySeverity, UnlockGrant,
-    UrlFilterEvaluator, build_nxdomain_response, build_safesearch_answer,
-    build_safesearch_cname_response, build_safesearch_query, extract_alias_targets,
-    extract_client_hello_sni, inspect_quic_initial, read_client_query, refuse_unlisted_sites,
-    strip_ech_from_response, verify_key_holder_change, verify_release,
+    ClockTamperReason, CosignedEnvelope, CosignedKind, Decision, DecisionReason, DnsMessage,
+    GrantUses, ModeratorPublicKey, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator,
+    PolicyTarget, PolicyVersionGuard, QuicInspectResult, ReleaseError, ReleaseGrant,
+    ReleaseKeyHolders, SafeSearchMap, SignedEnvelope, SniParseResult, TamperEventKind,
+    TelemetrySeverity, UnlockGrant, UrlFilterEvaluator, build_nxdomain_response,
+    build_safesearch_answer, build_safesearch_cname_response, build_safesearch_query,
+    extract_alias_targets, extract_client_hello_sni, inspect_quic_initial, read_client_query,
+    refuse_unlisted_sites, strip_ech_from_response, verify_key_holder_change, verify_release,
 };
 
 #[derive(Debug, Serialize)]
@@ -456,7 +456,8 @@ struct VerifyOfflineResponse {
 /// is required.
 #[derive(Debug, Deserialize)]
 struct VerifyCosignedRequest {
-    envelope: CosignedEnvelope,
+    /// As the server handed it over, so that a refusal can say that it is no envelope.
+    envelope: serde_json::Value,
     /// The key holders that the device pinned.
     holders: ReleaseKeyHolders,
     device_id: String,
@@ -1223,18 +1224,38 @@ fn handle_verify_offline(req: VerifyOfflineRequest) -> Result<VerifyOfflineRespo
     })
 }
 
-fn handle_verify_release(req: &VerifyCosignedRequest) -> Result<VerifyReleaseResponse, String> {
-    verify_release(&req.envelope, &req.holders, &req.device_id, req.trusted_now)
+impl FfiError {
+    fn refused_cosigned(err: &ReleaseError, kind: CosignedKind, entry: &serde_json::Value) -> Self {
+        let Some(metadata) = err.report(kind, entry) else {
+            return Self::new("not_in_force", err);
+        };
+        Self {
+            tamper_kind: Some(TamperEventKind::PolicyRollbackAttempt),
+            tamper_severity: Some(TelemetrySeverity::HighTamper),
+            tamper_metadata: Some(metadata),
+            ..Self::new("refused", err)
+        }
+    }
+}
+
+fn handle_verify_release(req: &VerifyCosignedRequest) -> Result<VerifyReleaseResponse, FfiError> {
+    CosignedEnvelope::read(&req.envelope)
+        .and_then(|envelope| {
+            verify_release(&envelope, &req.holders, &req.device_id, req.trusted_now)
+        })
         .map(|release| VerifyReleaseResponse { release })
-        .map_err(|e| e.to_string())
+        .map_err(|e| FfiError::refused_cosigned(&e, CosignedKind::Release, &req.envelope))
 }
 
 fn handle_verify_key_holder_change(
     req: &VerifyCosignedRequest,
-) -> Result<VerifyKeyHolderChangeResponse, String> {
-    verify_key_holder_change(&req.envelope, &req.holders, &req.device_id, req.trusted_now)
+) -> Result<VerifyKeyHolderChangeResponse, FfiError> {
+    CosignedEnvelope::read(&req.envelope)
+        .and_then(|envelope| {
+            verify_key_holder_change(&envelope, &req.holders, &req.device_id, req.trusted_now)
+        })
         .map(|holders| VerifyKeyHolderChangeResponse { holders })
-        .map_err(|e| e.to_string())
+        .map_err(|e| FfiError::refused_cosigned(&e, CosignedKind::KeyHolders, &req.envelope))
 }
 
 fn parse_hex_4(hex: &str) -> Result<[u8; 4], String> {
@@ -1509,11 +1530,10 @@ mod tests {
     use super::*;
     use vigil_core::{
         AntiBypassConfig, AppsConfig, BlocklistBuilder, BlocklistRef, CLASS_IN, CategoriesConfig,
-        CosignedKind, DnsRecord, DomainsConfig, EnforcementConfig, GrantScope, KeyHolderChange,
-        KeywordsConfig, LocalAiConfig, ModeratorKeypair, OfflineAction, SafeSearchConfig, TYPE_A,
-        TYPE_CNAME, TYPE_HTTPS, build_query, build_test_client_hello_handshake,
-        build_test_quic_initial_packet, compute_response_code, derive_offline_secret, sign_policy,
-        wrap_tls_records,
+        DnsRecord, DomainsConfig, EnforcementConfig, GrantScope, KeyHolderChange, KeywordsConfig,
+        LocalAiConfig, ModeratorKeypair, OfflineAction, SafeSearchConfig, TYPE_A, TYPE_CNAME,
+        TYPE_HTTPS, build_query, build_test_client_hello_handshake, build_test_quic_initial_packet,
+        compute_response_code, derive_offline_secret, sign_policy, wrap_tls_records,
     };
 
     #[allow(unsafe_code)]
@@ -2279,10 +2299,26 @@ mod tests {
         let accepted = call_ffi(vigil_ffi_verify_release, &request(&two, 1_500));
         assert_eq!(accepted["ok"], true);
         assert_eq!(accepted["data"]["release"]["release_id"], "rel_1");
-        for (envelope, now) in [(&one, 1_500), (&stranger, 1_500), (&two, 2_001)] {
-            let refused = call_ffi(vigil_ffi_verify_release, &request(envelope, now));
+        for envelope in [&one, &stranger] {
+            let refused = call_ffi(vigil_ffi_verify_release, &request(envelope, 1_500));
             assert_eq!(refused["ok"], false);
+            assert_eq!(refused["code"], "refused");
+            assert_eq!(refused["tamper_kind"], "POLICY_ROLLBACK_ATTEMPT");
+            assert_eq!(refused["tamper_severity"], "HIGH_TAMPER");
+            assert_eq!(refused["tamper_metadata"]["reason"], "release_not_applied");
         }
+        // The signatures are good, so nothing is to be reported.
+        for now in [999, 2_001] {
+            let refused = call_ffi(vigil_ffi_verify_release, &request(&two, now));
+            assert_eq!(refused["ok"], false);
+            assert_eq!(refused["code"], "not_in_force");
+            assert!(refused.get("tamper_kind").is_none());
+        }
+        let mut no_envelope = request(&two, 1_500);
+        no_envelope["envelope"] = "nothing".into();
+        let refused = call_ffi(vigil_ffi_verify_release, &no_envelope);
+        assert_eq!(refused["error"], "not a signed envelope");
+        assert_eq!(refused["code"], "refused");
         let mut without_time = request(&two, 1_500);
         without_time
             .as_object_mut()

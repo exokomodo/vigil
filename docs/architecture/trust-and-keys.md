@@ -297,7 +297,7 @@ others still have theirs.
    [24 hours at most](./server.md#lifetimes-a-moderator-can-choose).
 2. The moderator passes the token, their public key and the public keys of the other
    [release key holders](#who-can-release-a-device) to the device by some other route, such as a command line.
-   A QR code for Android carries only the moderator's own key. The console writes the settings of a Linux computer. The
+   The QR code for Android carries them too. The console writes the settings of a Linux computer. The
    moderator types in their own public key there, and the page refuses if the server has another one for them. The page
    itself comes from the server, so a changed server could still write other keys. The moderator therefore compares every
    key in the file with a copy saved elsewhere, or fills in the file by hand.
@@ -337,7 +337,8 @@ not rely on the server for any of it. The format is in [protocol.md](./protocol.
 
 `vigil-daemon run` pins the key holders at enrollment: `--release-holders` names their public keys, separated by
 commas, and `--release-threshold` says how many have to sign. The threshold is 2 or more, and 2 if not given. The
-moderator's own key is always one of the holders. After enrollment these options are ignored.
+moderator's own key is always one of the holders. After enrollment these options are ignored. `vigilctl android-qr` has the
+same two options for an Android phone, which pins what the QR code says.
 
 **Name three people and keep the threshold at 2.** If more holders lose their key than the threshold allows for, the
 device can never be released, and nobody can repair that from outside. The console and `vigilctl` warn when there are

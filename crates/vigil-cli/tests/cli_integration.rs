@@ -329,6 +329,9 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
     // Fixed values that start with `-`, which a parser could take for an option.
     let public_key = "-OHhEnf3sxselJzGhI9hXRZdXLonvVv5eOW-c63ayWI";
     let checksum = format!("-{}", "A".repeat(42));
+    let [second, third] =
+        [(); 2].map(|()| ModeratorKeypair::generate().public_key().to_base64url());
+    let holders = format!("{second}, {third}");
 
     let output = Command::new(vigilctl_bin())
         .args([
@@ -343,6 +346,8 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
             "-enr_testtoken123",
             "--moderator-pk",
             public_key,
+            "--release-holders",
+            &holders,
             "--wifi-ssid",
             "HomeNet",
             "--wifi-password",
@@ -373,6 +378,10 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
         parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["vigil_moderator_pk_b64"],
         public_key
     );
+    let extras = &parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"];
+    assert_eq!(extras["vigil_release_holders"], format!("{second},{third}"));
+    assert_eq!(extras["vigil_release_threshold"], "2");
+    assert_eq!(output.stderr, b"");
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_WIFI_SSID"],
         "HomeNet"
@@ -522,6 +531,55 @@ fn assert_refused(args: &[&str], expected: &str) {
         String::from_utf8_lossy(&output.stderr).contains(expected),
         "error does not mention {expected}"
     );
+}
+
+#[test]
+fn cli_android_qr_checks_the_key_holders_and_warns_when_a_release_hangs_on_one_key() {
+    let [moderator, second, third] =
+        [(); 3].map(|()| ModeratorKeypair::generate().public_key().to_base64url());
+    let checksum = "A".repeat(43);
+    let args = |holders: &str, threshold: &str| {
+        [
+            "android-qr",
+            "--apk-url",
+            "https://vigil.example.test/vigil.apk",
+            "--apk-checksum",
+            &checksum,
+            "--server-url",
+            "https://vigil.example.test",
+            "--enrollment-token",
+            "enr_test",
+            "--moderator-pk",
+            &moderator,
+            "--release-holders",
+            holders,
+            "--release-threshold",
+            threshold,
+        ]
+        .map(str::to_owned)
+    };
+    for (holders, threshold) in [
+        ("no key", "2"),
+        (moderator.as_str(), "2"),
+        (&second, "1"),
+        (&second, "3"),
+    ] {
+        let args = args(holders, threshold);
+        assert_refused(&args.each_ref().map(String::as_str), "--release-holders");
+    }
+    let both = format!("{second},{third}");
+    for (holders, threshold, warning) in [
+        ("", "2", "only key holder"),
+        (&second, "2", "loses their key"),
+        (&both, "3", "loses their key"),
+    ] {
+        let output = Command::new(vigilctl_bin())
+            .args(args(holders, threshold))
+            .output()
+            .expect("run vigilctl android-qr");
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(warning));
+    }
 }
 
 #[test]

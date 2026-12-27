@@ -7,7 +7,7 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 use uuid::Uuid;
 use vigil_core::{
-    CosignedEnvelope, ReleaseError, ReleaseGrant, ReleaseKeyHolders, TamperEventKind,
+    CosignedEnvelope, CosignedKind, ReleaseError, ReleaseGrant, ReleaseKeyHolders, TamperEventKind,
     TelemetryEvent, TelemetrySeverity, verify_key_holder_change, verify_release,
 };
 
@@ -24,18 +24,6 @@ const MAX_CHANGES_PER_SYNC: u32 = 4;
 struct ReleaseSyncResponse {
     key_holder_change: Option<serde_json::Value>,
     release: Option<serde_json::Value>,
-}
-
-/// Whether a refusal is only a matter of time. The signatures were good, so it is no sign of tampering.
-const fn is_early_or_late(err: &ReleaseError) -> bool {
-    matches!(
-        err,
-        ReleaseError::OutsideValidity { .. } | ReleaseError::Waiting { .. }
-    )
-}
-
-fn read_envelope(entry: &serde_json::Value) -> Result<CosignedEnvelope, ReleaseError> {
-    Ok(serde_json::from_value(entry.clone())?)
 }
 
 impl DaemonAgent {
@@ -62,10 +50,10 @@ impl DaemonAgent {
                 return Ok(false);
             };
             let changed = answer.key_holder_change.is_some_and(|entry| {
-                let result = read_envelope(&entry)
+                let result = CosignedEnvelope::read(&entry)
                     .and_then(|envelope| self.adopt_key_holders(&envelope, wall_unix_ts));
                 self.note_refusal(
-                    "key_holder_change_not_applied",
+                    CosignedKind::KeyHolders,
                     &entry,
                     result,
                     &mut refused,
@@ -77,7 +65,7 @@ impl DaemonAgent {
                 continue;
             }
             if let Some(entry) = answer.release {
-                let result = read_envelope(&entry).and_then(|envelope| {
+                let result = CosignedEnvelope::read(&entry).and_then(|envelope| {
                     verify_release(
                         &envelope,
                         &self.release_holders,
@@ -87,7 +75,7 @@ impl DaemonAgent {
                     .map(|grant| (grant, envelope))
                 });
                 released = self.note_refusal(
-                    "release_not_applied",
+                    CosignedKind::Release,
                     &entry,
                     result,
                     &mut refused,
@@ -182,7 +170,7 @@ impl DaemonAgent {
     /// Pass on what was accepted. A refusal is added to `refused` and reported if it is new.
     fn note_refusal<T>(
         &mut self,
-        reason: &str,
+        kind: CosignedKind,
         entry: &serde_json::Value,
         result: Result<T, ReleaseError>,
         refused: &mut BTreeSet<String>,
@@ -192,15 +180,17 @@ impl DaemonAgent {
             Ok(accepted) => return Some(accepted),
             Err(err) => err,
         };
-        tracing::warn!(error = %err, reason, "refused what the server sent");
+        tracing::warn!(error = %err, ?kind, "refused what the server sent");
         let fingerprint = sha256_hex(entry.to_string().as_bytes());
-        if !is_early_or_late(&err) && !self.refused_releases.contains(&fingerprint) {
+        if let Some(metadata) = err.report(kind, entry)
+            && !self.refused_releases.contains(&fingerprint)
+        {
             self.pending_events.push(TelemetryEvent {
                 event_id: format!("evt_{}", Uuid::new_v4().simple()),
                 ts: now,
                 severity: TelemetrySeverity::HighTamper,
                 kind: TamperEventKind::PolicyRollbackAttempt,
-                metadata: serde_json::json!({ "reason": reason, "error": err.to_string() }),
+                metadata,
             });
         }
         refused.insert(fingerprint);

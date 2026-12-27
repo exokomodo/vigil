@@ -181,6 +181,17 @@ fn lost_key_warning(holders: usize, threshold: u32) -> Option<String> {
     })
 }
 
+/// What to say before a device enrolls with `holders`.
+pub fn enrollment_warning(holders: &ReleaseKeyHolders) -> Option<String> {
+    if holders.has_only_one_holder() {
+        return Some(
+            "warning: the moderator is the only key holder, so nobody can release this device. Name others with --release-holders. They can be added later, and then no release counts for 14 days."
+                .to_owned(),
+        );
+    }
+    lost_key_warning(holders.keys().len(), holders.threshold())
+}
+
 pub fn cosign(args: &Cosign) -> Result<(), String> {
     let raw = fs::read_to_string(&args.envelope)
         .map_err(|e| format!("failed to read {}: {e}", args.envelope.display()))?;

@@ -65,7 +65,8 @@ Swift.
   Device Owner locks are not applied without it, and that is reported.
 - **Release needs proof that Rust has checked.** Only `vigil_ffi_verify_release`, with the key holders that the device
   pinned, gives that. Never clear Device Owner, remove a shield or disable the VPN on
-  the strength of a string or a flag passed in by other code. The same goes for weakening one: `applyShields` only
+  the strength of a string or a flag passed in by other code. On Android only `VigilDeviceClient` asks for a release and changes the
+  pinned holders, and what it refuses is reported once. The same goes for weakening one: `applyShields` only
   adds.
 - **Take no curfew times from a caller.** `VigilFamilyControlsBridge.swift` lists what must exist before a schedule
   can be registered.

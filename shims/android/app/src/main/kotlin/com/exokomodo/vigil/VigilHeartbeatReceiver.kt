@@ -169,7 +169,7 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
     }
 }
 
-private class VigilAndroidFacts(private val context: Context) : VigilDeviceFacts {
+internal class VigilAndroidFacts(private val context: Context) : VigilDeviceFacts {
     override fun monotonicSecs(): Long = SystemClock.elapsedRealtime() / 1_000L
 
     override fun wallUnixSecs(): Long = System.currentTimeMillis() / 1_000L

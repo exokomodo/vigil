@@ -21,13 +21,13 @@ use serde::{Deserialize, Serialize};
 use vigil_core::{
     BlocklistBuilder, BlocklistRef, CategoryListState, CategoryReport, Challenge, GrantScope,
     KeyTextError, MobileConfigOptions, ModeratorKeypair, ModeratorPublicKey, OfflineAction,
-    OfflineSecret, PolicyBundle, PolicyTarget, PolicyVersionGuard, SignedEnvelope,
-    StarterProfileKind, UnlockGrant, allowed_engines_without_safesearch, blocked_help_site,
-    build_starter_policy, check_grant_limits, check_policy_limits, check_policy_version_step,
-    compute_response_code, denied_exact_names, denied_help_sites, keep_help_sites_open,
-    moderator_key_json, moderator_key_text, parse_moderator_key, refuse_unlisted_sites,
-    render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum, validate_device_id,
-    validate_https_url, validate_sha256_hex, validate_web_url, verify_policy,
+    OfflineSecret, PolicyBundle, PolicyTarget, PolicyVersionGuard, ReleaseKeyHolders,
+    SignedEnvelope, StarterProfileKind, UnlockGrant, allowed_engines_without_safesearch,
+    blocked_help_site, build_starter_policy, check_grant_limits, check_policy_limits,
+    check_policy_version_step, compute_response_code, denied_exact_names, denied_help_sites,
+    keep_help_sites_open, moderator_key_json, moderator_key_text, parse_moderator_key,
+    refuse_unlisted_sites, render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum,
+    validate_device_id, validate_https_url, validate_sha256_hex, validate_web_url, verify_policy,
 };
 use zeroize::Zeroizing;
 
@@ -372,6 +372,15 @@ enum Commands {
         #[arg(long, allow_hyphen_values = true)]
         moderator_pk: String,
 
+        /// Public keys (base64url, separated by commas) of the others who can release this phone together with
+        /// the Moderator. Without any, the phone cannot be released until a second key holder is added.
+        #[arg(long, default_value = "", allow_hyphen_values = true)]
+        release_holders: String,
+
+        /// How many key holders have to sign a release. At least 2.
+        #[arg(long, default_value_t = vigil_core::MIN_RELEASE_THRESHOLD)]
+        release_threshold: u32,
+
         /// Android `DeviceAdminReceiver` component name.
         #[arg(long, default_value = "com.exokomodo.vigil/.VigilDeviceAdminReceiver")]
         component: String,
@@ -597,6 +606,8 @@ fn run(cli: Cli) -> Result<(), String> {
             server_url,
             enrollment_token,
             moderator_pk,
+            release_holders,
+            release_threshold,
             component,
             wifi_ssid,
             wifi_password,
@@ -608,6 +619,8 @@ fn run(cli: Cli) -> Result<(), String> {
             server_url: &server_url,
             enrollment_token: &enrollment_token,
             moderator_pk: &moderator_pk,
+            release_holders: &release_holders,
+            release_threshold,
             component: &component,
             wifi_ssid: wifi_ssid.as_deref(),
             wifi_password: wifi_password.as_deref(),
@@ -1169,6 +1182,8 @@ struct AndroidQrArgs<'a> {
     server_url: &'a str,
     enrollment_token: &'a str,
     moderator_pk: &'a str,
+    release_holders: &'a str,
+    release_threshold: u32,
     component: &'a str,
     wifi_ssid: Option<&'a str>,
     wifi_password: Option<&'a str>,
@@ -1181,6 +1196,12 @@ fn cmd_android_qr(args: &AndroidQrArgs<'_>) -> Result<(), String> {
     let moderator_pk = ModeratorPublicKey::from_base64url(args.moderator_pk).map_err(|e| {
         format!("invalid --moderator-pk (use the public key from `vigilctl keygen`): {e}")
     })?;
+    let holders = ReleaseKeyHolders::with_moderator(
+        &moderator_pk,
+        args.release_holders,
+        args.release_threshold,
+    )
+    .map_err(|e| format!("invalid --release-holders or --release-threshold: {e}"))?;
     validate_https_url(args.apk_url).map_err(|e| format!("invalid --apk-url: {e}"))?;
     validate_apk_checksum(args.apk_checksum).map_err(|e| format!("invalid --apk-checksum: {e}"))?;
     validate_web_url(args.server_url).map_err(|e| format!("invalid --server-url: {e}"))?;
@@ -1224,15 +1245,25 @@ fn cmd_android_qr(args: &AndroidQrArgs<'_>) -> Result<(), String> {
         }
     }
 
+    // The moderator comes first, and the phone adds that key itself.
+    let others: Vec<String> = holders.keys()[1..]
+        .iter()
+        .map(ModeratorPublicKey::to_base64url)
+        .collect();
     payload.insert(
         "android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE".to_owned(),
         serde_json::json!({
             "vigil_server_url": args.server_url,
             "vigil_enrollment_token": args.enrollment_token,
             "vigil_moderator_pk_b64": moderator_pk.to_base64url(),
+            "vigil_release_holders": others.join(","),
+            "vigil_release_threshold": holders.threshold().to_string(),
             "vigil_expected_tier": "TIER_2_HARDENED",
         }),
     );
+    if let Some(warning) = release::enrollment_warning(&holders) {
+        eprintln!("{warning}");
+    }
 
     let rendered = serde_json::to_string_pretty(&serde_json::Value::Object(payload))
         .map_err(|e| format!("failed to serialize Android QR provisioning JSON: {e}"))?;
