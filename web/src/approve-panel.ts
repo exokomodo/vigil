@@ -1,6 +1,6 @@
 // The part of an access request in which a moderator pastes a grant that they signed with vigilctl.
 
-import { type AnswerConsole, approveRequest } from "./answer-request.js";
+import { type AnswerConsole, approveRequest, pastedGrantNote } from "./answer-request.js";
 import { button, textEl } from "./elements.js";
 import { type RequestedAccess, readScope, signGrantCommand, wholeSiteName } from "./grant-text.js";
 
@@ -75,6 +75,13 @@ export function approvePanel(
   const label = textEl("label", "Signed grant");
   label.append(grant);
 
+  // A live region has to be on the page before its text changes, or a screen reader may miss it.
+  const note = textEl("p", "");
+  note.setAttribute("role", "status");
+  grant.addEventListener("input", () => {
+    note.textContent = pastedGrantNote(asked, grant.value, Date.now() / 1000);
+  });
+
   const steps = document.createElement("ol");
   steps.append(
     signingStep(asked, moderatorId, page),
@@ -87,7 +94,10 @@ export function approvePanel(
       "Approve With This Grant",
       async () => {
         const result = await approveRequest(asked, grant.value, page);
-        if (result === "private_key") grant.value = "";
+        if (result === "private_key") {
+          grant.value = "";
+          note.textContent = "";
+        }
       },
       true
     )
@@ -114,6 +124,7 @@ export function approvePanel(
     ),
     steps,
     label,
+    note,
     actions
   );
   return panel;

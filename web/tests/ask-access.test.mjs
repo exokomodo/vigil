@@ -150,7 +150,7 @@ test("each request shows its state in words", () => {
 });
 
 test("an approval says whether the device has it, in words for the user", () => {
-  const granted = { scope: { type: "allow_domain", value: "forum.example.com" }, not_before: NOW - 3000, expires_at: NOW + 600, fetched_at: null, refused_at: null };
+  const granted = { scope: { type: "allow_domain", value: "forum.example.com" }, not_before: NOW - 3000, expires_at: NOW + 600, one_use: false, fetched_at: null, refused_at: null };
   const show = (changes, devices = [LAPTOP], request = {}) =>
     requestsHtml([{ ...REQUEST, status: "approved", granted: changes && { ...granted, ...changes }, ...request }], devices, NOW);
   assert.match(show({}), /badge-info">Not picked up yet<[^]*Approved until <time[^]*Your device has not picked this up yet, as far as Vigil knows[^]*keep it switched on[^]*Your device last checked in on/);
@@ -159,6 +159,9 @@ test("an approval says whether the device has it, in words for the user", () => 
   assert.match(show({ expires_at: NOW }), /badge-warn">Pick-up unknown<[^]*This approval ended <time[^]*no record that your device ever picked this up/);
   assert.match(show({ fetched_at: NOW - 5 }), /badge-ok">Picked up<[^]*no report that it refused it/);
   assert.match(show({ fetched_at: NOW - 5, refused_at: NOW }), /badge-bad">Refused by your device<[^]*Tell your ally/);
+  assert.match(show({ one_use: true }), /Approved until <time[^]*For one use\. It begins/);
+  assert.match(show({ one_use: null }), /unknown whether this is for one use/);
+  assert.doesNotMatch(show({}), /one use/);
   assert.match(show(null), /unknown how long this holds and whether your device has it/);
   for (const html of [show({}), show({ fetched_at: undefined }), show({ expires_at: NOW }), show(null)]) {
     assert.doesNotMatch(html, /">Picked up</);

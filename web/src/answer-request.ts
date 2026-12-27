@@ -2,6 +2,7 @@
 
 import { reportFailure } from "./failure-messages.js";
 import { type GrantProblem, type RequestedAccess, checkGrant } from "./grant-text.js";
+import { ONE_USE } from "./grant-pickup.js";
 import { localTime } from "./readable.js";
 
 export interface AnswerConsole {
@@ -49,6 +50,14 @@ const GRANT_PROBLEMS: Record<GrantProblem, string> = {
   expired: "That grant has already expired, so nothing was sent. Sign a new one and paste it right away.",
 };
 
+/** What to know about a pasted grant before it is sent, or "" if there is nothing to add. */
+export function pastedGrantNote(asked: RequestedAccess, pasted: string, nowSecs: number): string {
+  const checked = checkGrant(pasted, asked, nowSecs);
+  return "problem" in checked || !checked.oneUse
+    ? ""
+    : `This grant is for one use. ${ONE_USE} After that the device blocks it again, even if the grant has time left.`;
+}
+
 export type ApprovalResult = GrantProblem | "failed" | "approved";
 
 export async function approveRequest(
@@ -71,7 +80,7 @@ export async function approveRequest(
     return "failed";
   }
   await page.reload(
-    `${checked.onlyName === null ? `Approved the request for ${asked.requested_scope}` : `Approved only ${checked.onlyName}`} until ${localTime(checked.expiresAt)}. The device gets it at its next check-in`
+    `${checked.onlyName === null ? `Approved the request for ${asked.requested_scope}` : `Approved only ${checked.onlyName}`}${checked.oneUse ? " for one use," : ""} until ${localTime(checked.expiresAt)}. The device gets it at its next check-in`
   );
   return "approved";
 }

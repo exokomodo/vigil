@@ -9,6 +9,8 @@ use super::{AccessRequestRecord, Database, DbError, from_i64, map_access_request
 pub struct StoredApproval {
     /// Scope as stored.
     pub scope_json: String,
+    /// The payload as the moderator signed it.
+    pub payload_jcs: String,
     /// When the grant starts.
     pub not_before: u64,
     /// When the grant ends.
@@ -54,7 +56,8 @@ pub struct AssignedRequest {
     pub granted: Option<StoredApproval>,
 }
 
-/// Read the columns `scope_json`, `not_before`, `expires_at`, `fetched_at` and `refused_at`, starting at `first`.
+/// Read the columns `scope_json`, `not_before`, `expires_at`, `fetched_at`, `refused_at` and `payload_jcs`,
+/// starting at `first`.
 fn map_approval(r: &Row<'_>, first: usize) -> rusqlite::Result<Option<StoredApproval>> {
     let Some(scope_json) = r.get(first)? else {
         return Ok(None);
@@ -66,6 +69,7 @@ fn map_approval(r: &Row<'_>, first: usize) -> rusqlite::Result<Option<StoredAppr
         expires_at: from_i64(r.get(first + 2)?),
         fetched_at: time(first + 3)?,
         refused_at: time(first + 4)?,
+        payload_jcs: r.get(first + 5)?,
     }))
 }
 
@@ -88,7 +92,7 @@ impl Database {
                     ar.user_reason, ar.status, ar.resolved_by, ar.grant_id, ar.created_at,
                     ar.resolved_at, u.display_name, d.name, a.role, d.last_heartbeat_at,
                     g.scope_json, g.not_before, g.expires_at,
-                    p.fetched_at, p.refused_at
+                    p.fetched_at, p.refused_at, g.payload_jcs
                FROM access_requests ar
                JOIN moderator_assignments a ON a.user_id = ar.user_id AND a.moderator_id = ?2
                JOIN users u ON u.id = ar.user_id
@@ -124,7 +128,7 @@ impl Database {
             "SELECT ar.id, ar.device_id, ar.user_id, ar.requested_scope, ar.requested_ttl_s,
                     ar.user_reason, ar.status, ar.resolved_by, ar.grant_id, ar.created_at,
                     ar.resolved_at, g.scope_json, g.not_before, g.expires_at,
-                    p.fetched_at, p.refused_at
+                    p.fetched_at, p.refused_at, g.payload_jcs
                FROM access_requests ar
                LEFT JOIN unlock_grants g ON g.id = ar.grant_id
                LEFT JOIN grant_pickups p ON p.grant_id = g.id
@@ -157,7 +161,7 @@ impl Database {
             "SELECT ar.id, ar.device_id, ar.user_id, ar.requested_scope, ar.requested_ttl_s,
                     ar.user_reason, ar.status, ar.resolved_by, ar.grant_id, ar.created_at,
                     ar.resolved_at, g.scope_json, g.not_before, g.expires_at,
-                    p.fetched_at, p.refused_at
+                    p.fetched_at, p.refused_at, g.payload_jcs
                FROM access_requests ar
                JOIN moderator_assignments a ON a.user_id = ar.user_id AND a.moderator_id = ?1
                JOIN unlock_grants g ON g.id = ar.grant_id

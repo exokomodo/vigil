@@ -7,7 +7,7 @@ use axum::http::HeaderMap;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
-use vigil_core::GrantScope;
+use vigil_core::{GrantScope, UnlockGrant, records_use};
 
 use crate::AppState;
 use crate::api::{ApiError, authenticate_moderator, record_view};
@@ -26,6 +26,9 @@ struct GrantedAccess {
     scope: Option<GrantScope>,
     not_before: u64,
     expires_at: u64,
+    /// Whether it ends after [one use](records_use), which can be before `expires_at`. `None` if this server cannot
+    /// read the signed grant. No device reports when a use begins.
+    one_use: Option<bool>,
     /// When the device first fetched the grant. `None` means that this server has not seen it happen.
     fetched_at: Option<u64>,
     /// When the device reported that it does not apply the grant. An older one can refuse a grant without
@@ -39,6 +42,9 @@ impl From<StoredApproval> for GrantedAccess {
             scope: serde_json::from_str(&stored.scope_json).ok(),
             not_before: stored.not_before,
             expires_at: stored.expires_at,
+            one_use: serde_json::from_str::<UnlockGrant>(&stored.payload_jcs)
+                .ok()
+                .map(|grant| records_use(&grant)),
             fetched_at: stored.fetched_at,
             refused_at: stored.refused_at,
         }
@@ -119,4 +125,49 @@ async fn mod_get_request(
         may_answer: is_acting_role(&found.role),
         granted: found.granted.map(Into::into),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one_use(payload_jcs: String) -> Option<bool> {
+        GrantedAccess::from(StoredApproval {
+            scope_json: String::new(),
+            payload_jcs,
+            not_before: 1,
+            expires_at: 2,
+            fetched_at: None,
+            refused_at: None,
+        })
+        .one_use
+    }
+
+    #[test]
+    fn an_approval_is_for_one_use_where_a_device_ends_it_and_unknown_if_unreadable() {
+        let site = || GrantScope::AllowDomain("example.com".to_owned());
+        let app = GrantScope::AllowApp("com.example.chat".to_owned());
+        for (scope, single_use, expected) in [
+            (site(), true, true),
+            (app, true, true),
+            (site(), false, false),
+            (GrantScope::PauseFiltering, true, false),
+        ] {
+            let grant = UnlockGrant {
+                grant_id: "grt_1".to_owned(),
+                device_id: "dev_1".to_owned(),
+                issued_by_moderator_id: "mod_1".to_owned(),
+                scope,
+                reason: String::new(),
+                not_before: 1,
+                expires_at: 2,
+                single_use,
+            };
+            let payload = serde_json::to_string(&grant).expect("payload");
+            assert_eq!(one_use(payload), Some(expected), "{grant:?}");
+        }
+        for unreadable in ["", "{}", r#"{"single_use":true}"#] {
+            assert_eq!(one_use(unreadable.to_owned()), None, "{unreadable}");
+        }
+    }
 }

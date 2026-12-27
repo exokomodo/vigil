@@ -345,7 +345,7 @@ the reason.
 The user reads the state of their latest 25 requests in the summary, each with its grant and
 [whether the device has it](#whether-the-device-has-the-grant). There is no other route for it. If the ally approved
 another scope or a shorter time than was asked for, the console says what was approved. A scope that the server cannot
-read is shown as unknown.
+read is shown as unknown. An approval [for one use](#approvals-for-one-use) says so.
 
 #### Suggesting what to block
 
@@ -421,6 +421,16 @@ runs. The user sees the same states in other words under each of their approved 
   "Fetched", and the refusal is only among the events.
 - A device that fetched a grant before the server was updated to record this is shown from its next heartbeat on, if the
   grant still runs then.
+
+#### Approvals for one use
+
+A moderator can sign a grant for [one use](./protocol.md#single-use-grants). The page for one request, the list of
+running approvals and the user's own requests say so beside the end time. `one_use` in `granted` is `true` only for a site
+or an app, because one use of anything else lasts until the grant ends. The server reads it from the signed payload each
+time, and it is `null`, shown as unknown, if that cannot be read.
+
+No device reports when a use begins, so nothing says whether it did. The form in which a moderator pastes a grant tells them
+that it is for one use, and what that means, before they send it.
 
 #### Console errors
 

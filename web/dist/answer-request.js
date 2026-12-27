@@ -1,6 +1,7 @@
 // Sends a moderator's answer to an access request.
 import { reportFailure } from "./failure-messages.js";
 import { checkGrant } from "./grant-text.js";
+import { ONE_USE } from "./grant-pickup.js";
 import { localTime } from "./readable.js";
 function resolvePath(id) {
     return `/api/v1/mod/requests/${encodeURIComponent(id)}/resolve`;
@@ -31,6 +32,13 @@ const GRANT_PROBLEMS = {
     other_scope: "That grant allows something else than this request asks for, so nothing was sent. Sign one with the command shown for this request.",
     expired: "That grant has already expired, so nothing was sent. Sign a new one and paste it right away.",
 };
+/** What to know about a pasted grant before it is sent, or "" if there is nothing to add. */
+export function pastedGrantNote(asked, pasted, nowSecs) {
+    const checked = checkGrant(pasted, asked, nowSecs);
+    return "problem" in checked || !checked.oneUse
+        ? ""
+        : `This grant is for one use. ${ONE_USE} After that the device blocks it again, even if the grant has time left.`;
+}
 export async function approveRequest(asked, pasted, page) {
     const checked = checkGrant(pasted, asked, Math.floor(Date.now() / 1000));
     if ("problem" in checked) {
@@ -47,6 +55,6 @@ export async function approveRequest(asked, pasted, page) {
         page.setStatus((page.explain ?? reportFailure)("approve_request", err), true);
         return "failed";
     }
-    await page.reload(`${checked.onlyName === null ? `Approved the request for ${asked.requested_scope}` : `Approved only ${checked.onlyName}`} until ${localTime(checked.expiresAt)}. The device gets it at its next check-in`);
+    await page.reload(`${checked.onlyName === null ? `Approved the request for ${asked.requested_scope}` : `Approved only ${checked.onlyName}`}${checked.oneUse ? " for one use," : ""} until ${localTime(checked.expiresAt)}. The device gets it at its next check-in`);
     return "approved";
 }
