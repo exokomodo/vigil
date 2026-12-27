@@ -55,7 +55,8 @@ class VigilReleaseTest {
         val usage = VigilUsage(VigilStateStore(File(folder.root, "usage.json")), TestUsageSource(facts), events) { }
         blocks = VigilAppBlocks(VigilStateStore(File(folder.root, "blocked-apps.json")), apps, { false }, events) { }
         client = VigilDeviceClient(
-            { settings }, VigilStateStore(file), key, server, facts, events, lists, usage, blocks, phone,
+            { settings }, VigilStateStore(file), key, server, facts, events, lists, usage,
+            journalIn(folder.root, key, events), blocks, phone,
         ) { logged += it }
     }
 

@@ -55,6 +55,19 @@ class VigilEventQueueTest {
     }
 
     @Test
+    fun `the journal gets each event once, also after a restart, and it stays for the heartbeat`() {
+        queue.add("SAFE_MODE_BOOT", "HIGH_TAMPER", "test")
+        val first = queue.unjournaled()
+        queue.add("SAFE_MODE_BOOT", "HIGH_TAMPER", "test")
+        queue.markJournaled(first)
+        val restarted = VigilEventQueue(prefs) { 2_000L }
+        val second = restarted.unjournaled().single()
+        assertEquals(1L, second.count)
+        assertNotEquals(first.single().id, second.id)
+        assertEquals(setOf(first.single().id, second.id), restarted.nextBatch().events.map { it.id }.toSet())
+    }
+
+    @Test
     fun `an entry that cannot be read is still reported`() {
         prefs.values["event_1_00000000-0000-0000-0000-000000000000"] = "not JSON"
         val event = queue.nextBatch().events.single()

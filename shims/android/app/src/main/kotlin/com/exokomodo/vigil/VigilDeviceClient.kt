@@ -122,6 +122,7 @@ internal class VigilDeviceClient(
     private val events: VigilEventQueue,
     private val lists: VigilLists,
     private val usage: VigilUsage,
+    private val journal: VigilJournal,
     private val appBlocks: VigilAppBlocks,
     private val phone: VigilPhoneRelease,
     private val log: (String) -> Unit,
@@ -432,6 +433,8 @@ internal class VigilDeviceClient(
         var grantEndsInSecs = appBlocks.check()
         val timeInApps = usage.collect(reading.getLong("trusted_now"))
         val batch = events.nextBatch()
+        // On disk before anything goes out, so that the server can tell later that this phone was only offline.
+        journal.write(journalOwner(), wallUnixSecs, askedAt, timeInApps, ::eventJson)
         val gone = countersGone ?: VigilCounts()
         // On disk before the heartbeat goes out, so that a failure loses nothing that was counted.
         VigilLiveCounters.handOver { counted ->
@@ -514,12 +517,30 @@ internal class VigilDeviceClient(
         // nothing that is over is taken.
         syncRelease(answered.getLong("high_water_unix_ts"))
         if (released) return SHORTEST_WAIT_SECS
+        // Not after a refused time, as on Linux.
+        if (acknowledged) sendJournal(askedAt)
 
         val clockWasSettled = !reading.getBoolean("clock_verified") && answered.getBoolean("clock_verified")
         val more = if (acknowledged) clockWasSettled || policyChanged || !events.isEmpty() else batch.moreAfterRefusal
         if (more) return null
         val wait = answered.getLong("next_heartbeat_sec")
         return minOf(wait, grantEndsInSecs ?: wait).coerceAtLeast(SHORTEST_WAIT_SECS)
+    }
+
+    private fun journalOwner() = VigilJournal.Owner(state().getString("device_id"), state().getString("device_pk_b64"))
+
+    /** Send the journal, oldest entries first. What does not go out in time, or gets no answer, waits for the next heartbeat. */
+    private fun sendJournal(beganAt: Long) {
+        do {
+            val upload = journal.nextUpload(journalOwner()) ?: return
+            val answer = try {
+                post(upload.path, upload.body)
+            } catch (failure: VigilNotYet) {
+                log("could not send the journal: ${failure.message}")
+                return
+            }
+            if (answer.status !in 200..299) log("the server did not take the journal: status ${answer.status}")
+        } while (journal.settle(journalOwner(), upload, answer) && facts.monotonicSecs() - beganAt < MAX_RUN_SECS)
     }
 
     /**

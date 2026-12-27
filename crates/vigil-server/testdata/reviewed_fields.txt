@@ -664,6 +664,9 @@ field FinishHeartbeatRequest.payload_json: String
 field FinishHeartbeatRequest.signature_b64: String
 field FinishHeartbeatResponse.body_b64: String
 field FinishHeartbeatResponse.path: &'static str
+field FinishJournalEntriesRequest.draft_json: String
+field FinishJournalEntriesRequest.signatures_b64: Vec<String>
+field FinishJournalEntriesResponse.journal: String
 field Gap.device_id: String
 field GapGrant.grant_id: Option<String>
 field GatewayWitnessFinding.device_id: String
@@ -695,6 +698,11 @@ field HeldPasscodeView.holder_name: String
 field HoldersRecord.holders: Vec<String>
 field HostAnswer.host: &'a str
 field HyprlandWindow.class: Option<String>
+field JournalUpload.body_b64: String
+field JournalUpload.path: &'static str
+field Kept.device_id: String
+field Kept.device_pk_b64: String
+field Kept.journal: Option<String>
 field KeyHolderChange.device_id: String
 field KeyHolderChange.holders: Vec<String>
 field KeyHolderChange.reason: String
@@ -868,6 +876,7 @@ field ModeratorRecord.password_hash: String
 field ModeratorRecord.signing_key_id: String
 field ModeratorRecord.signing_pk_b64: String
 field ModeratorViews.display_name: String
+field NextJournalUploadResponse.journal: String
 field OfflineCodeReq.action: String
 field OfflineCodeReq.challenge: String
 field OfflineCodeResp.action: String
@@ -934,6 +943,9 @@ field PrepareEnrollmentResponse.path: &'static str
 field PrepareHeartbeatRequest.heartbeat: serde_json::Map<String, serde_json::Value>
 field PrepareHeartbeatResponse.message_b64: String
 field PrepareHeartbeatResponse.payload_json: String
+field PrepareJournalEntriesRequest.records: Vec<serde_json::Value>
+field PrepareJournalEntriesResponse.draft_json: String
+field PrepareJournalEntriesResponse.messages_b64: Vec<String>
 field PublicHalf.public_key_b64: String
 field PublishedVersion.device_id: Option<String>
 field PublishedVersion.other_key_device_ids: Vec<String>
@@ -991,6 +1003,8 @@ field ServerStatusResp.version: &'static str
 field Session.token: String
 field SessionFront::Window.class: Option<String>
 field SessionReport.session: String
+field SettleJournalUploadRequest.answer: String
+field SettleJournalUploadResponse.journal: String
 field SetupClosure.closed_by: String
 field SetupClosure.closed_by_name: String
 field SharedDomains.domains: Vec<String>

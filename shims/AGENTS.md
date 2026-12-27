@@ -109,7 +109,7 @@ make build/shims/android       # needs JDK 17, ANDROID_HOME with an NDK, and the
 make test/unit/shims/android   # needs JDK 17 and ANDROID_HOME
 ```
 
-- **Keep Android out of `VigilDeviceClient.kt`, `VigilAppBlocks.kt`, `VigilDecisions.kt`, `VigilDeviceOwnerLocks.kt`, `VigilDnsForwarder.kt`, `VigilFilterWatch.kt`, `VigilOtherProfiles.kt`, `VigilRelay.kt`, `VigilStatus.kt`, `VigilUsage.kt` and `VigilIpPacket.kt`.** The client takes the key, the server, the clocks and the health through
+- **Keep Android out of `VigilDeviceClient.kt`, `VigilAppBlocks.kt`, `VigilDecisions.kt`, `VigilDeviceOwnerLocks.kt`, `VigilDnsForwarder.kt`, `VigilFilterWatch.kt`, `VigilOtherProfiles.kt`, `VigilRelay.kt`, `VigilStatus.kt`, `VigilUsage.kt`, `VigilJournal.kt` and `VigilIpPacket.kt`.** The client takes the key, the server, the clocks and the health through
   interfaces, so the unit tests run it on a computer against the real `vigil-ffi`. What only Android can answer goes in
   `VigilHeartbeatReceiver.kt`, `VigilKeystoreKey.kt`, `VigilUsageAccess.kt`, `VigilAndroidApps.kt`, `VigilFilterNotice.kt`, `VigilAndroidRelease.kt` or one of the services, which no test covers.
 - **Change the stored state only through `change` in `VigilDeviceClient`.** The VPN service begins uses of grants while a
@@ -118,6 +118,8 @@ make test/unit/shims/android   # needs JDK 17 and ANDROID_HOME
   empty state. Save a sequence number before you use it.
 - **Time in apps goes through `VigilUsage`**, which hands Android's events to Rust as they are. Say `null` for what Android does not
   tell: an empty list means that nothing was open. A failure there never stops a heartbeat.
+- **Write to the journal only through `VigilJournal`**, before anything is sent. Rust makes and removes the entries. Never begin a new
+  journal in place of a damaged one.
 - **Suspend an app only through `VigilAppBlocks`**, which saves what it is about to suspend first. No name of an app goes into
   an event or the log.
 - **A new Device Owner lock is a `VigilLock`** in `VigilDeviceAdminReceiver.kt`, with a way to read it back.

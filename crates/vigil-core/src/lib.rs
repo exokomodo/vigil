@@ -26,6 +26,7 @@ pub mod grant_use;
 pub mod input_check;
 pub mod jcs;
 pub mod journal;
+pub mod kept_journal;
 pub mod key_check;
 pub mod key_text;
 pub mod known_sites;
@@ -138,8 +139,10 @@ pub use jcs::{
 };
 pub use journal::{
     JOURNAL_DOMAIN_PREFIX, JOURNAL_GENESIS_HASH, JournalChain, JournalEntry, JournalEntryBody,
-    JournalError, JournalRecord, sign_journal_entry, verify_journal_entry,
+    JournalError, JournalRecord, attach_journal_signature, journal_signing_message,
+    sign_journal_entry, verify_journal_entry,
 };
+pub use kept_journal::{JournalDraft, KeptJournal, KeptJournalError};
 pub use key_check::{
     KEY_CHECK_DOMAIN_PREFIX, KEY_CHECK_INTERVAL_SECS, KEY_CHECK_TEXT_PREFIX, KeyCheckChallenge,
     KeyCheckError, KeyCheckState,

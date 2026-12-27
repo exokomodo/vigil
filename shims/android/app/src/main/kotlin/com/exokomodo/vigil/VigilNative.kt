@@ -43,6 +43,10 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_plan_android_usage(requestJson: String): Pointer?
     fun vigil_ffi_collect_android_usage(requestJson: String): Pointer?
     fun vigil_ffi_settle_android_usage(requestJson: String): Pointer?
+    fun vigil_ffi_prepare_journal_entries(requestJson: String): Pointer?
+    fun vigil_ffi_finish_journal_entries(requestJson: String): Pointer?
+    fun vigil_ffi_next_journal_upload(requestJson: String): Pointer?
+    fun vigil_ffi_settle_journal_upload(requestJson: String): Pointer?
     fun vigil_ffi_check_other_profiles(requestJson: String): Pointer?
     fun vigil_ffi_list_apps_to_check(requestJson: String): Pointer?
     fun vigil_ffi_check_apps(requestJson: String): Pointer?
@@ -288,6 +292,22 @@ object VigilNative {
     /** Take over what the answer to a heartbeat says about its usage, or that there was none. */
     fun settleUsage(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_settle_android_usage(it) }
+
+    /** Make entries of the device journal, and get what the device key has to sign for each. */
+    fun prepareJournalEntries(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_prepare_journal_entries(it) }
+
+    /** Check the signatures and get the journal with the entries, to save before anything is sent. */
+    fun finishJournalEntries(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_finish_journal_entries(it) }
+
+    /** Get the oldest journal entries that the server has not acknowledged. */
+    fun nextJournalUpload(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_next_journal_upload(it) }
+
+    /** Take the journal entries out that the server acknowledged. */
+    fun settleJournalUpload(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_settle_journal_upload(it) }
 
     /** Say whether the number of other users and profiles on this phone has to be reported. */
     fun checkOtherProfiles(requestJson: String): JSONObject =

@@ -854,7 +854,7 @@ again, because each one would alert the ally once more. Vigil stays ended, becau
 ## Device journal
 
 A device that cannot reach the server keeps a journal, and sends it once it can. The format is in
-`crates/vigil-core/src/journal.rs`. The Linux daemon writes one; [platforms.md](./platforms.md#linux) says how.
+`crates/vigil-core/src/journal.rs`. The [Linux daemon](./platforms.md#linux) and the [Android app](./platforms.md#android) write one.
 
 | Field | Content |
 | --- | --- |
