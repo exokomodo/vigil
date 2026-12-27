@@ -13,6 +13,7 @@ use crate::AppState;
 use crate::db::{Database, DbError, DueAlert, LONGEST_RETRY_WAIT_SECS};
 use crate::notify::{
     AlertDetails, AlertDispatcher, AlertKind, AlertMessage, NoticeKind, NotifyError,
+    SEVERAL_DEVICES,
 };
 
 /// The kinds that are sent again. Others either come again by themselves, are about something that a device
@@ -161,7 +162,7 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
             let alert = stored_alert(&due, kind, details);
             (alert, channels.unwrap_or_default(), all_read)
         } else {
-            let alert = late_alert(&due, kind);
+            let alert = late_alert(&state.db, &due, kind)?;
             let (channels, errors) =
                 AlertDispatcher::user_channels(&state.db, &due.user_id, &alert);
             (alert, channels, errors.is_empty())
@@ -212,13 +213,18 @@ fn is_still_right(
     }
 }
 
-/// The alert as it is sent again: the same kind, severity and time, without the details that were in it.
-fn late_alert(due: &DueAlert, kind: AlertKind) -> AlertMessage {
+/// The alert as it is sent again: the same kind, severity and time, without the details that were in it. One about
+/// several silent devices still names each.
+fn late_alert(db: &Database, due: &DueAlert, kind: AlertKind) -> Result<AlertMessage, DbError> {
     let silence = kind == AlertKind::Event(TamperEventKind::CriticalDeadman);
-    let details = AlertDetails::Late {
-        heard_since: silence.then_some(due.heard_since),
+    let details = if silence && due.device_id == SEVERAL_DEVICES {
+        AlertDetails::LateMissing(db.devices_reported_missing_at(&due.user_id, due.raised_at)?)
+    } else {
+        AlertDetails::Late {
+            heard_since: silence.then_some(due.heard_since),
+        }
     };
-    stored_alert(due, kind, &details)
+    Ok(stored_alert(due, kind, &details))
 }
 
 fn stored_alert(due: &DueAlert, kind: AlertKind, details: &AlertDetails) -> AlertMessage {

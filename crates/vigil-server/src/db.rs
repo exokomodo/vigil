@@ -356,6 +356,14 @@ impl DeviceRecord {
             .as_ref()
             .is_some_and(|closure| closure.reopened_at.is_none())
     }
+
+    /// The mark that the device was set up again, while it stands.
+    #[must_use]
+    pub fn standing_mark(&self) -> Option<&SetUpAgain> {
+        self.set_up_again
+            .as_ref()
+            .filter(|mark| mark.ended_at.is_none())
+    }
 }
 
 /// Stored signed policy bundle record.

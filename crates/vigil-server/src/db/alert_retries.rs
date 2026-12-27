@@ -4,7 +4,7 @@ use rusqlite::{OptionalExtension as _, Row, params};
 use vigil_core::{TamperEventKind, TelemetrySeverity};
 
 use super::{Database, DbError, WriteTransaction, channel_takes, from_i64, to_i64};
-use crate::notify::{ABOUT_NOTHING, AlertKind, AlertMessage, NoticeKind};
+use crate::notify::{ABOUT_NOTHING, AlertKind, AlertMessage, NoticeKind, SEVERAL_DEVICES};
 
 /// Longest wait between two attempts, also if the destination asks for a longer one.
 pub const LONGEST_RETRY_WAIT_SECS: u64 = 3_600;
@@ -193,6 +193,12 @@ impl Database {
                       WHERE channel_id = ?1 AND device_id = ?2 AND kind = ?3
                         AND raised_at > (SELECT COALESCE(last_heartbeat_at, 0) FROM devices WHERE id = ?2)",
                     params![channel_id, alert.device_id, kind],
+                )?;
+                // The daily alert about several devices. Each was reported on its own first.
+                tx.0.execute(
+                    "DELETE FROM alert_retries
+                      WHERE channel_id = ?1 AND user_id = ?2 AND kind = ?3 AND device_id = ?4 AND ?4 = ?5",
+                    params![channel_id, alert.user_id, kind, SEVERAL_DEVICES, alert.device_id],
                 )?;
             }
             if STORED_BEFORE.contains(&alert.kind)
