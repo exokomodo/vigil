@@ -1127,6 +1127,7 @@ async fn checkpoint(
     };
     let (sample, look, utc_offset_min) =
         tokio::task::spawn_blocking(look).await.unwrap_or_default();
+    agent.note_unread_before_start(computer_up_secs(), utc_offset_min, unix_now());
     if let Some(offset) = utc_offset_min {
         agent.note_start(computer_up_secs(), offset, unix_now());
     }
