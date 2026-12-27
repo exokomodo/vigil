@@ -96,7 +96,7 @@ EOF
   grep -qx 'All package checks passed.' "${root}/test/log" || fail "the test did not finish"
 }
 
-# --- In the container. test-arch.bash replaces what is only true of a .deb ---
+# --- In the container. test-arch.bash and test-rpm.bash replace what is only true of a .deb ---
 
 unit=vigil-daemon.service
 state=/var/lib/vigil/state.json
@@ -621,7 +621,7 @@ inside() {
 }
 
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
-  return # to test-arch.bash
+  return # to test-deb-podman.bash
 elif [[ ${1:-} == --inside ]]; then
   inside
 elif [[ $# -eq 2 && -f $1 && -x $2/vigil-server ]]; then

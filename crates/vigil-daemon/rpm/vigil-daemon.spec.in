@@ -1,0 +1,55 @@
+# Packages files that are already built. build-rpm.bash fills in the placeholders and the scripts.
+Name: vigil-daemon
+Version: @VERSION@
+Release: 1
+Summary: Accountability and content filtering for a consenting user
+License: MIT-0
+URL: https://github.com/exokomodo/vigil
+Vendor: ExoKomodo
+Packager: ExoKomodo <https://github.com/exokomodo/vigil/issues>
+# rpmbuild adds the libraries, with the oldest C library that the programs run with.
+Requires: nftables
+Requires(posttrans): coreutils, shadow-utils, systemd
+Requires(preun): systemd
+Requires(postun): coreutils, systemd
+# Keeps ordinary users from stopping the service.
+Recommends: polkit
+
+# The files stay as build-deb.bash made them.
+%global debug_package %{nil}
+%global __os_install_post %{nil}
+%global _build_id_links none
+%global source_date_epoch_from_changelog 0
+# Scripts of the desktops are no programs of this package.
+%global __requires_exclude_from ^/usr/share/
+
+%description
+The Vigil device agent filters DNS, blocks ways around the filter with
+nftables, and reports to a server run by or for somebody the user trusts.
+
+This package holds vigil-daemon, its systemd unit, a Polkit rule, managed
+policies for browsers built on Firefox and Chromium, and the vigilctl command.
+
+%install
+cp -r --preserve=mode "%{files_dir}/." "%{buildroot}/"
+
+# The settings and the policies of the Firefox browsers are not listed, because they belong to no package. The scripts
+# look after them. Of the settings, rpm would leave copies with the enrollment token.
+%files -f %{files_dir}.list
+%defattr(-,root,root,-)
+
+# On an upgrade rpm deletes the old files after %%post, and only then runs this.
+%posttrans -p /bin/bash
+@SCRIPTS@
+post_install
+
+# The number says how many versions are left. On an upgrade these two have nothing to do.
+%preun -p /bin/bash
+@SCRIPTS@
+[[ $1 -eq 0 ]] || exit 0
+pre_remove
+
+%postun -p /bin/bash
+@SCRIPTS@
+[[ $1 -eq 0 ]] || exit 0
+post_remove

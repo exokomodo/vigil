@@ -1,7 +1,7 @@
-# Pacman runs these functions with bash. The scripts of the Debian package do the work, so that both packages keep the
-# same promises. build-arch.bash puts them in the places marked below.
+# Pacman and the scripts of the .rpm run these functions with bash. The scripts of the Debian package do the work, so that
+# all packages keep the same promises. deb-without-purge.bash puts them in the places marked below.
 
-# Like conffiles, but pacman deletes these when the package is removed, and installs those that are missing again.
+# Like conffiles, but pacman and rpm delete these when the package is removed, and install those that are missing again.
 _chromium_policies="@CHROMIUM_POLICIES@"
 _chromium_sha256="@CHROMIUM_SHA256@"
 _state=/var/lib/vigil
@@ -23,7 +23,7 @@ _after_removal() (
 @POSTRM@
 )
 
-# After a release the daemon took the policies away. Pacman has just brought them back.
+# After a release the daemon took the policies away. The upgrade has just brought them back.
 _take_released_policies_away() {
   local policy sum
   [[ -e ${_state}/release.json && ! -e ${_state}/state.json ]] || return 0
@@ -44,7 +44,7 @@ post_upgrade() { post_install; }
 pre_remove() {
   local policy
   _before_removal
-  # A device that was not released keeps its policies. Pacman does not touch them under another name, and the browsers
+  # A device that was not released keeps its policies. Nothing touches them under another name, and the browsers
   # read every file in the directory, so they are in force all the time.
   [[ -e ${_state}/state.json ]] || return 0
   for policy in ${_chromium_policies}; do
@@ -58,12 +58,12 @@ post_remove() {
   for policy in ${_chromium_policies}; do
     [[ ! -e ${policy}.vigil-kept && ! -L ${policy}.vigil-kept ]] || mv -f "${policy}.vigil-kept" "${policy}"
   done
-  # Pacman has no purge. What Debian's does would only repeat here that the device stays.
+  # There is no purge. What Debian's does would only repeat here that the device stays.
   [[ ! -e ${_state}/state.json ]] || return 0
   # Somebody filled the settings in for a device that is still to come. After a release they are of no more use.
   if [[ -f ${_settings} && ! -e ${_state}/release.json ]] && ! echo "@SETTINGS_SHA256@  ${_settings}" | sha256sum --check --status; then
-    mv -f "${_settings}" "${_settings}.pacsave"
-    echo "vigil-daemon: ${_settings} was changed and is now ${_settings}.pacsave" >&2
+    mv -f "${_settings}" "${_settings}@KEPT@"
+    echo "vigil-daemon: ${_settings} was changed and is now ${_settings}@KEPT@" >&2
   fi
   _after_removal purge
 }
