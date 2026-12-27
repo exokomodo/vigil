@@ -581,12 +581,8 @@ mod tests {
                 utc_offset_min: 60,
             })
         };
-        let mut child = Command::new("sleep").arg("60").spawn().expect("sleep");
+        let mut child = crate::held_process::start_sleep();
         let pid = child.id();
-        // `spawn` can return a moment before the kernel gives the process its new name.
-        while std::fs::read_to_string(format!("/proc/{pid}/comm")).expect("name") != "sleep\n" {
-            std::thread::sleep(Duration::from_millis(1));
-        }
         for class in [Some("Signal"), None] {
             note(SessionFront::Window {
                 pid,
@@ -627,7 +623,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_session_is_told_once_to_close_the_window_that_was_meant() {
-        let mut child = Command::new("sleep").arg("60").spawn().expect("sleep");
+        let mut child = crate::held_process::start_sleep();
         let (pid, own) = (child.id(), std::process::id());
         let reports = SessionReports::default();
         let start = Instant::now();

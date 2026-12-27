@@ -168,15 +168,28 @@ impl FrontProcess {
     }
 }
 
+/// Start a program for a test, and wait until it has its own name.
+///
+/// `spawn` can return a moment before the kernel gives the new process its name. Until then it has the name of the
+/// thread that started it, so a test that reads it at once sees a program that changes its name.
+#[cfg(test)]
+pub(crate) fn start_sleep() -> std::process::Child {
+    let child = std::process::Command::new("sleep").arg("60").spawn();
+    let child = child.expect("sleep");
+    let name = format!("/proc/{}/comm", child.id());
+    while fs::read_to_string(&name).expect("name") != "sleep\n" {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    child
+}
+
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
-
     use super::*;
 
     #[test]
     fn what_was_read_does_not_outlive_the_process() {
-        let mut child = Command::new("sleep").arg("60").spawn().expect("sleep");
+        let mut child = start_sleep();
         let pid = child.id();
         let process = FrontProcess::open(pid).expect("it runs");
         assert_eq!(
@@ -195,7 +208,7 @@ mod tests {
     #[test]
     fn the_start_of_a_process_is_on_the_clock_of_the_computer() {
         let before = uptime_ticks().expect("uptime");
-        let mut child = Command::new("sleep").arg("60").spawn().expect("sleep");
+        let mut child = start_sleep();
         let process = FrontProcess::open(child.id());
         child.kill().expect("our own process");
         child.wait().expect("it ends");
@@ -212,7 +225,7 @@ mod tests {
     #[test]
     fn whatever_started_a_program_is_known_as_its_parent() {
         let own = std::process::id();
-        let mut child = Command::new("sleep").arg("60").spawn().expect("sleep");
+        let mut child = start_sleep();
         assert!(may_have_started(own, child.id()));
         assert!(!may_have_started(child.id(), own));
         let pid = child.id();
