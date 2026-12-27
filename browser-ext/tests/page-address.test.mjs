@@ -22,6 +22,9 @@ test("a view of a page has the address of the page", () => {
     `about:Reader?theme=dark&url=${encoded}`,
     `about:reader?url=%20${encoded}`,
     `view-source:about:reader?url=${encoded}`,
+    `chrome-distiller://5b909e55_62f7be93/?title=A&time=1&url=${encoded}`,
+    `chrome-distiller://5b909e55_62f7be93?url=${encoded}`,
+    `read:${PAGE}`,
   ]) {
     assert.equal(pageAddress(url), PAGE, url);
   }
@@ -36,6 +39,9 @@ test("other addresses are of no web page", () => {
     "about:reader?theme=dark",
     "view-source:",
     "view-source:about:blank",
+    "chrome-distiller://5b909e55/?entry_id=1",
+    `chrome-distiller://5b909e55/#?url=${encodeURIComponent(PAGE)}`,
+    "read:",
     "file:///tmp/https://example.test/",
     `moz-extension://id/blocked.html?url=${encodeURIComponent(PAGE)}`,
   ]) {

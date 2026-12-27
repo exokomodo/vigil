@@ -559,7 +559,11 @@ With such a policy, the extension asks the daemon about the host of every page b
   because the extension keeps the policy.
 - **The answer only blocks.** What the managed settings or the switches of the policy block stays blocked. A grant that the
   extension checked itself opens a page, whatever the daemon says about its host.
-- **What a web page embeds** is left to the DNS proxy. A frame in something else, such as a file on this computer, counts as
+- **The managed setting `block_unlisted_sites`** says the same as the section in the policy, and holds before a policy
+  has arrived. `print-extension-setup` writes it if the policy of the device has the section. No policy turns it off, so
+  [print the file again](../linux-hardening.md#exceptions-in-the-browser-extension) when the ally takes the section out.
+- **What a web page embeds** is left to the DNS proxy, except a frame whose host is an address made of numbers. The
+  extension asks the daemon about that one as about a page. A frame in something else, such as a file on this computer, counts as
   a page.
 - **A page that is open** stays when the policy changes, until it is loaded again. A new address that it gives itself is
   on the same host and is not asked about.
@@ -1146,9 +1150,9 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
 
 - `background.ts` checks each top-level navigation, and each address that a page gives itself without loading
   (`history.pushState`). It sends blocked ones to `blocked.html`. It judges nothing before the managed settings are
-  read, also after the browser has stopped and restarted it. The source view (`view-source:`) and the reader view of
-  Firefox (`about:reader`) are judged by the address of the page that they show (`page-address.ts`), also after a
-  redirect.
+  read, also after the browser has stopped and restarted it. The source view (`view-source:`), the reader view of
+  Firefox (`about:reader`) and the reading mode of Chromium and Brave (`chrome-distiller:`) are judged by the address of
+  the page that they show (`page-address.ts`).
 - `content.ts` hides page elements that match a list of CSS selectors. It also hides each document, in a
   tab or an embedded frame, until `background.ts` has allowed its address, and shows the block page in its place
   otherwise. Right after the browser starts, that can take a few seconds.
@@ -1224,7 +1228,7 @@ reimplements `verify_grant`, `verify_policy_with_unlisted_sites` and `verify_ser
 **Known limits today.**
 
 - Settings come from managed browser storage (`managed_schema.json`), and nobody signs those. Only the switches for image
-  and video search come from the signed policy too, and the rule about unlisted sites only from there. The extension does not contact the server or report events. The names of websites, and the time on each,
+  and video search come from the signed policy too, and so does the rule about unlisted sites. The extension does not contact the server or report events. The names of websites, and the time on each,
   never leave the browser (#32) until usage is encrypted so that the operator cannot read it (#38). The Linux daemon
   learns only whether the user looks at the browser, and what the website is for by `data/site-categories.toml`, such as
   video. It counts time in the browser for that category, `browsers` if the website is not in the list. A limit
