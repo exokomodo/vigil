@@ -1,13 +1,20 @@
 //! Challenges for key check-ups, and when each signing key was last proven.
 
 use rusqlite::{OptionalExtension as _, params};
+use vigil_core::TelemetrySeverity;
 
 use super::{
-    Database, DbError, ModeratorAssignment, WriteTransaction, from_i64, list_assignments, to_i64,
+    Database, DbError, ModeratorAssignment, WriteTransaction, from_i64, is_acting_role,
+    list_assignments, to_i64,
 };
+use crate::key_checks::{KEY_CHECK_REMINDERS, REMIND_EVERY_SECS, reminder_is_due};
+use crate::notify::{AlertKind, NoticeKind};
+
+/// Channels take this level unless their moderator changed it. A higher one would claim tampering.
+const REMINDER_SEVERITY: TelemetrySeverity = TelemetrySeverity::Warn;
 
 /// A moderator has at most one open challenge. `key_proofs` is by key, because another key proves nothing
-/// about this one.
+/// about this one. `key_check_reminders` counts the reminders since a key was last proven.
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS key_check_challenges (
         moderator_id  TEXT PRIMARY KEY REFERENCES moderators(id),
@@ -19,6 +26,12 @@ pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS key_proofs (
         moderator_key_id  TEXT PRIMARY KEY,
         proven_at         INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS key_check_reminders (
+        moderator_key_id  TEXT PRIMARY KEY,
+        sent              INTEGER NOT NULL,
+        last_sent_at      INTEGER NOT NULL
     );
 ";
 
@@ -89,7 +102,7 @@ impl WriteTransaction<'_> {
             .map_err(DbError::from)
     }
 
-    /// Record that a key was proven at `now`.
+    /// Record that a key was proven at `now`, which also starts the count of reminders again.
     ///
     /// # Errors
     ///
@@ -100,7 +113,39 @@ impl WriteTransaction<'_> {
              ON CONFLICT(moderator_key_id) DO UPDATE SET proven_at = ?2",
             params![moderator_key_id, to_i64(now)],
         )?;
+        self.0.execute(
+            "DELETE FROM key_check_reminders WHERE moderator_key_id = ?1",
+            params![moderator_key_id],
+        )?;
         Ok(())
+    }
+
+    /// Moderator and key ID of each key whose check-up is due, or of the one of `moderator_id`. Only
+    /// moderators who may act for somebody are included.
+    fn due_key_checks(
+        &self,
+        moderator_id: Option<&str>,
+        now: u64,
+    ) -> Result<Vec<(String, String)>, DbError> {
+        let mut stmt = self.0.prepare(
+            "SELECT m.id, m.signing_key_id, COALESCE(p.proven_at, m.created_at), a.role
+               FROM moderators m
+               JOIN moderator_assignments a ON a.moderator_id = m.id
+               LEFT JOIN key_proofs p ON p.moderator_key_id = m.signing_key_id
+              WHERE m.signing_key_id <> '' AND (?1 IS NULL OR m.id = ?1)
+              ORDER BY m.id",
+        )?;
+        let rows = stmt.query_map(params![moderator_id], |r| {
+            let may_act = is_acting_role(&r.get::<_, String>(3)?);
+            let is_due = reminder_is_due(from_i64(r.get(2)?), now);
+            Ok((may_act && is_due).then_some((r.get(0)?, r.get(1)?)))
+        })?;
+        let mut due = rows
+            .filter_map(Result::transpose)
+            .collect::<Result<Vec<_>, _>>()?;
+        // One row for each person that the moderator supports.
+        due.dedup();
+        Ok(due)
     }
 
     /// The users that a moderator is assigned to, in any role.
@@ -118,6 +163,56 @@ impl WriteTransaction<'_> {
 }
 
 impl Database {
+    /// Store a reminder for the channels of each moderator whose check-up is due and who was not reminded
+    /// lately or [`KEY_CHECK_REMINDERS`] times. [`send_again`](crate::alert_retries::send_again) sends it. A
+    /// reminder that no channel takes does not count. Returns how many moderators get one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure. Nothing is stored then.
+    pub fn queue_key_check_reminders(&self, now: u64) -> Result<usize, DbError> {
+        self.in_transaction(|tx| {
+            let mut reminded = 0;
+            for (moderator_id, key_id) in tx.due_key_checks(None, now)? {
+                let before = tx
+                    .0
+                    .query_row(
+                        "SELECT sent, last_sent_at FROM key_check_reminders WHERE moderator_key_id = ?1",
+                        params![key_id],
+                        |r| Ok((r.get::<_, u32>(0)?, from_i64(r.get(1)?))),
+                    )
+                    .optional()?;
+                // A time in the future comes from a clock that was wrong. One far ahead does not count.
+                if before.is_some_and(|(sent, last)| {
+                    sent >= KEY_CHECK_REMINDERS || now.abs_diff(last) < REMIND_EVERY_SECS
+                }) {
+                    continue;
+                }
+                let kind = AlertKind::Notice(NoticeKind::KeyCheckDue);
+                if tx.queue_message(Some(&moderator_id), kind, REMINDER_SEVERITY, now)? == 0 {
+                    continue;
+                }
+                tx.0.execute(
+                    "INSERT INTO key_check_reminders (moderator_key_id, sent, last_sent_at)
+                     VALUES (?1, 1, ?2)
+                     ON CONFLICT(moderator_key_id) DO UPDATE SET sent = sent + 1, last_sent_at = ?2",
+                    params![key_id, to_i64(now)],
+                )?;
+                reminded += 1;
+            }
+            Ok(reminded)
+        })
+    }
+
+    /// Whether a reminder for this moderator is still right: the check-up is due, and they may act for somebody.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn key_check_is_due(&self, moderator_id: &str, now: u64) -> Result<bool, DbError> {
+        self.in_transaction(|tx| Ok(!tx.due_key_checks(Some(moderator_id), now)?.is_empty()))
+    }
+
     /// When a key was last proven. `None` if it never was. For somebody who looks at `user_id`, a key of
     /// another organization counts as one that this server does not know.
     ///

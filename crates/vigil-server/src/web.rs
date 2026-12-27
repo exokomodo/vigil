@@ -33,6 +33,8 @@ const ALERT_CHANNELS_JS: &str = include_str!("../../../web/dist/alert-channels.j
 const BLOCK_CHOICES_JS: &str = include_str!("../../../web/dist/block-choices.js");
 const BLOCK_SUGGESTIONS_JS: &str = include_str!("../../../web/dist/block-suggestions.js");
 const ASK_ACCESS_JS: &str = include_str!("../../../web/dist/ask-access.js");
+const LIMIT_RULES_JS: &str = include_str!("../../../web/dist/limit-rules.js");
+const LIMITS_EDITOR_JS: &str = include_str!("../../../web/dist/limits-editor.js");
 const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
 const RELEASE_DEVICE_JS: &str = include_str!("../../../web/dist/release-device.js");
 const RELEASE_TEXT_JS: &str = include_str!("../../../web/dist/release-text.js");
@@ -44,6 +46,7 @@ const TABLE_SCROLL_JS: &str = include_str!("../../../web/dist/table-scroll.js");
 const TAB_URL_JS: &str = include_str!("../../../web/dist/tab-url.js");
 const REQUEST_PAGE_HTML: &str = include_str!("../../../web/dist/request.html");
 const REQUEST_PAGE_JS: &str = include_str!("../../../web/dist/request-page.js");
+const ORGANIZATION_JS: &str = include_str!("../../../web/dist/organization.js");
 const OPERATOR_HTML: &str = include_str!("../../../web/dist/operator.html");
 const OPERATOR_JS: &str = include_str!("../../../web/dist/operator.js");
 const OPERATOR_STATUS_JS: &str = include_str!("../../../web/dist/operator-status.js");
@@ -150,6 +153,11 @@ pub async fn last_backup_js() -> Response {
     script(LAST_BACKUP_JS)
 }
 
+/// Serve the module that shows a moderator their organization.
+pub async fn organization_js() -> Response {
+    script(ORGANIZATION_JS)
+}
+
 /// Serve the module that shows and announces status messages.
 pub async fn status_js() -> Response {
     script(STATUS_JS)
@@ -208,6 +216,16 @@ pub async fn block_choices_js() -> Response {
 /// Serve the module with which a user suggests what to block, and a moderator answers.
 pub async fn block_suggestions_js() -> Response {
     script(BLOCK_SUGGESTIONS_JS)
+}
+
+/// Serve the module that reads and changes the time limits in signed rules.
+pub async fn limit_rules_js() -> Response {
+    script(LIMIT_RULES_JS)
+}
+
+/// Serve the module with which a moderator edits the time limits in their signed rules.
+pub async fn limits_editor_js() -> Response {
+    script(LIMITS_EDITOR_JS)
 }
 
 /// Serve the module that publishes signed rules and the list of sites that they name.

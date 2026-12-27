@@ -38,6 +38,19 @@
         <h2>How the server is doing</h2>
         <dl id="operator-fields" class="request-fields"></dl>
       </section>
+      <section class="card">
+        <h2>Add an organization</h2>
+        <p class="muted">Only for a server that is shared by groups who must not see each other, such as two churches. Each has its own moderators, people and devices. This page never shows which organizations there are.</p>
+        <form id="organization-form" method="post" class="form-stack">
+          <label>Name of the organization <input id="organization-name" name="organization_name" type="text" autocomplete="off" maxlength="100" required /></label>
+          <button type="submit" class="btn">Add Organization</button>
+        </form>
+        <div id="organization-created" hidden>
+          <p>Give this setup token to the first moderator of the organization. It works once, until <span id="organization-expires"></span>, and is not shown again.</p>
+          <div class="held-secret"><code id="organization-token"></code></div>
+          <p class="muted"><a href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#add-another-organization">How the moderator registers with it</a></p>
+        </div>
+      </section>
       <div id="operator-actions" class="actions"></div>
       <p class="muted">This account shows nobody's records. It cannot assign a moderator or change a password.</p>
     </div>

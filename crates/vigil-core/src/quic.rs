@@ -174,73 +174,14 @@ pub fn inspect_quic_initial(packet: &[u8]) -> QuicInspectResult {
         return QuicInspectResult::NotQuicInitial;
     };
 
-    let packet_end = match header.pn_offset.checked_add(header.payload_len) {
-        Some(end) if end <= packet.len() => end,
-        _ => {
+    let plaintext = match decrypt_initial(packet, &header) {
+        Ok(plaintext) => plaintext,
+        Err(reason) => {
             return QuicInspectResult::InitialWithoutSni {
                 version: header.version,
-                reason: "QUIC Initial payload truncated".to_owned(),
+                reason,
             };
         }
-    };
-
-    if header.version != QUIC_VERSION_1 && header.version != QUIC_VERSION_2 {
-        return QuicInspectResult::InitialWithoutSni {
-            version: header.version,
-            reason: format!("unsupported QUIC version 0x{:08x}", header.version),
-        };
-    }
-
-    let Some(keys) = derive_initial_client_keys(header.version, &header.dcid) else {
-        return QuicInspectResult::InitialWithoutSni {
-            version: header.version,
-            reason: "failed to derive QUIC Initial keys".to_owned(),
-        };
-    };
-
-    // RFC 9001 Section 5.4.2: header protection sample starts 4 bytes after pn_offset.
-    let sample_start = header.pn_offset + 4;
-    let sample_end = sample_start + 16;
-    if sample_end > packet_end {
-        return QuicInspectResult::InitialWithoutSni {
-            version: header.version,
-            reason: "packet too short for header protection sample".to_owned(),
-        };
-    }
-
-    let mut sample = [0u8; 16];
-    sample.copy_from_slice(&packet[sample_start..sample_end]);
-    let hp_cipher = Aes128::new(&keys.hp);
-    let mask = hp_cipher.encrypt_block(sample);
-
-    let first_unprotected = packet[0] ^ (mask[0] & 0x0F);
-    let pn_len = usize::from(first_unprotected & 0x03) + 1;
-    let ct_start = header.pn_offset + pn_len;
-    if ct_start + 16 > packet_end {
-        return QuicInspectResult::InitialWithoutSni {
-            version: header.version,
-            reason: "packet too short for packet number + AEAD tag".to_owned(),
-        };
-    }
-
-    let mut unprotected_header = packet[..ct_start].to_vec();
-    unprotected_header[0] = first_unprotected;
-    let mut packet_number: u64 = 0;
-    for i in 0..pn_len {
-        let b = packet[header.pn_offset + i] ^ mask[1 + i];
-        unprotected_header[header.pn_offset + i] = b;
-        packet_number = (packet_number << 8) | u64::from(b);
-    }
-
-    let nonce = build_quic_nonce(&keys.iv, packet_number);
-    let ciphertext_and_tag = &packet[ct_start..packet_end];
-    let Some(plaintext) =
-        aes128_gcm_decrypt(&keys.key, &nonce, &unprotected_header, ciphertext_and_tag)
-    else {
-        return QuicInspectResult::InitialWithoutSni {
-            version: header.version,
-            reason: "QUIC Initial AEAD authentication failed".to_owned(),
-        };
     };
 
     let crypto_stream = extract_crypto_stream(&plaintext);
@@ -271,19 +212,101 @@ pub fn inspect_quic_initial(packet: &[u8]) -> QuicInspectResult {
     }
 }
 
+/// Remove the protection of the Initial packet at the start of a datagram, or say why that failed.
+fn decrypt_initial(packet: &[u8], header: &QuicInitialHeader) -> Result<Vec<u8>, String> {
+    let packet_end = match header.pn_offset.checked_add(header.payload_len) {
+        Some(end) if end <= packet.len() => end,
+        _ => {
+            return Err("QUIC Initial payload truncated".to_owned());
+        }
+    };
+
+    if header.version != QUIC_VERSION_1 && header.version != QUIC_VERSION_2 {
+        return Err(format!("unsupported QUIC version 0x{:08x}", header.version));
+    }
+
+    let Some(keys) = derive_initial_client_keys(header.version, &header.dcid) else {
+        return Err("failed to derive QUIC Initial keys".to_owned());
+    };
+
+    // RFC 9001 Section 5.4.2: header protection sample starts 4 bytes after pn_offset.
+    let sample_start = header.pn_offset + 4;
+    let sample_end = sample_start + 16;
+    if sample_end > packet_end {
+        return Err("packet too short for header protection sample".to_owned());
+    }
+
+    let mut sample = [0u8; 16];
+    sample.copy_from_slice(&packet[sample_start..sample_end]);
+    let hp_cipher = Aes128::new(&keys.hp);
+    let mask = hp_cipher.encrypt_block(sample);
+
+    let first_unprotected = packet[0] ^ (mask[0] & 0x0F);
+    let pn_len = usize::from(first_unprotected & 0x03) + 1;
+    let ct_start = header.pn_offset + pn_len;
+    if ct_start + 16 > packet_end {
+        return Err("packet too short for packet number + AEAD tag".to_owned());
+    }
+
+    let mut unprotected_header = packet[..ct_start].to_vec();
+    unprotected_header[0] = first_unprotected;
+    let mut packet_number: u64 = 0;
+    for i in 0..pn_len {
+        let b = packet[header.pn_offset + i] ^ mask[1 + i];
+        unprotected_header[header.pn_offset + i] = b;
+        packet_number = (packet_number << 8) | u64::from(b);
+    }
+
+    let nonce = build_quic_nonce(&keys.iv, packet_number);
+    let ciphertext_and_tag = &packet[ct_start..packet_end];
+    aes128_gcm_decrypt(&keys.key, &nonce, &unprotected_header, ciphertext_and_tag)
+        .ok_or_else(|| "QUIC Initial AEAD authentication failed".to_owned())
+}
+
+/// The start of the TLS greeting that is spread over these datagrams, the first ones of a connection.
+///
+/// `None` if the first is no Initial packet, and an error if it is one that cannot be read. Later ones that do not
+/// belong to the greeting are passed over.
+pub(crate) fn read_crypto_stream(datagrams: &[Vec<u8>]) -> Option<Result<Vec<u8>, String>> {
+    let first = datagrams.first()?;
+    let header = parse_quic_initial_header(first)?;
+    let mut payloads = match decrypt_initial(first, &header) {
+        Ok(plaintext) => vec![plaintext],
+        Err(reason) => return Some(Err(reason)),
+    };
+    for datagram in &datagrams[1..] {
+        if let Some(next) = parse_quic_initial_header(datagram)
+            && next.dcid == header.dcid
+            && let Ok(plaintext) = decrypt_initial(datagram, &next)
+        {
+            payloads.push(plaintext);
+        }
+    }
+    let mut chunks = BTreeMap::new();
+    for payload in &payloads {
+        collect_crypto_frames(payload, &mut chunks);
+    }
+    Some(Ok(assemble(chunks)))
+}
+
 /// Build a genuine RFC 9001 encrypted QUIC v1 Initial UDP datagram carrying a TLS `ClientHello`
 /// with optional `sni` (exposed for unit and integration tests).
 #[must_use]
 #[allow(clippy::missing_panics_doc)]
 pub fn build_test_quic_initial_packet(sni: Option<&str>, dcid: &[u8]) -> Vec<u8> {
-    let client_hello = build_test_client_hello_handshake(sni);
+    build_test_quic_initial_part(&build_test_client_hello_handshake(sni), 0, dcid)
+}
 
-    // Encode a single CRYPTO frame (type 0x06, offset 0, len, data) + padding.
-    let mut plaintext = Vec::with_capacity(client_hello.len() + 64);
+/// The same with a part of a greeting, which starts at `offset` in the whole of it.
+#[must_use]
+#[allow(clippy::missing_panics_doc)]
+pub fn build_test_quic_initial_part(part: &[u8], offset: u64, dcid: &[u8]) -> Vec<u8> {
+    // Encode a single CRYPTO frame (type 0x06, offset, len, data) + padding.
+    let mut plaintext = Vec::with_capacity(part.len() + 64);
     plaintext.push(0x06); // CRYPTO frame
-    write_varint(0, &mut plaintext); // offset = 0
-    write_varint(client_hello.len() as u64, &mut plaintext);
-    plaintext.extend_from_slice(&client_hello);
+    write_varint(offset, &mut plaintext);
+    write_varint(part.len() as u64, &mut plaintext);
+    plaintext.extend_from_slice(part);
     // Ensure at least 4 bytes ahead of tag for header protection sample.
     while plaintext.len() < 32 {
         plaintext.push(0x00); // PADDING
@@ -362,7 +385,12 @@ fn write_varint(value: u64, out: &mut Vec<u8>) {
 }
 
 fn extract_crypto_stream(plaintext: &[u8]) -> Vec<u8> {
-    let mut chunks: BTreeMap<u64, &[u8]> = BTreeMap::new();
+    let mut chunks = BTreeMap::new();
+    collect_crypto_frames(plaintext, &mut chunks);
+    assemble(chunks)
+}
+
+fn collect_crypto_frames<'a>(plaintext: &'a [u8], chunks: &mut BTreeMap<u64, &'a [u8]>) {
     let mut pos = 0usize;
 
     while pos < plaintext.len() {
@@ -442,8 +470,10 @@ fn extract_crypto_stream(plaintext: &[u8]) -> Vec<u8> {
             }
         }
     }
+}
 
-    // Reassemble contiguous prefix starting at offset 0.
+/// Reassemble the contiguous prefix starting at offset 0.
+fn assemble(chunks: BTreeMap<u64, &[u8]>) -> Vec<u8> {
     let mut assembled = Vec::new();
     let mut cursor = 0u64;
     for (offset, data) in chunks {

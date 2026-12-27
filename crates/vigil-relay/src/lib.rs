@@ -1,7 +1,8 @@
-//! Carries the TCP connections of apps from a VPN tunnel to the internet, and only those that were decided on.
+//! Carries the TCP connections and UDP flows of apps from a VPN tunnel to the internet, and only those that were decided on.
 //!
 //! The tunnel hands over IP packets. The relay ends each TCP connection itself, has the caller decide, and only then
-//! connects to the server. It opens no connection without a decision, and ends one when no decision comes.
+//! connects to the server. It opens no connection without a decision, and ends one when no decision comes. The same goes
+//! for UDP: no datagram leaves before the decision on its flow.
 //!
 //! It knows no policy and logs nothing. What may be decided on at all is in `vigil-core`.
 
@@ -10,8 +11,10 @@ mod packet;
 mod shared;
 #[cfg(test)]
 mod tests;
+mod udp;
 
 use std::io;
+use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -22,14 +25,14 @@ use mio::{Events, Poll, Token, Waker};
 
 use engine::{Engine, Outside};
 use shared::Shared;
-pub use shared::{MAX_WAITING_PACKETS, Question, Status};
+pub use shared::{MAX_WAITING_PACKETS, Question, Status, Transport};
 
 const WAKE: Token = Token(0);
 
 /// How much the relay carries, and how long it waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// Connections at a time. Each has buffers of 96 KiB. More are refused.
+    /// TCP connections at a time. Each has buffers of 96 KiB. More are refused.
     pub connections: usize,
     /// The longest packet that the tunnel takes.
     pub mtu: usize,
@@ -43,6 +46,13 @@ pub struct Limits {
     pub idle: Duration,
     /// The same, when one side has said that it sends nothing more.
     pub half_closed: Duration,
+    /// UDP flows at a time, those that were refused lately included. Up to 16 KiB of each wait for its decision. More
+    /// flows are dropped.
+    pub udp_flows: usize,
+    /// For a UDP flow without data in either direction.
+    pub udp_idle: Duration,
+    /// How long a refused UDP flow is remembered after the last datagram of the app.
+    pub udp_refused: Duration,
     /// How often each open connection is decided on again, because a grant can end by itself and the clock can
     /// turn out to be wrong.
     pub recheck_every: Duration,
@@ -58,6 +68,9 @@ impl Default for Limits {
             connect: Duration::from_secs(20),
             idle: Duration::from_secs(3_600),
             half_closed: Duration::from_secs(300),
+            udp_flows: 512,
+            udp_idle: Duration::from_mins(2),
+            udp_refused: Duration::from_secs(30),
             recheck_every: Duration::from_secs(60),
         }
     }
@@ -71,13 +84,14 @@ pub struct Relay {
 }
 
 impl Relay {
-    /// Start a relay with a thread of its own.
+    /// Start a relay with a thread of its own. `tunnel` has the addresses that exist only in the tunnel, such as that
+    /// of its DNS server. The relay carries nothing to them and asks nothing about them.
     ///
     /// # Errors
     ///
     /// Returns the error of the system if it gives no thread or no way to wait for sockets.
-    pub fn start(limits: Limits) -> io::Result<Self> {
-        Self::start_with(limits, Outside::real())
+    pub fn start(limits: Limits, tunnel: Vec<IpAddr>) -> io::Result<Self> {
+        Self::start_with(limits, Outside::real(tunnel))
     }
 
     fn start_with(limits: Limits, outside: Outside) -> io::Result<Self> {
@@ -95,7 +109,8 @@ impl Relay {
         })
     }
 
-    /// Hand over a packet that an app sent. It is dropped if it is not a whole TCP segment, or if too many wait.
+    /// Hand over a packet that an app sent. It is dropped if it is not a whole TCP segment or UDP datagram, or if
+    /// too many wait.
     pub fn packet_from_app(&self, packet: &[u8]) {
         if self.shared.push_to_relay(packet) {
             self.wake();

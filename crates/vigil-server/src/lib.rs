@@ -34,6 +34,7 @@ pub mod mdm_signature;
 pub mod metrics;
 pub mod notify;
 pub mod operators;
+mod organizations;
 pub mod pauses;
 mod policy_alert;
 mod policy_compare;

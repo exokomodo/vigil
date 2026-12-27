@@ -200,6 +200,13 @@ p { text-wrap: pretty; }
 .form-stack label, .form-inline label { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.9375rem; font-weight: 600; }
 .form-stack .check { flex-direction: row; align-items: center; gap: 0.5rem; }
 .form-stack .field-note { margin: -0.35rem 0 0; font-size: 0.875rem; }
+.check-group { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem 1rem; min-width: 0; margin: 0; padding: 0.6rem 0.75rem 0.75rem; border: var(--rule-thin) solid var(--color-rule); }
+.check-group legend { padding-inline: 0.3rem; font-size: 0.9375rem; font-weight: 600; }
+.form-stack .check-group .check { font-weight: 400; }
+#limits-result, #rules-summary { overflow-wrap: anywhere; }
+.form-problem { margin: 0; font-weight: 600; }
+.form-problem:empty { display: none; }
+.form-stack[hidden] { display: none; }
 .field-label { margin: 0 0 0.3rem; font-size: 0.9375rem; font-weight: 600; }
 .key-text { display: block; margin-block-end: 0.75rem; padding: 0.6rem 0.7rem; font-size: 1rem; overflow-wrap: anywhere; user-select: all; }
 pre.key-text { margin-block-start: 0.4rem; white-space: pre-wrap; }

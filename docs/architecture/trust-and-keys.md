@@ -261,6 +261,9 @@ The rule is the same on a loopback address. The server is meant to sit behind a 
 listening on loopback does not mean that nobody else can reach it. Guesses are not rate limited: a
 random token of the required length cannot be found by guessing.
 
+The first moderator of every further [organization](./server.md#adding-an-organization) registers with a setup token,
+which only an operator can create.
+
 ## Key check-ups
 
 A key that was saved once and never used may be gone when a release needs it. Each moderator is therefore asked to prove
@@ -285,12 +288,32 @@ release:
 - A key whose holder is not assigned to the user is listed without a name. A holder without an account on the server
   cannot do a check-up, so their key stays at "Never checked".
 - A device that did not report its key holders is named, because holders may be missing from the list.
-- **A missing check-up changes nothing else.** The key keeps working, and no alert is sent. Ask the person.
+- **A missing check-up changes nothing else.** The key keeps working. Its holder gets [reminders](#reminders-of-a-check-up),
+  and nobody else is told. Ask the person.
 - **It shows that somebody had the key at that time**, not who, and not that nobody else has a copy.
 - **It is what the server says.** A server that was changed can show a proof that did not happen.
 
 If a holder cannot prove their key, [change the key holders](#changing-the-key-holders) of each device while enough
 others still have theirs.
+
+### Reminders of a check-up
+
+A moderator whose check-up is due gets a `KEY_CHECK_DUE` message at `WARN` through their own alert channels. It says how to
+do the check-up, and to tell the others if the key cannot be found. It names no person, device or key.
+
+- **When:** 90 days after the last proof, or after the account was made if the key was never proven. Then twice more, 30
+  days apart. After three, no more come until the key is proven, which starts the count again. Somebody who gets more may
+  mute the channel, and alerts about devices use the same one. The console still shows the check-up as overdue.
+- **Who:** only moderators with an acting role for at least one person. A viewer, a former moderator and an account
+  without a key get none. A reminder that no channel takes does not count, so it comes once there is one that does.
+- **Nobody else is told, however late the check-up is.** Late does not mean lost, and a message to the user or the other
+  moderators would read as an accusation. They see the state under **Who Still Has Their Key** when they look. That one
+  lost key can lock a device is true whether or not somebody is late, so the console [says that about the
+  device](#a-device-with-one-key-holder).
+- **It is not a tamper signal.** It stores no event and changes no device's state.
+- **A restart** neither repeats nor loses one. `db/key_checks.rs` stores the count together with a row for each channel in
+  [`alert_retries`](./server.md#alerts-that-are-sent-again). Before each attempt, the server checks again that the check-up is
+  due and that the role still acts.
 
 ## Enrollment and pinning
 

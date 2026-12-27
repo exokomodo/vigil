@@ -1,4 +1,5 @@
-//! The TCP relay of a VPN tunnel. See `docs/architecture/platforms.md` for what it does with a connection.
+//! The relay of a VPN tunnel. See `docs/architecture/platforms.md` for what it does with a TCP connection or a UDP flow.
+//! Both are called a connection here.
 //!
 //! A relay lives between calls, which nothing else here does. The caller has only a number for it, never a pointer, so
 //! a number that is wrong or old gives an error and nothing worse. It cannot approve a connection by itself either:
@@ -6,13 +7,14 @@
 
 use std::collections::HashMap;
 use std::ffi::c_char;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use vigil_core::PolicyBundle;
-use vigil_relay::{Limits, Relay};
+use vigil_relay::{Limits, Relay, Transport};
 
 use crate::{
     EvaluateSniRequest, EvaluateSniResponse, FfiError, Request, WithGrantToBegin,
@@ -48,6 +50,10 @@ fn wait(milliseconds: u32) -> Duration {
 struct StartRequest {
     /// The longest packet that the tunnel takes.
     mtu: usize,
+    /// Addresses that exist only in the tunnel, such as that of its DNS server. The relay carries nothing to them, asks
+    /// nothing about them, and so nothing is reported as a way around the filter.
+    #[serde(default)]
+    tunnel_addresses: Vec<IpAddr>,
 }
 
 /// JSON response data for `vigil_ffi_relay_start`.
@@ -104,6 +110,7 @@ struct RefuseRequest {
 #[derive(Debug, Serialize)]
 struct StatusResponse {
     open: usize,
+    open_udp: usize,
     over_limit: u64,
     undecided: u64,
     restarts: u64,
@@ -126,7 +133,7 @@ fn handle_start(req: &StartRequest) -> Result<StartResponse, FfiError> {
         mtu: req.mtu,
         ..Limits::default()
     };
-    let relay = Relay::start(limits)
+    let relay = Relay::start(limits, req.tunnel_addresses.clone())
         .map_err(|e| FfiError::new("system", &format!("the relay cannot start: {}", e.kind())))?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let running = Running {
@@ -156,7 +163,8 @@ fn handle_decide(req: DecideRequest) -> Result<WithGrantToBegin<EvaluateSniRespo
         hostname: question.site_name,
         dst_ip: Some(question.destination.ip().to_string()),
         dst_port: question.destination.port(),
-        is_udp: false,
+        is_udp: question.transport != Transport::Tcp,
+        is_quic: question.transport == Transport::Quic,
         ..req.decision
     });
     let waits_for_grant = !req.last_try
@@ -186,6 +194,7 @@ fn handle_status(req: &RelayRequest) -> Result<StatusResponse, FfiError> {
     let status = find(req.relay)?.relay.status();
     Ok(StatusResponse {
         open: status.open,
+        open_udp: status.open_udp,
         over_limit: status.over_limit,
         undecided: status.undecided,
         restarts: status.restarts,
@@ -290,7 +299,8 @@ pub unsafe extern "C" fn vigil_ffi_relay_stop(request_json: *const c_char) -> *m
 /// There is no such relay, or the call cannot be used.
 const UNUSABLE: i32 = -1;
 
-/// Hand over an IP packet that an app sent. The relay takes TCP segments and drops the rest.
+/// Hand over an IP packet that an app sent. The relay takes TCP segments and UDP datagrams, and drops the
+/// rest.
 ///
 /// Returns 0, or -1 if there is no such relay. This and [`vigil_ffi_relay_next_packet`] take bytes instead of JSON,
 /// because all data that the apps send and get goes through them.

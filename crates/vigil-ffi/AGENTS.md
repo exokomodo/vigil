@@ -78,7 +78,7 @@ A shipped app may contain an older shim than the library, or the reverse.
 Every one of these changes together:
 
 1. The request and response structs, the handler and the `extern "C"` function in `src/lib.rs`, in
-   `src/device.rs` for what a device client needs besides decisions on traffic, in `src/lists.rs` for a blocklist in a file, in `src/relay.rs` for the TCP relay, or in
+   `src/device.rs` for what a device client needs besides decisions on traffic, in `src/lists.rs` for a blocklist in a file, in `src/relay.rs` for the relay, or in
    `src/android_usage.rs` for time in apps, `src/other_profiles.rs` for other users and profiles and
    `src/app_blocks.rs` for blocked apps on Android.
 2. The declaration and request comment in `shims/apple/include/vigil_ffi.h`. It is written by hand, and nothing

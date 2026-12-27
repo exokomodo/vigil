@@ -28,6 +28,7 @@ const DEVICE: &str = "dev_sam";
 const OTHER_ALLY: &str = "mod_other";
 const LOGIN: &str = "/api/v1/operator/login";
 const LOGOUT: &str = "/api/v1/operator/logout";
+const ORGANIZATIONS: &str = "/api/v1/operator/organizations";
 const STATUS: &str = "/api/v1/operator/status";
 
 /// Routes that need no session, or whose own test shows what they need instead.
@@ -327,10 +328,20 @@ async fn nobody_elses_credentials_open_an_operator_route() {
         .into_iter()
         .filter(|route| route.starts_with("/api/v1/operator/"))
         .collect();
-    assert_eq!(routes, [LOGIN, LOGOUT, STATUS]);
+    assert_eq!(routes, [LOGIN, LOGOUT, ORGANIZATIONS, STATUS]);
 
-    for (method, path) in [(Method::GET, STATUS), (Method::POST, LOGOUT)] {
-        let body = if method == Method::GET { "" } else { "null" };
+    // A complete body, so that the credentials are what is refused.
+    let named = json!({ "display_name": "New" });
+    for (method, path) in [
+        (Method::GET, STATUS),
+        (Method::POST, LOGOUT),
+        (Method::POST, ORGANIZATIONS),
+    ] {
+        let body = if method == Method::GET {
+            String::new()
+        } else {
+            named.to_string()
+        };
         let signature = sign_device_request(&h.device, method.as_str(), path, T0, body.as_bytes());
         let device = vec![
             ("X-Device-Id", DEVICE.to_owned()),
@@ -344,7 +355,7 @@ async fn nobody_elses_credentials_open_an_operator_route() {
             in_every_place(&h.password).to_vec(),
             device,
         ] {
-            let (status, _) = h.send(&method, path, &headers, &Value::Null).await;
+            let (status, _) = h.send(&method, path, &headers, &named).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
         }
     }

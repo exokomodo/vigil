@@ -2,6 +2,7 @@
 //! who depend on that key see when it was last proven.
 //!
 //! A proof approves nothing, and no device sees it. A key that was never proven, or not lately, still works.
+//! Its holder, and nobody else, is reminded, [`KEY_CHECK_REMINDERS`] times at most.
 
 use std::sync::Arc;
 
@@ -35,6 +36,17 @@ const KEY_CHECK_LIMIT: RateLimit = RateLimit {
     window_secs: 3_600,
 };
 
+/// Wait between two reminders of a check-up that is due (30 days).
+pub const REMIND_EVERY_SECS: u64 = 30 * 86_400;
+
+/// Reminders until the key is proven. Somebody who gets more may mute the channel that also has the alerts
+/// about devices.
+pub const KEY_CHECK_REMINDERS: u32 = 3;
+
+/// A proof that is less than this ahead of the clock counts as made now (1 day). Clocks are set back a little
+/// now and then, and nobody is to be reminded right after a check-up.
+const CLOCK_SET_BACK_SECS: u64 = 86_400;
+
 /// How long a request to release a device or to change its key holders stays in the list (30 days).
 const REQUESTS_SHOWN_SECS: u64 = 30 * 86_400;
 
@@ -49,6 +61,13 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             "/api/v1/mod/users/{user_id}/key-checks",
             get(mod_user_key_checks),
         )
+}
+
+/// Whether the holder of a key is reminded at `now`. `since` is when the key was last proven, or when its
+/// account was made if it never was.
+pub(crate) fn reminder_is_due(since: u64, now: u64) -> bool {
+    let set_back = since > now && since - now < CLOCK_SET_BACK_SECS;
+    !set_back && KeyCheckState::at(Some(since), now) == KeyCheckState::Overdue
 }
 
 /// When a key was last proven, and what that says now.

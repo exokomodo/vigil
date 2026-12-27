@@ -30,7 +30,7 @@ refuse a database that no server has used:
 | `replace-lost-keys` | [Moves the database to other keys](./trust-and-keys.md#lost-keys) |
 
 The server serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It runs as one
-[organization](#organizations) until somebody adds another. Ctrl-C, or `SIGTERM` on Unix, stops it after
+[organization](#organizations) until an operator adds another. Ctrl-C, or `SIGTERM` on Unix, stops it after
 [the alerts under way](#delivery-and-failures) have ended.
 
 | File in `crates/vigil-server/src/` | Role |
@@ -49,7 +49,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `readiness.rs`, `db/readiness.rs` | [Whether protection works](#whether-protection-works) on each device |
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
 | `keys.rs` | Creates, loads and replaces the server's keys |
-| `db/organizations.rs` | [Organizations](#organizations), and the triggers that keep them apart |
+| `organizations.rs`, `db/organizations.rs` | [Organizations](#organizations): the routes that add, show and rename one, and the triggers that keep them apart |
 | `db/log_chain.rs` | The [log chain](#log-chain) and its signed checkpoints |
 | `db/gaps.rs` | Tables and queries of the gap ledger |
 | `journal.rs`, `db/journal.rs` | [Journal backfill](#journal-backfill) and the gaps it explains |
@@ -96,6 +96,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | Table | Holds |
 | --- | --- |
 | `organizations` | [Organizations](#organizations): ID and name |
+| `organization_setup_tokens` | Hashes of the tokens that register the [first moderator of an organization](#adding-an-organization), until they are used |
 | `moderators` | Accounts: email, Argon2id password hash, public signing key |
 | `moderator_sessions` | SHA-256 hashes of session tokens, with expiry |
 | `users` | Protected people |
@@ -151,6 +152,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `operator_sessions` | SHA-256 hashes of their session tokens, with expiry |
 | `key_check_challenges` | The open [key check-up](./trust-and-keys.md#key-check-ups) of each moderator, at most one. Answering it removes it |
 | `key_proofs` | When each signing key was last proven, by key ID |
+| `key_check_reminders` | How many [reminders](./trust-and-keys.md#reminders-of-a-check-up) the holder of each key got since it was last proven, and when the last one was |
 | `record_views` | [Which moderator opened which part of a user's record](#who-opened-a-record), by UTC day |
 | `weekly_digests` | Each user's [weekly digest](#weekly-time-use-digest) alert: the week, whether it was sent, the attempts and which channels have it |
 
@@ -168,12 +170,12 @@ All routes are registered in `build_router` in `api.rs`.
 | Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/operator`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
 | Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles`, `/api/v1/block-choices` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
-| Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
+| Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session, or in the same header the setup token of an [organization](#adding-an-organization) |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
 | Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session, [in a header](#where-the-cookie-is-enough) except on two routes |
 | Age of the last backup | `/api/v1/mod/last-backup` | Moderator session, in a header. No assignment, because it is about the server and not about a user. See [Age of the last backup](#age-of-the-last-backup) |
 | Operator sign-in | `/api/v1/operator/login` | Name and password of an [operator account](#operator-accounts) |
-| Operator | `/api/v1/operator/status`, `/api/v1/operator/logout` | Operator session, as `Authorization: Bearer` only. No other route accepts it |
+| Operator | `/api/v1/operator/status`, `/api/v1/operator/organizations`, `/api/v1/operator/logout` | Operator session, as `Authorization: Bearer` only. No other route accepts it |
 | Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session, in a header |
 | Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID, and `Mdm-Signature` by the identity certificate pinned to the secret. See [Apple MDM](#apple-mdm) |
 | DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit) |
@@ -307,7 +309,7 @@ publishes that file in the console under **Publish Signed Rules**, where the pag
 
 An organization owns moderators, users, devices, policies, alert channels and audit entries. Each of those tables has
 an `organization_id`. A server starts with one organization, `org_default`, which has everything from before the
-upgrade too. No route or command creates or names one yet (#525), so a self-hosted server never shows it.
+upgrade too. It has no name until a moderator gives it one, and the console does not mention it before that.
 
 - **An assignment never crosses two organizations.** Triggers refuse it in the database, and refuse to move a
   moderator, user, device, policy or channel to another organization. A query that goes through
@@ -330,6 +332,30 @@ These are still shared by the whole server:
 - the limit on codes sent to one email address, which protects the inbox
 - [the age of the last backup](#age-of-the-last-backup), the alert when backups stop, and the operator's metrics
 - [operator accounts](#operator-accounts). Moderators of every organization see that one was created or removed
+
+#### Adding an organization
+
+An [operator](#operator-accounts) adds one at `/operator`, or with `vigilctl organization create`. Both use
+`POST /api/v1/operator/organizations` with a `display_name`. The answer has the ID and a setup token. The server stores
+only the hash of the token. Whoever has it registers as the first moderator of the organization, by sending it in
+`X-Bootstrap-Token` to `/api/v1/mod/register`. It works once, within 7 days, and a registration that fails does not use
+it up. That moderator then [registers others](#moderator-sessions). A token that was lost cannot be replaced: add another
+organization, and leave the one that nobody can join.
+
+The route refuses with 409 while the server has no moderator, because the
+[bootstrap token](./trust-and-keys.md#first-moderator) works only until there is one. No route lists organizations or
+deletes one.
+
+#### Showing and naming an organization
+
+`GET /api/v1/mod/organization` returns the `id` and `display_name` of the caller's own organization. The name is null
+for `org_default` while nobody has named it. Any moderator can change the name for all of them with `PATCH` and
+`{"display_name": …}`: 1 to 100 characters on one line. Two organizations can have the same name, so that a refusal does
+not say that there is another. The console shows the name under **Moderator Sign-In**, and `vigilctl organization show`
+and `rename` do the same from a terminal.
+
+All moderators of an organization see `ORGANIZATION_CREATED` and `ORGANIZATION_RENAMED` in the audit log. Neither has
+the name in it.
 
 `tests/organization_isolation.rs` calls every moderator route that takes an ID with one of another organization. A new
 route of that kind belongs in its list.
@@ -814,6 +840,9 @@ dropped and waiting alerts, and the [age of the last backup](#age-of-the-last-ba
   with a complete body for each moderator route.
 - **An account belongs to the whole server** and to no [organization](#organizations). It shows nothing about one, not
   even its name or how many there are, and a new field must not either.
+- **An operator can [add an organization](#adding-an-organization)**, and gets the token for its first moderator. With it
+  they could register themselves in an organization that is still empty, and in no other. The token would then not work
+  for the person it was meant for.
 - **A session lasts 12 hours** and counts only in the `Authorization` header. Signing out ends all sessions of the account.
 - **Failed sign-ins are limited** per name, like those of [moderators](#moderator-sessions).
 - **Moderators can see that an account was created or removed** (`OPERATOR_CREATED`, `OPERATOR_REMOVED`), because these
@@ -878,6 +907,20 @@ All paths are under `/api/v1/mod`. `{kind}` is `screen_time_passcode` for an `io
 - **Reminders** go out with the dead-man's-switch sweep. When the holder has not confirmed for 180 days, the server
   sends a `HELD_PASSCODE_CHECK_DUE` alert at `WARN`, and another every 30 days until they do. As with every alert, it
   goes to all moderators assigned to the user. A released device causes none.
+
+### Editing time limits
+
+The console edits `apps.limits` without a route of its own (`web/src/limits-editor.ts`, `limit-rules.ts`):
+
+- **The rules come from the moderator's own computer**, as the latest signed file. The console does not offer the stored
+  copy: a server that somebody took over could put other rules into it, and the moderator would sign them.
+- **Only the limits, `policy_version` and `policy_id` change.** Settings that the console does not know stay, in the
+  policy and in a limit. Rules that the console cannot write back byte for byte are refused, and so are rules with
+  limits that it cannot read. It never starts from empty rules.
+- **It offers no file to sign before the server has compared the new rules**, and none if a newer policy is in force on every
+  device or if no device takes policies from this moderator's key.
+- **The key stays out of it.** The moderator signs with `vigilctl sign-policy --replaces`, which compares again on their
+  own computer, and publishes the result as before. `vigilctl` leaves out settings that it does not know, and warns.
 
 ### Lifetimes a moderator can choose
 
@@ -1304,7 +1347,7 @@ to `WARN`.
 Alerts are sent for a missing device, a sequence problem, the [weekly time-use digest](#weekly-time-use-digest),
 reported events at `WARN` or above, [new rules that loosen something](#what-each-version-changed), releases, changed release key holders,
 access requests, MDM removal, a silent home device on the DNS gateway, and user check-ins with the mood
-`tempted` or `struggled`, [a held passcode that is due for a check](#held-passcodes), and [backups that stop](#when-backups-stop) or run again. Access requests, check-ins and the
+`tempted` or `struggled`, [a held passcode that is due for a check](#held-passcodes), [a key check-up that is due](./trust-and-keys.md#reminders-of-a-check-up), and [backups that stop](#when-backups-stop) or run again. Access requests, check-ins and the
 weekly digest are `INFO`, so they reach only channels set to that level.
 
 ### Email from the server's account
@@ -1371,10 +1414,10 @@ about devices to check, also has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `ENROLLED_DEVICES_TO_CHECK`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `ENROLLED_DEVICES_TO_CHECK`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `KEY_CHECK_DUE`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
-no device or user, so both are `none`, and it has no line about the console. The same goes for the two
-[about backups](#when-backups-stop).
+no device or user, so both are `none`, and it has no line about the console. The same goes for
+`KEY_CHECK_DUE`, which only the holder of the key gets, and for the two [about backups](#when-backups-stop).
 
 `AlertMessage::new` in `notify.rs` writes the text, and `AlertDetails` lists the only other fields an
 alert can have. They go in `metadata`, which the webhook and email channels send:
@@ -1393,7 +1436,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Alerts that are [sent again](#alerts-that-are-sent-again) | `sent_again`, and `heard_since` for a missing device. Not what the first attempt had |
 | Alerts that [did not fit](#delivery-and-failures) | `alert_count` |
 | Weekly time-use digest | `from`, `to`. Its body also holds [the summary](#weekly-time-use-digest), and its device is `all-devices` |
-| Reported events, releases, changed release key holders, MDM removal, channel tests and backups | None |
+| Reported events, releases, changed release key holders, MDM removal, channel tests, key check-ups and backups | None |
 
 Every alert is sent immediately, except those that are [counted](#repeated-alerts). Earlier versions stored a `digest_mode` for each channel and never used it. The
 setting is gone: a request that still has it is accepted and the field is ignored, and an older database keeps the
@@ -1446,7 +1489,8 @@ Each delivery runs in a background task. The request or sweep that raised the al
 - a release or a change of key holders that was asked for, a signed release, and changed key holders,
 - new rules that loosen something, or may do so.
 
-Messages [about backups](#when-backups-stop) wait there too, but keep their text. The rules are:
+Messages [about backups](#when-backups-stop) and [reminders of key check-ups](./trust-and-keys.md#reminders-of-a-check-up) wait
+there too, but keep their text. The rules are:
 
 - **Each channel for itself.** A row in `alert_retries` is stored before the first attempt and deleted when the channel has
   the alert, so a channel does not get it twice, and a restart does not lose it. Only a crash between delivery and
