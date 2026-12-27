@@ -148,7 +148,7 @@ function parseGrant(grant: unknown): VerifiedGrant | null {
 }
 
 function parsePolicy(policy: unknown, deviceId: string): SignedRules | null {
-  // The daemon and this extension cannot block unlisted sites yet. Without this, the section would be ignored.
+  // This extension cannot block unlisted sites yet. Without this, the section would be ignored.
   if (!isObject(policy) || "unlisted_sites" in policy) {
     return null;
   }

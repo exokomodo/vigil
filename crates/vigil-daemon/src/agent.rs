@@ -29,7 +29,7 @@ use vigil_core::{
     TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, UnlockGrant,
     UsageAggregator, UsageReport, VerifiedPolicy, check_device_grant, check_release_holders,
     device_short_id, heartbeat_may_be_recorded, records_use, sign_device_request, sign_heartbeat,
-    verify_policy, verify_server_time,
+    verify_policy, verify_policy_with_unlisted_sites, verify_server_time,
 };
 
 use crate::app_limits::{AppLimitTracker, Moment, unnamed_browser};
@@ -38,7 +38,7 @@ use crate::browser_link::{BrowserGrant, BrowserState};
 use crate::browsers::{
     BrowserSurvey, add_missing_extensions, browser_report, wait_for_second_failure,
 };
-use crate::category_list::CategoryListFile;
+use crate::category_list::{ListFiles, digests_of};
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
 use crate::extension_watch::{ExtensionLook, ExtensionStates, ExtensionWatch};
 use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, NftablesConfig};
@@ -58,6 +58,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Longest wait for the whole answer to a request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Whether this daemon applies a policy with `unlisted_sites`. It may only where the lookups of the whole system go
+/// through its DNS proxy.
+const ENFORCES_UNLISTED_SITES: bool = cfg!(target_os = "linux");
 
 /// How often the report of a release is sent before enforcement ends without the server's answer.
 const FINAL_REPORT_ATTEMPTS: u32 = 4;
@@ -317,7 +321,7 @@ pub struct DaemonAgent {
     nft_config: NftablesConfig,
     firewall: FirewallWatchdog,
     dns_proxy: Arc<DnsProxy>,
-    category_list: CategoryListFile,
+    lists: ListFiles,
     list_delivery: ListDelivery,
     active_policy: Option<PolicyBundle>,
     active_policy_sha256: String,
@@ -544,7 +548,12 @@ impl DaemonAgent {
                 self.report_refused_policy(&envelope, &err, wall_now_unix_ts);
                 // Any policy is better than none until the right one arrives. The guard does not
                 // count this one, so that its version does not keep the right one out.
-                verify_policy(&envelope, &self.pinned_moderator_pk)?
+                let verify = if ENFORCES_UNLISTED_SITES {
+                    verify_policy_with_unlisted_sites
+                } else {
+                    verify_policy
+                };
+                verify(&envelope, &self.pinned_moderator_pk)?
             }
             result => result?,
         };
@@ -578,6 +587,11 @@ impl DaemonAgent {
             device_keypair.public_key(),
             opts.protection_tier,
         );
+        let body = if ENFORCES_UNLISTED_SITES {
+            body.enforcing_unlisted_sites()
+        } else {
+            body
+        };
 
         let resp = http_client()
             .post(&url)
@@ -643,7 +657,7 @@ impl DaemonAgent {
                 agent.report_refused_policy(&env, &err, now);
                 setup_unfinished(err.into(), NEEDS_NEW_RULES)
             })?;
-            agent.fetch_first_list(&verified.policy).await;
+            agent.fetch_first_lists(&verified.policy).await;
             agent
                 .adopt_policy(env, verified)
                 .map_err(|e| setup_unfinished(e, START_AGAIN))?;
@@ -692,7 +706,7 @@ impl DaemonAgent {
             nft_config: opts.nft_config,
             firewall: FirewallWatchdog::new(firewall_backend),
             dns_proxy: Arc::new(dns_proxy),
-            category_list: CategoryListFile::new(opts.category_list),
+            lists: ListFiles::new(opts.category_list),
             list_delivery: ListDelivery::default(),
             device_id: identity.device_id,
             user_id: identity.user_id,
@@ -745,7 +759,13 @@ impl DaemonAgent {
             user_id: self.user_id.as_deref(),
             device_id: Some(&self.device_id),
         };
-        let verified = self.policy_guard.verify_and_apply(
+        let verify = if ENFORCES_UNLISTED_SITES {
+            PolicyVersionGuard::verify_and_apply_with_unlisted_sites
+        } else {
+            PolicyVersionGuard::verify_and_apply
+        };
+        let verified = verify(
+            &mut self.policy_guard,
             envelope,
             &self.pinned_moderator_pk,
             target,
@@ -768,13 +788,13 @@ impl DaemonAgent {
             .firewall
             .apply_policy(&verified.policy, &self.nft_config);
         let now = self.clock.high_water_unix_ts();
-        let (list, event) = self
-            .category_list
+        let (lists, events) = self
+            .lists
             .load(&verified.policy, self.store.as_deref(), now);
-        self.remove_unused_lists(&verified.policy, list.is_some());
-        self.pending_events.extend(event);
+        self.remove_unused_lists(&verified.policy);
+        self.pending_events.extend(events);
         self.dns_proxy
-            .update_policy(verified.policy.clone(), self.active_grants.clone(), list);
+            .update_policy(verified.policy.clone(), self.active_grants.clone(), lists);
         self.active_policy_sha256 = verified.payload_sha256_hex;
         let user_id = verified.policy.user_id.clone();
         self.active_policy = Some(verified.policy);
@@ -788,14 +808,13 @@ impl DaemonAgent {
         Ok(firewall?)
     }
 
-    /// Remove the delivered lists that `policy` does not use, once its own is in use or it needs none.
-    fn remove_unused_lists(&self, policy: &PolicyBundle, has_list: bool) {
-        let digest = policy.categories.required_list();
+    /// Remove the delivered lists that `policy` does not use, once all of its own are here.
+    fn remove_unused_lists(&self, policy: &PolicyBundle) {
         if let Some(store) = &self.store
-            && (has_list || digest.is_none())
-            && let Err(err) = store.remove_category_lists_except(digest.map(str::trim))
+            && self.lists.is_ready_for(policy, Some(store))
+            && let Err(err) = store.remove_category_lists_except(&digests_of(policy))
         {
-            tracing::warn!(error = %err, "could not remove old category lists");
+            tracing::warn!(error = %err, "could not remove old lists");
         }
     }
 
@@ -929,17 +948,17 @@ impl DaemonAgent {
         any
     }
 
-    /// Look for the category list again if the policy names one that is not loaded. Returns whether that
-    /// queued an event.
-    fn recheck_category_list(&mut self) -> bool {
+    /// Look again for the lists that the policy names and that are not loaded. Returns whether that queued an
+    /// event.
+    fn recheck_lists(&mut self) -> bool {
         let Some(policy) = &self.active_policy else {
             return false;
         };
         let now = self.clock.high_water_unix_ts();
-        let (list, event) = self.category_list.load(policy, self.store.as_deref(), now);
-        self.dns_proxy.set_category_list(list);
-        let queued = event.is_some();
-        self.pending_events.extend(event);
+        let (lists, events) = self.lists.load(policy, self.store.as_deref(), now);
+        self.dns_proxy.set_lists(lists);
+        let queued = !events.is_empty();
+        self.pending_events.extend(events);
         queued
     }
 
@@ -955,7 +974,7 @@ impl DaemonAgent {
         if self.released || self.unenrolled || too_early {
             return false;
         }
-        let report = self.category_list.check_categories(policy);
+        let report = self.lists.check_categories(policy);
         if self.categories_reported.as_ref() == Some(&report) {
             return false;
         }
@@ -979,13 +998,13 @@ impl DaemonAgent {
         true
     }
 
-    /// Save what happened since the last heartbeat, so that a sudden end loses little of it. A category
-    /// list that was missing is looked for again.
+    /// Save what happened since the last heartbeat, so that a sudden end loses little of it. A list that was
+    /// missing is looked for again.
     pub fn checkpoint(&mut self) {
         if let Err(err) = self.continue_list_delivery() {
-            tracing::error!(error = %err, "could not apply the policy that waited for its category list");
+            tracing::error!(error = %err, "could not apply the policy that waited for its lists");
         }
-        let list_reported = self.recheck_category_list();
+        let list_reported = self.recheck_lists();
         let categories_reported = self.report_categories();
         if self.collect_telemetry() || self.usage_unsaved || list_reported || categories_reported {
             self.usage_unsaved = false;
@@ -1529,7 +1548,7 @@ impl DaemonAgent {
         let checked = self.check_policy(&envelope, Some(trusted_now));
         let waits = checked
             .as_ref()
-            .is_ok_and(|verified| self.wait_for_list(&envelope, &verified.policy));
+            .is_ok_and(|verified| self.wait_for_lists(&envelope, &verified.policy));
         if waits || checked.is_err() {
             self.policy_guard = applied;
         }

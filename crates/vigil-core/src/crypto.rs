@@ -340,7 +340,7 @@ pub fn sign_policy(
 }
 
 /// Verify a signed policy envelope against a pinned [`ModeratorPublicKey`], for a caller that cannot enforce
-/// `unlisted_sites`. No client can yet.
+/// `unlisted_sites`. Only the Linux daemon can.
 ///
 /// Checks canonical JCS integrity, `moderator_key_id`, and strict Ed25519 signature over
 /// `"exokomodo-vigil:policy:v1\n" || SHA256(payload_jcs)`.
@@ -525,7 +525,31 @@ impl PolicyVersionGuard {
         target: PolicyTarget<'_>,
         trusted_now: Option<u64>,
     ) -> Result<VerifiedPolicy, CryptoError> {
-        let verified = verify_policy(envelope, public_key)?;
+        self.apply(verify_policy(envelope, public_key)?, target, trusted_now)
+    }
+
+    /// The same as [`Self::verify_and_apply`], for a caller that enforces `unlisted_sites`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError`] as [`Self::verify_and_apply`] and [`verify_policy_with_unlisted_sites`] do.
+    pub fn verify_and_apply_with_unlisted_sites(
+        &mut self,
+        envelope: &SignedEnvelope,
+        public_key: &ModeratorPublicKey,
+        target: PolicyTarget<'_>,
+        trusted_now: Option<u64>,
+    ) -> Result<VerifiedPolicy, CryptoError> {
+        let verified = verify_policy_with_unlisted_sites(envelope, public_key)?;
+        self.apply(verified, target, trusted_now)
+    }
+
+    fn apply(
+        &mut self,
+        verified: VerifiedPolicy,
+        target: PolicyTarget<'_>,
+        trusted_now: Option<u64>,
+    ) -> Result<VerifiedPolicy, CryptoError> {
         target.check(&verified.policy)?;
         let incoming_ver = verified.policy.policy_version;
 

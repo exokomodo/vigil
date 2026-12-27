@@ -152,8 +152,9 @@ what feeds it.
 ### Unlisted sites
 
 `unlisted_sites` is an optional section that blocks every site that is neither known nor approved (#281). **Only the
-format and the order of decisions exist.** No device, server route, C function or browser extension accepts a policy with it. Each refuses it and
-keeps the rules it has. `vigilctl compare-policies` reads it, and `vigilctl sign-policy` does not sign it.
+Linux daemon enforces it, and nobody can use it yet.** `vigilctl sign-policy` does not sign such a policy, and no server
+route stores one. The C ABI and the browser extension refuse it and keep the rules they have. `vigilctl compare-policies`
+reads it. [Platforms](./platforms.md#unlisted-sites) says what the daemon does with it.
 
 | Field | Meaning | Bounds |
 | --- | --- | --- |
@@ -165,15 +166,14 @@ keeps the rules it has. `vigilctl compare-policies` reads it, and `vigilctl sign
 
 A helper host is a full name in lowercase, without a wildcard, and is named only once in both lists together. A policy
 with the section takes at most 400,000 bytes. `check_unlisted_sites` in `crates/vigil-core/src/unlisted_sites.rs` holds
-these bounds. Unlike those of app limits, they are part of verifying the policy, so a device will check them too. They
+these bounds. Unlike those of app limits, they are part of verifying the policy, so a device checks them too. They
 depend on nothing that a release changes, and must never get stricter, so that a signed policy stays valid. Whoever signs
 or publishes has to keep to one more rule, in `check_policy_limits`: a helper host is a name that a public website can
 have, and not one such as `printer.lan` or `co.uk`.
 
 #### Order with unlisted sites
 
-No client gets this far yet, because each refuses the policy. With the section, `PolicyEvaluator` goes on after step 4
-like this:
+With the section, `PolicyEvaluator` goes on after step 4 like this:
 
 1. If the policy relies on a category list that cannot be used, everything is blocked except places to get help.
 2. A name that SafeSearch answers with, such as `forcesafesearch.google.com`, is allowed (`HelperHost`) if the policy
@@ -202,10 +202,10 @@ Therefore:
   is signed under `v1` and keeps its bytes, hash and signature.
 - A `v1` policy with the section and a `v2` policy without it are refused. So is a section that is `null`.
 - `verify_policy` refuses both kinds of policy with the section. Only a caller that enforces it may use
-  `verify_policy_with_unlisted_sites`. Nothing does yet.
+  `verify_policy_with_unlisted_sites`. Only the Linux daemon does.
 - A device that enforces the section sends `"enforces_unlisted_sites": true` when it enrolls. Without it, the server
   refuses to enroll a device whose first policy would have the section, because the device would refuse the policy and
-  filter almost nothing. No client sends it yet, and no server route stores such a policy yet.
+  filter almost nothing. Only the Linux daemon sends it.
 - A field inside the section that a client does not know is ignored. A later field that has to be enforced needs
   another way to keep older clients out.
 

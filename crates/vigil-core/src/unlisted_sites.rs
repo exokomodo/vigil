@@ -1,7 +1,7 @@
 //! The section of a policy that blocks every site that is neither known nor approved: its fields, their bounds, and
 //! what it decides.
 //!
-//! No client enforces it yet. A policy that has it is signed under
+//! Only the Linux daemon enforces it. A policy that has it is signed under
 //! [`POLICY_V2_DOMAIN_PREFIX`](crate::POLICY_V2_DOMAIN_PREFIX), which a client from before the section refuses, so
 //! that none can apply the policy and leave the section out.
 
@@ -407,6 +407,19 @@ mod tests {
             Err(CryptoError::UnlistedSitesNotEnforced)
         ));
         assert_eq!(guard, before);
+
+        // One that enforces the section takes it, and from then on refuses to go back.
+        let mut apply = |envelope| {
+            guard.verify_and_apply_with_unlisted_sites(
+                envelope,
+                key.public_key(),
+                target,
+                Some(NOW),
+            )
+        };
+        let applied = apply(&new).expect("new");
+        assert!(applied.policy.unlisted_sites.is_some());
+        assert!(matches!(apply(&old), Err(CryptoError::PolicyRollback(_))));
     }
 
     // `browser-ext/tests/grants.test.mjs` reads the same file. The extension accepts no policy with the section yet, so

@@ -355,18 +355,18 @@ impl StateStore {
             .map_err(|e| io_error(&self.dir.join(&name), e))
     }
 
-    /// Remove every delivered category list but the one with the digest `keep`.
+    /// Remove every delivered list but those with the digests in `keep`, which are in lowercase.
     ///
     /// # Errors
     ///
     /// Returns [`StateError::Io`] if a file cannot be removed.
-    pub fn remove_category_lists_except(&self, keep: Option<&str>) -> Result<(), StateError> {
-        let keep = keep.map(category_list_name);
+    pub fn remove_category_lists_except(&self, keep: &[String]) -> Result<(), StateError> {
         for entry in fs::read_dir(&self.dir).map_err(|e| io_error(&self.dir, e))? {
             let entry = entry.map_err(|e| io_error(&self.dir, e))?;
             let name = entry.file_name();
             let is_list = name.to_str().is_some_and(|name| {
-                name.starts_with(LIST_FILE_PREFIX) && Some(name) != keep.as_deref()
+                let is_kept = |sha256: &String| category_list_name(sha256) == name;
+                name.starts_with(LIST_FILE_PREFIX) && !keep.iter().any(is_kept)
             });
             if is_list {
                 fs::remove_file(entry.path()).map_err(|e| io_error(&entry.path(), e))?;
@@ -413,7 +413,7 @@ impl StateStore {
                 _ => {}
             }
         }
-        self.remove_category_lists_except(None)?;
+        self.remove_category_lists_except(&[])?;
         sync_dir(&self.dir).map_err(|e| io_error(&self.dir, e))
     }
 }
