@@ -64,6 +64,8 @@ const APP_RULES = {
     gambling: "gambling apps on Vigil's list",
     named: "apps that the policy names",
 };
+// What a device sends in place of the ID of a limit, for the apps that the policy denies.
+const DENIED_APPS_RULE = "apps.deny";
 const LIMIT_PROBLEMS = {
     helper_missing: "The part of Vigil that enforces them is not installed or cannot be reached.",
     no_answer: "The part of Vigil that enforces them did not answer.",
@@ -120,6 +122,8 @@ const EVENT_KIND_LABELS = {
     CATEGORIES_CHECKED: "Denied categories checked",
     APP_LIMIT_NOT_ENFORCED: "Strict app limit not enforced",
     APP_LIMITS_ENFORCED: "Strict app limits can be enforced",
+    DENIED_APP_OPENED: "Denied app opened",
+    DENIED_APP_NOT_CLOSED: "Denied app could not be closed",
     APPS_BLOCKED: "Blocked apps checked",
     APP_NOT_BLOCKED: "Blocked app can be opened, or not checked",
     USAGE_NOT_MEASURED: "Time in apps not measured",
@@ -491,7 +495,9 @@ export function limitEnforcementHtml(limits, device, format = {}) {
     if (report.problem !== undefined) {
         const known = Object.hasOwn(LIMIT_PROBLEMS, report.problem);
         const reason = known ? LIMIT_PROBLEMS[report.problem] : `Reason: ${report.problem}.`;
-        const limit = report.limit_id === undefined ? "" : ` Limit: <strong>${escapeHtml(report.limit_id)}</strong>.`;
+        const id = report.limit_id;
+        const named = id === DENIED_APPS_RULE ? " Rule: the list of denied apps." : ` Limit: <strong>${escapeHtml(id ?? "")}</strong>.`;
+        const limit = id === undefined ? "" : named;
         return line("badge-warn", "Only measured", `${escapeHtml(reason)}${limit} ${when}`);
     }
     if (device.deadman_state === "missing") {

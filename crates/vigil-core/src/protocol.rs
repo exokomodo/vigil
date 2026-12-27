@@ -391,6 +391,9 @@ pub struct HeartbeatResponse {
     /// request for a new one each time it arrives.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_ally_requests: bool,
+    /// Whether the server knows `DENIED_APP_OPENED` and `DENIED_APP_NOT_CLOSED`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_denied_app_reports: bool,
     /// Seconds after which the server would like the next heartbeat, because somebody waits for an answer
     /// to a request. A device only uses it through [`next_heartbeat_wait`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -962,12 +965,16 @@ mod tests {
 
         assert!(!answer.reads_ally_requests);
         assert!(!unset.contains("reads_ally_requests"));
+        assert!(!answer.reads_denied_app_reports);
+        assert!(!unset.contains("reads_denied_app_reports"));
 
         answer.reads_grant_uses = true;
         answer.reads_ally_requests = true;
+        answer.reads_denied_app_reports = true;
         let sent = serde_json::to_string(&answer).expect("json");
         assert!(sent.contains(r#""reads_grant_uses":true"#));
         assert!(sent.contains(r#""reads_ally_requests":true"#));
+        assert!(sent.contains(r#""reads_denied_app_reports":true"#));
         serde_json::from_str::<OldHeartbeatResponse>(&sent).expect("an old device reads it");
     }
 

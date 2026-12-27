@@ -778,6 +778,58 @@ async fn a_report_about_limits_alerts_only_about_a_problem_and_the_latest_one_co
 }
 
 #[tokio::test]
+async fn a_denied_app_alerts_once_a_day_and_louder_if_it_could_not_be_closed() {
+    let h = harness();
+    let details = |closed: u32, not_closed: u32, problem: Option<&str>| {
+        let mut details = json!({ "policy_version": 1, "app": "steam", "times_closed": closed,
+                                  "times_not_closed": not_closed, "first_ts": T0, "last_ts": T0 });
+        if let Some(problem) = problem {
+            details["problem"] = json!(problem);
+        }
+        details
+    };
+    let opened = TamperEventKind::DeniedAppOpened;
+    let first = event(
+        "evt_1",
+        opened,
+        TelemetrySeverity::Warn,
+        details(1, 0, None),
+    );
+    h.heartbeat(1, &[first]).await;
+    let count = event(
+        "evt_2",
+        opened,
+        TelemetrySeverity::Info,
+        details(5, 0, None),
+    );
+    h.heartbeat(2, &[count]).await;
+    // A device cannot play down that an app stayed open.
+    let failed = event(
+        "evt_3",
+        TamperEventKind::DeniedAppNotClosed,
+        TelemetrySeverity::Info,
+        details(5, 1, Some("still_running")),
+    );
+    h.heartbeat(3, &[failed]).await;
+
+    let mut stored = h.stored_kinds();
+    stored.sort();
+    assert_eq!(
+        stored,
+        [
+            pair("DENIED_APP_NOT_CLOSED", "HIGH_TAMPER"),
+            pair("DENIED_APP_OPENED", "INFO"),
+            pair("DENIED_APP_OPENED", "WARN"),
+        ]
+    );
+    let alerts = [
+        ("DENIED_APP_OPENED", TelemetrySeverity::Warn),
+        ("DENIED_APP_NOT_CLOSED", TelemetrySeverity::HighTamper),
+    ];
+    assert_eq!(h.alerted(), alerts);
+}
+
+#[tokio::test]
 async fn time_in_apps_that_is_not_measured_alerts_and_is_worse_when_it_was_turned_off() {
     let h = harness();
     let kind = TamperEventKind::UsageNotMeasured;
