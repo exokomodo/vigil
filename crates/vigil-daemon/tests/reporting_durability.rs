@@ -405,7 +405,7 @@ async fn a_restart_keeps_what_protects_the_device() {
     assert!(updated.expect("policy signed with the pinned key"));
 
     // A challenge from before the restart is used up.
-    let again = agent.redeem_offline_code(&challenge, &code, T0);
+    let again = agent.redeem_offline_code(&challenge, &code, T0, 0);
     assert!(matches!(
         again,
         Err(DaemonError::Offline(OfflineError::ReplayDetected { .. }))
@@ -418,6 +418,33 @@ async fn a_restart_keeps_what_protects_the_device() {
         .await
         .expect("restart");
     assert!(agent.check_clock(0, T0 - 5_000).is_tampered());
+}
+
+#[tokio::test]
+async fn a_restart_keeps_the_tries_of_offline_codes() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+    let device = world.device(agent.device_id());
+    let secret = world.state.db.decrypt_device_offline_secret(&device);
+    let secret = secret.expect("secret");
+    let challenge = agent.issue_offline_challenge(random_bytes());
+    for _ in 0..5 {
+        let refused = agent.redeem_offline_code(&challenge, "9-0000-0000", T0, 0);
+        assert!(matches!(refused, Err(DaemonError::Offline(_))));
+    }
+    drop(agent);
+
+    let mut agent = world.restart(tmp.path(), T0).await.expect("restart");
+    let challenge = agent.issue_offline_challenge(random_bytes());
+    let code = compute_response_code(&secret, &device.id, &challenge, OfflineAction::Pause1h);
+    let limited = agent.redeem_offline_code(&challenge, &code, T0, 3_599);
+    assert!(matches!(
+        limited,
+        Err(DaemonError::Offline(OfflineError::RateLimited { .. }))
+    ));
+    let accepted = agent.redeem_offline_code(&challenge, &code, T0, 3_600);
+    assert!(matches!(accepted, Ok(OfflineAction::Pause1h)));
 }
 
 #[tokio::test]

@@ -460,6 +460,30 @@ pub fn parse_response_code(input: &str) -> Result<(OfflineAction, [u8; 5]), Offl
     Ok((action, tag))
 }
 
+/// When codes were tried and not accepted, by a clock that nobody can set and that also runs during sleep.
+///
+/// The device keeps this with its other state. Such a clock begins again when the device restarts. A try from later than
+/// now is therefore from before the restart, and counts as made now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct OfflineTries(VecDeque<u64>);
+
+impl OfflineTries {
+    /// Whether there is nothing to keep.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn forget_old(&mut self, now_secs: u64) {
+        for tried_at in &mut self.0 {
+            *tried_at = now_secs.min(*tried_at);
+        }
+        self.0
+            .retain(|tried_at| now_secs - tried_at < RATE_LIMIT_WINDOW_SECS);
+    }
+}
+
 /// Device-side offline challenge issuer and verifier with monotonic counter replay
 /// protection and sliding hourly rate limiting (default: 5 failed attempts / hour).
 #[derive(Debug, Clone)]
@@ -470,7 +494,7 @@ pub struct OfflineVerifier {
     issued_counter: u32,
     last_consumed_counter: u32,
     max_failed_attempts_per_hour: usize,
-    failed_attempts: VecDeque<u64>,
+    failed_attempts: OfflineTries,
 }
 
 impl OfflineVerifier {
@@ -488,7 +512,7 @@ impl OfflineVerifier {
             issued_counter: 0,
             last_consumed_counter: 0,
             max_failed_attempts_per_hour: DEFAULT_MAX_FAILED_ATTEMPTS_PER_HOUR,
-            failed_attempts: VecDeque::new(),
+            failed_attempts: OfflineTries::default(),
         }
     }
 
@@ -508,6 +532,19 @@ impl OfflineVerifier {
         self
     }
 
+    /// Continue with the tries that [`Self::tries`] gave before a restart.
+    #[must_use]
+    pub fn with_tries(mut self, tries: OfflineTries) -> Self {
+        self.failed_attempts = tries;
+        self
+    }
+
+    /// The tries that count, which the device has to save.
+    #[must_use]
+    pub const fn tries(&self) -> &OfflineTries {
+        &self.failed_attempts
+    }
+
     /// Issue a fresh challenge by incrementing the monotonic `challenge_counter`.
     #[must_use]
     pub fn issue_challenge(&mut self, nonce: [u8; 4]) -> Challenge {
@@ -523,8 +560,49 @@ impl OfflineVerifier {
 
     /// Number of failed attempts currently active in the rolling 1-hour window at `now_secs`.
     pub fn recent_failed_attempts(&mut self, now_secs: u64) -> usize {
-        self.prune_old_failures(now_secs);
-        self.failed_attempts.len()
+        self.failed_attempts.forget_old(now_secs);
+        self.failed_attempts.0.len()
+    }
+
+    /// Begin to check a code at `now_secs`. It counts as a failed try until [`Self::finish_try`] says otherwise, so a
+    /// device saves [`Self::tries`] in between.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OfflineError::RateLimited`] after too many failed tries.
+    pub fn begin_try(&mut self, now_secs: u64) -> Result<(), OfflineError> {
+        if self.recent_failed_attempts(now_secs) >= self.max_failed_attempts_per_hour {
+            let oldest = self.failed_attempts.0.front().copied().unwrap_or(now_secs);
+            return Err(OfflineError::RateLimited {
+                retry_after_secs: RATE_LIMIT_WINDOW_SECS - (now_secs - oldest),
+            });
+        }
+        self.failed_attempts.0.push_back(now_secs);
+        Ok(())
+    }
+
+    /// Check a code after [`Self::begin_try`]. The try no longer counts if the code is right, or if the challenge can
+    /// have no right code.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::verify_response`], without the limit.
+    pub fn finish_try(
+        &mut self,
+        challenge: &Challenge,
+        response_code: &str,
+    ) -> Result<OfflineAction, OfflineError> {
+        let checked = self.check(challenge, response_code);
+        if matches!(
+            checked,
+            Ok(_) | Err(OfflineError::DeviceMismatch | OfflineError::ReplayDetected { .. })
+        ) {
+            self.failed_attempts.0.pop_back();
+        }
+        if checked.is_ok() {
+            self.last_consumed_counter = challenge.counter;
+        }
+        checked
     }
 
     /// Verify a response code against `challenge` at `now_secs`.
@@ -543,49 +621,30 @@ impl OfflineVerifier {
         response_code: &str,
         now_secs: u64,
     ) -> Result<OfflineAction, OfflineError> {
-        self.prune_old_failures(now_secs);
-        if self.failed_attempts.len() >= self.max_failed_attempts_per_hour {
-            let oldest = self.failed_attempts.front().copied().unwrap_or(now_secs);
-            let expires_at = oldest.saturating_add(RATE_LIMIT_WINDOW_SECS);
-            let retry_after_secs = expires_at.saturating_sub(now_secs).max(1);
-            return Err(OfflineError::RateLimited { retry_after_secs });
-        }
+        self.begin_try(now_secs)?;
+        self.finish_try(challenge, response_code)
+    }
 
+    fn check(
+        &self,
+        challenge: &Challenge,
+        response_code: &str,
+    ) -> Result<OfflineAction, OfflineError> {
         if challenge.device_short_id != self.device_short_id {
             return Err(OfflineError::DeviceMismatch);
         }
-
         if challenge.counter <= self.last_consumed_counter {
             return Err(OfflineError::ReplayDetected {
                 counter: challenge.counter,
                 last_consumed: self.last_consumed_counter,
             });
         }
-
-        let Ok((action, provided_tag)) = parse_response_code(response_code) else {
-            self.failed_attempts.push_back(now_secs);
-            return Err(parse_response_code(response_code).unwrap_err());
-        };
-
+        let (action, provided_tag) = parse_response_code(response_code)?;
         let expected_tag = compute_response_tag(&self.secret, &self.device_id, challenge, action);
         if !constant_time_eq_5(expected_tag, provided_tag) {
-            self.failed_attempts.push_back(now_secs);
             return Err(OfflineError::InvalidResponseCode);
         }
-
-        self.last_consumed_counter = challenge.counter;
         Ok(action)
-    }
-
-    fn prune_old_failures(&mut self, now_secs: u64) {
-        let cutoff = now_secs.saturating_sub(RATE_LIMIT_WINDOW_SECS);
-        while let Some(&ts) = self.failed_attempts.front() {
-            if ts <= cutoff {
-                self.failed_attempts.pop_front();
-            } else {
-                break;
-            }
-        }
     }
 }
 
@@ -895,6 +954,65 @@ mod tests {
             .verify_response(&chal, &valid_code, t0 + RATE_LIMIT_WINDOW_SECS + 1)
             .expect("rate limit window elapsed");
         assert_eq!(unlocked, OfflineAction::Captive15m);
+    }
+
+    #[test]
+    fn tries_count_on_after_a_restart() {
+        let secret = OfflineSecret::from_bytes([0x42; 32]);
+        let new = || OfflineVerifier::new("dev_1", device_short_id("dev_1"), secret.clone());
+        let mut verifier = new();
+        let challenge = Challenge::next("dev_1", 0).expect("challenge");
+        let right = compute_response_code(&secret, "dev_1", &challenge, OfflineAction::Pause1h);
+        for _ in 0..4 {
+            let refused = verifier.verify_response(&challenge, "1-0000-0000", 50_000);
+            assert_eq!(refused, Err(OfflineError::InvalidResponseCode));
+        }
+        // The last one was begun, and the device ended before the answer.
+        verifier.begin_try(50_000).expect("the fifth try");
+        let saved = serde_json::to_string(verifier.tries()).expect("json");
+
+        // The clock began again. The hour is counted from the first look after that.
+        let mut verifier = new().with_tries(serde_json::from_str(&saved).expect("tries"));
+        assert_eq!(
+            verifier.verify_response(&challenge, &right, 10),
+            Err(OfflineError::RateLimited {
+                retry_after_secs: 3_600
+            })
+        );
+        assert_eq!(
+            verifier.verify_response(&challenge, &right, 3_609),
+            Err(OfflineError::RateLimited {
+                retry_after_secs: 1
+            })
+        );
+        let accepted = verifier.verify_response(&challenge, &right, 3_610);
+        assert_eq!(accepted, Ok(OfflineAction::Pause1h));
+        assert!(verifier.tries().is_empty());
+    }
+
+    #[test]
+    fn a_used_or_foreign_challenge_is_no_try() {
+        let secret = OfflineSecret::from_bytes([0x42; 32]);
+        let mut verifier = OfflineVerifier::new("dev_1", device_short_id("dev_1"), secret.clone());
+        let challenge = Challenge::next("dev_1", 0).expect("challenge");
+        let other = Challenge::next("dev_2", 0).expect("challenge");
+        let used = Challenge::next("dev_1", 0).expect("challenge");
+        assert_eq!(
+            verifier.verify_response(&other, "1-0000-0000", 0),
+            Err(OfflineError::DeviceMismatch)
+        );
+        let right = compute_response_code(&secret, "dev_1", &challenge, OfflineAction::Pause1h);
+        verifier
+            .verify_response(&challenge, &right, 0)
+            .expect("the right code");
+        assert!(matches!(
+            verifier.verify_response(&used, "1-0000-0000", 0),
+            Err(OfflineError::ReplayDetected { .. })
+        ));
+        assert_eq!(verifier.recent_failed_attempts(0), 0);
+        let next = Challenge::next("dev_1", 1).expect("challenge");
+        assert!(verifier.verify_response(&next, "not a code", 0).is_err());
+        assert_eq!(verifier.recent_failed_attempts(0), 1);
     }
 
     // Known-answer vectors. Enrolled devices hold secrets derived this way and moderators read

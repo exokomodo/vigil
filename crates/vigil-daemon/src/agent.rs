@@ -554,7 +554,8 @@ impl DaemonAgent {
         agent.use_store(Some(store), state.grant_uses);
         agent.heartbeat_seq = last_seq;
         agent.offline_counter = offline_counter;
-        agent.offline_verifier = agent.offline_verifier.resuming_after(offline_counter);
+        let verifier = agent.offline_verifier.resuming_after(offline_counter);
+        agent.offline_verifier = verifier.with_tries(state.offline_tries);
         agent.pending_events = state.outbox;
         agent.answer_record = state.answer_record;
         agent.unreadable_grants = state.unreadable_grants;
@@ -1085,6 +1086,9 @@ impl DaemonAgent {
         state.user_id.clone_from(&self.user_id);
         state.last_seq = self.heartbeat_seq;
         state.offline_counter = self.offline_counter;
+        state
+            .offline_tries
+            .clone_from(self.offline_verifier.tries());
         state.clock_high_water = self.clock.high_water_unix_ts();
         state.clock_confirmed = Some(self.clock.confirmed_unix_ts());
         state.answer_record.clone_from(&self.answer_record);
@@ -3088,18 +3092,22 @@ impl DaemonAgent {
     /// Verify a Moderator-provided offline response code, apply the bounded local action,
     /// and queue a mandatory `OFFLINE_UNLOCK_USED` audit event.
     ///
+    /// `now_secs` is trusted time, and `monotonic_secs` is from the clock that [`Self::check_clock`] gets.
+    ///
     /// # Errors
     ///
-    /// Returns [`DaemonError::Offline`] on replay, rate-limit, or bad MAC.
+    /// Returns [`DaemonError::Offline`] on replay, rate-limit, or bad MAC, and [`DaemonError::State`] if the state
+    /// cannot be saved. Nothing is checked then.
     pub fn redeem_offline_code(
         &mut self,
         challenge: &Challenge,
         response_code: &str,
         now_secs: u64,
+        monotonic_secs: u64,
     ) -> Result<OfflineAction, DaemonError> {
-        let action = self
-            .offline_verifier
-            .verify_response(challenge, response_code, now_secs)?;
+        self.offline_verifier.begin_try(monotonic_secs)?;
+        self.try_save(false)?;
+        let action = self.offline_verifier.finish_try(challenge, response_code)?;
 
         self.pending_events.push(TelemetryEvent {
             event_id: format!("evt_{}", Uuid::new_v4().simple()),

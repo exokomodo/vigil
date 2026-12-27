@@ -204,7 +204,7 @@ pub use mobileconfig::{
 pub use never_closed::is_never_closed;
 pub use offline::{
     Challenge, DEFAULT_MAX_FAILED_ATTEMPTS_PER_HOUR, OFFLINE_DOMAIN, OfflineAction, OfflineError,
-    OfflineSecret, OfflineVerifier, RATE_LIMIT_WINDOW_SECS, compute_response_code,
+    OfflineSecret, OfflineTries, OfflineVerifier, RATE_LIMIT_WINDOW_SECS, compute_response_code,
     derive_offline_secret, device_short_id,
 };
 pub use other_profiles::{OtherProfiles, OtherProfilesReport};

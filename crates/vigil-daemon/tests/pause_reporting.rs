@@ -21,7 +21,7 @@ fn redeem(world: &World, agent: &mut DaemonAgent, action: OfflineAction, now: u6
     let secret = world.state.db.decrypt_device_offline_secret(&device);
     let challenge = agent.issue_offline_challenge(random_bytes());
     let code = compute_response_code(&secret.expect("secret"), &device.id, &challenge, action);
-    let redeemed = agent.redeem_offline_code(&challenge, &code, now);
+    let redeemed = agent.redeem_offline_code(&challenge, &code, now, 0);
     assert_eq!(redeemed.expect("redeem"), action);
 }
 

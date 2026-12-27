@@ -590,13 +590,13 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
         .expect("response_code");
 
     let redeemed = agent
-        .redeem_offline_code(&challenge, response_code, t_dead)
+        .redeem_offline_code(&challenge, response_code, t_dead, 0)
         .expect("redeem offline code");
     assert_eq!(redeemed, OfflineAction::Pause1h);
     // Replaying the same challenge must fail.
     assert!(
         agent
-            .redeem_offline_code(&challenge, response_code, t_dead + 5)
+            .redeem_offline_code(&challenge, response_code, t_dead + 5, 5)
             .is_err()
     );
 
