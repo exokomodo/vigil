@@ -94,6 +94,8 @@ identity, heartbeat timing, sequence numbers and states (#38). Today only offlin
 settings are encrypted, and anyone who can read the database file can read events, check-ins, policies and access
 requests.
 
+- **Every column has a mark** in `testdata/reviewed_fields.txt`: `clear`, `partly` or `private`. A test fails without
+  one. [`private-data.md`](../../docs/architecture/private-data.md) says how to choose. A mark is a plan and encrypts nothing.
 - Never log user content with `tracing`: no domains, notes, reasons, event metadata, request bodies or tokens. Log
   IDs, counts and errors.
 - Do not add a feature that needs the server to read content it only has to store. It would have to be undone for

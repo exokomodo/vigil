@@ -12,7 +12,7 @@ These tests run in CI on every change to the Rust code, and a failure fails the 
 
 | Check | Where |
 | --- | --- |
-| Every database column and every serialized Rust field that can hold more than a number is in a reviewed list. A new one fails until someone adds it. One that is named after media, or that holds a frame, fails even then | [`image_data_schema.rs`](../crates/vigil-server/tests/image_data_schema.rs) |
+| Every database column, and every serialized Rust field that can hold more than a number, is in a reviewed list. A new one fails until someone adds it. One that is named after media, or that holds a frame, fails even then | [`image_data_schema.rs`](../crates/vigil-server/tests/image_data_schema.rs) |
 | Images sent to each route where a device or a user can write text are in no table afterwards, and in no alert | [`image_data_removal.rs`](../crates/vigil-server/tests/image_data_removal.rs) |
 | A frame given to the on-device classifier pipeline is overwritten with zeros before the pipeline returns, whatever it decides and also when the classifier panics. A frame cannot be copied or serialized | [`vigil-ai/src/lib.rs`](../crates/vigil-ai/src/lib.rs) |
 | A run of the pipeline leaves no file behind. On Linux, it makes no `write` call at all | [`no_disk_writes.rs`](../crates/vigil-ai/tests/no_disk_writes.rs) |

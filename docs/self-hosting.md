@@ -25,7 +25,7 @@ Decide who runs it:
 - **Not the person being protected.** Whoever is an administrator on this computer can stop the server, and with it
   every alert.
 - **Someone the group trusts with its records.** Most of what the server stores is
-  [not encrypted](./architecture/trust-and-keys.md#server-key-and-master-key), so the operator can read it. Do not
+  [not encrypted](./architecture/private-data.md), so the operator can read it. Do not
   open the database out of curiosity, and guard backups like the server itself.
 - **Two moderators are safer than one.** Vigil cannot reset a moderator's password or replace a lost signing key
   ([Accounts and keys](#accounts-and-keys)).
