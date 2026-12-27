@@ -5,7 +5,7 @@ import { categoryNames } from "./block-choices.js";
 import { textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { type SignedEnvelope, holdsPrivateKey, parseObject, readEnvelope } from "./grant-text.js";
-import { canModeratorAct, deviceLabels, localTime } from "./readable.js";
+import { type UnlistedSitesStatus, UNLISTED_MODES, canModeratorAct, deviceLabels, localTime } from "./readable.js";
 
 export interface KnownUser {
   id: string;
@@ -33,6 +33,18 @@ export interface Rules {
   blockedSites: number;
   /** Which searches are turned off: "image", "video". */
   searchesOff: string[];
+  /** `null` if a site that nobody listed opens. */
+  unlisted: UnlistedRules | null;
+}
+
+/** The part of the rules that blocks every site that is neither known nor approved. */
+export interface UnlistedRules {
+  mode: string;
+  /** Digest of the list of known sites. */
+  list: string;
+  /** When blocking starts, or `null` if it does with the rules. */
+  startsAt: number | null;
+  helperHosts: number;
 }
 
 export interface RuleChange {
@@ -96,12 +108,32 @@ const NOT_A_LIST = "That is not a list of sites that vigilctl made, so nothing w
 const OTHER_LIST =
   "That is not the list that these rules name, so nothing was sent. Choose the list that was made together with them, or put the digest of this one in the rules and sign them again.";
 
+const KNOWN_SITES_MISSING =
+  "These rules block every site that nobody listed, and name a list of known sites. Choose that file too. Without it, the devices would keep their old rules.";
+const KNOWN_SITES_NOT_USED =
+  "These rules do not block sites that nobody listed, so the devices would not use the list of known sites that you chose. Take it out.";
+
 function objectOf(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? Object.fromEntries(Object.entries(value)) : {};
 }
 
 function countOf(value: unknown): number {
   return Array.isArray(value) ? value.length : 0;
+}
+
+/** The section about sites that nobody listed, `null` without one, or `undefined` if it cannot be read. */
+function readUnlisted(section: unknown): UnlistedRules | null | undefined {
+  if (section === undefined) return null;
+  const { mode, list_sha256, starts_at = null, part_hosts, step_hosts } = objectOf(section);
+  if (
+    typeof mode !== "string" ||
+    !Object.hasOwn(UNLISTED_MODES, mode) ||
+    typeof list_sha256 !== "string" ||
+    (starts_at !== null && typeof starts_at !== "number")
+  ) {
+    return undefined;
+  }
+  return { mode, list: list_sha256, startsAt: starts_at, helperHosts: countOf(part_hosts) + countOf(step_hosts) };
 }
 
 /** What signed rules say, or why they cannot be published. */
@@ -121,6 +153,8 @@ export function readRules(text: string, nowSecs: number): Rules | { problem: str
     return { problem: NOT_RULES };
   }
   if (expires_at <= nowSecs) return { problem: EXPIRED };
+  const unlisted = readUnlisted(policy.unlisted_sites);
+  if (unlisted === undefined) return { problem: NOT_RULES };
   const categories = objectOf(policy.categories);
   const deny: unknown[] = Array.isArray(categories.deny) ? categories.deny : [];
   const digest = categories.list_bundle_sha256;
@@ -138,6 +172,7 @@ export function readRules(text: string, nowSecs: number): Rules | { problem: str
     allowedSites: countOf(domains.allow),
     blockedSites: countOf(domains.deny),
     searchesOff: ["image", "video"].filter((kind) => safesearch[`block_${kind}_search`] === true),
+    unlisted,
   };
 }
 
@@ -161,13 +196,50 @@ export function listDigest(header: Uint8Array): string | null {
   return Array.from(header.slice(32, LIST_HEADER), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export async function listProblem(rules: Rules, list: Blob | null): Promise<string | null> {
-  if (rules.list === null) return list ? LIST_NOT_USED : null;
-  if (!list) return LIST_MISSING;
+async function digestProblem(
+  named: string | null,
+  list: Blob | null,
+  missing: string,
+  notUsed: string
+): Promise<string | null> {
+  if (named === null) return list ? notUsed : null;
+  if (!list) return missing;
   if (list.size > LARGEST_LIST) return "That list is larger than 64 MB, so nothing was sent.";
   const digest = listDigest(new Uint8Array(await list.slice(0, LIST_HEADER).arrayBuffer()));
   if (digest === null) return NOT_A_LIST;
-  return digest === rules.list ? null : OTHER_LIST;
+  return digest === named ? null : OTHER_LIST;
+}
+
+export function listProblem(rules: Rules, list: Blob | null): Promise<string | null> {
+  return digestProblem(rules.list, list, LIST_MISSING, LIST_NOT_USED);
+}
+
+export function knownSitesProblem(rules: Rules, list: Blob | null): Promise<string | null> {
+  return digestProblem(rules.unlisted?.list ?? null, list, KNOWN_SITES_MISSING, KNOWN_SITES_NOT_USED);
+}
+
+/** What the moderator has to know about rules that block every site that nobody listed. */
+export function unlistedLines(rules: Rules, devices: KnownDevice[], statuses: UnlistedSitesStatus[]): string[] {
+  const { unlisted } = rules;
+  if (!unlisted) return [];
+  const start = unlisted.startsAt !== null && unlisted.startsAt > rules.startsAt ? localTime(unlisted.startsAt) : null;
+  const lines = [
+    `${UNLISTED_MODES[unlisted.mode]}. Every other site is blocked.`,
+    start === null
+      ? "That starts as soon as a device uses the rules, without a learning week."
+      : `That starts on ${start}. Until then other sites open, and each device notes which ones it would block.`,
+    `Hosts that open only as a part or a step of other sites: ${unlisted.helperHosts}, besides those on the list.`,
+    "Whoever runs the server can read which sites you approved. Tell the person whose devices these are before you publish the rules.",
+  ];
+  const reached = devices.filter(({ id, user_id }) => user_id === rules.userId && (rules.deviceId ?? id) === id);
+  const unable = reached.filter(({ id }) => statuses.some((s) => s.device_id === id && !s.enforces));
+  if (unable.length > 0) {
+    const names = deviceNames(unable.map(({ id }) => id), devices);
+    lines.push(
+      `Not known to be able to block unlisted sites: ${names}. The server refuses these rules if they would reach such a device. Only a Linux computer with a new enough version of Vigil can do it. Update Vigil there, or sign rules for one device that can.`
+    );
+  }
+  return lines;
 }
 
 /** What the moderator is about to publish, one sentence each. */
@@ -250,18 +322,20 @@ export async function compareRules(rules: Rules, page: Pick<PublishConsole, "req
   });
 }
 
-/** Uploads the list first, so that no device is told to use a list that the server does not have. */
+/** Uploads the lists first, so that no device is told to use a list that the server does not have. */
 export async function publishRules(
   rules: Rules,
   list: Blob | null,
-  page: PublishConsole
+  page: PublishConsole,
+  knownSites: Blob | null = null
 ): Promise<boolean> {
-  if (list) {
+  for (const file of [list, knownSites]) {
+    if (!file) continue;
     page.setStatus("Uploading the list of sites. This can take a minute");
     try {
       await page.request(`/api/v1/mod/users/${encodeURIComponent(rules.userId)}/category-lists`, {
         method: "POST",
-        body: list,
+        body: file,
       });
     } catch (err) {
       page.setStatus(reportFailure("upload_list", err), true);
@@ -316,12 +390,14 @@ export function setupPublishRules(page: PublishConsole) {
   const form = find<HTMLFormElement>("rules-form");
   const rulesFile = find<HTMLInputElement>("rules-file");
   const listFile = find<HTMLInputElement>("rules-list-file");
+  const knownSitesFile = find<HTMLInputElement>("rules-known-sites-file");
   const submitButton = find<HTMLButtonElement>("rules-submit-btn");
   const summary = find<HTMLDivElement>("rules-summary");
   const person = find<HTMLSelectElement>("rules-person");
   const signingLink = find<HTMLAnchorElement>("rules-sign-link");
   let users: KnownUser[] = [];
   let devices: KnownDevice[] = [];
+  let statuses: UnlistedSitesStatus[] = [];
   let moderatorId: string | null = null;
   let latestRead = 0;
   let comparing = false;
@@ -348,7 +424,8 @@ export function setupPublishRules(page: PublishConsole) {
       return;
     }
     const list = document.createElement("ul");
-    list.append(...summaryLines(rules, users, devices).map((line) => textEl("li", line)));
+    const lines = [...summaryLines(rules, users, devices), ...unlistedLines(rules, devices, statuses)];
+    list.append(...lines.map((line) => textEl("li", line)));
     const changes = document.createElement("div");
     changes.append(textEl("p", "Comparing these rules with the ones in force…", "muted"));
     summary.replaceChildren(list, changes);
@@ -385,11 +462,17 @@ export function setupPublishRules(page: PublishConsole) {
   }
 
   /** Takes over who the moderator can publish for. Another moderator does not see what the last one chose. */
-  function show(signedInId: string, knownUsers: KnownUser[], knownDevices: KnownDevice[]): void {
+  function show(
+    signedInId: string,
+    knownUsers: KnownUser[],
+    knownDevices: KnownDevice[],
+    unlisted: UnlistedSitesStatus[]
+  ): void {
     if (moderatorId !== null && moderatorId !== signedInId) clear();
     moderatorId = signedInId;
     users = knownUsers;
     devices = knownDevices;
+    statuses = unlisted;
     setPeople("Add a person first");
     submitButton.disabled = !users.some(({ role }) => canModeratorAct(role));
     void showChosen();
@@ -401,6 +484,7 @@ export function setupPublishRules(page: PublishConsole) {
     summary.replaceChildren();
     users = [];
     devices = [];
+    statuses = [];
     setPeople("Not loaded");
     submitButton.disabled = true;
   }
@@ -411,11 +495,15 @@ export function setupPublishRules(page: PublishConsole) {
       return;
     }
     const list = listFile.files?.[0] ?? null;
+    const knownSites = knownSitesFile.files?.[0] ?? null;
     let rules: Rules | { problem: string };
     let problem: string | null;
     try {
       rules = await readChosen();
-      problem = "problem" in rules ? rules.problem : await listProblem(rules, list);
+      problem =
+        "problem" in rules
+          ? rules.problem
+          : ((await listProblem(rules, list)) ?? (await knownSitesProblem(rules, knownSites)));
     } catch {
       page.setStatus("A file could not be read, so nothing was sent. Choose the files again.", true);
       return;
@@ -425,7 +513,7 @@ export function setupPublishRules(page: PublishConsole) {
       return;
     }
     submitButton.disabled = true;
-    const published = await publishRules(rules, list, page);
+    const published = await publishRules(rules, list, page, knownSites);
     if (published) clear();
     else submitButton.disabled = false;
   }

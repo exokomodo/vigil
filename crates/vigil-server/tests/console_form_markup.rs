@@ -62,6 +62,7 @@ fn every_input_says_what_it_holds() {
             ["limit-break", "limit_break", "text", "off"],
             ["rules-file", "rules", "file", "off"],
             ["rules-list-file", "list", "file", "off"],
+            ["rules-known-sites-file", "known-sites", "file", "off"],
             ["release-reason", "release_reason", "text", "off"],
             ["user-login-code", "login_code", "text", "one-time-code"],
             ["user-portal-id", "user_id", "text", "off"],

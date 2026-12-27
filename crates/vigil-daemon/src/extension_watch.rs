@@ -152,6 +152,15 @@ impl ExtensionLook {
         let linked = links.nearest(&first.copied().collect());
         Self { running, linked }
     }
+
+    /// Whether a browser runs without the extension, or nobody can tell.
+    #[must_use]
+    pub fn lacks_extension(&self) -> bool {
+        self.running.as_ref().is_none_or(|running| {
+            let mut first = running.values().flatten();
+            first.any(|pid| !self.linked.contains(pid))
+        })
+    }
 }
 
 /// Remembers how long each running browser has been without the extension.

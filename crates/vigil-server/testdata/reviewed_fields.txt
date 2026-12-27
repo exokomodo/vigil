@@ -104,6 +104,9 @@ column device_moderator_pins.device_id TEXT clear
 column device_moderator_pins.moderator_id TEXT clear
 column device_moderator_pins.moderator_key_id TEXT clear
 column device_moderator_pins.pinned_at INTEGER clear
+column device_policy_reports.device_id TEXT clear
+column device_policy_reports.enforces_unlisted_sites INTEGER clear
+column device_policy_reports.policy_sha256 TEXT clear
 column device_release_handovers.device_id TEXT clear
 column device_release_handovers.handed_over_at INTEGER clear
 column device_release_handovers.release_id TEXT clear
@@ -757,6 +760,8 @@ field KnownSiteSources.license: String
 field KnownSitesNote.out: String
 field KnownSitesNote.payload_sha256: String
 field KnownSitesSummary.helper_hosts_left_out: Vec<String>
+field LearningWeek.lookups: BTreeMap<String, Days>
+field LearningWeek.sites: BTreeMap<String, Days>
 field LimitEnforcement.device_id: String
 field LimitSchedule.block_end_local: String
 field LimitSchedule.block_start_local: String
@@ -885,6 +890,8 @@ field ModeratorRecord.signing_pk_b64: String
 field ModeratorReview.moderator: String
 field ModeratorViews.display_name: String
 field NextJournalUploadResponse.journal: String
+field NotedName.allow: String
+field NotedName.name: String
 field OfflineCodeReq.action: String
 field OfflineCodeReq.challenge: String
 field OfflineCodeResp.action: String
@@ -1089,6 +1096,7 @@ field UnknownEvent.metadata: Value
 field UnlistedSites.list_sha256: String
 field UnlistedSites.part_hosts: Vec<String>
 field UnlistedSites.step_hosts: Vec<String>
+field UnlistedSitesStatus.device_id: String
 field UnlockGrant.device_id: String
 field UnlockGrant.grant_id: String
 field UnlockGrant.issued_by_moderator_id: String

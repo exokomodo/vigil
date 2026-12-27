@@ -389,6 +389,38 @@ export function categoryCoverageHtml(coverage, activePolicyVersion, format = {},
     }
     return `<div>Denied categories: unknown, ${when}</div>`;
 }
+export const UNLISTED_MODES = {
+    known_sites: "Only known sites and those that the ally approved open",
+    approved_only: "Only sites that the ally approved open",
+};
+/** Whether sites that nobody listed are blocked on the device. Whatever is not known is said to be unknown. */
+export function unlistedSitesHtml(status, device, format = {}, nowSecs = Date.now() / 1000) {
+    const line = (badge, word, text) => `<div>Unlisted sites <span class="badge ${badge}">${word}</span> ${text}</div>`;
+    if (!status)
+        return line("badge-warn", "Unknown", "The server did not say whether they are blocked.");
+    const { enforces, rules } = status;
+    if (status.rules_unreadable)
+        return line("badge-warn", "Unknown", "The server could not read the rules.");
+    if (!rules) {
+        const able = enforces ? "This device could block them." : "It is not known that this device could block them.";
+        return `<div class="muted">Unlisted sites: open, because the rules do not block them. ${able}</div>`;
+    }
+    const mode = Object.hasOwn(UNLISTED_MODES, rules.mode) ? UNLISTED_MODES[rules.mode] : `Mode: ${rules.mode}`;
+    const age = listAgeHtml(rules.list_uploaded_at, nowSecs, format);
+    const say = (badge, word, text) => line(badge, word, `${text} ${escapeHtml(mode)} with version ${rules.policy_version} of the rules.${age}`);
+    if (rules.in_use === false) {
+        return say("badge-warn", "Older rules", "This device still uses other rules than the latest ones.");
+    }
+    if (rules.in_use === null)
+        return say("badge-warn", "Unknown", "The device has not said which rules it uses.");
+    if (device.deadman_state === "missing") {
+        return say("badge-warn", "Unknown", "The device is silent. Before that it used the latest rules.");
+    }
+    if (rules.starts_at !== null && rules.starts_at > nowSecs) {
+        return say("badge-info", "Learning", `They open until ${timeHtml(rules.starts_at, format)}, when blocking starts.`);
+    }
+    return say("badge-ok", "Blocked", "The device uses the latest rules.");
+}
 /**
  * Whether the device enforces the strict app limits and curfews of its policy, as it last reported it. Whatever is
  * missing, old or not understood is unknown, and never enforced.

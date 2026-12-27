@@ -21,6 +21,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     appBlocksHtml,
     lateReleaseHtml,
     limitEnforcementHtml,
+    unlistedSitesHtml,
     deviceLabels,
     deviceStateHtml,
     localDay,
@@ -348,6 +349,33 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     const named = html({ ...enforced, limit_id: "<img src=x>", problem: "<b>new" });
     assert.match(named, /Only measured<.*&lt;b&gt;new.*Limit: <strong>&lt;img/);
     assert.doesNotMatch(named, /<img|<b>/);
+  });
+
+  test(`${name}: unlisted sites are blocked only if the device named the latest rules`, () => {
+    const rules = { policy_version: 2, mode: "known_sites", starts_at: null, in_use: true, list_uploaded_at: TS };
+    const html = (changes, state = "healthy", more = {}) => {
+      const latest = changes === null ? null : { ...rules, ...changes };
+      const status = { device_id: "dev_1", enforces: true, rules: latest, rules_unreadable: false, ...more };
+      return unlistedSitesHtml(status, { deadman_state: state }, LONDON, TS);
+    };
+    assert.match(html({}), /badge-ok">Blocked<.*Only known sites.*version 2.*list was uploaded/);
+    assert.match(html({ mode: "approved_only", starts_at: TS }), /badge-ok">Blocked<.*Only sites that the ally approved/);
+    assert.match(html({ starts_at: TS + 60 }), /badge-info">Learning<.*They open until .*23 Dec 2026/);
+    assert.match(html({ in_use: false }), /badge-warn">Older rules<.*still uses other rules/);
+    assert.match(html({ list_uploaded_at: null }), /unknown how old the list is/);
+    assert.match(html({ mode: "<img src=x>" }), /&lt;img/);
+    assert.match(html(null), /open, because the rules do not block them\. This device could/);
+    assert.match(html(null, "healthy", { enforces: false }), /It is not known that this device could/);
+    for (const [shown, why] of [
+      [unlistedSitesHtml(undefined, { deadman_state: "healthy" }), /did not say/],
+      [html({ in_use: null }), /has not said which rules/],
+      [html({}, "missing"), /silent/],
+      [html(null, "healthy", { rules_unreadable: true }), /could not read the rules/],
+    ]) {
+      assert.match(shown, />Unknown</);
+      assert.match(shown, why);
+      assert.doesNotMatch(shown, /badge-ok/);
+    }
   });
 
   test(`${name}: apps are blocked only if a current report says so`, () => {

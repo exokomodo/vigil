@@ -29,6 +29,7 @@ import { setupRuleChanges } from "./rule-changes.js";
 import {
   type BrowserCoverage,
   type CategoryCoverage,
+  type UnlistedSitesStatus,
   type AppBlockStatus,
   type LimitEnforcement,
   browserCoverageHtml,
@@ -43,7 +44,9 @@ import {
   lateReleaseHtml,
   eventKindHtml,
   formatDuration,
+  isSetupClosed,
   appBlocksHtml,
+  unlistedSitesHtml,
   limitEnforcementHtml,
   localTime,
   moodBadgeHtml,
@@ -207,6 +210,7 @@ interface DashboardResponse {
   limit_enforcement?: LimitEnforcement[];
   device_enrollers?: DeviceEnroller[];
   app_blocks?: AppBlockStatus[];
+  unlisted_sites?: UnlistedSitesStatus[];
   pending_requests: AccessRequestSummary[];
   running_approvals: RunningApproval[];
   recent_events: EventSummary[];
@@ -228,6 +232,7 @@ interface UserPortalSummary {
   limit_enforcement?: LimitEnforcement[];
   device_enrollers?: DeviceEnroller[];
   app_blocks?: AppBlockStatus[];
+  unlisted_sites?: UnlistedSitesStatus[];
   active_policy_version: number | null;
   active_policy_summary: unknown;
   recent_requests: AnsweredRequest[];
@@ -478,7 +483,8 @@ async function loadDashboard(notice?: string): Promise<void> {
       data.category_coverage ?? [],
       data.limit_enforcement ?? [],
       data.device_enrollers ?? [],
-      data.app_blocks ?? []
+      data.app_blocks ?? [],
+      data.unlisted_sites ?? []
     );
     renderRequests(data.pending_requests, distinct, users, data.moderator_id);
     byId<HTMLDivElement>("approvals-list").innerHTML = runningApprovalsHtml(
@@ -488,7 +494,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     );
     renderEvents(data);
     renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
-    publishRules.show(data.moderator_id, users, distinct);
+    publishRules.show(data.moderator_id, users, distinct, data.unlisted_sites ?? []);
     limitsEditor.show(data.moderator_id, users, distinct);
     void releaseDevice.show(data.moderator_id, users, distinct, data.release_keys ?? []);
     addDevice.show(data.moderator_id, users, data.devices);
@@ -840,6 +846,14 @@ function categoriesOf(device: DeviceSummary, coverage: CategoryCoverage[]): stri
   return categoryCoverageHtml(reported && inPlainWords(reported), device.active_policy_version);
 }
 
+function unlistedOf(device: DeviceSummary, statuses: UnlistedSitesStatus[]): string {
+  if (device.deadman_state === "unenrolled" || isSetupClosed(device)) return "";
+  return unlistedSitesHtml(
+    statuses.find((s) => s.device_id === device.id),
+    device
+  );
+}
+
 function limitsOf(device: DeviceSummary, limits: LimitEnforcement[]): string {
   if (device.deadman_state === "unenrolled") return "";
   return limitEnforcementHtml(
@@ -869,7 +883,8 @@ function renderDevices(
   categories: CategoryCoverage[],
   limits: LimitEnforcement[],
   enrollers: DeviceEnroller[],
-  appBlocks: AppBlockStatus[]
+  appBlocks: AppBlockStatus[],
+  unlisted: UnlistedSitesStatus[]
 ): void {
   const tbody = byId<HTMLTableSectionElement>("devices-tbody");
   if (devices.length === 0) {
@@ -880,7 +895,7 @@ function renderDevices(
     .map(
       (d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}${appBlocksOf(d, appBlocks)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${unlistedOf(d, unlisted)}${limitsOf(d, limits)}${appBlocksOf(d, appBlocks)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
         <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}</td>
@@ -1281,6 +1296,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
             <div class="muted">Last check-in: ${timeHtml(d.last_heartbeat_at)}</div>
             ${browsersOf(d, summary.browser_coverage ?? [], true)}
             ${categoriesOf(d, summary.category_coverage ?? [])}
+            ${unlistedOf(d, summary.unlisted_sites ?? [])}
             ${limitsOf(d, summary.limit_enforcement ?? [])}
             ${enrollerHtml(d.id, summary.device_enrollers ?? [], d.deadman_state === "unenrolled")}
             ${appBlocksOf(d, summary.app_blocks ?? [])}

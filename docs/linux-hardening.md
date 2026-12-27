@@ -402,7 +402,7 @@ The [browser extension](./architecture/platforms.md#browser-extension) blocks pa
 From then on the Moderator is told when one of these browsers [runs without the extension](./architecture/platforms.md#browsers-without-the-extension), so set up every one that is installed, or remove it.
 
 - **Image and video search** can be turned off in the signed policy: `vigilctl init-policy --block image-search --block video-search`, or `block_image_search = true` and `block_video_search = true` under `[safesearch]` in a policy that you have already. The connected extension applies them without a change to the browser's settings. Update Vigil and the extension first, because older ones ignore them. The `strict` starter profile turns both on.
-- **When the ally starts or stops blocking unlisted sites**, print the settings file again for every browser. It has `block_unlisted_sites` while the policy of the device has that section, and the extension then opens nothing without an answer from Vigil. Nobody can sign such a policy yet.
+- **When the ally starts or stops blocking unlisted sites**, print the settings file again for every browser. It has `block_unlisted_sites` while the policy of the device has that section, and the extension then opens nothing without an answer from Vigil.
 - **Other rules for the extension** (`domains_deny` and the others in `managed_schema.json`) belong in the same settings file, beside the keys.
 - **Other extensions can lose their helper programs** in the Chromium browsers, because `NativeMessagingUserLevelHosts` allows only those that an administrator installed. The browser integration of some password managers is one. An administrator can copy its file from the user's `NativeMessagingHosts` directory to the one that holds `org.exokomodo.vigil.json`. Do not take the setting out.
 - **Without the package**, install `vigil-browser-helper` from the release archive and pass its path with `--helper-path`.
@@ -410,6 +410,23 @@ From then on the Moderator is told when one of these browsers [runs without the 
 - **Browsers that share a file** need the same extension ID, because the file holds one. An extension that is loaded from the same directory has the same ID in each of them. If the IDs differ, writing the file for one browser disconnects the others.
 - **To take one browser out,** remove the browser and leave a file that another installed browser shares. For the Firefox browsers that is both files. Whale also uses the helper file in `/etc/opt/chrome` when its own is gone. Nothing removes a file for one browser only: [a release](#7-after-a-release) removes all of them.
 - **The packages** neither write nor remove these files, because they need the enrolled device and the ID.
+
+### The Learning Week
+
+If your ally signs rules that block every site that nobody listed, they can put up to two weeks before the start of blocking. In that time Vigil notes on this device [which sites would be blocked](./architecture/platforms.md#the-learning-week). Nothing in the list is sent to the server. Go through it with your ally before blocking starts:
+
+1. Set `VIGIL_USAGE_ACCOUNT` in `/etc/vigil/daemon.env` to the name of the user's account, as for [today's screen time](#todays-screen-time), and run `sudo systemctl restart vigil-daemon`.
+2. [Connect the browser extension](#exceptions-in-the-browser-extension) in every browser. Without it, Vigil cannot tell which sites somebody opened, and the list says that it is incomplete.
+3. As that user, run `vigil-daemon learning-week`. Names about health, money, passwords and getting help are only counted. Add `--private` to see them too.
+4. Print what your ally has to sign, with every site that should stay open:
+
+   ```sh
+   vigil-daemon learning-week --allow shop.example --allow forum.example
+   ```
+
+5. Your ally adds these entries to `allow` under `[domains]` in the policy, raises its version, signs it and publishes it.
+
+Whoever runs the server can read the approved sites in the policy. The list is deleted 14 days after blocking starts.
 
 ### Today's Screen Time
 

@@ -15,6 +15,7 @@ use vigil_core::{
 
 use crate::app_limits::AppLimitTracker;
 use crate::journal::{JOURNAL_FILE, Journal};
+use crate::learning_week::LearningWeek;
 use crate::limit_watch::LimitWatch;
 use crate::outbox::Outbox;
 use crate::usage_today::UsageDay;
@@ -40,6 +41,10 @@ const LIST_FILE_PREFIX: &str = "category-list-";
 
 const TEMPORARY_LIST_FILE: &str = "category-list.tmp";
 const LOCK_FILE: &str = "lock";
+
+/// Holds the names in the notes of the learning week, apart from everything else that the daemon keeps.
+const LEARNING_FILE: &str = "learning-week.json";
+const TEMPORARY_LEARNING_FILE: &str = "learning-week.json.tmp";
 
 /// Holds the [`ReleaseProof`]. It outlives [`STATE_FILE`] and goes when a device is enrolled again.
 const PROOF_FILE: &str = "release.json";
@@ -397,6 +402,55 @@ impl StateStore {
         Ok(())
     }
 
+    /// Read the notes of the learning week. `None` means that there are none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError`] if a file exists but cannot be used. Its message has no name from the file.
+    pub(crate) fn learning_week(&self) -> Result<Option<LearningWeek>, StateError> {
+        let path = self.dir.join(LEARNING_FILE);
+        let raw = match fs::read(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_error(&path, e)),
+        };
+        let week = serde_json::from_slice(&raw).map_err(|e| StateError::Unreadable {
+            path,
+            reason: format!("invalid at line {}", e.line()),
+        })?;
+        Ok(Some(week))
+    }
+
+    /// Replace the notes of the learning week in one step.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::Io`] if the file cannot be written.
+    pub(crate) fn save_learning_week(&self, week: &LearningWeek) -> Result<(), StateError> {
+        let bytes = serde_json::to_vec(week).map_err(io::Error::from);
+        bytes
+            .and_then(|bytes| {
+                replace_file(&self.dir, LEARNING_FILE, TEMPORARY_LEARNING_FILE, &bytes)
+            })
+            .map_err(|e| io_error(&self.dir.join(LEARNING_FILE), e))
+    }
+
+    /// Remove the notes of the learning week, if there are any.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::Io`] if the file exists and cannot be removed.
+    pub(crate) fn remove_learning_week(&self) -> Result<(), StateError> {
+        for name in [LEARNING_FILE, TEMPORARY_LEARNING_FILE] {
+            let path = self.dir.join(name);
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_error(&path, e)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Keep the proof of a release that was just verified.
     ///
     /// # Errors
@@ -436,6 +490,7 @@ impl StateStore {
             }
         }
         self.remove_category_lists_except(&[])?;
+        self.remove_learning_week()?;
         sync_dir(&self.dir).map_err(|e| io_error(&self.dir, e))
     }
 

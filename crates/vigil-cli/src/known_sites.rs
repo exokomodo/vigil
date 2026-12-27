@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use vigil_core::{
-    BlocklistRef, KnownSiteRole, KnownSiteSource, KnownSiteSources, KnownSiteText,
-    KnownSitesSummary, ListSources, NEVER_KNOWN_CATEGORIES,
+    BlocklistRef, CATEGORY_KNOWN_SITE, KnownSiteRole, KnownSiteSource, KnownSiteSources,
+    KnownSiteText, KnownSitesSummary, ListSources, NEVER_KNOWN_CATEGORIES, PolicyBundle,
+    UnlistedSitesMode,
 };
 
 use crate::fetch_lists::{download, download_all, note_path, read, to_json, write};
@@ -144,6 +145,71 @@ fn explain(contents: &KnownSitesSummary) -> String {
         );
     }
     text
+}
+
+/// What the ally should know before signing rules that block every site that nobody listed. `list_path` is the compiled
+/// list of known sites, if they have it at hand.
+pub fn warnings(policy: &PolicyBundle, list_path: Option<&Path>) -> Result<Vec<String>, String> {
+    let bytes = list_path
+        .map(|path| fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display())))
+        .transpose()?;
+    let list = bytes
+        .as_deref()
+        .map(BlocklistRef::parse)
+        .transpose()
+        .map_err(|e| format!("invalid list of known sites: {e}"))?;
+    let Some(section) = &policy.unlisted_sites else {
+        return Ok(list
+            .map(|_| {
+                "the policy has no unlisted_sites, so no device uses the list of known sites"
+                    .to_owned()
+            })
+            .into_iter()
+            .collect());
+    };
+    let mut warnings = vec![
+        "this policy blocks every site that is neither known nor approved. Only the Linux daemon can do that, with \
+         Vigil's browser extension for pages. The server refuses the policy if another device would get it"
+            .to_owned(),
+        format!(
+            "whoever runs the server can read the {} approved sites in domains.allow. Tell the person whose devices \
+             these are",
+            policy.domains.allow.len()
+        ),
+    ];
+    let learning_secs = section
+        .starts_at
+        .map_or(0, |start| start.saturating_sub(policy.not_before));
+    warnings.push(if learning_secs == 0 {
+        "blocking starts as soon as the policy is in force. Set unlisted_sites.starts_at for a learning week first"
+            .to_owned()
+    } else {
+        format!(
+            "blocking of unlisted sites starts {} hours after the policy does. Until then they open, and the device \
+             notes which would be blocked",
+            learning_secs.div_ceil(3_600)
+        )
+    });
+    warnings.extend(match list {
+        None => Some(
+            "nobody checked that unlisted_sites.list_sha256 is the digest of your list. Pass the list with \
+             --known-sites"
+                .to_owned(),
+        ),
+        Some(list) if list.verify_expected_sha256(&section.list_sha256).is_err() => Some(format!(
+            "unlisted_sites names another list than the one given, whose payload_sha256 is {}. A device without the \
+             list that the policy names keeps its old policy",
+            list.payload_sha256_hex()
+        )),
+        Some(list)
+            if section.mode == UnlistedSitesMode::KnownSites
+                && !list.categories().contains(&CATEGORY_KNOWN_SITE) =>
+        {
+            Some("the list has no known sites, so only approved ones will open. Make one with compile-known-sites".to_owned())
+        }
+        Some(_) => None,
+    });
+    Ok(warnings)
 }
 
 /// The text of the file of popular sites, and its month.

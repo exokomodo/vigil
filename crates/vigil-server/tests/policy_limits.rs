@@ -23,6 +23,7 @@ const MODERATOR: &str = "mod_primary";
 
 struct Harness {
     keypair: ModeratorKeypair,
+    state: Arc<AppState>,
     session: String,
     base_url: String,
     http: Client,
@@ -67,11 +68,13 @@ async fn harness_with(keypair: ModeratorKeypair, key: &ModeratorPublicKey) -> Ha
         Arc::new(ManualServerClock::new(T0)),
         AlertDispatcher::new(),
     ));
-    let (addr, server) = spawn_http_server(state, "127.0.0.1:0".parse().expect("addr"))
-        .await
-        .expect("spawn server");
+    let (addr, server) =
+        spawn_http_server(Arc::clone(&state), "127.0.0.1:0".parse().expect("addr"))
+            .await
+            .expect("spawn server");
     Harness {
         keypair,
+        state,
         session,
         base_url: format!("http://{addr}"),
         http: Client::new(),
@@ -164,7 +167,7 @@ async fn limits_outside_the_bounds_are_refused() {
 }
 
 #[tokio::test]
-async fn a_policy_with_unlisted_sites_is_neither_stored_nor_compared() {
+async fn a_policy_with_unlisted_sites_is_compared_and_stored() {
     let h = harness().await;
     let plain = starter(StarterProfileKind::Standard, 1);
     let mut listed = plain.clone();
@@ -175,10 +178,6 @@ async fn a_policy_with_unlisted_sites_is_neither_stored_nor_compared() {
         part_hosts: Vec::new(),
         step_hosts: Vec::new(),
     });
-    let (status, body) = h.publish(&listed).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.to_string().contains("unlisted_sites"), "{body}");
-
     let compare = async |policy: &PolicyBundle| {
         let response = h
             .http
@@ -191,17 +190,40 @@ async fn a_policy_with_unlisted_sites_is_neither_stored_nor_compared() {
         let status = response.status();
         (status, response.text().await.expect("text"))
     };
-    let (status, body) = compare(&listed).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("unlisted_sites"), "{body}");
-    let (status, body) = compare(&plain).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    // Nothing was stored under this version.
     assert_eq!(h.publish(&plain).await.0, StatusCode::CREATED);
+    listed.policy_id = "pol_listed".to_owned();
+    listed.policy_version = 2;
+    let (status, body) = compare(&listed).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("tightens"), "{body}");
+
+    let edits: [fn(&mut UnlistedSites); 3] = [
+        |s| s.list_sha256 = "newest".to_owned(),
+        |s| s.starts_at = Some(T0 + 15 * 86_400),
+        |s| s.part_hosts = vec!["printer.lan".to_owned()],
+    ];
+    for edit in edits {
+        let mut wrong = listed.clone();
+        edit(wrong.unlisted_sites.as_mut().expect("section"));
+        let (status, body) = compare(&wrong).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (status, body) = h.publish(&wrong).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    // There is no device yet. One that cannot enforce these rules is refused when it enrolls.
+    let (status, body) = h.publish(&listed).await;
+    assert_eq!(status, StatusCode::CONFLICT, "nobody uploaded the list");
+    assert!(body.to_string().contains("Upload the list"), "{body}");
+    let stored = h.state.db.in_transaction(|tx| {
+        tx.insert_category_list(SAM, &"a".repeat(64), (b"list", 1), MODERATOR, T0)
+    });
+    assert!(stored.expect("list"));
+    let (status, body) = h.publish(&listed).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
 }
 
 #[tokio::test]
-async fn unlisted_sites_are_refused_under_either_signature() {
+async fn unlisted_sites_are_only_accepted_under_their_own_signature() {
     let file: Value = serde_json::from_str(include_str!(
         "../../vigil-core/testdata/unlisted_sites_kat.json"
     ))
@@ -212,12 +234,13 @@ async fn unlisted_sites_are_refused_under_either_signature() {
     let h = harness_with(ModeratorKeypair::generate(), &key).await;
     let read = |example: &Value| SignedEnvelope::deserialize(example).expect("envelope");
     // The signature is right, and only the user is somebody else.
-    let (status, body) = h.send(&read(&examples["plain"])).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    for example in [&examples["plain"], &examples["readable"]["known sites"]] {
+        let (status, body) = h.send(&read(example)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
     for example in [
         &examples["refused"]["v1 with the section"],
         &examples["refused"]["v2 without the section"],
-        &examples["readable"]["known sites"],
     ] {
         let (status, body) = h.send(&read(example)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

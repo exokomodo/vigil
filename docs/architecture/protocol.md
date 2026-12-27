@@ -179,9 +179,9 @@ what feeds it.
 ### Unlisted sites
 
 `unlisted_sites` is an optional section that blocks every site that is neither known nor approved (#281). **Only the
-Linux daemon enforces it, with the browser extension for pages, and nobody can use it yet.** `vigilctl sign-policy` does not sign such a policy, and no server
-route stores one. The C ABI refuses it and keeps the rules it has. `vigilctl compare-policies`
-reads it. [Platforms](./platforms.md#unlisted-sites) says what the daemon does with it, and what [the extension does](./platforms.md#unlisted-sites-in-the-browser).
+Linux daemon enforces it, with the browser extension for pages.** `vigilctl sign-policy` signs it, and the server
+[stores it only if every device that would get it is known to enforce it](./server.md#rules-that-block-unlisted-sites).
+The C ABI refuses it and keeps the rules it has. [Platforms](./platforms.md#unlisted-sites) says what the daemon does with it, and what [the extension does](./platforms.md#unlisted-sites-in-the-browser).
 
 | Field | Meaning | Bounds |
 | --- | --- | --- |
@@ -252,8 +252,8 @@ Therefore:
   is signed under `v1` and keeps its bytes, hash and signature.
 - A `v1` policy with the section and a `v2` policy without it are refused. So is a section that is `null`.
 - `verify_policy` refuses both kinds of policy with the section. Only a caller that enforces it may use
-  `verify_policy_with_unlisted_sites`. Only the Linux daemon does. The extension has the same check in
-  `browser-ext/src/grants.ts`.
+  `verify_policy_with_unlisted_sites`. On a device, only the Linux daemon does. The server and `vigilctl verify-policy` use
+  it too, because they enforce nothing. The extension has the same check in `browser-ext/src/grants.ts`.
 - A device that enforces the section sends `"enforces_unlisted_sites": true` when it enrolls. Without it, the server
   refuses to enroll a device whose first policy would have the section, because the device would refuse the policy and
   filter almost nothing. Only the Linux daemon sends it.

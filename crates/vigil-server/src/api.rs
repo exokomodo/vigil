@@ -20,7 +20,7 @@ use vigil_core::{
     SignedEnvelope, StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
     compute_response_code, contains_binary_data, derive_offline_secret, device_short_id,
     render_mobileconfig, sign_heartbeat_answer, sign_server_time, starter_profile_catalog,
-    verify_device_request, verify_grant, verify_policy,
+    verify_device_request, verify_grant, verify_policy_with_unlisted_sites,
 };
 
 use crate::AppState;
@@ -35,8 +35,9 @@ use crate::db::{
     AssignedUserRecord, AssignmentRefusal, AuditLogRecord, BrowserCoverage, CategoryCoverage,
     CheckInRecord, DbError, DeviceEnroller, DeviceEventOutcome, DeviceRecord, LimitEnforcement,
     ModeratorAssignment, ModeratorRecord, ModeratorViews, NewDevice, NewHeartbeat, PolicyRecord,
-    RecordKind, RefusedGrant, TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord,
-    WindowSummary, WriteTransaction, is_acting_role,
+    RecordKind, RefusedGrant, TamperEventRecord, TriageItem, UnlistedSitesStatus,
+    UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction, is_acting_role,
+    version_enforces_unlisted_sites,
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::DestinationError;
@@ -1018,7 +1019,7 @@ async fn mod_publish_policy(
     let mod_pk = ModeratorPublicKey::from_base64url(&moderator.signing_pk_b64)
         .map_err(|e| ApiError::Internal(format!("stored moderator pk invalid: {e}")))?;
 
-    let verified = verify_policy(&envelope, &mod_pk)
+    let verified = verify_policy_with_unlisted_sites(&envelope, &mod_pk)
         .map_err(|e| ApiError::BadRequest(format!("invalid signed policy envelope: {e}")))?;
 
     ensure_moderator_signing_role(&state, &moderator.id, &verified.policy.user_id)?;
@@ -1047,6 +1048,8 @@ async fn mod_publish_policy(
         ));
     }
     check_version_step(&state, &verified.policy, &verified.moderator_key_id)?;
+    ensure_devices_enforce(&state, &verified.policy, &verified.moderator_key_id)?;
+    ensure_known_sites_uploaded(&state, &verified.policy)?;
 
     let now = state.clock.now_unix_ts();
     let record = PolicyRecord {
@@ -1084,6 +1087,54 @@ async fn mod_publish_policy(
     ))
 }
 
+/// Refuse rules that block every site that nobody listed if a device that would get them is not known to enforce that.
+/// It would refuse them and keep the older ones.
+fn ensure_devices_enforce(
+    state: &AppState,
+    policy: &vigil_core::PolicyBundle,
+    key_id: &str,
+) -> Result<(), ApiError> {
+    if policy.unlisted_sites.is_none() {
+        return Ok(());
+    }
+    let device_id = policy.device_id.as_deref();
+    let unable =
+        state
+            .db
+            .devices_not_enforcing_unlisted_sites(&policy.user_id, device_id, key_id)?;
+    if unable.is_empty() {
+        return Ok(());
+    }
+    let names = unable.iter().map(|d| format!("{} ({})", d.name, d.id));
+    Err(ApiError::Conflict(format!(
+        "the policy has unlisted_sites, and these devices are not known to enforce it: {}. Only the Linux daemon \
+         does. Update it there, or sign a policy for one device that can",
+        names.collect::<Vec<_>>().join(", ")
+    )))
+}
+
+/// Refuse rules that name a list of known sites that nobody uploaded for this user. A device would keep the older rules
+/// until it is there.
+fn ensure_known_sites_uploaded(
+    state: &AppState,
+    policy: &vigil_core::PolicyBundle,
+) -> Result<(), ApiError> {
+    let Some(section) = &policy.unlisted_sites else {
+        return Ok(());
+    };
+    let uploaded_at = state
+        .db
+        .list_uploaded_at(&policy.user_id, &section.list_sha256)?;
+    if uploaded_at.is_some() {
+        return Ok(());
+    }
+    Err(ApiError::Conflict(
+        "the server does not have the list that unlisted_sites.list_sha256 names. Upload the list for this user \
+         first, then publish the policy"
+            .to_owned(),
+    ))
+}
+
 #[derive(Debug, Serialize)]
 struct DashboardResp {
     moderator_id: String,
@@ -1111,6 +1162,8 @@ struct DashboardResp {
     device_enrollers: Vec<DeviceEnroller>,
     /// What each device last reported about apps that the policy blocks.
     app_blocks: Vec<AppBlockStatus>,
+    /// Whether each device can block sites that nobody listed, and uses the rules that say so.
+    unlisted_sites: Vec<UnlistedSitesStatus>,
 }
 
 async fn mod_dashboard(
@@ -1147,6 +1200,7 @@ async fn mod_dashboard(
     let limit_enforcement = state.db.limit_enforcement(&devices)?;
     let device_enrollers = state.db.device_enrollers(&devices)?;
     let app_blocks = state.db.app_blocks(&devices)?;
+    let unlisted_sites = state.db.unlisted_sites_status(&devices)?;
 
     record_view(&state, &moderator.id, None, RecordKind::Overview)?;
     Ok(Json(DashboardResp {
@@ -1166,6 +1220,7 @@ async fn mod_dashboard(
         limit_enforcement,
         device_enrollers,
         app_blocks,
+        unlisted_sites,
     }))
 }
 
@@ -1894,6 +1949,8 @@ struct UserSummaryResp {
     device_enrollers: Vec<DeviceEnroller>,
     /// What each device last reported about apps that the policy blocks.
     app_blocks: Vec<AppBlockStatus>,
+    /// Whether each device can block sites that nobody listed, and uses the rules that say so.
+    unlisted_sites: Vec<UnlistedSitesStatus>,
     active_policy_version: Option<u64>,
     active_policy_summary: Option<serde_json::Value>,
     recent_requests: Vec<OwnRequestItem>,
@@ -2203,6 +2260,7 @@ async fn user_summary(
         limit_enforcement: state.db.limit_enforcement(&devices)?,
         device_enrollers: state.db.device_enrollers(&devices)?,
         app_blocks: state.db.app_blocks(&devices)?,
+        unlisted_sites: state.db.unlisted_sites_status(&devices)?,
         devices,
         active_policy_version,
         active_policy_summary,
@@ -2389,6 +2447,9 @@ async fn device_enroll(
         enrolled_at: now,
     })?;
     state.db.record_device_pin(&device_id, &moderator, now)?;
+    if req.enforces_unlisted_sites {
+        state.db.note_enforces_unlisted_sites(&device_id)?;
+    }
 
     state.db.append_audit_log(
         "device",
@@ -2578,6 +2639,11 @@ async fn device_heartbeat(
         if !tx.record_heartbeat(&heartbeat)? {
             return Ok::<_, ApiError>(None);
         }
+        tx.record_policy_report(
+            &device.id,
+            &payload.active_policy_sha256,
+            version_enforces_unlisted_sites(&device.platform, &payload.client_version),
+        )?;
         audit_removed_media(tx, &device.id, "health_flags", removed_from_health, now)?;
         tx.record_heartbeat_gap(&heartbeat, gaps::policy_interval(policy.as_ref()))?;
         tx.record_analysis_gap(&heartbeat, analysis_state)?;

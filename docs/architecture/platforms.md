@@ -246,7 +246,7 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
 | `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions. [Enforced in part](#closing-apps-on-linux). [Websites](#linux) are measured in every session, and so are browsers taken together | Android: [apps that are blocked at every hour](#blocked-apps-on-android), with Device Owner. Apple: no | No |
-| `unlisted_sites` | [In DNS](#unlisted-sites), on Linux only. The daemon on macOS and Windows [refuses a policy with it](./protocol.md#unlisted-sites). Nobody can publish one yet | No. Refused | [For pages](#unlisted-sites-in-the-browser), where it is connected to the Linux daemon |
+| `unlisted_sites` | [In DNS](#unlisted-sites), on Linux only. The daemon on macOS and Windows [refuses a policy with it](./protocol.md#unlisted-sites). The server [does not store one](./server.md#rules-that-block-unlisted-sites) for such a device | No. Refused | [For pages](#unlisted-sites-in-the-browser), where it is connected to the Linux daemon |
 
 - A policy that denies categories without naming a compiled blocklist blocks nothing by category on any
   client. The Linux daemon [reports that](./protocol.md#denied-categories), and no other client does. The starter
@@ -285,7 +285,7 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   `pause_filtering` grants, and the ends of the single uses that have begun, whenever they change. It takes three
   messages. One is that the use of a single-use grant has begun. Any local account can send it, which only ends that
   grant sooner. Another is whether the user looks at the browser. It goes into the screen time of today and
-  the app limits below, and nowhere else. The third asks [what a host is](#unlisted-sites), and is answered and forgotten. Offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
+  the app limits below, and nowhere else. The third asks [what a host is](#unlisted-sites), and is answered and forgotten, except in [the learning week](#the-learning-week). Offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
   copies between the browser and the socket. Any local account can connect and read the policy, with the websites it
   names, and the grants, with their reasons, so it is off until an administrator [turns it
   on](../linux-hardening.md#exceptions-in-the-browser-extension).
@@ -561,8 +561,7 @@ is signed, and compares it with the list that it gets with `--category-list`.
 ### Unlisted sites
 
 The Linux daemon enforces a policy with [`unlisted_sites`](./protocol.md#unlisted-sites) in its DNS proxy: a name that nothing
-opens gets no answer, whatever kind of record is asked for. `vigilctl` does not sign such a policy and the server does not
-store one yet, so no device has one. The daemon says `"enforces_unlisted_sites": true` when it enrolls, and its
+opens gets no answer, whatever kind of record is asked for. The daemon says `"enforces_unlisted_sites": true` when it enrolls, and its
 heartbeats name the version and the digest of the policy in force, as for every policy.
 
 - **The list of known sites** comes from the server like a [category list](#category-lists), with the same checks, and is kept
@@ -582,16 +581,45 @@ heartbeats name the version and the digest of the policy in force, as for every 
 - **A restart without the server** goes on with the saved policy and lists. An older daemon does not start with such a
   policy. It then answers no lookups, and its silence is reported.
 - **The browser extension can ask what a host is.** The daemon answers over the socket of `--browser-socket` whether it
-  [may open as a page](./protocol.md#what-a-page-may-do). It does not keep, count, log or send the host, and an answer
-  begins no use of a grant.
+  [may open as a page](./protocol.md#what-a-page-may-do). It does not count, log or send the host, and an answer
+  begins no use of a grant. It keeps the host only in [the learning week](#the-learning-week).
 
 The proxy sees names and not pages. A host that only delivers parts of other sites gets its answer, so a browser without
 the connected extension can open it as a page.
 
+#### The learning week
+
+Before `starts_at` nothing is blocked for being unlisted. The Linux daemon notes what would be, so that the user and their
+ally can go through it together (`learning_week.rs`). Denied names and categories stay blocked, and SafeSearch stays on.
+
+- **Sites** are the hosts that the browser extension asked about because somebody opened a page there. A host that only
+  delivers parts of pages is noted too, because it does not open as a page later.
+- **Other names** are what programs and parts of pages looked up. The daemon cannot tell these two apart. It notes the name
+  that was asked for and never what it leads to, no name that does not exist, and not the host in `--server-url`.
+- **Each name** stands for the whole site, by `whole_site` in `vigil-core`, and has the number of days on which it was used, by
+  UTC. Where anybody can have a site below a name, only the exact name counts.
+- **At most 2,000 names** are kept. A site takes the place of a looked up name if there is no room. The list says about how many
+  were left out.
+- **It says that it is incomplete** if a browser ran without the connected extension for five minutes, the list of known sites could not be used,
+  the daemon did not run for ten minutes while the computer was on, earlier notes were lost, or the clock was not trusted. An empty
+  list is then "not known" and not "none".
+
+The notes are in `learning-week.json` in the state directory, which only the daemon can read, and nowhere else. No name goes
+into a heartbeat, an event, the journal, the log or an alert, and so neither the server nor its operator learns one. The file is deleted
+when a policy without `unlisted_sites` is applied, when the device is released, and 14 days after `starts_at`. A policy
+with another `starts_at` that is still ahead starts a new list.
+
+`vigil-daemon learning-week` prints the list. The daemon answers it on a socket of its own, only for the account in
+`--usage-account` and root. That account sees what everybody on this computer opened, because the daemon does not tell accounts
+apart. Names about health, money, passwords and getting help are only counted, until `--private` asks for them. Which names
+these are comes from `data/page-exclusions.toml`, and that list is short, so a small clinic or bank can stand among the others. Any local account
+can connect to the socket for browsers and add names to the list.
+
 #### The list of known sites
 
 `vigilctl compile-known-sites` makes the list on the moderator's machine (`known_sites.rs` in `vigil-cli` and in
-`vigil-core`). No policy can name one yet. Each source and its licence is in `data/known-site-sources.toml`:
+`vigil-core`). It prints the digest for `list_sha256`, and `vigilctl sign-policy --known-sites` checks it. The console
+uploads the list with the signed policy. Each source and its licence is in `data/known-site-sources.toml`:
 
 | Source | Use | Licence |
 | --- | --- | --- |

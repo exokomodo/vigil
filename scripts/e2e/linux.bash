@@ -157,7 +157,7 @@ start_daemon() {
     --bounding-set -all,+net_admin,+net_bind_service \
     vigil-daemon run --server-url "${server}" --moderator-pk "$(cat moderator.pub)" --heartbeat-secs 2 \
     --release-holders "$(cat second.pub)" --dns-bind "${proxy}" --upstream-dns "${upstream}:53" --state-dir "${work}/state" \
-    --usage-account nobody --usage-socket "${work}/run/usage.sock" --closer-socket "${work}/run/closer.sock" \
+    --usage-account nobody --usage-socket "${work}/run/usage.sock" --learning-socket "${work}/run/learning.sock" --closer-socket "${work}/run/closer.sock" \
     --foreground-socket "${work}/run/foreground.sock" >>daemon.log 2>&1 &
   daemon=$!
 }

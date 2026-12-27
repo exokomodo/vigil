@@ -7,12 +7,14 @@ import {
   audienceProblem,
   changeSections,
   compareRules,
+  knownSitesProblem,
   listDigest,
   listProblem,
   publishRules,
   readRules,
   signingPage,
   summaryLines,
+  unlistedLines,
 } from "../dist/publish-rules.js";
 
 const NOW = 1_797_600_000;
@@ -186,7 +188,7 @@ test("nothing is published after a failed upload, and no failure is reported as 
   assert.match(upload.calls.at(-1)[1], /larger than this server takes/);
 
   for (const [failure, says] of [
-    [new HttpError(409, ""), /version has to be higher/],
+    [new HttpError(409, ""), /need a higher version/],
     [new NoAnswerError(), /not known whether the rules were published/],
   ]) {
     const publish = page({ policies: failure });
@@ -200,4 +202,47 @@ test("nothing is published after a failed upload, and no failure is reported as 
 test("the page for signing gets the person in the part of the address that is not sent", () => {
   assert.equal(signingPage("usr_sam"), "/rules-setup#usr_sam");
   assert.equal(signingPage(""), "/rules-setup");
+});
+
+const KNOWN = "cd".repeat(32);
+const UNLISTED = { mode: "known_sites", list_sha256: KNOWN, starts_at: NOW + 86_400, step_hosts: ["login.test"] };
+
+test("rules that block unlisted sites say what opens, when it starts, and who can read the approved sites", () => {
+  const statuses = [{ device_id: "dev_sam", enforces: false, rules: null }];
+  const text = (section, known = statuses) =>
+    unlistedLines(rules({ unlisted_sites: section }), DEVICES, known).join("\n");
+  assert.equal(text(undefined), "");
+  const lines = text(UNLISTED);
+  assert.match(lines, /Only known sites and those that the ally approved open/);
+  assert.match(lines, /Until then other sites open/);
+  assert.match(lines, /step of other sites: 1,/);
+  assert.match(lines, /Whoever runs the server can read which sites you approved/);
+  assert.match(lines, /Not known to be able to block unlisted sites: Sam's laptop\./);
+  const now = text({ ...UNLISTED, mode: "approved_only", starts_at: undefined }, [{ ...statuses[0], enforces: true }]);
+  assert.match(now, /^Only sites that the ally approved open/);
+  assert.match(now, /without a learning week/);
+  assert.doesNotMatch(now, /Not known/);
+  for (const section of [null, {}, { ...UNLISTED, mode: "later" }, { ...UNLISTED, starts_at: "soon" }]) {
+    assert.match(readRules(signed({ unlisted_sites: section }), NOW).problem, /does not hold signed rules/);
+  }
+});
+
+test("both lists that the rules name are uploaded before the rules are published", async () => {
+  const both = rules({ unlisted_sites: UNLISTED });
+  const [list, known] = [listFile(), listFile(KNOWN)];
+  assert.equal(await knownSitesProblem(both, known), null);
+  assert.match(await knownSitesProblem(both, null), /Choose that file too/);
+  assert.match(await knownSitesProblem(both, list), /not the list that these rules name/);
+  assert.match(await knownSitesProblem(rules(), known), /Take it out/);
+  assert.equal(await knownSitesProblem(rules(), null), null);
+
+  const seen = page();
+  assert.equal(await publishRules(both, list, seen, known), true);
+  const requests = seen.calls.filter(([name]) => name === "request").map(([, path, { body }]) => [path, body]);
+  const upload = "/api/v1/mod/users/usr_sam/category-lists";
+  assert.deepEqual(requests, [
+    [upload, list],
+    [upload, known],
+    ["/api/v1/mod/policies", signed({ unlisted_sites: UNLISTED })],
+  ]);
 });
