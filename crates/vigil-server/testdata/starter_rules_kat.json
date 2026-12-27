@@ -471,6 +471,32 @@
       "profile": "focus"
     }
   ],
+  "signed_with_list": [
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"anti_bypass\":{\"allowed_vpn_endpoints\":[],\"block_doh_endpoints\":true,\"block_icloud_private_relay\":true,\"block_third_party_dns\":true,\"block_unauthorized_vpn\":true},\"apps\":{\"deny\":[],\"limits\":[{\"apps\":[\"category:social\",\"category:video\"],\"daily_budget_minutes\":120,\"id\":\"social-video-budget\",\"include_websites\":true,\"mode\":\"soft\"}],\"schedules\":[{\"apps\":[\"category:gambling\"],\"block_end_local\":\"00:00\",\"block_start_local\":\"00:00\",\"days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\"sat\",\"sun\"],\"id\":\"no-gambling-apps\",\"timezone\":\"Europe/Oslo\"}]},\"categories\":{\"deny\":[\"adult\",\"explicit-video\",\"proxy-bypass\",\"ai-companions\",\"gambling\",\"anonymizer\",\"search-engines\",\"ai-assistants\",\"dating\",\"social-networks\",\"high-risk-trading\"],\"list_bundle_sha256\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\"},\"domains\":{\"allow\":[],\"deny\":[]},\"enforcement\":{\"block_quic_for_monitored\":true,\"fail_closed_on_clock_tamper\":true,\"heartbeat_grace_sec\":14400,\"heartbeat_interval_sec\":900,\"min_protection_tier\":\"TIER_2_HARDENED\",\"strip_ech_records\":true},\"expires_at\":1805376000,\"issued_at\":1797600000,\"keywords\":{\"search_query_deny_lists\":[\"cc0-explicit-terms-v1\"],\"url_path_deny\":[]},\"local_ai\":{\"confidence_threshold\":0.88,\"consecutive_frames\":2,\"enabled\":false,\"extra_excluded_apps\":[],\"mode\":\"metadata_only\",\"monitored_app_categories\":[\"browsers\",\"social\"],\"sample_interval_ms\":5000},\"not_before\":1797600000,\"policy_id\":\"pol_standard_1797600000_00ff00ff00ff00ff\",\"policy_version\":1,\"safesearch\":{\"bing\":\"strict\",\"block_image_search\":true,\"block_video_search\":true,\"duckduckgo\":\"strict\",\"google\":\"strict\",\"youtube\":\"moderate\"},\"schema_version\":1,\"user_id\":\"usr_sam\"}",
+        "signature_ed25519": "yUATpjGzQvVcGxrpwX1RAXVKr4_nA9YzyGuhM908BXWjG0esoY5iwp-Y71r1-XBpqzriaiouoW90bU23nLrlAw"
+      },
+      "profile": "standard"
+    },
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"anti_bypass\":{\"allowed_vpn_endpoints\":[],\"block_doh_endpoints\":true,\"block_icloud_private_relay\":true,\"block_third_party_dns\":true,\"block_unauthorized_vpn\":true},\"apps\":{\"deny\":[],\"limits\":[{\"apps\":[\"category:social\",\"category:video\"],\"cool_down_minutes\":15,\"daily_budget_minutes\":60,\"id\":\"social-video-budget\",\"include_websites\":true,\"max_opens_per_day\":20,\"mode\":\"strict\"}],\"schedules\":[{\"apps\":[\"category:gambling\"],\"block_end_local\":\"00:00\",\"block_start_local\":\"00:00\",\"days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\"sat\",\"sun\"],\"id\":\"no-gambling-apps\",\"timezone\":\"Europe/Oslo\"}]},\"categories\":{\"deny\":[\"adult\",\"explicit-video\",\"proxy-bypass\",\"ai-companions\",\"anonymizer\",\"search-engines\",\"gambling\",\"ai-assistants\",\"dating\",\"social-networks\",\"high-risk-trading\"],\"list_bundle_sha256\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\"},\"domains\":{\"allow\":[],\"deny\":[]},\"enforcement\":{\"block_quic_for_monitored\":true,\"fail_closed_on_clock_tamper\":true,\"heartbeat_grace_sec\":1800,\"heartbeat_interval_sec\":300,\"min_protection_tier\":\"TIER_2_HARDENED\",\"strip_ech_records\":true},\"expires_at\":1805376000,\"issued_at\":1797600000,\"keywords\":{\"search_query_deny_lists\":[\"cc0-explicit-terms-v1\",\"cc0-bypass-terms-v1\"],\"url_path_deny\":[\"/nsfw\",\"/proxy\"]},\"local_ai\":{\"confidence_threshold\":0.88,\"consecutive_frames\":2,\"enabled\":false,\"extra_excluded_apps\":[],\"mode\":\"metadata_only\",\"monitored_app_categories\":[\"browsers\",\"social\"],\"sample_interval_ms\":5000},\"not_before\":1797600000,\"policy_id\":\"pol_strict_1797600000_00ff00ff00ff00ff\",\"policy_version\":1,\"safesearch\":{\"bing\":\"strict\",\"block_image_search\":true,\"block_video_search\":true,\"duckduckgo\":\"strict\",\"google\":\"strict\",\"youtube\":\"strict\"},\"schema_version\":1,\"user_id\":\"usr_sam\"}",
+        "signature_ed25519": "W7Iye-sRmXTd20s2ly9ACih-a1IBNBlFqxt7GAsNZgOQ7s1wzmuXJonsPJ_48HrjV-EW6bQVTt6lcVBLbSWpBg"
+      },
+      "profile": "strict"
+    },
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"anti_bypass\":{\"allowed_vpn_endpoints\":[],\"block_doh_endpoints\":true,\"block_icloud_private_relay\":true,\"block_third_party_dns\":true,\"block_unauthorized_vpn\":true},\"apps\":{\"deny\":[],\"limits\":[{\"apps\":[\"category:social\",\"category:video\"],\"cool_down_minutes\":10,\"daily_budget_minutes\":90,\"id\":\"social-video-budget\",\"include_websites\":true,\"mode\":\"strict\"}],\"schedules\":[{\"apps\":[\"category:social\",\"category:video\"],\"block_end_local\":\"07:00\",\"block_start_local\":\"22:00\",\"days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\"sat\",\"sun\"],\"id\":\"nightly-rest-curfew\",\"timezone\":\"Europe/Oslo\"},{\"apps\":[\"category:gambling\"],\"block_end_local\":\"00:00\",\"block_start_local\":\"00:00\",\"days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\"sat\",\"sun\"],\"id\":\"no-gambling-apps\",\"timezone\":\"Europe/Oslo\"}]},\"categories\":{\"deny\":[\"adult\",\"explicit-video\",\"proxy-bypass\",\"ai-companions\",\"gambling\",\"anonymizer\",\"search-engines\",\"ai-assistants\",\"dating\",\"social-networks\",\"high-risk-trading\"],\"list_bundle_sha256\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\"},\"domains\":{\"allow\":[],\"deny\":[]},\"enforcement\":{\"block_quic_for_monitored\":true,\"fail_closed_on_clock_tamper\":true,\"heartbeat_grace_sec\":7200,\"heartbeat_interval_sec\":600,\"min_protection_tier\":\"TIER_2_HARDENED\",\"strip_ech_records\":true},\"expires_at\":1805376000,\"issued_at\":1797600000,\"keywords\":{\"search_query_deny_lists\":[\"cc0-explicit-terms-v1\"],\"url_path_deny\":[]},\"local_ai\":{\"confidence_threshold\":0.88,\"consecutive_frames\":2,\"enabled\":false,\"extra_excluded_apps\":[],\"mode\":\"metadata_only\",\"monitored_app_categories\":[\"browsers\",\"social\"],\"sample_interval_ms\":5000},\"not_before\":1797600000,\"policy_id\":\"pol_focus_1797600000_00ff00ff00ff00ff\",\"policy_version\":1,\"safesearch\":{\"bing\":\"strict\",\"block_image_search\":true,\"block_video_search\":true,\"duckduckgo\":\"strict\",\"google\":\"strict\",\"youtube\":\"moderate\"},\"schema_version\":1,\"user_id\":\"usr_sam\"}",
+        "signature_ed25519": "OS6B24uRA7ZbHwm_c20Z4Bz12HaBzrbtcGeSwDzmplH-QMa8EkGGrPDP01LXqPr3_UFY6GwUX-x_bTS4c20-BA"
+      },
+      "profile": "focus"
+    }
+  ],
   "signed_with_no_choice": [
     {
       "envelope": {
@@ -497,6 +523,43 @@
       "profile": "focus"
     }
   ],
+  "site_list": {
+    "categories": {
+      "adult": 504507,
+      "explicit-video": 504507,
+      "gambling": 73956,
+      "social": 0
+    },
+    "sha256": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "sources": [
+      {
+        "categories": [
+          "adult",
+          "explicit-video"
+        ],
+        "entries": 504507,
+        "fetched_at": 1797600000,
+        "homepage": "https://aa.test/<lists>",
+        "id": "aa",
+        "licence": "GPL-3.0",
+        "modified_at": 1797513600,
+        "text_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "categories": [
+          "gambling",
+          "gambling"
+        ],
+        "entries": 73956,
+        "fetched_at": 1797600000,
+        "homepage": "https://bb.test/<lists>",
+        "id": "bb",
+        "licence": "GPL-3.0",
+        "modified_at": null,
+        "text_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    ]
+  },
   "time_zone": "Europe/Oslo",
   "user_id": "usr_sam"
 }

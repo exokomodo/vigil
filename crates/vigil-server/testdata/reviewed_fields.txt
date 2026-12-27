@@ -702,6 +702,7 @@ field Exclusions.network_names: Vec<String>
 field FetchSummary.categories_without_sites: Vec<String>
 field FetchSummary.out: String
 field FetchSummary.payload_sha256: String
+field FetchedSiteList.sha256: String
 field FfiError.code: Option<&'static str>
 field FfiError.message: String
 field FfiError.tamper_metadata: Option<serde_json::Value>

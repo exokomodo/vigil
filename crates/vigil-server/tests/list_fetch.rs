@@ -317,6 +317,72 @@ async fn a_list_that_lost_more_than_half_of_its_sites_is_not_taken() {
 }
 
 #[tokio::test]
+async fn a_stored_text_that_fails_a_newer_check_stops_the_new_list_and_opens_nothing() {
+    let h = Harness::new().await;
+    h.fetch().await;
+    let first = h.newest();
+    assert!(!h.fetcher.remake_failed());
+
+    // A newer version of the server wants one more site on the list, and the publisher does not answer.
+    let mut stricter = sources(h.address);
+    stricter.sources[1].must_have.push("b9.test".to_owned());
+    let allowed = vec![
+        format!("http://{}", h.address)
+            .parse()
+            .expect("destination"),
+    ];
+    let newer = ListFetcher::new(stricter, DestinationPolicy::new(allowed));
+    h.clock.advance(7 * DAY);
+    h.site.text("adult", &format!("{ADULT}\nnew.test"));
+    h.site.set("bets", Answer::Status(StatusCode::BAD_GATEWAY));
+    for _ in 0..2 {
+        assert!(newer.fetch_due(&h.state).await.is_err());
+        assert!(newer.remake_failed());
+        assert_eq!(h.newest(), first);
+        assert_eq!(h.blocks(["adult.test", "bets.test"]), [true, true]);
+    }
+
+    h.clock.advance(DAY);
+    h.site.text("bets", &format!("{BETS}\nb9.test"));
+    newer.fetch_due(&h.state).await.expect("fetch");
+    assert!(!newer.remake_failed());
+    assert_eq!(h.blocks(["new.test", "b9.test"]), [true, true]);
+}
+
+#[tokio::test]
+async fn a_text_that_fails_a_newer_check_is_fetched_again_after_a_day() {
+    let h = Harness::new().await;
+    h.fetch().await;
+    let mut stricter = sources(h.address);
+    stricter.sources[1].must_have.push("b9.test".to_owned());
+    let allowed = vec![
+        format!("http://{}", h.address)
+            .parse()
+            .expect("destination"),
+    ];
+    let newer = ListFetcher::new(stricter, DestinationPolicy::new(allowed));
+    // The first source has a new text, so a new list is due while the second one is not.
+    let text = format!("{ADULT}\nnew.test");
+    let digest = vigil_server::db::sha256_hex(text.as_bytes());
+    let now = T0 + 60;
+    let db = &h.state.db;
+    db.store_list_text("adult", (&digest, &text), 5, now)
+        .expect("text");
+    h.clock.advance(60);
+    for _ in 0..3 {
+        assert!(newer.fetch_due(&h.state).await.is_err());
+        h.clock.advance(3_600);
+    }
+    assert_eq!(h.problem("bets"), Some(ListProblem::FailedCheck));
+    assert_eq!(h.requests(), 2);
+    h.site.text("bets", &format!("{BETS}\nb9.test"));
+    h.clock.advance(DAY);
+    newer.fetch_due(&h.state).await.expect("fetch");
+    assert_eq!(h.problem("bets"), None);
+    assert_eq!(h.blocks(["new.test", "b9.test"]), [true, true]);
+}
+
+#[tokio::test]
 async fn a_list_is_made_without_a_source_that_never_worked() {
     let h = Harness::new().await;
     h.site.set("adult", Answer::Status(StatusCode::NOT_FOUND));

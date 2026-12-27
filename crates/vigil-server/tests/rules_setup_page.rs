@@ -15,6 +15,7 @@ use vigil_core::{
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
+use vigil_server::list_fetch::{ListFacts, SourceFacts};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -27,23 +28,74 @@ const SCRIPTS: [&str; 5] = [
 ];
 const T0: u64 = 1_797_600_000;
 
-fn app() -> Router {
+/// The digest of the stored list is this, 32 times.
+const LIST_DIGEST: &str = "c4";
+
+/// A server, with a list of sites that it fetched if `with_list`.
+fn app(with_list: bool) -> Router {
     let state = AppState::with_components(
         Database::open_in_memory(generate_master_key()).expect("db"),
         ServerKeypair::generate(),
         Arc::new(ManualServerClock::new(T0)),
         AlertDispatcher::new(),
     );
+    if with_list {
+        store_list(&state.db);
+    }
     build_app(Arc::new(state))
 }
 
+/// Store a list with sites for adult content and gambling only.
+fn store_list(db: &Database) {
+    let source = |id: &str, categories: [&str; 2], entries, modified_at| {
+        let sha256 = id.repeat(32);
+        db.store_list_text(id, (&sha256, id), entries, T0)
+            .expect("text");
+        SourceFacts {
+            id: id.to_owned(),
+            categories: categories.map(str::to_owned).to_vec(),
+            homepage: format!("https://{id}.test/<lists>"),
+            licence: "GPL-3.0".to_owned(),
+            entries,
+            modified_at,
+            fetched_at: T0,
+            text_sha256: sha256,
+        }
+    };
+    let sources = vec![
+        source(
+            "aa",
+            ["adult", "explicit-video"],
+            504_507,
+            Some(T0 - 86_400),
+        ),
+        source("bb", ["gambling", "gambling"], 73_956, None),
+    ];
+    let categories = [
+        ("adult", 504_507),
+        ("explicit-video", 504_507),
+        ("gambling", 73_956),
+        ("social", 0),
+    ];
+    let facts = ListFacts {
+        categories: categories.map(|(name, n)| (name.to_owned(), n)).into(),
+        sources,
+    };
+    db.store_fetched_list(&LIST_DIGEST.repeat(32), b"list", &facts, T0)
+        .expect("list");
+}
+
 async fn send(method: &str, path: &str) -> (StatusCode, HeaderMap, String) {
+    send_to(app(false), method, path).await
+}
+
+async fn send_to(app: Router, method: &str, path: &str) -> (StatusCode, HeaderMap, String) {
     let request = Request::builder()
         .method(method)
         .uri(path)
         .body(Body::empty())
         .expect("request");
-    let response = app().oneshot(request).await.expect("response");
+    let response = app.oneshot(request).await.expect("response");
     let (parts, body) = response.into_parts();
     let bytes = to_bytes(body, usize::MAX).await.expect("body");
     let text = String::from_utf8(bytes.to_vec()).expect("utf8");
@@ -86,11 +138,11 @@ fn tick(policy: &mut PolicyBundle, all: bool) {
 }
 
 /// What `web/tests/starter-rules.test.mjs` checks the page's script against.
-fn known_answers(profiles: &Value, choices: &Value) -> Value {
+fn known_answers(profiles: &Value, choices: &Value, site_list: &Value) -> Value {
     let seed = [0x11; 32];
     let key = ModeratorKeypair::from_secret_bytes(&seed);
     let (user, random, time_zone) = ("usr_sam", "00ff00ff00ff00ff", "Europe/Oslo");
-    let sign_all = |ticked: Option<bool>| -> Vec<Value> {
+    let sign_all = |ticked: Option<bool>, list: Option<String>| -> Vec<Value> {
         StarterProfileKind::all()
             .into_iter()
             .map(|kind| {
@@ -99,6 +151,7 @@ fn known_answers(profiles: &Value, choices: &Value) -> Value {
                 if let Some(all) = ticked {
                     tick(&mut policy, all);
                 }
+                policy.categories.list_bundle_sha256.clone_from(&list);
                 for schedule in &mut policy.apps.schedules {
                     time_zone.clone_into(&mut schedule.timezone);
                 }
@@ -119,9 +172,11 @@ fn known_answers(profiles: &Value, choices: &Value) -> Value {
         "time_zone": time_zone,
         "profiles": profiles,
         "choices": choices,
-        "signed": sign_all(None),
-        "signed_with_all_choices": sign_all(Some(true)),
-        "signed_with_no_choice": sign_all(Some(false)),
+        "site_list": site_list,
+        "signed": sign_all(None, None),
+        "signed_with_all_choices": sign_all(Some(true), None),
+        "signed_with_no_choice": sign_all(Some(false), None),
+        "signed_with_list": sign_all(Some(true), Some(LIST_DIGEST.repeat(32))),
     })
 }
 
@@ -130,6 +185,9 @@ async fn the_page_has_the_profiles_and_known_answers_that_its_script_is_tested_w
     let (_, _, page) = send("GET", "/rules-setup").await;
     let profiles = data_in(&page, "starter-rules");
     let choices = data_in(&page, "rule-choices");
+    assert_eq!(data_in(&page, "site-list"), Value::Null);
+    let (_, _, with_list) = send_to(app(true), "GET", "/rules-setup").await;
+    let site_list = data_in(&with_list, "site-list");
     let names: Vec<String> = starter_profile_catalog()
         .into_iter()
         .map(|p| p.name)
@@ -144,7 +202,7 @@ async fn the_page_has_the_profiles_and_known_answers_that_its_script_is_tested_w
 
     let stored: Value =
         serde_json::from_str(include_str!("../testdata/starter_rules_kat.json")).expect("json");
-    assert_eq!(known_answers(&profiles, &choices), stored);
+    assert_eq!(known_answers(&profiles, &choices, &site_list), stored);
     let ids: Vec<&Value> = choices
         .as_array()
         .expect("a list")

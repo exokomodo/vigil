@@ -1,5 +1,8 @@
 //! Embedded static assets for the Moderator Admin Portal & Transparent User View (`web/dist/`).
 
+use std::sync::Arc;
+
+use axum::extract::State;
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use serde::Serialize;
@@ -8,7 +11,10 @@ use vigil_core::{
     starter_profile_catalog,
 };
 
+use crate::AppState;
 use crate::api::{ApiError, BlockChoiceResp, block_choices};
+use crate::db::FetchedList;
+use crate::list_fetch::ListFacts;
 
 const INDEX_HTML: &str = include_str!("../../../web/dist/index.html");
 const APP_JS: &str = include_str!("../../../web/dist/app.js");
@@ -398,6 +404,18 @@ const STARTER_RULES_PLACE: &str = "[\"STARTER_RULES\"]";
 /// Where the page for signing the first rules has what can be blocked.
 const RULE_CHOICES_PLACE: &str = "[\"RULE_CHOICES\"]";
 
+/// Where the page for signing the first rules has the list of sites that the server fetched.
+const SITE_LIST_PLACE: &str = "[\"SITE_LIST\"]";
+
+/// The newest list that the server fetched, as the page for signing the first rules gets it.
+#[derive(Serialize)]
+struct FetchedSiteList {
+    /// What rules name to use the list.
+    sha256: String,
+    #[serde(flatten)]
+    facts: ListFacts,
+}
+
 /// Something to block as the page for signing the first rules gets it.
 #[derive(Serialize)]
 struct RuleChoice {
@@ -419,15 +437,16 @@ struct StarterRules {
 
 /// Serve the page on which a moderator chooses and signs the first rules for somebody.
 ///
-/// It takes a private key, so like [`key_setup`] it may send nothing. The profiles and what can be blocked are in the
-/// page for that reason: it could not ask for them.
+/// It takes a private key, so like [`key_setup`] it may send nothing. The profiles, what can be blocked and what is known
+/// about the server's list of sites are in the page for that reason: it could not ask for them.
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::Internal`] if a profile or a choice cannot be written as JSON.
-pub async fn rules_setup() -> Result<Response, ApiError> {
+/// Returns [`ApiError::Internal`] if the database fails, or if a profile or a choice cannot be written as JSON.
+pub async fn rules_setup(State(state): State<Arc<AppState>>) -> Result<Response, ApiError> {
     let choices = block_choices()?;
-    let page = rules_setup_page(choices).map_err(|e| ApiError::Internal(e.to_string()))?;
+    let list = state.db.newest_fetched_list()?;
+    let page = rules_setup_page(choices, list).map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok((
         [(header::CONTENT_SECURITY_POLICY, KEY_SETUP_CSP)],
         Html(page),
@@ -435,7 +454,10 @@ pub async fn rules_setup() -> Result<Response, ApiError> {
         .into_response())
 }
 
-fn rules_setup_page(choices: Vec<BlockChoiceResp>) -> Result<String, serde_json::Error> {
+fn rules_setup_page(
+    choices: Vec<BlockChoiceResp>,
+    list: Option<FetchedList>,
+) -> Result<String, serde_json::Error> {
     let profiles = starter_profile_catalog()
         .into_iter()
         .zip(StarterProfileKind::all())
@@ -461,9 +483,11 @@ fn rules_setup_page(choices: Vec<BlockChoiceResp>) -> Result<String, serde_json:
             choice,
         })
         .collect();
+    let list = list.map(|FetchedList { sha256, facts, .. }| FetchedSiteList { sha256, facts });
     Ok(RULES_SETUP_HTML
         .replace(STARTER_RULES_PLACE, &json_in_page(&profiles)?)
-        .replace(RULE_CHOICES_PLACE, &json_in_page(&choices)?))
+        .replace(RULE_CHOICES_PLACE, &json_in_page(&choices)?)
+        .replace(SITE_LIST_PLACE, &json_in_page(&list)?))
 }
 
 /// JSON for a `<script>` element. Nothing in it can end the element.

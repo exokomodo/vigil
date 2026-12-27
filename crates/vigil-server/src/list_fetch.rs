@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -133,6 +134,8 @@ pub enum ListFetchError {
 pub struct ListFetcher {
     sources: Arc<ListSources>,
     destinations: Arc<DestinationPolicy>,
+    /// Shared by all copies.
+    remake_failed: Arc<AtomicBool>,
 }
 
 impl ListFetcher {
@@ -155,6 +158,7 @@ impl ListFetcher {
         Self {
             sources: Arc::new(sources),
             destinations: Arc::new(destinations),
+            remake_failed: Arc::default(),
         }
     }
 
@@ -164,12 +168,26 @@ impl ListFetcher {
         &self.sources.sources
     }
 
+    /// Whether the last attempt to bring the list up to date failed in the server itself, such as over a stored text that
+    /// fails a check of this version. The list from before stays in use then, for every category.
+    #[must_use]
+    pub fn remake_failed(&self) -> bool {
+        self.remake_failed.load(Ordering::Relaxed)
+    }
+
     /// Fetch every source that is due, one after the other, and compile a new list if one of them gave a new text.
     ///
     /// # Errors
     ///
     /// Returns [`ListFetchError`] if the server itself fails. What a source does wrong is recorded and no error.
     pub async fn fetch_due(&self, state: &Arc<AppState>) -> Result<(), ListFetchError> {
+        let outcome = self.fetch_and_compile(state).await;
+        self.remake_failed
+            .store(outcome.is_err(), Ordering::Relaxed);
+        outcome
+    }
+
+    async fn fetch_and_compile(&self, state: &Arc<AppState>) -> Result<(), ListFetchError> {
         for index in 0..self.sources().len() {
             let source = &self.sources()[index];
             let past = state.db.list_source(&source.id)?;
@@ -286,7 +304,18 @@ impl ListFetcher {
             let Some(text) = state.db.list_text(&stored.sha256)? else {
                 continue;
             };
-            let summary = compiler.add(source, &text)?;
+            // Without this source, its categories would be open. So there is no new list, and it is fetched again in a day.
+            let summary = match compiler.add(source, &text) {
+                Ok(summary) => summary,
+                Err(err) => {
+                    let past = state.db.list_source(&source.id)?;
+                    if past.is_some_and(|past| past.problem.is_none()) {
+                        let (problem, now) = (ListProblem::FailedCheck, state.clock.now_unix_ts());
+                        state.db.record_list_problem(&source.id, problem, now)?;
+                    }
+                    return Err(err.into());
+                }
+            };
             facts.push(SourceFacts {
                 id: summary.id,
                 categories: summary.categories,

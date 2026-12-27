@@ -43,6 +43,9 @@ struct ComparePolicyResp {
     comparisons: Vec<PolicyComparison>,
     /// Devices that take policies from another moderator's key only, so that this one does not reach them.
     other_key_device_ids: Vec<String>,
+    /// Whether the server has the list of sites that the new policy names for its denied categories, so that nobody has to
+    /// upload it. Null if the policy names none.
+    has_category_list: Option<bool>,
 }
 
 /// The new policy next to the one that the server gives to some devices.
@@ -96,6 +99,11 @@ async fn mod_compare_policy(
     let (baselines, other_key_device_ids) =
         baselines(&state, &user_id, devices, &moderator.signing_key_id)?;
 
+    let list = new.categories.list_to_fetch();
+    let has_category_list = list
+        .map(|sha256| state.db.has_list_for(&user_id, &sha256))
+        .transpose()?;
+
     let comparisons = tokio::task::spawn_blocking(move || {
         let baselines = baselines.into_iter();
         baselines
@@ -108,6 +116,7 @@ async fn mod_compare_policy(
     Ok(Json(ComparePolicyResp {
         comparisons,
         other_key_device_ids,
+        has_category_list,
     }))
 }
 
