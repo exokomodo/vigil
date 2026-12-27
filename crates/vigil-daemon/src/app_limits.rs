@@ -18,7 +18,7 @@ use vigil_core::usage_collect::{categorize_app, reported_attributes};
 use vigil_core::{
     AppCategory, AppId, AppLimit, ClockHealth, DEFAULT_MAX_WALL_DRIFT_SECS, Decision,
     DecisionReason, LimitKind, LimitUsage, LocalTimeContext, PolicyEvaluator, SendOrder,
-    UsageAttributes, UsageEvent, UsageEventId, UsageEventName, take_out,
+    UNNAMED_BROWSER_APP_ID, UsageAttributes, UsageEvent, UsageEventId, UsageEventName, take_out,
 };
 
 /// Most events that are kept for the server. Past it the oldest is dropped and logged.
@@ -106,7 +106,8 @@ struct DayCounters {
     #[serde(default)]
     day_offset_min: Option<i32>,
     apps: BTreeMap<String, AppDay>,
-    /// Seconds today on websites, by the ID of the browser, empty if it is unknown, and by what they are for.
+    /// Seconds today on websites, by the ID of the browser and by what they are for. One that nobody can name has
+    /// the ID [`UNNAMED_BROWSER_APP_ID`].
     #[serde(default)]
     websites: BTreeMap<String, BTreeMap<AppCategory, u64>>,
     /// The use of websites that the last sample found.
@@ -236,6 +237,10 @@ impl AppLimitTracker {
     /// count websites, and report those that are reached. `None` for `category` ends the use of websites. This comes
     /// beside the session of the browser itself. Nothing can stop a website here, so a strict limit that is reached
     /// is reported, and gone past if the next sample finds the same use.
+    ///
+    /// An unknown browser has no session that a sample of the foreground could drive, so this keeps one for it. Limits
+    /// and curfews on `category:browsers` are held against it, but not the opens and the cool-down, because nobody saw
+    /// it open. Those that name one browser cannot count it, see [`Self::used_on_day`].
     pub fn follow_websites(
         &mut self,
         evaluator: &PolicyEvaluator,
@@ -245,7 +250,12 @@ impl AppLimitTracker {
         at: Moment,
     ) {
         self.follow_day(at);
+        let unnamed = unnamed_browser();
         for counters in self.all() {
+            if browser.is_none() {
+                counters.follow_unnamed_browser(evaluator, &unnamed, category.is_some(), secs, at);
+            }
+            let browser = browser.unwrap_or(&unnamed);
             counters.follow_websites(evaluator, browser, category, secs, at);
         }
     }
@@ -377,14 +387,15 @@ impl AppLimitTracker {
     }
 
     /// Seconds that count against the daily budget of `limit` on the local day of `at`, or `None` if they are
-    /// unknown, as on a day that has not begun here because the server has not confirmed the time. Unlike everything
-    /// else here it starts no new day, because looking must not change what is reported.
+    /// unknown, as on a day that has not begun here because the server has not confirmed the time. They are unknown too
+    /// if the limit names a browser and there was time in one that nobody could name, unless the rest uses up the budget
+    /// already. Unlike everything else here it starts no new day, because looking must not change what is reported.
     #[must_use]
     pub fn used_on_day(&self, limit: &AppLimit, at: Moment) -> Option<u64> {
         let today = local_day(at.now(), at.offset()?);
         match self.today.day {
             Some(day) if day > today => None,
-            Some(day) if day == today => Some(self.today.counted_secs(limit)),
+            Some(day) if day == today => self.today.known_secs(limit),
             _ => at.confirmed.then_some(0),
         }
     }
@@ -459,10 +470,44 @@ impl DayCounters {
         }
     }
 
+    /// Count `secs` up to now for the session of the browser that nobody can name, or end it if none is `in_front`.
+    /// The time since another app was last seen in front is unknown, so only counted time decides.
+    fn follow_unnamed_browser(
+        &mut self,
+        evaluator: &PolicyEvaluator,
+        browser: &AppId,
+        in_front: bool,
+        secs: u64,
+        at: Moment,
+    ) {
+        if !in_front {
+            self.end_where_counted(browser);
+            return;
+        }
+        if at.offset().is_none() {
+            return;
+        }
+        let categories = [AppCategory::Browsers.as_str()];
+        let day = self.apps.entry(browser.as_str().to_owned()).or_default();
+        if day.open_since.is_none() {
+            day.begin(&categories, at.now());
+            day.denied_by = None;
+        }
+        self.add_time(browser, secs, at);
+        let decision = evaluator.evaluate_app_with_usage(
+            browser.as_str(),
+            &categories,
+            at.clock,
+            at.local_time(),
+            |limit| Some(self.counted_usage(limit)),
+        );
+        self.report_running(&decision, browser, &categories, at);
+    }
+
     fn follow_websites(
         &mut self,
         evaluator: &PolicyEvaluator,
-        browser: Option<&AppId>,
+        browser: &AppId,
         category: Option<AppCategory>,
         secs: u64,
         at: Moment,
@@ -475,18 +520,12 @@ impl DayCounters {
             return;
         }
         let secs = self.of_this_day(secs, at);
-        let browser = browser.map(AppId::as_str);
-        let key = browser.unwrap_or_default().to_owned();
-        let of_browser = self.websites.entry(key).or_default();
+        let browser = browser.as_str();
+        let of_browser = self.websites.entry(browser.to_owned()).or_default();
         *of_browser.entry(category).or_default() += secs;
 
         // An app may have been in front last, and nobody knows for how long. Only counted time decides here.
-        let usage = |limit: &AppLimit| {
-            Some(LimitUsage {
-                foreground_secs_today: self.counted_secs(limit),
-                ..LimitUsage::default()
-            })
-        };
+        let usage = |limit: &AppLimit| Some(self.counted_usage(limit));
         let decision = evaluator.evaluate_websites_with_usage(browser, category, at.clock, usage);
         let previous = self.website_session.take();
         let mut session = previous
@@ -578,19 +617,7 @@ impl DayCounters {
                 at,
                 Check::Running,
             );
-            self.report(&decision, &app, &categories, at);
-            let granted = matches!(
-                decision,
-                Decision::Allow(DecisionReason::ActiveGrant { .. })
-            );
-            let went_on = self.apps.get_mut(app.as_str()).is_some_and(|day| {
-                let before = std::mem::replace(&mut day.denied_by, rule_that_denied(&decision));
-                before.is_some_and(|rule| !granted && day.overridden.insert(rule))
-            });
-            if went_on {
-                let attributes = attributes_of(&app, &categories);
-                self.push(UsageEventName::LimitOverridden, attributes, at);
-            }
+            self.report_running(&decision, &app, &categories, at);
             if decision.is_denied() {
                 stopped.push((app, decision));
             }
@@ -644,9 +671,10 @@ impl DayCounters {
             limit.applies_to(id, &categories)
         });
         let mut usage = LimitUsage::default();
-        for (_, day) in covered {
+        for (id, day) in covered {
             usage.foreground_secs_today += day.foreground_at(now);
-            if check == Check::Launch {
+            // Nobody saw a browser open or close that nobody can name.
+            if check == Check::Launch && id != UNNAMED_BROWSER_APP_ID {
                 usage.opens_today = usage.opens_today.saturating_add(day.opens);
                 usage.last_session_ended_at = usage.last_session_ended_at.max(day.last_ended_at);
             }
@@ -666,15 +694,73 @@ impl DayCounters {
         in_apps + self.website_secs(limit)
     }
 
+    fn counted_usage(&self, limit: &AppLimit) -> LimitUsage {
+        LimitUsage {
+            foreground_secs_today: self.counted_secs(limit),
+            ..LimitUsage::default()
+        }
+    }
+
+    /// As [`Self::counted_secs`], or `None` if there may be more and the budget is not used up without it.
+    fn known_secs(&self, limit: &AppLimit) -> Option<u64> {
+        let counted = self.counted_secs(limit);
+        let used_up = limit
+            .daily_budget_minutes
+            .is_some_and(|minutes| counted >= u64::from(minutes) * 60);
+        (used_up || !self.may_miss_a_browser(limit)).then_some(counted)
+    }
+
+    /// Whether `limit` names a browser that may be the one that nobody could name today, for time that it does not
+    /// count.
+    fn may_miss_a_browser(&self, limit: &AppLimit) -> bool {
+        let unnamed = UNNAMED_BROWSER_APP_ID;
+        let names_one = limit.apps.iter().any(|id| {
+            AppId::try_from(id.trim().to_owned())
+                .is_ok_and(|id| categorize_app(&id).0 == AppCategory::Browsers)
+        });
+        if !names_one || limit.applies_to(unnamed, &[AppCategory::Browsers.as_str()]) {
+            return false;
+        }
+        let in_front = self.apps.get(unnamed).map_or(0, |day| day.foreground_secs);
+        in_front > self.website_secs_in(unnamed, limit)
+    }
+
     /// Seconds today on the websites that `limit` counts.
     fn website_secs(&self, limit: &AppLimit) -> u64 {
-        let browsers = self.websites.iter();
-        let counted = browsers.flat_map(|(browser, categories)| {
-            let categories = categories.iter();
-            let browser = Some(browser.as_str()).filter(|id| !id.is_empty());
-            categories.filter(move |(category, _)| limit.counts_websites(browser, **category))
+        let browsers = self.websites.keys();
+        browsers.map(|id| self.website_secs_in(id, limit)).sum()
+    }
+
+    fn website_secs_in(&self, browser: &str, limit: &AppLimit) -> u64 {
+        let categories = self.websites.get(browser).into_iter().flatten();
+        categories
+            .filter(|(category, _)| limit.counts_websites(browser, **category))
+            .map(|(_, secs)| secs)
+            .sum()
+    }
+
+    /// Record what `decision` about the open session of `app` calls for. A session that was denied before and still
+    /// runs went past the limit.
+    fn report_running(
+        &mut self,
+        decision: &Decision,
+        app: &AppId,
+        categories: &[&str],
+        at: Moment,
+    ) {
+        self.report(decision, app, categories, at);
+        let granted = matches!(
+            decision,
+            Decision::Allow(DecisionReason::ActiveGrant { .. })
+        );
+        let went_on = self.apps.get_mut(app.as_str()).is_some_and(|day| {
+            let before = std::mem::replace(&mut day.denied_by, rule_that_denied(decision));
+            before.is_some_and(|rule| !granted && day.overridden.insert(rule))
         });
-        counted.map(|(_, secs)| secs).sum()
+        if went_on {
+            let attributes = attributes_of(app, categories);
+            self.push(UsageEventName::LimitOverridden, attributes, at);
+        }
     }
 
     /// Record the events that `decision` about `app` calls for.
@@ -785,6 +871,11 @@ impl DayCounters {
     }
 }
 
+/// What stands for the browser when only its extension says that it is in front.
+pub(crate) fn unnamed_browser() -> AppId {
+    AppId::try_from(UNNAMED_BROWSER_APP_ID.to_owned()).expect("a constant app ID")
+}
+
 /// What an event about `app` says of it.
 fn attributes_of(app: &AppId, categories: &[&str]) -> UsageAttributes {
     let (_, sensitive) = categorize_app(app);
@@ -831,8 +922,8 @@ fn end_session(day: &mut AppDay, now: u64) {
 #[cfg(test)]
 mod tests {
     use vigil_core::{
-        AppLimit, GrantScope, LimitMode, LimitSchedule, PolicyBundle, StarterProfileKind,
-        UnlockGrant, Weekday, build_starter_policy,
+        AppLimit, AppSchedule, GrantScope, LimitMode, LimitSchedule, PolicyBundle,
+        StarterProfileKind, UnlockGrant, Weekday, build_starter_policy,
     };
 
     use super::*;
@@ -1192,6 +1283,217 @@ mod tests {
         tracker.follow_websites(&rules, None, VIDEO, 15, at(later));
         assert_eq!(names(&tracker).len(), 0);
         assert_eq!(tracker.used_on_day(&wide, at(later)), Some(30));
+    }
+
+    /// `count` samples of a minute each in which the app in front is unknown, the first one a minute after `from`.
+    fn browse_unnamed(
+        tracker: &mut AppLimitTracker,
+        rules: &PolicyEvaluator,
+        category: Option<AppCategory>,
+        from: u64,
+        count: u64,
+    ) {
+        for minute in 1..=count {
+            tracker.follow_websites(rules, None, category, MIN, at(from + minute * MIN));
+        }
+    }
+
+    const UNLISTED: Option<AppCategory> = Some(AppCategory::Browsers);
+
+    fn browser_budget(apps: &[&str], include_websites: bool) -> AppLimit {
+        AppLimit {
+            apps: apps.iter().map(|&app| app.to_owned()).collect(),
+            include_websites,
+            ..video_budget(LimitMode::Strict)
+        }
+    }
+
+    #[test]
+    fn a_limit_on_browsers_counts_one_that_nobody_can_name_each_second_once() {
+        let noon = MIDNIGHT + 720 * MIN;
+        for (apps, include_websites, counted) in [
+            (&["category:browsers"][..], false, 6),
+            (&["category:browsers"][..], true, 6),
+            (&["category:browsers", "category:video"][..], true, 6),
+            (&["category:browsers", "firefox"][..], true, 6),
+            (&["category:video"][..], true, 4),
+            (&["category:video"][..], false, 0),
+        ] {
+            let limit = browser_budget(apps, include_websites);
+            let rules = evaluator(vec![limit.clone()], Vec::new());
+            let mut tracker = AppLimitTracker::default();
+            browse_unnamed(&mut tracker, &rules, UNLISTED, noon, 2);
+            browse_unnamed(&mut tracker, &rules, VIDEO, noon + 2 * MIN, 4);
+            // Nobody knows what these minutes went to.
+            browse_unnamed(&mut tracker, &rules, None, noon + 6 * MIN, 30);
+            let used = tracker.used_on_day(&limit, at(noon + 36 * MIN));
+            assert_eq!(used, Some(counted * MIN), "{limit:?}");
+            assert_eq!(names(&tracker).len(), 0);
+        }
+    }
+
+    #[test]
+    fn going_past_a_limit_on_browsers_is_reported_once_for_each_use_whatever_the_websites() {
+        let noon = MIDNIGHT + 720 * MIN;
+        let limit = browser_budget(&["category:browsers"], false);
+        let rules = evaluator(vec![limit], Vec::new());
+        let mut tracker = AppLimitTracker::default();
+        browse_unnamed(&mut tracker, &rules, UNLISTED, noon, 9);
+        assert_eq!(names(&tracker).len(), 0, "a minute is left");
+        browse_unnamed(&mut tracker, &rules, VIDEO, noon + 9 * MIN, 1);
+        assert_eq!(names(&tracker), ["vigil.limit.reached"]);
+        browse_unnamed(&mut tracker, &rules, UNLISTED, noon + 10 * MIN, 3);
+        browse_unnamed(&mut tracker, &rules, VIDEO, noon + 13 * MIN, 3);
+        assert_eq!(names(&tracker), REACHED_THEN_OVERRIDDEN);
+        let event = &tracker.pending_events()[0];
+        assert_eq!(event.attributes.app_id, Some(app("web-browser")));
+        assert_eq!(event.attributes.app_category, Some(AppCategory::Browsers));
+
+        let written = serde_json::to_string(&tracker).expect("write");
+        let mut tracker: AppLimitTracker = serde_json::from_str(&written).expect("read");
+        browse_unnamed(&mut tracker, &rules, UNLISTED, noon + 16 * MIN, 3);
+        assert_eq!(names(&tracker).len(), 2, "a restart is not another use");
+        browse_unnamed(&mut tracker, &rules, None, noon + 19 * MIN, 1);
+        browse_unnamed(&mut tracker, &rules, UNLISTED, noon + 20 * MIN, 3);
+        assert_eq!(names(&tracker)[2..], ["vigil.limit.overridden"]);
+    }
+
+    #[test]
+    fn blocked_hours_and_curfews_on_browsers_cover_one_that_nobody_can_name() {
+        let noon = MIDNIGHT + 720 * MIN;
+        let hours = LimitSchedule {
+            days: vec![Weekday::Fri],
+            block_start_local: "12:05".to_owned(),
+            block_end_local: "13:00".to_owned(),
+        };
+        for target in ["category:browsers", "firefox"] {
+            let blocked = AppLimit {
+                daily_budget_minutes: None,
+                blocked_schedules: vec![hours.clone()],
+                ..browser_budget(&[target], false)
+            };
+            let mut policy = evaluator(vec![blocked.clone()], Vec::new())
+                .policy()
+                .clone();
+            let by_limit = PolicyEvaluator::new(policy.clone());
+            policy.apps.limits.clear();
+            policy.apps.schedules = vec![AppSchedule {
+                id: "night".to_owned(),
+                timezone: "UTC".to_owned(),
+                apps: vec![target.to_owned()],
+                days: hours.days.clone(),
+                block_start_local: hours.block_start_local.clone(),
+                block_end_local: hours.block_end_local.clone(),
+            }];
+            for rules in [by_limit, PolicyEvaluator::new(policy)] {
+                let mut tracker = AppLimitTracker::default();
+                browse_unnamed(&mut tracker, &rules, UNLISTED, noon, 4);
+                assert_eq!(names(&tracker).len(), 0, "{target}");
+                browse_unnamed(&mut tracker, &rules, UNLISTED, noon + 4 * MIN, 5);
+                let covered = target != "firefox";
+                let expected: &[&str] = if covered {
+                    &REACHED_THEN_OVERRIDDEN
+                } else {
+                    &[]
+                };
+                assert_eq!(names(&tracker), expected, "{target}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_browser_that_nobody_can_name_uses_no_opens_and_starts_no_cool_down() {
+        let noon = MIDNIGHT + 720 * MIN;
+        let limit = AppLimit {
+            daily_budget_minutes: None,
+            max_opens_per_day: Some(1),
+            cool_down_minutes: Some(30),
+            ..browser_budget(&["category:browsers"], false)
+        };
+        let rules = evaluator(vec![limit], Vec::new());
+        let mut tracker = AppLimitTracker::default();
+        for from in [0, 5, 10] {
+            browse_unnamed(&mut tracker, &rules, UNLISTED, noon + from * MIN, 2);
+            browse_unnamed(&mut tracker, &rules, None, noon + (from + 2) * MIN, 1);
+        }
+        let firefox = app("firefox");
+        let opened = tracker.launch(
+            &rules,
+            no_grant,
+            &firefox,
+            &["browsers"],
+            at(noon + 14 * MIN),
+        );
+        assert!(opened.is_allowed());
+        assert_eq!(names(&tracker).len(), 0);
+    }
+
+    #[test]
+    fn a_pause_lifts_a_limit_on_browsers_and_a_grant_for_one_of_them_does_not() {
+        for (scope, events) in [
+            (GrantScope::PauseFiltering, 0),
+            (GrantScope::AllowApp("firefox".to_owned()), 2),
+        ] {
+            let limit = browser_budget(&["category:browsers"], false);
+            let rules = evaluator(vec![limit], vec![grant(scope.clone())]);
+            let mut tracker = AppLimitTracker::default();
+            browse_unnamed(&mut tracker, &rules, UNLISTED, MIDNIGHT, 15);
+            assert_eq!(names(&tracker).len(), events, "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn a_limit_that_names_a_browser_is_unknown_once_one_was_used_that_nobody_can_name() {
+        let noon = MIDNIGHT + 720 * MIN;
+        let named = browser_budget(&["firefox"], false);
+        let with_video = browser_budget(&["firefox", "category:video"], true);
+        let game = browser_budget(&[GAME], false);
+        let rules = evaluator(vec![named.clone(), with_video.clone()], Vec::new());
+        let mut tracker = AppLimitTracker::default();
+        let used =
+            |tracker: &AppLimitTracker, limit: &AppLimit, ts| tracker.used_on_day(limit, at(ts));
+
+        browse_unnamed(&mut tracker, &rules, VIDEO, noon, 2);
+        assert_eq!(used(&tracker, &named, noon + 2 * MIN), None);
+        assert_eq!(used(&tracker, &with_video, noon + 2 * MIN), Some(2 * MIN));
+        browse_unnamed(&mut tracker, &rules, UNLISTED, noon + 2 * MIN, 1);
+        assert_eq!(used(&tracker, &with_video, noon + 3 * MIN), None);
+        assert_eq!(used(&tracker, &game, noon + 3 * MIN), Some(0));
+
+        // What was seen is enough.
+        let firefox = app("firefox");
+        tracker.launch(
+            &rules,
+            no_grant,
+            &firefox,
+            &["browsers"],
+            at(noon + 4 * MIN),
+        );
+        tracker.add_time(&firefox, 10 * MIN, at(noon + 14 * MIN));
+        assert_eq!(used(&tracker, &named, noon + 14 * MIN), Some(10 * MIN));
+
+        let tomorrow = MIDNIGHT + 1_440 * MIN;
+        browse(&mut tracker, &rules, UNLISTED, tomorrow, 1);
+        assert_eq!(used(&tracker, &named, tomorrow + MIN), Some(0));
+    }
+
+    #[test]
+    fn a_browser_that_nobody_can_name_counts_on_the_day_that_the_server_confirms() {
+        let limit = browser_budget(&["category:browsers"], false);
+        let rules = evaluator(vec![limit.clone()], Vec::new());
+        let mut tracker = AppLimitTracker::default();
+        browse_unnamed(&mut tracker, &rules, UNLISTED, MIDNIGHT + 720 * MIN, 5);
+        let tomorrow = MIDNIGHT + 1_440 * MIN;
+        for minute in 1..=3 {
+            let unconfirmed = Moment {
+                confirmed: false,
+                ..at(tomorrow + minute * MIN)
+            };
+            tracker.follow_websites(&rules, None, UNLISTED, MIN, unconfirmed);
+        }
+        let now = tomorrow + 3 * MIN;
+        tracker.confirm_time(now, now);
+        assert_eq!(tracker.used_on_day(&limit, at(now)), Some(3 * MIN));
     }
 
     #[test]

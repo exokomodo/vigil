@@ -14,6 +14,7 @@ use vigil_core::{
 };
 use vigil_daemon::DaemonAgent;
 use vigil_daemon::usage::ForegroundSample;
+use vigil_daemon::usage_today::render_usage_lines;
 use vigil_server::clock::ServerClock as _;
 use vigil_server::db::UsageQuery;
 
@@ -409,6 +410,52 @@ async fn use_of_websites_past_a_limit_reaches_the_server_without_naming_one() {
     );
     for event in stored(&world).events {
         assert_eq!(event.app_id, None);
+    }
+}
+
+#[tokio::test]
+async fn a_limit_on_browsers_counts_where_only_the_extension_says_that_one_is_in_front() {
+    for (target, used, events) in [
+        (
+            "category:browsers",
+            Some(75),
+            &["vigil.limit.overridden", "vigil.limit.reached"][..],
+        ),
+        ("firefox", None, &[]),
+    ] {
+        let world = World::new().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let browsers = AppLimit {
+            apps: vec![target.to_owned()],
+            daily_budget_minutes: Some(1),
+            ..limit(LimitMode::Strict)
+        };
+        let mut agent = daemon_with(&world, tmp.path(), browsers).await;
+        beat(&world, &mut agent, UPTIME, T0).await;
+        let (unlisted, video) = (Some(AppCategory::Browsers), Some(AppCategory::Video));
+        for (step, browsing) in [unlisted, video, unlisted, video, unlisted]
+            .into_iter()
+            .enumerate()
+        {
+            let passed = 15 * (step as u64 + 1);
+            agent.record_usage_beside(None, browsing, UTC, UPTIME + passed, T0 + passed);
+        }
+        let today = agent.usage_today(UTC, UPTIME + 75, T0 + 75).expect("today");
+        assert_eq!(today.budgets[0].used_secs, used, "{target}");
+        let lines = render_usage_lines(&today, T0 + 75);
+        let left = if used.is_some() { "0 min" } else { "unknown" };
+        let line = format!("Limit games: {left} left of 1 min");
+        assert!(lines.contains(&line), "{lines:?}");
+        beat(&world, &mut agent, UPTIME + 80, T0 + 80).await;
+        assert_eq!(stored_events(&world), events, "{target}");
+        for event in stored(&world).events {
+            assert_eq!(event.app_id.as_deref(), Some("web-browser"));
+        }
+        let kinds = world.event_kinds();
+        assert!(
+            !kinds.iter().any(|kind| kind.starts_with("APP_LIMIT")),
+            "nothing says that the limit was enforced: {kinds:?}"
+        );
     }
 }
 

@@ -196,9 +196,15 @@ pub fn digest_text(week: &WeeklyTimeUse) -> String {
         }
     }
     let count = |n: Option<u64>| n.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+    let from_browser = |day: &TimeUseDay| day.browser_reported_seconds.is_some_and(|s| s >= 60);
+    let not_counted = if week.days.iter().any(from_browser) {
+        " A limit that names one browser does not count time that only the browser reported."
+    } else {
+        ""
+    };
     let _ = writeln!(
         text,
-        "Limits reached: {}. Overrides used: {}. Only Vigil on Linux measures app limits so far.",
+        "Limits reached: {}. Overrides used: {}. Only Vigil on Linux measures app limits so far.{not_counted}",
         count(week.limits_reached),
         count(week.limits_overridden)
     );
@@ -516,7 +522,11 @@ mod tests {
         week.days[0].unread_seconds = Some(600);
         let expected = "Monday 2026-12-14: social 2h 0m, video 45m (30m reported by the browser, not measured by \
                         the device) (10m not measured)\n";
-        assert!(digest_text(&week).contains(expected));
+        let text = digest_text(&week);
+        assert!(text.contains(expected));
+        assert!(text.contains(
+            "so far. A limit that names one browser does not count time that only the browser reported.\n"
+        ));
     }
 
     #[test]

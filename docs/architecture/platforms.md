@@ -158,7 +158,7 @@ Fetching over the network, storing, and the time between two heartbeats are left
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
-| `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions, not enforced. [Websites](#linux) are measured in every session | No | No |
+| `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions, not enforced. [Websites](#linux) are measured in every session, and so are browsers taken together | No | No |
 | `unlisted_sites` | No. A policy with it [is refused](./protocol.md#unlisted-sites) | No. Refused | No. Refused |
 
 - A policy that denies categories without naming a compiled blocklist blocks nothing by category on any
@@ -235,8 +235,8 @@ Fetching over the network, storing, and the time between two heartbeats are left
   and time without a record, as when the computer was off or asleep or the daemon did not run, are numbers of their own. Without an answer from the last two minutes the command fails and prints no
   numbers. The time is that of everybody who used the computer at `seat0`, because the daemon does not tell accounts apart.
   Where the foreground cannot be read, as in a Wayland session that does not report it, the [browser extension](#browser-extension) says when
-  the active tab has the user's attention, and what the page is for. That time counts for that category here, toward limits that include
-  websites, and in the usage report under the app ID `web-browser`. That ID says that only the browser's word stands
+  the active tab has the user's attention, and what the page is for. That time counts for that category here, toward limits on browsers and those
+  that include websites, and in the usage report under the app ID `web-browser`. That ID says that only the browser's word stands
   behind it. All other time there is reported as time that could not be read. The daemon never learns the website. A
   server that does not read [`hours`](./protocol.md#old-and-new-versions) could not show how much is unknown. For such a
   server, and after a start until the first answer, the report counts all of that time as unread.
@@ -260,7 +260,7 @@ Fetching over the network, storing, and the time between two heartbeats are left
   between two samples is not seen.
 - Time counts as it does for usage: what passed since the last sample goes to the app that this one found, up to 30
   seconds. Sleep, a stalled daemon and a corrected clock add nothing more.
-- An unknown foreground adds no time and ends no session. If the same app is there afterwards, also after a restart
+- An unknown foreground adds no time to an app and ends no session of one. If the same app is there afterwards, also after a restart
   of the daemon, the session goes on and is not another open.
 - A denied app keeps running, so its session goes on too: its time, its open and its end count like any other. The
   first sample that denies queues `vigil.limit.reached`, once a day for each rule. If the next sample still finds the
@@ -270,6 +270,14 @@ Fetching over the network, storing, and the time between two heartbeats are left
   [extension](#browser-extension) says. It counts also where the app in the foreground is unknown. The events are the
   same, with the category and without an app or a website. Going past the limit is reported again after the user has
   looked at something else. An `allow_domain` or `allow_app` grant does not lift such a limit, and a pause does.
+- Where the foreground is unknown and the extension says that the user looks at a page, a browser is in front, but not
+  which one. That time is a session of the app `web-browser`. Limits, blocked hours and curfews on `category:browsers`
+  apply to it, and each second counts once, whatever the page is for. It ends when the extension stops saying so. Its
+  opens are not counted and it starts no cool-down, because nobody saw the browser open or close. Of the grants only a
+  pause lifts these limits. As everywhere, nothing is closed: the events say that a limit was reached and gone past.
+- A limit or curfew that names one browser, such as `firefox`, does not apply there, and no event says so. For a budget,
+  `usage-today` shows the time left as unknown for the rest of that day, unless the time that was measured uses it up.
+  The weekly summary says that such limits do not count this time.
 - Use of an app in `apps.deny` counts as time and queues no event.
 - The daemon sorts apps into `browsers`, `finance`, `health`, `system` and `uncategorized` only. A limit or curfew on
   another category, such as `social` and `video` in the starter profiles, covers no app, and counts websites if it includes them. One that names the process,

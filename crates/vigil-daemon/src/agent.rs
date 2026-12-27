@@ -26,13 +26,13 @@ use vigil_core::{
     HeartbeatPayload, HeartbeatResponse, JournalRecord, ModeratorPublicKey, OfflineAction,
     OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget,
     PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey, SignedEnvelope,
-    TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, UNNAMED_BROWSER_APP_ID,
-    UnlockGrant, UsageAggregator, UsageReport, VerifiedPolicy, check_device_grant,
-    check_release_holders, device_short_id, heartbeat_may_be_recorded, records_use,
-    sign_device_request, sign_heartbeat, verify_policy, verify_server_time,
+    TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, UnlockGrant,
+    UsageAggregator, UsageReport, VerifiedPolicy, check_device_grant, check_release_holders,
+    device_short_id, heartbeat_may_be_recorded, records_use, sign_device_request, sign_heartbeat,
+    verify_policy, verify_server_time,
 };
 
-use crate::app_limits::{AppLimitTracker, Moment};
+use crate::app_limits::{AppLimitTracker, Moment, unnamed_browser};
 use crate::app_sessions;
 use crate::browser_link::{BrowserGrant, BrowserState};
 use crate::browsers::{
@@ -1095,13 +1095,12 @@ impl DaemonAgent {
         wall_unix_ts: u64,
     ) {
         let secs = u32::try_from(elapsed_secs).unwrap_or(u32::MAX);
-        let browser = AppId::try_from(UNNAMED_BROWSER_APP_ID.to_owned()).ok();
-        let told = browser.zip(browsing).zip(utc_offset_min);
-        if let Some(((browser, category), offset)) =
+        let told = browsing.zip(utc_offset_min);
+        if let Some((category, offset)) =
             told.filter(|_| elapsed_secs > 0 && self.server_usage_version >= 2)
         {
             self.usage
-                .record_browsing(wall_unix_ts, offset, secs, &browser, category);
+                .record_browsing(wall_unix_ts, offset, secs, &unnamed_browser(), category);
             self.usage_measured = true;
             self.usage_unjournaled = true;
         } else {
