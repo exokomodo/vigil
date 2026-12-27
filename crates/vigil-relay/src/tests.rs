@@ -51,6 +51,8 @@ struct Wire {
     dice: Dice,
     /// Kept back, to come after a later one.
     late: Vec<Vec<u8>>,
+    /// How many of the next segments with a FIN get lost.
+    lose_fins: u32,
 }
 
 impl Wire {
@@ -59,10 +61,16 @@ impl Wire {
             trouble,
             dice: Dice(seed),
             late: Vec::new(),
+            lose_fins: 0,
         }
     }
 
     fn carry(&mut self, packet: Vec<u8>, mut deliver: impl FnMut(Vec<u8>)) {
+        // The flags of a segment without options in its IPv4 header.
+        if self.lose_fins > 0 && packet[33] & 1 != 0 {
+            self.lose_fins -= 1;
+            return;
+        }
         let mut hits = |rate| rate != 0 && self.dice.one_in(rate);
         if hits(self.trouble.lost) {
             return;
@@ -520,8 +528,34 @@ fn data_arrives_whole_over_a_bad_link_in_both_directions() {
     let mut phone = Phone::new(&relay, trouble);
     let app = phone.connect("192.0.2.1:443");
     let data = [greeting(Some("example.org")), bytes(120_000)].concat();
-    let received = phone.exchange(app, &data);
+    // The app closes only after the last answer. The `smoltcp` 0.14 that plays the phone here does not send a lost FIN
+    // again if it gets three equal acknowledgements while only the FIN is unanswered. A real phone does.
+    let (mut sent, mut received) = (0, Vec::new());
+    phone.until("all of the data", |phone| {
+        let socket = phone.socket(app);
+        if sent < data.len() && socket.can_send() {
+            sent += socket.send_slice(&data[sent..]).expect("send");
+        }
+        read_all(socket, &mut received);
+        received.len() >= data.len() && socket.send_queue() == 0
+    });
     assert!(received == data, "{} bytes", received.len());
+    phone.socket(app).close();
+    phone.until("the end", |phone| phone.relay.status().open == 0);
+}
+
+#[test]
+fn a_lost_end_is_sent_again() {
+    let (relay, _) = relay_to(echo(), Limits::default());
+    let _questions = allow_all(&relay);
+    let mut phone = Phone::new(&relay, Trouble::default());
+    phone.out.lose_fins = 2;
+    phone.back.lose_fins = 2;
+    let app = phone.connect("192.0.2.1:80");
+    let received = phone.exchange(app, b"all of it");
+    assert_eq!(received, b"all of it");
+    phone.until("the end", |phone| phone.relay.status().open == 0);
+    assert_eq!((phone.out.lose_fins, phone.back.lose_fins), (0, 0));
 }
 
 #[test]
