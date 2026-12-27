@@ -18,7 +18,9 @@ import { type KeyHolders, holdersHtml, setupKeyChecks } from "./key-checks.js";
 import { type LastBackup, lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { type Organization, setupOrganization } from "./organization.js";
+import { setupModerators } from "./moderators.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
+import { setupReadiness } from "./readiness.js";
 import { type ModeratorViews, recordViewText } from "./record-views.js";
 import { type DeviceEnroller, enrollerHtml } from "./device-enroller.js";
 import { setupPublishRules } from "./publish-rules.js";
@@ -374,6 +376,8 @@ const answerConsole = {
 };
 const addDevice = setupAddDevice({ request: apiFetch, setStatus, reload: loadDashboard });
 const alertChannels = setupAlertChannels({ request: apiFetch, setStatus });
+const moderators = setupModerators(answerConsole);
+const readiness = setupReadiness({ request: apiFetch });
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
 const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
   void loadModeratorKeyHolders(byId<HTMLSelectElement>("mod-checkin-user").value);
@@ -478,6 +482,8 @@ async function loadDashboard(notice?: string): Promise<void> {
     publishRules.show(data.moderator_id, users, distinct);
     void releaseDevice.show(data.moderator_id, users, distinct, data.release_keys ?? []);
     addDevice.show(data.moderator_id, users, data.devices);
+    void moderators.show(data.moderator_id, users);
+    readiness.show(deviceLabels(data.devices));
     void alertChannels.show(data.moderator_id);
     void loadLastBackup();
     void organization.show();
@@ -495,6 +501,8 @@ async function loadDashboard(notice?: string): Promise<void> {
     publishRules.showUnavailable();
     releaseDevice.showUnavailable();
     addDevice.showUnavailable();
+    moderators.showUnavailable();
+    readiness.showUnavailable();
     alertChannels.showUnavailable();
     organization.clear();
     keyChecks.showUnavailable();
@@ -505,6 +513,7 @@ async function loadDashboard(notice?: string): Promise<void> {
       publishRules.clear();
       releaseDevice.clear();
       addDevice.clear();
+      moderators.clear();
       alertChannels.clear();
       keyChecks.clear();
       showSessionControls();
@@ -1626,6 +1635,8 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(releaseDevice.form, releaseDevice.submit);
   onSubmit(addDevice.personForm, addDevice.submitPerson);
   onSubmit(addDevice.deviceForm, addDevice.submitDevice);
+  onSubmit(moderators.registerForm, moderators.submitRegister);
+  onSubmit(moderators.roleForm, moderators.submitRole);
   onSubmit(alertChannels.form, alertChannels.submit);
   onSubmit(alertChannels.emailForm, alertChannels.submitEmail);
   onSubmit(alertChannels.codeForm, alertChannels.submitCode);

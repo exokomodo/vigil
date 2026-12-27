@@ -623,6 +623,7 @@ fn reading_calls() -> Vec<Call> {
         format!("mod/users/{SAM}/key-checks"),
         format!("mod/users/{SAM}/block-suggestions"),
         format!("mod/users/{SAM}/policy-changes"),
+        format!("mod/users/{SAM}/moderators"),
         format!("mod/devices/{DEVICE}"),
         format!("mod/devices/{DEVICE}/key-holders"),
         format!("mod/mdm/devices/{UDID}"),
@@ -646,6 +647,7 @@ fn remaining_calls() -> Vec<Call> {
         "key-checks",
         "last-backup",
         "organization",
+        "readiness",
         "alerts/channels",
     ]
     .into_iter()

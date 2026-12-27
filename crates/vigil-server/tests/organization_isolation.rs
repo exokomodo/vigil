@@ -280,6 +280,7 @@ fn routes_with_ids() -> Vec<(Method, &'static str, Value)> {
         "mod/users/{user}/block-suggestions",
         "mod/users/{user}/held-passcodes",
         "mod/users/{user}/key-checks",
+        "mod/users/{user}/moderators",
         "mod/devices/{dev}",
         "mod/devices/{dev}/key-holders",
         "mod/requests/{req}",

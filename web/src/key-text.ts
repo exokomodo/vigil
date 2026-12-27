@@ -20,6 +20,17 @@ export type KeyTextProblem =
   | "too_long"
   | "mistyped";
 
+/** What to say about a text that is not a usable signing key. No sentence repeats any part of it. */
+export const KEY_PROBLEMS: Record<KeyTextProblem, string> = {
+  empty: "Paste or fill in your key first.",
+  not_a_vigil_key: `This is not a Vigil signing key. The key starts with ${SIGNING_KEY_PREFIX}`,
+  wrong_kind: `This is another kind of Vigil key. A signing key starts with ${SIGNING_KEY_PREFIX}`,
+  unsupported_version: "This key has a format that this page does not know.",
+  truncated: "The key is cut short. Some characters at the end are missing.",
+  too_long: "The key is too long. Check that it was pasted once and nothing else was.",
+  mistyped: "One or more characters in the key are wrong.",
+};
+
 export class KeyTextError extends Error {
   readonly problem: KeyTextProblem;
 
@@ -68,14 +79,14 @@ export function keepKeysOut(username: Field, password: Field, explain: () => voi
   check();
 }
 
-function toBase64Url(bytes: Uint8Array): string {
+export function toBase64Url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes))
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .replaceAll("=", "");
 }
 
-async function sha256(...parts: Uint8Array[]): Promise<Uint8Array> {
+export async function sha256(...parts: Uint8Array[]): Promise<Uint8Array> {
   const joined = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
   let offset = 0;
   for (const part of parts) {
@@ -169,17 +180,25 @@ export async function decodeSigningKey(text: string): Promise<Uint8Array> {
   return seed;
 }
 
-export async function publicHalf(seed: Uint8Array): Promise<SigningKeyPublicHalf> {
+async function importSeed(seed: Uint8Array): Promise<CryptoKey> {
   const pkcs8 = new Uint8Array(ED25519_PKCS8_HEADER.length + SEED_BYTES);
   pkcs8.set(ED25519_PKCS8_HEADER);
   pkcs8.set(seed, ED25519_PKCS8_HEADER.length);
-  let publicKey: string | undefined;
   try {
-    const key = await crypto.subtle.importKey("pkcs8", pkcs8, "Ed25519", true, ["sign"]);
-    publicKey = (await crypto.subtle.exportKey("jwk", key)).x;
+    return await crypto.subtle.importKey("pkcs8", pkcs8, "Ed25519", true, ["sign"]);
   } finally {
     pkcs8.fill(0);
   }
+}
+
+/** The signature of the key over `message`, as unpadded base64url. */
+export async function signWithSeed(seed: Uint8Array, message: Uint8Array): Promise<string> {
+  const key = await importSeed(seed);
+  return toBase64Url(new Uint8Array(await crypto.subtle.sign("Ed25519", key, new Uint8Array(message))));
+}
+
+export async function publicHalf(seed: Uint8Array): Promise<SigningKeyPublicHalf> {
+  const publicKey = (await crypto.subtle.exportKey("jwk", await importSeed(seed))).x;
   if (!publicKey) throw new Error("this browser did not return the public key");
   const raw = Uint8Array.from(
     atob(publicKey.replaceAll("-", "+").replaceAll("_", "/")),

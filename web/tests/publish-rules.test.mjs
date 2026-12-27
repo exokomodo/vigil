@@ -11,6 +11,7 @@ import {
   listProblem,
   publishRules,
   readRules,
+  signingPage,
   summaryLines,
 } from "../dist/publish-rules.js";
 
@@ -194,4 +195,9 @@ test("nothing is published after a failed upload, and no failure is reported as 
     assert.deepEqual([name, isError], ["status", true]);
     assert.match(message, says);
   }
+});
+
+test("the page for signing gets the person in the part of the address that is not sent", () => {
+  assert.equal(signingPage("usr_sam"), "/rules-setup#usr_sam");
+  assert.equal(signingPage(""), "/rules-setup");
 });

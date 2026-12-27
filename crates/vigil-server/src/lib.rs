@@ -41,12 +41,14 @@ mod policy_compare;
 mod policy_history;
 pub mod public_address;
 pub mod rate_limit;
+mod readiness;
 pub mod refusals;
 pub mod release;
 pub mod reported;
 mod request_page;
 pub mod time_use;
 pub mod usage;
+mod user_moderators;
 pub mod web;
 
 use std::net::SocketAddr;

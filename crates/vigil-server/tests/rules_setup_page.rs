@@ -1,0 +1,206 @@
+//! The page for the first rules: it is served with a policy that lets it send nothing, and it makes and signs the
+//! same rules as vigil-core.
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+use vigil_core::{
+    ModeratorKeypair, ServerKeypair, StarterProfileKind, build_starter_policy, moderator_key_text,
+    sign_policy, starter_profile_catalog,
+};
+use vigil_server::clock::ManualServerClock;
+use vigil_server::db::Database;
+use vigil_server::notify::AlertDispatcher;
+use vigil_server::{AppState, build_app, generate_master_key};
+
+const SCRIPTS: [&str; 5] = [
+    include_str!("../../../web/dist/rules-setup.js"),
+    include_str!("../../../web/dist/starter-rules.js"),
+    include_str!("../../../web/dist/key-text.js"),
+    include_str!("../../../web/dist/elements.js"),
+    include_str!("../../../web/dist/status.js"),
+];
+const T0: u64 = 1_797_600_000;
+
+fn app() -> Router {
+    let state = AppState::with_components(
+        Database::open_in_memory(generate_master_key()).expect("db"),
+        ServerKeypair::generate(),
+        Arc::new(ManualServerClock::new(T0)),
+        AlertDispatcher::new(),
+    );
+    build_app(Arc::new(state))
+}
+
+async fn send(method: &str, path: &str) -> (StatusCode, HeaderMap, String) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .expect("request");
+    let response = app().oneshot(request).await.expect("response");
+    let (parts, body) = response.into_parts();
+    let bytes = to_bytes(body, usize::MAX).await.expect("body");
+    let text = String::from_utf8(bytes.to_vec()).expect("utf8");
+    (parts.status, parts.headers, text)
+}
+
+fn quoted_after<'a>(text: &'a str, start: &'a str) -> impl Iterator<Item = &'a str> {
+    text.split(start)
+        .skip(1)
+        .map(|rest| rest.split('"').next().expect("closing quote"))
+}
+
+/// The profiles in the page, as its script reads them.
+fn profiles_in(page: &str) -> Value {
+    let (_, rest) = page
+        .split_once("<script id=\"starter-rules\" type=\"application/json\">")
+        .expect("the profiles");
+    let (profiles, _) = rest.split_once("</script>").expect("the end");
+    serde_json::from_str(profiles).expect("json")
+}
+
+/// What `web/tests/starter-rules.test.mjs` checks the page's script against.
+fn known_answers(profiles: &Value) -> Value {
+    let seed = [0x11; 32];
+    let key = ModeratorKeypair::from_secret_bytes(&seed);
+    let (user, random, time_zone) = ("usr_sam", "00ff00ff00ff00ff", "Europe/Oslo");
+    let signed: Vec<Value> = StarterProfileKind::all()
+        .into_iter()
+        .map(|kind| {
+            let id = format!("pol_{}_{T0}_{random}", kind.as_str());
+            let mut policy = build_starter_policy(kind, id, user, None, T0, 90);
+            for schedule in &mut policy.apps.schedules {
+                time_zone.clone_into(&mut schedule.timezone);
+            }
+            json!({
+                "profile": kind.as_str(),
+                "envelope": sign_policy(&policy, &key).expect("signed"),
+            })
+        })
+        .collect();
+    json!({
+        "about": "The first rules that the page at /rules-setup signs. The key is public, so never use it.",
+        "now": T0,
+        "seed_hex": "11".repeat(32),
+        "key_text": *moderator_key_text(&key),
+        "user_id": user,
+        "random": random,
+        "time_zone": time_zone,
+        "profiles": profiles,
+        "signed": signed,
+    })
+}
+
+#[tokio::test]
+async fn the_page_has_the_profiles_and_known_answers_that_its_script_is_tested_with() {
+    let (_, _, page) = send("GET", "/rules-setup").await;
+    let profiles = profiles_in(&page);
+    let names: Vec<String> = starter_profile_catalog()
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    let shown: Vec<&str> = profiles
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|profile| profile["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(shown, names);
+
+    let stored: Value =
+        serde_json::from_str(include_str!("../testdata/starter_rules_kat.json")).expect("json");
+    assert_eq!(known_answers(&profiles), stored);
+}
+
+#[tokio::test]
+async fn the_page_may_load_its_own_files_and_send_nothing() {
+    let (status, headers, _) = send("GET", "/rules-setup").await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, key_setup, _) = send("GET", "/key-setup").await;
+    let policy = &headers[header::CONTENT_SECURITY_POLICY];
+    assert_eq!(policy, key_setup[header::CONTENT_SECURITY_POLICY]);
+    let policy = policy.to_str().expect("text");
+    assert!(policy.starts_with("default-src 'none'; script-src 'self'; style-src 'self';"));
+    assert!(!policy.contains("connect-src"));
+
+    let (status, _, _) = send("POST", "/rules-setup").await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn every_file_the_page_needs_is_served_and_checked_here() {
+    let (_, _, page) = send("GET", "/rules-setup").await;
+    let mut paths: Vec<String> = quoted_after(&page, "src=\"")
+        .chain(quoted_after(&page, "href=\""))
+        .map(str::to_owned)
+        .collect();
+    let mut next = 0;
+    let mut scripts = 0;
+    while let Some(path) = paths.get(next).cloned() {
+        next += 1;
+        let (status, headers, body) = send("GET", &path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let kind = headers[header::CONTENT_TYPE].to_str().expect("text");
+        if !kind.starts_with("application/javascript") {
+            continue;
+        }
+        scripts += 1;
+        assert!(SCRIPTS.contains(&body.as_str()), "{path} is not in SCRIPTS");
+        for import in quoted_after(&body, "from \"./") {
+            let import = format!("/assets/{import}");
+            if !paths.contains(&import) {
+                paths.push(import);
+            }
+        }
+    }
+    assert_eq!(scripts, SCRIPTS.len());
+}
+
+#[test]
+fn the_scripts_use_nothing_that_sends_or_stores() {
+    for script in SCRIPTS {
+        for name in [
+            "fetch(",
+            "XMLHttpRequest",
+            "sendBeacon",
+            "WebSocket",
+            "EventSource",
+            "localStorage",
+            "sessionStorage",
+            "indexedDB",
+            "cookie",
+            "location",
+            "postMessage",
+            "console.",
+            "innerHTML",
+        ] {
+            assert!(!script.contains(name), "a script uses {name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_the_key_is_offered_to_a_password_manager() {
+    let (_, _, page) = send("GET", "/rules-setup").await;
+    let inputs: Vec<&str> = page
+        .split("<input ")
+        .skip(1)
+        .map(|rest| rest.split_once('>').expect("end of the tag").0)
+        .collect();
+    let has = |input: &str, id: &str, autocomplete: &str| {
+        input.contains(&format!("id=\"{id}\""))
+            && input.contains(&format!("autocomplete=\"{autocomplete}\""))
+    };
+    assert_eq!(inputs.len(), 3);
+    assert!(has(inputs[0], "sign-person", "off"));
+    assert!(has(inputs[1], "sign-key-name", "username"));
+    assert!(has(inputs[2], "sign-key", "current-password"));
+    assert!(inputs[2].contains("type=\"password\""));
+    assert_eq!(page.matches("<form ").count(), 1);
+    assert!(page.contains("<form id=\"sign-form\" method=\"post\""));
+}

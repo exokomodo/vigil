@@ -45,6 +45,16 @@ fn every_input_says_what_it_holds() {
             ["person-name", "person_name", "text", "off"],
             ["device-name", "device_name", "text", "off"],
             ["device-own-key", "public_key", "text", "off"],
+            ["moderator-name", "moderator_name", "text", "off"],
+            ["moderator-email", "moderator_email", "email", "off"],
+            ["moderator-key", "moderator_public_key", "text", "off"],
+            [
+                "moderator-password",
+                "moderator_password",
+                "password",
+                "new-password"
+            ],
+            ["role-moderator", "role_moderator", "text", "off"],
             ["rules-file", "rules", "file", "off"],
             ["rules-list-file", "list", "file", "off"],
             ["release-reason", "release_reason", "text", "off"],
@@ -107,7 +117,7 @@ fn sign_in_accepts_passwords_from_before_the_length_rule() {
 #[test]
 fn no_form_can_put_its_values_in_the_url() {
     let forms = opening_tags("form");
-    assert_eq!(forms.len(), 18);
+    assert_eq!(forms.len(), 20);
     let operator_forms = opening_tags_in(OPERATOR_PAGE, "form");
     assert_eq!(operator_forms.len(), 2);
     for form in forms.into_iter().chain(operator_forms) {

@@ -480,7 +480,7 @@ read -r -p 'ID of the protected person: ' USER_ID
 **Without an alert channel, nobody is told when protection stops.** Alerts only appear in the console, for whoever
 happens to look. The simplest channel is [ntfy](https://ntfy.sh/), an app that shows notifications on a phone.
 
-The console can set it up, test it and turn it off: open **How Alerts Reach You** and follow the steps. Every moderator can
+The console can set it up, test it, replace it and turn it off: open **How Alerts Reach You** and follow the steps. Every moderator can
 do that for themselves. The rest of this section does the same on the command line, which the other kinds of channel
 need.
 
@@ -546,7 +546,8 @@ api "/api/v1/mod/users/$USER_ID/login-code" -X POST | jq -r .login_code
 
 ### Add a second moderator
 
-Do this soon. The second moderator creates their own key, as above. Then ask for `EMAIL`, `NAME`, `PUBLIC_KEY` and
+Do this soon. In the console, use **Other Moderators**: register them, then give them a role for the protected person.
+The rest of this section does the same on the command line. The second moderator creates their own key, as above. Then ask for `EMAIL`, `NAME`, `PUBLIC_KEY` and
 `PASSWORD` again with the first commands of this section, and register them with the first moderator's session:
 
 ```bash
@@ -620,6 +621,10 @@ A device blocks nothing until a moderator has published rules, and shows as `deg
 their own computer**, not on the server, because it needs their signing key. What to block is a decision for the
 moderator and the protected person together. `vigilctl block-choices` says in plain words what there is.
 
+**Without a terminal**, open **Publish Signed Rules** in the console and follow the link to sign the first rules. That
+[page](./architecture/server.md#page-for-the-first-rules) takes the signing key and cannot send it, but whoever runs the
+server controls the page. Its rules name no list of sites, so they block nothing by category. The steps below do.
+
 The moderator's computer needs `vigilctl`, from [step 1](#get-the-program). They also need the ID of the protected
 person, which starts with `usr_`. If the key is in a password manager,
 [`--key-cmd`](./signing-key-storage.md) reads it from there. If it is on paper, they type it into a text file that only
@@ -653,7 +658,8 @@ Keep `rules-next.json` and `rules.signed.json` for the next change. Delete `sign
 elsewhere.
 
 Now set up the first device. The console writes its settings under **Add a Person or a Device**, and the
-[guide for its platform](./README.md#hardening--deployment-guides) says how to install the client.
+[guide for its platform](./README.md#hardening--deployment-guides) says how to install the client. Afterwards **Is Protection
+Working?** in the console says whether the device reported, uses the rules and filters.
 
 ### Change or renew the rules
 

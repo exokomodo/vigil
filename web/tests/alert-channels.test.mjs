@@ -7,7 +7,9 @@ import {
   confirmEmail,
   createTopic,
   emailNote,
+  finishReplacement,
   readServer,
+  replacementHtml,
   sendEmailCode,
   subscriptionHtml,
   switchChannel,
@@ -179,4 +181,32 @@ test("a channel of the server's mail account does not name the mail server", () 
   const email = { ...PHONE, kind: "server_email", destination: "smtps://mail.example.test" };
   assert.ok(!list([email]).includes("mail.example.test"));
   assert.match(list([{ ...email, status: "unusable" }]), /cannot send this email now/);
+});
+
+test("a channel that is on can be replaced", () => {
+  assert.match(list([PHONE]), /data-replace-channel="chn_1"/);
+  assert.ok(!list([{ ...PHONE, enabled: false }]).includes("data-replace-channel"));
+  assert.match(replacementHtml({ old: PHONE, before: new Set() }), /stays on until a test/);
+});
+
+test("the old channel is turned off only after a test of a new one", async () => {
+  const other = { ...PHONE, id: "chn_2" };
+  const replacement = { old: PHONE, before: new Set(["chn_1", "chn_2"]) };
+  for (const tested of [PHONE, other]) {
+    const p = page({});
+    assert.ok(!(await finishReplacement(replacement, tested, p)));
+    assert.deepEqual(p.calls, []);
+  }
+  const p = page({});
+  assert.ok(await finishReplacement(replacement, { ...PHONE, id: "chn_3" }, p));
+  assert.equal(p.calls.length, 1);
+  assert.match(p.calls[0][1], /chn_1/);
+  assert.equal(p.calls[0][2].enabled, false);
+});
+
+test("a replacement goes on if the old channel could not be turned off", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const p = page(new HttpError(500, ""));
+  assert.ok(!(await finishReplacement({ old: PHONE, before: new Set() }, { ...PHONE, id: "chn_3" }, p)));
+  assert.ok(p.said[0][1]);
 });
