@@ -20,6 +20,7 @@ import { areImageResults, areVideoResults, type PagePictures } from "./media-res
 import { hidesPictures, isSearchEngine, judgeMediaSearch, type MediaSearchPolicy } from "./media-search.js";
 import { Moments } from "./moments.js";
 import { pageAddress } from "./page-address.js";
+import { judgePage } from "./page-exclusions.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
 import type { UnlistedReason } from "./reason.js";
 import { type SiteCategory, categoryOfSite } from "./site-categories.js";
@@ -334,8 +335,44 @@ async function blockedUrlForSearch(url: string, searches: readonly string[]): Pr
   if (!denied || (await isExcepted(url, current, true))) {
     return null;
   }
+  return blockPageForSearch(host, denied);
+}
+
+function blockPageForSearch(host: string, denied: { list: string; term: string }): Promise<string> {
   const [reason, detail] = ["search_query_keyword_deny", `${denied.list}:form:${denied.term}`];
   return withMoment(blockPage(host, reason, detail), reason, detail);
+}
+
+/**
+ * Whether searches are judged on the page at `url` before somebody sends them: on the search engines that Vigil knows,
+ * unless the page is one that is never looked at.
+ */
+async function judgesTyping(url: string): Promise<boolean> {
+  const current = await policy;
+  if (!current || !isSearchEngine(parseUrlComponents(url).host)) {
+    return false;
+  }
+  const daemon = linkFor(current);
+  // Without a daemon to bring them, there are no sites that an ally excluded. With one, they may only be unknown.
+  const excluded = daemon ? ((await daemon.signedRules(true))?.excluded_sites ?? null) : [];
+  return judgePage({ url, fields: [], frames: [] }, excluded) === "may_analyse";
+}
+
+/**
+ * The same as `blockedUrlForSearch`, for what somebody has typed and not sent. An approval that covers the page keeps it
+ * open, and one for a single use does not begin here.
+ */
+async function blockedUrlForTyped(url: string, searches: readonly string[]): Promise<string | null> {
+  const current = await policy;
+  const denied = current && findDeniedTerm(searches, current);
+  if (!denied || !(await judgesTyping(url))) {
+    return null;
+  }
+  const allowed = await exceptions(true);
+  if (allowed && isOpenedBy([...allowed.grants, ...allowed.unused], url, current, allowed.clock)) {
+    return null;
+  }
+  return blockPageForSearch(parseUrlComponents(url).host, denied);
 }
 
 /** The page to show in place of the one at `url`, which labels itself as adult, or null when it may stay. */
@@ -616,6 +653,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     case "vigil:check_search":
       void blockedUrlForSearch(sender.url ?? "", message.searches ?? []).then((blockedUrl) => {
+        sendResponse({ blockedUrl });
+      });
+      return true;
+    case "vigil:judges_typing":
+      void judgesTyping(sender.url ?? "").then((judges) => sendResponse({ judgesTyping: judges }));
+      return true;
+    case "vigil:check_typed":
+      void blockedUrlForTyped(sender.url ?? "", message.searches ?? []).then((blockedUrl) => {
         sendResponse({ blockedUrl });
       });
       return true;
