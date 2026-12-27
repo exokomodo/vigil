@@ -786,7 +786,7 @@ async fn rules_about_unlisted_sites_need_the_right_signature_and_role() {
     let unknown = listed(1, Some("dev_unknown"));
     assert_eq!(h.publish(true, &unknown).await, StatusCode::FORBIDDEN);
 
-    db.create_moderator("mod_viewer", "v", "v", "v", "v", "v", T0)
+    db.create_moderator("mod_viewer", "v", "v", &random(), "v", "v", T0)
         .expect("moderator");
     db.assign_moderator("mod_viewer", SAM, "viewer", T0)
         .expect("assign");
