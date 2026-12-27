@@ -1476,6 +1476,76 @@ test("without such a policy the daemon is asked about no host", async () => {
   assert.deepEqual(browser.session, {});
 });
 
+test("the managed settings block unlisted sites without a stored policy, and no policy turns that off", async () => {
+  const settings = { ...KEYS, block_unlisted_sites: true };
+  const fresh = await startBackground();
+  await fresh.answer(settings);
+  assert.equal(await judgeWithoutAnswer(fresh, SITE_PAGE), "daemon_silent");
+
+  const other = { policy: ally.signRules({ version: 2 }) };
+  const browser = await startListed({ settings, message: other });
+  assert.equal(await judge(browser, SITE_PAGE), null);
+  assert.equal(await judge(browser, "https://unlisted.test/"), "not_listed");
+  assert.equal(await judgeWithoutAnswer(browser, "https://nothing.test/"), "daemon_silent");
+});
+
+test("the managed settings block unlisted sites when no keys are set either", async () => {
+  const browser = await startBackground();
+  await browser.answer({ block_unlisted_sites: true });
+  assert.equal(await judge(browser, SITE_PAGE), "daemon_silent");
+});
+
+test("Go Back leads to the last page that opened, also after what the managed settings block", async () => {
+  const settings = { ...KEYS, block_unlisted_sites: true };
+  const browser = await startListed({ settings, message: { policy: ally.signRules({ version: 2 }) } });
+  const tab = { id: 7, index: 2, url: SITE_PAGE };
+  const unlisted = "https://unlisted.test/";
+  const goBack = async () => {
+    browser.redirects.length = 0;
+    assert.equal(await browser.ask({ type: "vigil:go_back" }, { frameId: 0, tab }), true);
+    return browser.redirects.at(-1).url.href;
+  };
+  for (const blocked of [
+    unlisted,
+    `chrome-distiller://4f_1/?title=A&url=${encodeURIComponent(unlisted)}`,
+    `read:${unlisted}`,
+  ]) {
+    await browser.open(SITE_PAGE);
+    browser.redirects.length = 0;
+    await browser.open(blocked);
+    assert.deepEqual(reasons(browser), ["not_listed"], blocked);
+    assert.equal(await goBack(), SITE_PAGE, blocked);
+    assert.doesNotMatch(JSON.stringify(browser.session), /unlisted\.test/);
+  }
+
+  // A blocked frame says nothing about the page around it.
+  await browser.open(SITE_PAGE);
+  const sender = { frameId: 3, url: "http://192.0.2.1/", tab };
+  const { blockedUrl } = await browser.ask({ type: "vigil:check_document", embedded: true }, sender);
+  assert.match(blockedUrl, /not_listed/);
+  assert.equal(await goBack(), SITE_PAGE);
+});
+
+test("a frame in a web page is asked about when its host is an address made of numbers", async () => {
+  const browser = await startListed({ hosts: { ...HOSTS, "192.0.2.7": "site" } });
+  const inPage = (url) => judgeInTab(browser, { id: 7, url: SITE_PAGE }, url, { embedded: true });
+  assert.equal(await inPage("http://192.0.2.7/"), null);
+  assert.equal(await inPage("http://192.0.2.1:8080/"), "not_listed");
+  assert.equal(await inPage("http://[2001:db8::1]/"), "not_listed");
+  assert.deepEqual(asked(browser), ["192.0.2.7", "192.0.2.1", "[2001:db8::1]"]);
+  // The DNS filter decides about names.
+  for (const url of ["https://unlisted.test/", "https://1.2.3.4.unlisted.test/", PART_PAGE]) {
+    assert.equal(await inPage(url), null, url);
+  }
+  assert.equal(asked(browser).length, 3);
+
+  const without = await startBackground();
+  await without.answer(KEYS);
+  await sendListed(without, { policy: ally.signRules({}) });
+  const frame = await judgeInTab(without, { id: 7, url: SITE_PAGE }, "http://192.0.2.1/", { embedded: true });
+  assert.equal(frame, null);
+});
+
 test("a page is blocked when the daemon is old, silent, gone, or says something else", async () => {
   const old = await startListed({ message: { answers_hosts: undefined } });
   assert.equal(await judge(old, SITE_PAGE), "daemon_silent");

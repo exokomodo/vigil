@@ -337,6 +337,7 @@ export interface ExtensionPolicy {
   dom_safe_mode_selectors?: string[];
   block_image_search?: boolean;
   block_video_search?: boolean;
+  block_unlisted_sites?: boolean;
 }
 
 export interface ClockContext {

@@ -2,6 +2,7 @@
 //! checks grants with, and the file that tells the browser which helper program to start for it.
 
 use serde_json::{Value, json};
+use vigil_core::{ModeratorPublicKey, verify_policy_with_unlisted_sites};
 
 use crate::state::DaemonState;
 
@@ -78,6 +79,17 @@ fn is_chromium_extension_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|byte| (b'a'..=b'p').contains(&byte))
 }
 
+/// Whether the policy in `state` blocks every site that nobody listed. No policy does not.
+fn blocks_unlisted_sites(state: &DaemonState) -> Result<bool, String> {
+    let Some(envelope) = &state.policy else {
+        return Ok(false);
+    };
+    ModeratorPublicKey::from_base64url(&state.moderator_pk_b64)
+        .and_then(|key| verify_policy_with_unlisted_sites(envelope, &key))
+        .map(|verified| verified.policy.unlisted_sites.is_some())
+        .map_err(|e| format!("the saved policy of this device cannot be checked: {e}"))
+}
+
 /// The managed settings of the extension on the device in `state`, then the file for the helper at
 /// `helper_path`. `extension_id` is needed for the browsers built on Chromium. In the others it is fixed.
 ///
@@ -86,7 +98,7 @@ fn is_chromium_extension_id(id: &str) -> bool {
 ///
 /// # Errors
 ///
-/// Returns what is wrong with `extension_id`.
+/// Returns what is wrong with `extension_id`, or with the policy in `state`.
 pub fn setup_files(
     browser: ExtensionBrowser,
     extension_id: Option<&str>,
@@ -100,6 +112,9 @@ pub fn setup_files(
     });
     if let Some(user_id) = &state.user_id {
         keys["user_id"] = json!(user_id);
+    }
+    if blocks_unlisted_sites(state)? {
+        keys["block_unlisted_sites"] = json!(true);
     }
     let mut helper = json!({
         "name": HELPER_NAME,
@@ -169,7 +184,10 @@ pub fn setup_files(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vigil_core::{ModeratorKeypair, ReleaseKeyHolders};
+    use vigil_core::{
+        ModeratorKeypair, ReleaseKeyHolders, StarterProfileKind, UnlistedSites, UnlistedSitesMode,
+        build_starter_policy, sign_policy,
+    };
 
     const ID: &str = "abcdefghijklmnopabcdefghijklmnop";
     const HELPER: &str = "/usr/libexec/vigil-browser-helper";
@@ -230,6 +248,43 @@ mod tests {
             helper.content["allowed_extensions"],
             json!([FIREFOX_EXTENSION_ID])
         );
+    }
+
+    #[test]
+    fn the_settings_say_that_unlisted_sites_are_blocked_if_the_policy_does() {
+        let ally = ModeratorKeypair::from_secret_bytes(&[0x11; 32]);
+        let mut state = state();
+        state.moderator_pk_b64 = ally.public_key().to_base64url();
+        let settings = |state: &DaemonState| {
+            setup_files(ExtensionBrowser::Firefox, None, state, HELPER)
+                .map(|[settings, _]| settings.content["data"]["block_unlisted_sites"].clone())
+        };
+        assert_eq!(settings(&state), Ok(Value::Null));
+
+        let mut policy = build_starter_policy(
+            StarterProfileKind::Standard,
+            "pol_1",
+            "usr_sam",
+            None,
+            100,
+            30,
+        );
+        state.policy = Some(sign_policy(&policy, &ally).expect("sign"));
+        assert_eq!(settings(&state), Ok(Value::Null));
+
+        policy.unlisted_sites = Some(UnlistedSites {
+            mode: UnlistedSitesMode::ApprovedOnly,
+            list_sha256: "0".repeat(64),
+            starts_at: None,
+            part_hosts: Vec::new(),
+            step_hosts: Vec::new(),
+        });
+        state.policy = Some(sign_policy(&policy, &ally).expect("sign"));
+        assert_eq!(settings(&state), Ok(json!(true)));
+
+        let stranger = ModeratorKeypair::from_secret_bytes(&[0x22; 32]);
+        state.policy = Some(sign_policy(&policy, &stranger).expect("sign"));
+        settings(&state).expect_err("signed by somebody else");
     }
 
     #[test]

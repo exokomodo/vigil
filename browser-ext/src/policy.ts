@@ -23,7 +23,12 @@ export function readPolicy(managed: Readonly<Record<string, unknown>>): Extensio
     if (typeof value !== "string") return null;
     policy[key] = value;
   }
-  for (const key of ["fail_closed_on_clock_tamper", "block_image_search", "block_video_search"] as const) {
+  for (const key of [
+    "fail_closed_on_clock_tamper",
+    "block_image_search",
+    "block_video_search",
+    "block_unlisted_sites",
+  ] as const) {
     const value = managed[key];
     if (value === undefined) continue;
     if (typeof value !== "boolean") return null;
