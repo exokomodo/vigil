@@ -72,8 +72,9 @@ apple:
   - *ci
   - shims/apple/**
   # Swift compiles against shims/apple/include/vigil_ffi.h, which mirrors this crate by hand. Its tests
-  # also link the crate, and with it vigil-core and the files that embeds.
+  # also link the crate, and with it vigil-relay, vigil-core and the files that embeds.
   - crates/vigil-ffi/**
+  - crates/vigil-relay/**
   - crates/vigil-core/**
   - data/**
   - Cargo.toml
@@ -84,8 +85,9 @@ android:
   - *licenses
   - shims/android/**
   - scripts/build-android-ffi.bash
-  # The app contains this crate, and with it vigil-core and the files that embeds. The unit tests call it too.
+  # The app contains this crate, and with it vigil-relay, vigil-core and the files that embeds. The unit tests call it too.
   - crates/vigil-ffi/**
+  - crates/vigil-relay/**
   - crates/vigil-core/**
   - data/**
   - Cargo.toml

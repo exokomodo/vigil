@@ -18,7 +18,7 @@ crates/vigil-server/   control plane: HTTP API, SQLite, dead-man's switch, alert
 crates/vigil-daemon/   desktop agent; its `run` command is a working client on Linux only
 crates/vigil-cli/      `vigilctl`: keys, signing policies and grants, offline codes, configuration profiles
 crates/vigil-ffi/      C ABI over vigil-core for the Swift and Kotlin shims
-crates/vigil-relay/    carries allowed TCP connections from a VPN tunnel to the internet; no client uses it yet
+crates/vigil-relay/    carries allowed TCP connections from a VPN tunnel to the internet, for Android
 crates/vigil-ai/       on-device classifier library; no client uses it yet
 web/                   the web console: TypeScript source, and the dist/ files the server embeds
 browser-ext/           Manifest V3 extension that filters URL paths and search terms

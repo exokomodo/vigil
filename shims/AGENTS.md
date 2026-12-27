@@ -87,8 +87,8 @@ make test/unit/shims/apple           # the tests; needs Xcode, and builds vigil-
 ```
 
 `make check` compiles the package for macOS on a Mac and skips it elsewhere. It never builds for iOS. The "Swift
-Package Build" job builds for both on every pull request to `main` that touches `shims/apple/`, `crates/vigil-ffi/`
-or `crates/vigil-core/`. That proves that it compiles, not that a network extension runs: the repository has no Xcode
+Package Build" job builds for both on every pull request to `main` that touches `shims/apple/`, `crates/vigil-ffi/`,
+`crates/vigil-relay/` or `crates/vigil-core/`. That proves that it compiles, not that a network extension runs: the repository has no Xcode
 project, extension target or entitlements. The job also runs the tests in `shims/apple/Tests/`, which cover only code
 that needs no network extension. `vigil-menubar` shows what
 `vigil-daemon status` prints and must not work out a status of its own.
@@ -120,7 +120,7 @@ make test/unit/shims/android   # needs JDK 17 and ANDROID_HOME
 - **Pass a list to JSON as a `JSONArray`.** Android's `JSONObject.put` turns a Kotlin list into text, while the `org.json` of
   the unit tests does not, so no test notices.
 - **`make check` does not build this module.** The "Android Shim Build" job assembles the debug app and runs the
-  unit tests on every pull request to `main` that touches `shims/android/`, `crates/vigil-ffi/` or `crates/vigil-core/`. If you cannot build it yourself, say in the
+  unit tests on every pull request to `main` that touches `shims/android/`, `crates/vigil-ffi/`, `crates/vigil-relay/` or `crates/vigil-core/`. If you cannot build it yourself, say in the
   pull request that only CI has compiled the change.
 - **To change the Gradle version**, run the wrapper task with `--gradle-version` and `--gradle-distribution-sha256-sum`,
   and commit everything it rewrites. Never edit the wrapper files by hand. CI rejects a wrapper jar that Gradle did
