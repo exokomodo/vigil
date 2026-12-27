@@ -283,8 +283,8 @@ and ask.
    Otherwise asking for a pause becomes a way to go dark. A travel window only raises the grace of the dead-man's
    switch, to a fixed limit. Never let anything suspend it.
 7. **The server operator must not gain read access to user data.** Whoever keeps a church or group server running
-   is not thereby someone's moderator. Much of this data is still stored in the clear (#38), and there is no
-   separate operator role (#39). Do not add to it: no user content in server logs, no new way to read across users.
+   is not thereby someone's moderator. Much of this data is still stored in the clear (#38). An operator
+   account shows only the state of the server, and must not show a record (#39). Do not add to it: no user content in server logs, no new way to read across users.
 8. **`unsafe` is allowed only in `crates/vigil-ffi`.** The workspace forbids it. Do not relax that lint in another
    crate.
 9. **Never weaken a check, a test or a tamper signal to make something pass.** That covers deleting an assertion,

@@ -35,6 +35,9 @@ const TABLE_SCROLL_JS: &str = include_str!("../../../web/dist/table-scroll.js");
 const TAB_URL_JS: &str = include_str!("../../../web/dist/tab-url.js");
 const REQUEST_PAGE_HTML: &str = include_str!("../../../web/dist/request.html");
 const REQUEST_PAGE_JS: &str = include_str!("../../../web/dist/request-page.js");
+const OPERATOR_HTML: &str = include_str!("../../../web/dist/operator.html");
+const OPERATOR_JS: &str = include_str!("../../../web/dist/operator.js");
+const OPERATOR_STATUS_JS: &str = include_str!("../../../web/dist/operator-status.js");
 const REQUEST_DETAILS_JS: &str = include_str!("../../../web/dist/request-details.js");
 const SERVER_REQUEST_JS: &str = include_str!("../../../web/dist/server-request.js");
 const GRANT_PICKUP_JS: &str = include_str!("../../../web/dist/grant-pickup.js");
@@ -92,6 +95,25 @@ pub async fn request_page() -> Response {
         Html(REQUEST_PAGE_HTML),
     )
         .into_response()
+}
+
+/// Serve the page for whoever runs the server. It holds nothing until an operator signs in on it.
+pub async fn operator_page() -> Response {
+    (
+        [(header::CONTENT_SECURITY_POLICY, CONSOLE_CSP)],
+        Html(OPERATOR_HTML),
+    )
+        .into_response()
+}
+
+/// Serve the script of the page for whoever runs the server.
+pub async fn operator_js() -> Response {
+    script(OPERATOR_JS)
+}
+
+/// Serve the module that words the state of the server.
+pub async fn operator_status_js() -> Response {
+    script(OPERATOR_STATUS_JS)
 }
 
 /// Serve the compiled TypeScript frontend bundle.

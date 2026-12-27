@@ -4,6 +4,7 @@
 const CONSOLE_PAGE: &str = include_str!("../../../web/dist/index.html");
 const KEY_SETUP_PAGE: &str = include_str!("../../../web/dist/key-setup.html");
 const REQUEST_PAGE: &str = include_str!("../../../web/dist/request.html");
+const OPERATOR_PAGE: &str = include_str!("../../../web/dist/operator.html");
 
 fn opening_tags_in<'a>(page: &'a str, element: &str) -> Vec<&'a str> {
     page.split(&format!("<{element} "))
@@ -55,7 +56,7 @@ fn every_input_says_what_it_holds() {
 
 #[test]
 fn every_control_has_an_id_and_a_name() {
-    for page in [CONSOLE_PAGE, REQUEST_PAGE] {
+    for page in [CONSOLE_PAGE, REQUEST_PAGE, OPERATOR_PAGE] {
         for element in ["input", "select", "textarea"] {
             for tag in opening_tags_in(page, element) {
                 assert_ne!(attribute(tag, "id"), "", "<{element} {tag}>");
@@ -81,6 +82,10 @@ fn only_a_password_or_a_key_is_marked_as_one() {
             ["confirm-password", "current-password"],
         ]
     );
+    assert_eq!(
+        passwords(OPERATOR_PAGE),
+        [["operator-password", "current-password"]]
+    );
     for tag in opening_tags("input") {
         if attribute(tag, "autocomplete") == "one-time-code" {
             assert_eq!(attribute(tag, "type"), "text", "<input {tag}>");
@@ -102,7 +107,9 @@ fn sign_in_accepts_passwords_from_before_the_length_rule() {
 fn no_form_can_put_its_values_in_the_url() {
     let forms = opening_tags("form");
     assert_eq!(forms.len(), 17);
-    for form in forms {
+    let operator_forms = opening_tags_in(OPERATOR_PAGE, "form");
+    assert_eq!(operator_forms.len(), 1);
+    for form in forms.into_iter().chain(operator_forms) {
         assert_eq!(attribute(form, "method"), "post", "<form {form}>");
     }
 }

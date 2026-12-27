@@ -1,0 +1,176 @@
+//! Accounts of the people who run the server, and their sessions.
+
+use rusqlite::{OptionalExtension as _, params};
+
+use super::{Database, DbError, WriteTransaction, insert_error, sha256_hex, to_i64};
+
+/// Operators have tables of their own and share none with moderators or users, so no query about one kind of
+/// account can find another. An operator belongs to the whole server, so nothing here refers to a user, a moderator or
+/// an organization.
+pub(super) const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS operators (
+        id             TEXT PRIMARY KEY,
+        name           TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash  TEXT NOT NULL,
+        created_at     INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS operator_sessions (
+        token_hash   TEXT PRIMARY KEY,
+        operator_id  TEXT NOT NULL REFERENCES operators(id),
+        created_at   INTEGER NOT NULL,
+        expires_at   INTEGER NOT NULL
+    );
+";
+
+/// What signing in needs to know about an operator. Not `Debug`, because it holds a password hash.
+#[derive(Clone)]
+pub struct OperatorAccount {
+    /// ID of the account (`opr_...`).
+    pub id: String,
+    /// Argon2id hash of the password.
+    pub password_hash: String,
+}
+
+impl WriteTransaction<'_> {
+    /// Store a new operator.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`] if the name is in use, in any letter case, or [`DbError::Sqlite`] on failure.
+    pub fn insert_operator(
+        &self,
+        id: &str,
+        name: &str,
+        password_hash: &str,
+        created_at: u64,
+    ) -> Result<(), DbError> {
+        self.0
+            .execute(
+                "INSERT INTO operators (id, name, password_hash, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![id, name, password_hash, to_i64(created_at)],
+            )
+            .map_err(|err| {
+                insert_error(
+                    err,
+                    &[("operators.name", "there is an operator with this name")],
+                )
+            })?;
+        Ok(())
+    }
+
+    /// Delete the operator with this name and all of their sessions. Returns their ID, or `None` if there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn delete_operator(&self, name: &str) -> Result<Option<String>, DbError> {
+        self.0.execute(
+            "DELETE FROM operator_sessions
+             WHERE operator_id IN (SELECT id FROM operators WHERE name = ?1)",
+            params![name],
+        )?;
+        let deleted = self.0.query_row(
+            "DELETE FROM operators WHERE name = ?1 RETURNING id",
+            params![name],
+            |r| r.get(0),
+        );
+        Ok(deleted.optional()?)
+    }
+
+    /// Store a session, by the hash of its token.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure, also if the operator was removed in the meantime.
+    pub fn insert_operator_session(
+        &self,
+        raw_token: &str,
+        operator_id: &str,
+        created_at: u64,
+        expires_at: u64,
+    ) -> Result<(), DbError> {
+        self.0.execute(
+            "INSERT INTO operator_sessions (token_hash, operator_id, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                sha256_hex(raw_token.as_bytes()),
+                operator_id,
+                to_i64(created_at),
+                to_i64(expires_at)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// End every session of an operator. Returns how many there were.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn end_operator_sessions(&self, operator_id: &str) -> Result<usize, DbError> {
+        Ok(self.0.execute(
+            "DELETE FROM operator_sessions WHERE operator_id = ?1",
+            params![operator_id],
+        )?)
+    }
+}
+
+impl Database {
+    /// The operator with this name, in any letter case.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_operator(&self, name: &str) -> Result<Option<OperatorAccount>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let found = conn.query_row(
+            "SELECT id, password_hash FROM operators WHERE name = ?1",
+            params![name],
+            |r| {
+                Ok(OperatorAccount {
+                    id: r.get(0)?,
+                    password_hash: r.get(1)?,
+                })
+            },
+        );
+        Ok(found.optional()?)
+    }
+
+    /// The ID of the operator whose session this token is at `now`. Looks at the sessions of operators only.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn authenticate_operator_session(
+        &self,
+        raw_token: &str,
+        now: u64,
+    ) -> Result<Option<String>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let found = conn.query_row(
+            "SELECT operator_id FROM operator_sessions WHERE token_hash = ?1 AND expires_at >= ?2",
+            params![sha256_hex(raw_token.as_bytes()), to_i64(now)],
+            |r| r.get(0),
+        );
+        Ok(found.optional()?)
+    }
+
+    /// Bytes that the database takes, without what waits in its write-ahead log.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn size_bytes(&self) -> Result<u64, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let bytes: i64 = conn.query_row(
+            "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(super::from_i64(bytes))
+    }
+}

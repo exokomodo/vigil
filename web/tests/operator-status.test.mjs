@@ -1,0 +1,60 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { statusLines } from "../dist/operator-status.js";
+
+const format = { locale: "en-GB", timeZone: "UTC" };
+const NOW = 1_797_600_000;
+
+function status(overrides = {}) {
+  return {
+    version: "0.2.0",
+    server_unix_ts: NOW,
+    started_at: NOW - 7200,
+    checks: { database: "ok", server_keys: "ok", deadman_sweep: "ok", alert_delivery: "ok" },
+    last_sweep_at: NOW - 60,
+    database_bytes: 25_400_000,
+    alerts: { delivered: 3, failed: 0, dropped: 0, waiting: 1 },
+    last_backup: { state: "recent", made_at: NOW - 3600 },
+    ...overrides,
+  };
+}
+
+const line = (label, overrides) => statusLines(status(overrides), format).find((entry) => entry.label === label);
+
+test("a healthy server has no warning", () => {
+  const lines = statusLines(status(), format);
+  assert.equal(new Set(lines.map((entry) => entry.label)).size, lines.length);
+  assert.ok(lines.every(({ badge }) => badge === undefined || badge.tone === "ok"));
+  assert.equal(line("Size of the database").text, "25 MB");
+  assert.equal(line("Alerts since the server started").text, "3 delivered, 0 not delivered, 1 waiting");
+});
+
+test("what is not known is never shown as working", () => {
+  for (const state of ["unknown", "a state from a later server"]) {
+    const { badge } = line("Watching for silent devices", { checks: { deadman_sweep: state } });
+    assert.deepEqual(badge, { tone: "warn", word: "Unknown" });
+  }
+  assert.equal(line("Database", { checks: { database: "failing" } }).badge.tone, "bad");
+  assert.equal(line("a_new_check", { checks: { a_new_check: "ok" } }).badge.tone, "ok");
+  assert.equal(line("Last look for silent devices", { last_sweep_at: null }).text, "None since the server started");
+  for (const state of ["not_set_up", "none_found", "unreadable", "recent"]) {
+    const { badge, text } = line("Last backup", { last_backup: { state } });
+    assert.equal(badge.tone, "warn", state);
+    assert.ok(text.endsWith("."), state);
+  }
+});
+
+test("lost alerts and an old backup stand out", () => {
+  const lost = line("Alerts since the server started", {
+    alerts: { delivered: 0, failed: 2, dropped: 1, waiting: 0 },
+  });
+  assert.equal(lost.text, "0 delivered, 3 not delivered, 0 waiting");
+  assert.equal(lost.badge.tone, "warn");
+  assert.equal(line("Last backup", { last_backup: { state: "old", made_at: 1 } }).badge.word, "Old");
+});
+
+test("sizes are short", () => {
+  const size = (database_bytes) => line("Size of the database", { database_bytes }).text;
+  assert.deepEqual([4096, 1_000_000, 2_340_000_000].map(size), ["less than 1 MB", "1 MB", "2.3 GB"]);
+});

@@ -255,6 +255,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/key-text.js", get(web::key_text_js))
         .route("/request/{id}", get(web::request_page))
         .route("/assets/request-page.js", get(web::request_page_js))
+        .route("/operator", get(web::operator_page))
+        .route("/assets/operator.js", get(web::operator_js))
+        .route("/assets/operator-status.js", get(web::operator_status_js))
         .route("/assets/request-details.js", get(web::request_details_js))
         .route("/assets/server-request.js", get(web::server_request_js))
         .route("/assets/grant-pickup.js", get(web::grant_pickup_js))
@@ -417,6 +420,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(held_passcodes::routes())
         .merge(key_checks::routes())
         .merge(crate::backups::routes())
+        .merge(crate::operators::routes())
         .merge(release::routes())
         .merge(crate::request_page::routes())
         .layer(axum::middleware::map_response(web::with_security_headers))
@@ -3292,7 +3296,7 @@ fn moderator_of_session(state: &AppState, token: &str) -> Result<ModeratorRecord
         .ok_or_else(|| ApiError::Unauthorized("invalid or expired moderator session".to_owned()))
 }
 
-fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

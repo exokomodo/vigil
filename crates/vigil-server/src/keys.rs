@@ -363,7 +363,8 @@ impl Opened {
     }
 }
 
-fn create_private_file(path: &Path, contents: &str) -> std::io::Result<()> {
+/// Create a file that only its owner can read. Fails if there is something at `path`, and leaves that as it is.
+pub(crate) fn create_private_file(path: &Path, contents: &str) -> std::io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| std::io::Error::from(ErrorKind::InvalidInput))?;

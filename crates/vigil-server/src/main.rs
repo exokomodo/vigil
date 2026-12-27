@@ -20,6 +20,7 @@ use vigil_server::keys::{
 };
 use vigil_server::metrics::{METRICS_TOKEN_ENV, MetricsToken};
 use vigil_server::notify::AlertDispatcher;
+use vigil_server::operators::{create_operator, remove_operator};
 use vigil_server::public_address::PublicAddress;
 use vigil_server::usage::DEFAULT_USAGE_RETENTION_DAYS;
 use vigil_server::{AppState, build_app};
@@ -125,6 +126,29 @@ enum Command {
         moderator: String,
     },
 
+    /// Create an account for somebody who runs this server, write its password to a new file, then exit.
+    ///
+    /// The account signs in at `/operator` and sees only how the server is doing: nobody's records. The server may
+    /// keep running.
+    CreateOperator {
+        /// Name to sign in with: letters, digits, dots, hyphens and underscores.
+        #[arg(long)]
+        name: String,
+
+        /// New file for the password, which only its owner can read. Delete it after signing in.
+        #[arg(long)]
+        password_file: PathBuf,
+    },
+
+    /// Remove the account of somebody who runs this server and end their sessions, then exit.
+    ///
+    /// Also for a lost password: remove the account, then create it again. The server may keep running.
+    RemoveOperator {
+        /// Name that the account signs in with.
+        #[arg(long)]
+        name: String,
+    },
+
     /// Move the database to other keys because its own are lost, then exit. Stop the server first.
     ///
     /// Uses the key file if there is one, and creates it otherwise. Moderators then have to save
@@ -137,11 +161,27 @@ fn run_command(
     db_path: &Path,
     key_source: &KeySource,
     now: u64,
-) -> Result<(), KeyError> {
+) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Command::AssignPrimary { user, moderator } => {
             assign_primary(db_path, key_source, user, moderator, now)?;
             println!("{moderator} is now the primary moderator of {user}");
+        }
+        Command::CreateOperator {
+            name,
+            password_file,
+        } => {
+            let db = open_used_database(db_path, key_source)?;
+            let id = create_operator(&db, name, password_file, now)?;
+            eprintln!(
+                "Created {id}. Sign in at /operator as {name}. The password is in {}. Delete that file after signing in.",
+                password_file.display()
+            );
+        }
+        Command::RemoveOperator { name } => {
+            let db = open_used_database(db_path, key_source)?;
+            let id = remove_operator(&db, name, now)?;
+            println!("Removed {id} and ended its sessions");
         }
         Command::ReplaceLostKeys => match replace_lost_keys(db_path, key_source, now)? {
             Some(done) => println!(
