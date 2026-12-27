@@ -29,10 +29,14 @@ internal class VigilDecisions(
     private val onError: (VigilFfiOperation, message: String) -> Unit,
     private val onFinding: (VigilFinding) -> Unit,
 ) {
-    /** The decision on a DNS query, or `null` when there is none and the query has to be dropped. */
-    fun dns(now: VigilRuntimeState.Snapshot, packet: ByteArray): JSONObject? {
-        VigilLiveCounters.count(VigilCounts.DNS_QUERIES)
-        return decide(VigilFfiOperation.DNS_QUERY, now, VigilCounts.DNS_BLOCKED, "dns_bypass_blocked") {
+    /**
+     * The decision on a DNS query, or `null` when there is none and the query has to be dropped. One that no app sent
+     * is not [counted].
+     */
+    fun dns(now: VigilRuntimeState.Snapshot, packet: ByteArray, counted: Boolean = true): JSONObject? {
+        if (counted) VigilLiveCounters.count(VigilCounts.DNS_QUERIES)
+        val counter = VigilCounts.DNS_BLOCKED.takeIf { counted }
+        return decide(VigilFfiOperation.DNS_QUERY, now, counter, "dns_bypass_blocked") {
             VigilNative.evaluateDnsPacket(
                 policyJson = it.policyJson,
                 grantsJson = it.grantsJson,
@@ -47,10 +51,20 @@ internal class VigilDecisions(
 
     /**
      * The decision on a [packet] that a DNS server sent back for [query], or `null` when there is none. The query was
-     * counted already.
+     * counted already, or is not [counted].
      */
-    fun dnsAnswer(now: VigilRuntimeState.Snapshot, query: ByteArray, packet: ByteArray): JSONObject? =
-        decide(VigilFfiOperation.DNS_ANSWER, now, VigilCounts.DNS_BLOCKED, "dns_bypass_blocked") {
+    fun dnsAnswer(
+        now: VigilRuntimeState.Snapshot,
+        query: ByteArray,
+        packet: ByteArray,
+        counted: Boolean = true,
+    ): JSONObject? =
+        decide(
+            VigilFfiOperation.DNS_ANSWER,
+            now,
+            VigilCounts.DNS_BLOCKED.takeIf { counted },
+            "dns_bypass_blocked",
+        ) {
             VigilNative.evaluateDnsPacket(
                 policyJson = it.policyJson,
                 grantsJson = it.grantsJson,
@@ -97,11 +111,14 @@ internal class VigilDecisions(
         }
     }
 
-    /** With [closes], a second call has to follow a `grant_to_begin` even if its use could not be begun. */
+    /**
+     * With [closes], a second call has to follow a `grant_to_begin` even if its use could not be begun. Without a
+     * [blockedCounter], nothing is counted.
+     */
     private fun decide(
         operation: VigilFfiOperation,
         now: VigilRuntimeState.Snapshot,
-        blockedCounter: String,
+        blockedCounter: String?,
         defaultReason: String,
         closes: Boolean = false,
         ask: (VigilRuntimeState.Snapshot) -> JSONObject,
@@ -135,7 +152,7 @@ internal class VigilDecisions(
                 ),
             )
         }
-        countBlocked(decision, blockedCounter)
+        if (blockedCounter != null) countBlocked(decision, blockedCounter)
         return decision
     }
 

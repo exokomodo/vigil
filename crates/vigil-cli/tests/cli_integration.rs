@@ -348,6 +348,8 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
             public_key,
             "--release-holders",
             &holders,
+            "--moderator-name",
+            " Sam O'Neil ",
             "--wifi-ssid",
             "HomeNet",
             "--wifi-password",
@@ -381,6 +383,7 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
     let extras = &parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"];
     assert_eq!(extras["vigil_release_holders"], format!("{second},{third}"));
     assert_eq!(extras["vigil_release_threshold"], "2");
+    assert_eq!(extras["vigil_moderator_name"], "Sam O'Neil");
     assert_eq!(output.stderr, b"");
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_WIFI_SSID"],
@@ -580,6 +583,37 @@ fn cli_android_qr_checks_the_key_holders_and_warns_when_a_release_hangs_on_one_k
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains(warning));
     }
+}
+
+#[test]
+fn cli_android_qr_takes_a_name_only_if_a_screen_can_show_it() {
+    let public_key = ModeratorKeypair::generate().public_key().to_base64url();
+    let checksum = "A".repeat(43);
+    let args = [
+        "android-qr",
+        "--apk-url",
+        "https://vigil.example.test/vigil.apk",
+        "--apk-checksum",
+        &checksum,
+        "--server-url",
+        "https://vigil.example.test",
+        "--enrollment-token",
+        "enr_test",
+        "--moderator-pk",
+        &public_key,
+    ];
+    for name in ["", "  ", "Sam\nO'Neil", &"a".repeat(101)] {
+        assert_refused(
+            &[&args[..], &["--moderator-name", name]].concat(),
+            "--moderator-name",
+        );
+    }
+    let output = Command::new(vigilctl_bin())
+        .args(args)
+        .output()
+        .expect("run vigilctl android-qr");
+    assert!(output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("vigil_moderator_name"));
 }
 
 #[test]

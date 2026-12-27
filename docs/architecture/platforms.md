@@ -134,7 +134,7 @@ port, and returns a tamper kind. The policy has no setting for TLS connections w
 
 When Rust returns an error, the shims drop the traffic and report it: the first error of a kind of call at once, and
 those that follow as one report a minute with their number. The packet tunnel and the Android VPN service report
-the packets that they drop because they cannot parse them, those of protocols other than TCP and UDP included, in
+the packets that they drop because they cannot parse them, those of protocols other than TCP and UDP included (Android leaves [ICMPv6](#android) out), in
 the same way. The Apple shims bound what Rust flags along with a decision like this too, for each kind.
 
 ### Enrollment, heartbeats and grants through the C ABI
@@ -860,6 +860,7 @@ cargo build --release -p vigil-daemon
 - `VigilUsage.kt` and `VigilUsageAccess.kt` measure time in apps.
 - `VigilKeepRunningService.kt` starts the VPN service again after Android ended the app.
 - `VigilFilterWatch.kt` and `VigilFilterNotice.kt` tell the user when the filter is not running.
+- `VigilStatus.kt` says for the start screen whether the phone is protected and who the ally is.
 - `VigilOtherProfiles.kt` reports users and profiles that Vigil does not cover.
 - `VigilAppBlocks.kt` and `VigilAndroidApps.kt` suspend the apps that the policy blocks at every hour.
 - `VigilDeviceClient.kt` enrolls the device, sends heartbeats and fetches newer policies. `VigilHeartbeatReceiver.kt` says
@@ -960,7 +961,7 @@ the [gap ledger](./server.md#gap-ledger) records that. One below a minute never 
 | Health flag | What the app reports |
 | --- | --- |
 | `network_filter_active` | True if the VPN service reads from its tunnel, has a verified policy, and Android says that the VPN is always on and blocks what goes around it |
-| `dns_proxy_active` | False if there is no tunnel or no policy, or if the last three DNS queries or more got no answer. True if an app got an answer in the last 10 minutes, also "this name is blocked". Left out if no app asked in that time, so the server then shows the device as `unknown` |
+| `dns_proxy_active` | False if there is no tunnel or no policy, or if the last three DNS queries or more got no answer. True if a query got an answer in the last 10 minutes, also "this name is blocked". If no app asked in that time, the app looks up `probe.invalid` itself, which cannot exist and is in no counter. Android keeps the app's own queries out of the tunnel, so that lookup skips the tunnel and tests all that follows. Left out only if the network names no DNS server or if the app cannot tell the time |
 | `device_owner_or_mdm_active` | True if the app is Device Owner and Android has each of the locks |
 | `clock_verified` | Decided by Rust, as on Linux |
 
@@ -1095,8 +1096,17 @@ still checks each query and each answer, and the block for the apps stays. The l
   kind, and the next heartbeat says how many. A new entry more severe than `WARN` is on disk before the call returns. Milder entries, and the count of a
   repeat within the same second, are written asynchronously. What Rust flags with a decision, such as names that are blocked because a list is missing, goes out at once the first
   time. What follows is counted, and one report a minute says how often. What was counted since the last one is lost if Android ends the app.
-- Some reports are false alarms. The VPN service reports each IPv6 packet as one that it cannot parse, and Android's own attempts at DNS
-  over TLS count as attempts to get around the filter.
+- **ICMPv6 is dropped without a report**, because each network with IPv6 uses it to find routers and neighbors. So `ping` over IPv6 gets no
+  answer. A packet that is cut, a fragment and any other protocol than TCP and UDP is still reported as one that the app cannot parse,
+  `ping` over IPv4 among them.
+- Some reports are false alarms: Android's own attempts at DNS over TLS count as attempts to get around the filter.
+- **The start screen says whether the phone is protected**, when it last reached its server, and who the ally is.
+  - "Protected" goes by the measurements behind `network_filter_active` and `device_owner_or_mdm_active`. If one of them is missing, the
+    screen says that it is not known. A DNS server that does not answer does not count, because nothing gets around the filter then.
+  - The last contact is the trusted time of the last answer to a heartbeat that counted, or of the enrollment.
+  - The name of the ally comes from the setup code, if it was made with `vigilctl android-qr --moderator-name`. Nobody can change it later. Below it is
+    the ID of the pinned key. The server cannot change either.
+  - Only the states "not set up" and "not protected" were looked at, in an emulator. Nobody has looked at it on a phone yet.
 - **The user is told when the filter is not running**, on the start screen and in a notification that stays until it runs. That is so when
   there is no tunnel, no policy, or the TCP relay did not start. It appears after 5 seconds, so that a normal start shows nothing. After 3
   minutes it says to restart the phone, and then to tell the ally. The start screen has a button to try again, and lists what does not work with Vigil yet.
