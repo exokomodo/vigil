@@ -56,6 +56,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `notify.rs` | Alert channels and delivery |
 | `alert_retries.rs`, `db/alert_retries.rs` | [Alerts that are sent again](#alerts-that-are-sent-again) |
 | `alert_groups.rs`, `db/alert_groups.rs` | [Counts of repeated alerts](#repeated-alerts), and the messages that say how many there were |
+| `backups.rs`, `db/backup_watch.rs` | [Age of the last backup](#age-of-the-last-backup), and the messages [when backups stop](#when-backups-stop) |
 | `destination.rs` | Where alert channels may connect |
 | `email_alerts.rs` | [Alerts by email](#email-from-the-servers-account) to an address that got a code |
 | `login.rs` | Rules for new moderator passwords, and limited sign-in attempts |
@@ -112,6 +113,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `server_outages` | When this server was not running |
 | `alert_channels` | Per-moderator channels, with encrypted settings |
 | `alert_retries` | Which channel lacks which [alert that is sent again](#alerts-that-are-sent-again), and when it is tried next. Never the text |
+| `backup_watch` | One row: when the newest backup seen was made, and whether moderators were told that [backups have stopped](#when-backups-stop) |
 | `alert_groups` | [Counts of repeated alerts](#repeated-alerts) by device and kind, until the message about them is sent |
 | `audit_log` | Administrative and security actions |
 | `log_chain` | One row: where the [log chain](#log-chain) starts, how many entries it has and the hash of the last one |
@@ -1161,7 +1163,7 @@ to `WARN`.
 Alerts are sent for a missing device, a sequence problem, the [weekly time-use digest](#weekly-time-use-digest),
 reported events at `WARN` or above, [new rules that loosen something](#what-each-version-changed), releases, changed release key holders,
 access requests, MDM removal, a silent home device on the DNS gateway, and user check-ins with the mood
-`tempted` or `struggled`, and [a held passcode that is due for a check](#held-passcodes). Access requests, check-ins and the
+`tempted` or `struggled`, [a held passcode that is due for a check](#held-passcodes), and [backups that stop](#when-backups-stop) or run again. Access requests, check-ins and the
 weekly digest are `INFO`, so they reach only channels set to that level.
 
 ### Email from the server's account
@@ -1228,9 +1230,10 @@ about devices to check, also has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `ENROLLED_DEVICES_TO_CHECK`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS` and `CHANNEL_TEST`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `ENROLLED_DEVICES_TO_CHECK`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
-no device or user, so both are `none`, and it has no line about the console.
+no device or user, so both are `none`, and it has no line about the console. The same goes for the two
+[about backups](#when-backups-stop).
 
 `AlertMessage::new` in `notify.rs` writes the text, and `AlertDetails` lists the only other fields an
 alert can have. They go in `metadata`, which the webhook and email channels send:
@@ -1248,7 +1251,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Alerts that are [sent again](#alerts-that-are-sent-again) | `sent_again`, and `heard_since` for a missing device. Not what the first attempt had |
 | Alerts that [did not fit](#delivery-and-failures) | `alert_count` |
 | Weekly time-use digest | `from`, `to`. Its body also holds [the summary](#weekly-time-use-digest), and its device is `all-devices` |
-| Reported events, releases, changed release key holders, MDM removal and channel tests | None |
+| Reported events, releases, changed release key holders, MDM removal, channel tests and backups | None |
 
 Every alert is sent immediately, except those that are [counted](#repeated-alerts). Earlier versions stored a `digest_mode` for each channel and never used it. The
 setting is gone: a request that still has it is accepted and the field is ignored, and an older database keeps the
@@ -1301,7 +1304,7 @@ Each delivery runs in a background task. The request or sweep that raised the al
 - a release or a change of key holders that was asked for, a signed release, and changed key holders,
 - new rules that loosen something, or may do so.
 
-The rules are:
+Messages [about backups](#when-backups-stop) wait there too, but keep their text. The rules are:
 
 - **Each channel for itself.** A row in `alert_retries` is stored before the first attempt and deleted when the channel has
   the alert, so a channel does not get it twice, and a restart does not lose it. Only a crash between delivery and
@@ -1649,6 +1652,28 @@ the directory is there and in no answer.
 **Moderators see this, and users do not.** A user can do nothing about a backup, while a moderator can speak to whoever runs the
 server. It would also tell a user who is under pressure when the record could be lost for good. The health routes need no
 session, so they leave it out too, and an old backup does not make the server unready.
+
+#### When backups stop
+
+With `--backup-dir`, `watch` in `backups.rs` looks at the copies at the end of each sweep. Moderators get one message,
+`BACKUPS_STOPPED`, when backups stop, and one, `BACKUPS_RUN_AGAIN`, when they run again.
+
+- **Stopped** means that the newest copy the server has seen is more than four days old. If it has never seen one, the four
+  days start when it first looks. A directory that is empty or cannot be read does not change that time, so an hour without
+  the drive sends nothing. Time in which the server was off counts, so a server that was off for a week can send both
+  messages after its start.
+- **Run again** means that there is a copy which is at most four days old. It is said only after "stopped".
+- **Once each time.** `db/backup_watch.rs` stores that backups have stopped, together with a row in `alert_retries` for each
+  channel, in one transaction. The next sweep sends them, and [again](#alerts-that-are-sent-again) to a channel that did not
+  take them. So a restart neither repeats nor loses a message. One that a channel still lacks when things change is dropped.
+- **Who gets it:** the channels of every moderator that are on and take `WARN`, whomever they support. Both messages are
+  `WARN`, because a higher level would claim tampering. A channel for more severe alerts only gets neither. Users get
+  neither, for the reason above.
+- **What it says:** that it is about the server and not about a person or a device, and to tell the person who runs the
+  server. It never has the path.
+- **Alerts about devices** are not affected. The messages have [a share of the queue](#delivery-and-failures) of their own,
+  store no event and change no device's state.
+- **Without `--backup-dir`** nothing is sent, not even a message that was still waiting.
 
 ### Repeated refusals
 

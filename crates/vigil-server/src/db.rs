@@ -3,6 +3,7 @@
 mod alert_groups;
 mod alert_retries;
 mod assigned_request;
+mod backup_watch;
 mod block_suggestions;
 mod category_lists;
 mod closed_setups;
@@ -26,7 +27,7 @@ use sha2::{Digest, Sha256};
 use vigil_core::{
     AppBlockReport, AppLimitReport, BrowserProblem, BrowserReport, BrowserResolution,
     CategoryReport, ExtensionState, GrantScope, LogChainError, MAX_HEARTBEAT_GRACE_SECS,
-    OfflineSecret, SignedEnvelope, SignedLogCheckpoint, TamperEventKind,
+    OfflineSecret, SignedEnvelope, SignedLogCheckpoint, TamperEventKind, TelemetrySeverity,
 };
 
 use crate::gaps::{GapPage, SilenceSummary};
@@ -624,6 +625,18 @@ pub struct AlertChannelRecord {
     pub min_severity: String,
     /// Whether this channel is enabled.
     pub enabled: bool,
+}
+
+impl AlertChannelRecord {
+    /// Whether this channel gets alerts of `severity`.
+    pub(crate) fn takes(&self, severity: TelemetrySeverity) -> bool {
+        channel_takes(self.enabled, &self.min_severity, severity)
+    }
+}
+
+/// Whether a channel with these settings gets alerts of `severity`.
+fn channel_takes(enabled: bool, min_severity: &str, severity: TelemetrySeverity) -> bool {
+    enabled && severity >= TelemetrySeverity::parse(min_severity).unwrap_or(TelemetrySeverity::Warn)
 }
 
 /// Stored immutable audit log entry (`audit_log`).
@@ -1551,6 +1564,7 @@ impl Database {
         tx.execute_batch(grant_pickups::SCHEMA)?;
         tx.execute_batch(alert_groups::SCHEMA)?;
         tx.execute_batch(alert_retries::SCHEMA)?;
+        tx.execute_batch(backup_watch::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {
             step(&tx)?;
@@ -3152,10 +3166,22 @@ impl Database {
         &self,
         moderator_id: &str,
     ) -> Result<Vec<AlertChannelRecord>, DbError> {
+        self.read_alert_channels(Some(moderator_id))
+    }
+
+    /// The alert channels of all moderators, for a message about the server itself.
+    pub(crate) fn every_alert_channel(&self) -> Result<Vec<AlertChannelRecord>, DbError> {
+        self.read_alert_channels(None)
+    }
+
+    fn read_alert_channels(
+        &self,
+        moderator_id: Option<&str>,
+    ) -> Result<Vec<AlertChannelRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
             "SELECT id, moderator_id, kind, config_enc, min_severity, enabled
-             FROM alert_channels WHERE moderator_id = ?1",
+             FROM alert_channels WHERE ?1 IS NULL OR moderator_id = ?1",
         )?;
         let raw_rows = stmt.query_map(params![moderator_id], |r| {
             Ok((

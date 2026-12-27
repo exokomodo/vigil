@@ -716,9 +716,15 @@ sudo ls -l /var/backups/vigil-server
 ```
 
 The console tells every moderator when the last backup was made, under **Backup of the Server**. It warns when that is
-more than two days ago, or when the server knows of none. Nobody gets an alert about it, so look there once a month. For
-this, the service file has the line `--backup-dir /var/backups/vigil-server`. An installation from before that option
-needs it added, on a line before the last option, with a `\` at the end. Then run `sudo systemctl daemon-reload` and
+more than two days ago, or when the server knows of none.
+
+After four days without a new backup, every moderator gets one message through their alert channels. It says that this is
+about the server and not about a person, and asks them to tell you. They get one more when backups run again. A channel
+that takes only more severe alerts than `WARN` gets neither. A server that was off for more than four days can send both
+after it starts.
+
+For all of this, the service file has the line `--backup-dir /var/backups/vigil-server`. An installation from before that
+option needs it added, on a line before the last option, with a `\` at the end. Then run `sudo systemctl daemon-reload` and
 `sudo systemctl restart vigil-server`.
 
 The server looks only at the names, sizes and times of the files. If the console does not know of a backup that is there,
@@ -1093,7 +1099,7 @@ Look at these first:
 - `vigil_devices` with `missing` or `tamper_suspected` above 0: a moderator should be dealing with it.
 - `vigil_deadman_sweep_failures_total` above 0: the check for silent devices failed.
 - `vigil_last_backup_timestamp_seconds` more than two days ago, or absent: the [backup](#5-back-up) does not run, or the
-  server cannot see it.
+  server cannot see it. After four days, moderators get [a message](#5-back-up) about it.
 
 Once a month: look at the [backup](#5-back-up), at free disk space with `df -h`, and ask each moderator whether they
 still get alerts and have saved a checkpoint.
