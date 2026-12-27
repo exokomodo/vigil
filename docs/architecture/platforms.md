@@ -946,19 +946,35 @@ These cannot be covered by a policy:
 | Tor Browser, Mullvad Browser | 16.0.4 | They ignore managed policies |
 | Yandex Browser | 26.12.1.2530 | It reads `/etc/opt/yandex/browser/policies/managed` but ignores the policy that turns DNS over HTTPS off |
 
-**Flatpak.** Three packages from Flathub were tried, installed for one user. Only the setting against proxies was checked:
+#### Flatpak packages
 
-| Package | Version | Reads our file in `/etc` |
+Tried on 2026-12-26 with packages from Flathub, installed for everyone, on `x86_64` with Flatpak 1.18.6. Each browser
+was started headless, without our files, with them in the directories of `/etc` above, and with two files in Flatpak's directory for
+administrators. Only the setting against proxies was checked, with a proxy set on the command line or in the profile.
+
+| Package | Version | Reads our file in |
 | --- | --- | --- |
-| `com.brave.Browser` | 1.101.68 | Yes |
-| `org.chromium.Chromium` | 159.0.8154.112 | No |
-| `org.mozilla.firefox` | 162.0.2 | No |
+| `org.chromium.Chromium` | 159.0.8154.112 | `/var/lib/flatpak/extension/org.chromium.Chromium.Policy.vigil/<architecture>/1/policies/managed/` |
+| `org.mozilla.firefox` | 162.0.2 | `/var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/<architecture>/stable/policies/` |
+| `com.brave.Browser` | 1.101.68 | `/etc/brave` |
+| `com.google.Chrome`, `com.google.ChromeDev` | 159.0.8154.112, 162.0.8222.0 | `/etc/opt/chrome` |
+| `com.microsoft.Edge` | 159.0.4402.72 | `/etc/opt/edge` |
+| `com.opera.Opera` | 142.0.6098.63 | `/etc/opt/opera` |
+| `one.ablaze.floorp`, `app.zen_browser.zen` | 12.21.6, 1.28b | Not `/etc`. Flatpak's directory, under their own names, where Vigil puts nothing |
+| `com.vivaldi.Vivaldi`, `ru.yandex.Browser`, `io.gitlab.librewolf-community` | 8.3.4191.64, 26.11.1.1111, 162.0.1 | None of these places |
+| `net.waterfox.waterfox` | 6.7.10 | Unknown for `/etc`, where the trial did not finish. Its package has no directory for administrators |
+| `org.ecosia.Browser` | 156.2.8078.10 | Unknown. It opened no page of the test |
+| `io.github.ungoogled_software.ungoogled_chromium` | 159.0.8154.112 | Unknown. It did not start headless. Its package has an extension point like that of Chromium |
 
-The last two read the same files from Flatpak's own directory for administrators, where Vigil does not put them yet (#426).
-The extension was not tried in a Flatpak package.
+- **Vigil installs the first two files**, for `x86_64` and `aarch64`. `aarch64` was not tried.
+- **The extension** ran in the packages of Chromium and Firefox, loaded by the test. It took its settings from policies
+  in the same two directories and talked to a stand-in for the helper that the test had put where the package can see it.
+  The real helper in `/usr/libexec` and the daemon's socket in `/run/vigil` are not visible in a package, so the extension cannot
+  connect. The extension was not tried in the other packages.
+- **So every Flatpak package is reported** as not covered, also with the settings in place.
 
-**Not tried:** Chrome, which was in none of these trials, Snap packages, which need the `snapd` service, and other Flatpak
-packages. [Which browsers a device reports](#browsers-that-are-not-covered) is below.
+**Not tried:** Chrome from its maker, which was only tried as a Flatpak package, Snap packages, which need the `snapd` service, and Flatpak
+packages that are not in the table. [Which browsers a device reports](#browsers-that-are-not-covered) is below.
 
 ### Browsers that are not covered
 
@@ -976,8 +992,9 @@ it. Added settings and the strict form of YouTube's restricted mode are fine.
   Chrome.
 - **Opera** is reported as `not_supported` even with its settings in place, because they do not turn off its
   built-in VPN. That was tried with Opera 142.0.6098.63, with and without the settings.
-- **Snap and Flatpak packages** are reported as `unverified_package`, whatever their settings. Some [do not read the files
-  in `/etc`](#managed-policies-on-linux), and most were not tried.
+- **Snap and Flatpak packages** are reported as `unverified_package`, even if the settings that they read are in place. For the
+  Flatpak packages of Chromium and Firefox, a missing or changed [file of their own](#flatpak-packages) is reported as
+  such instead. No file is compared for the other packages.
 - **A check that fails** twice in a row is reported as `unknown`. If a directory of programs cannot be read, that is every
   browser in the list.
 - **What "covered" does not mean:** the extension is there. That is checked only where an administrator

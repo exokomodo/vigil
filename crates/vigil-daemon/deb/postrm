@@ -27,8 +27,13 @@ for policy in $firefox_policies; do
     if [ -f "$policy" ] && echo "@FIREFOX_SHA256@  $policy" | sha256sum --check --status; then
         rm -f "$policy"
     fi
-    for dir in "${policy%/*}" "${policy%/policies/*}"; do
-        [ ! -d "$dir" ] || rmdir --ignore-fail-on-non-empty "$dir"
+    dir=${policy%/*}
+    while [ "$dir" != /etc ] && [ "$dir" != /var/lib ]; do
+        # One that is not empty stays, and so does a link and what is above.
+        if [ -d "$dir" ]; then
+            rmdir "$dir" 2>/dev/null || break
+        fi
+        dir=${dir%/*}
     done
 done
 # /var/log/vigil-releases.jsonl stays as the record of a release.

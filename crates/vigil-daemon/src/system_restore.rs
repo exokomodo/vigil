@@ -18,7 +18,7 @@ use crate::extension_setup::EXTENSION_FILES;
 use crate::firewall::FirewallBackend;
 use crate::state::{StateError, holds_device, read_release_proof};
 use crate::templates::{
-    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, POLKIT_RULE_TEMPLATE, SearchEngine,
+    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FLATPAK_BROWSERS, POLKIT_RULE_TEMPLATE, SearchEngine,
     earlier_firefox_policies, firefox_policy,
 };
 
@@ -338,17 +338,25 @@ impl<'a> SystemRestore<'a> {
             Some(SearchEngine::DuckDuckGo),
             Some(SearchEngine::Google),
         ];
+        let flatpak_paths = |kind: &'static str| {
+            let browsers = FLATPAK_BROWSERS.iter().filter(move |b| b.kind == kind);
+            browsers.flat_map(|b| b.paths.map(|(_, path)| path))
+        };
         let mut steps = Vec::new();
         for browser in &CHROMIUM_BROWSERS {
             let known = engines.map(|engine| browser.policy(engine));
-            steps.extend(self.remove_policy(browser.path, &known, |_| true));
+            for path in flatpak_paths(browser.kind).chain([browser.path]) {
+                steps.extend(self.remove_policy(path, &known, |_| true));
+            }
         }
         let known: Vec<_> = engines
             .into_iter()
             .flat_map(|engine| earlier_firefox_policies(engine).chain([firefox_policy(engine)]))
             .collect();
         for browser in &FIREFOX_BROWSERS {
-            steps.extend(self.remove_policy(browser.path, &known, has_firefox_settings));
+            for path in flatpak_paths(browser.kind).chain([browser.path]) {
+                steps.extend(self.remove_policy(path, &known, has_firefox_settings));
+            }
         }
         // They set up Vigil's own extension and nothing else, whatever an administrator added.
         for path in EXTENSION_FILES {
