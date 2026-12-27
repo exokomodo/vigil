@@ -15,9 +15,14 @@ use serde::Serialize;
 
 use crate::AppState;
 use crate::api::{ApiError, authenticate_moderator};
+use crate::db::DbError;
 
 /// A copy older than this is old. The timer makes one a day, so one day may be missed.
 pub const OLD_AFTER_SECS: u64 = 2 * 86_400;
+
+/// Backups have stopped if the newest copy is older than this. That is longer than [`OLD_AFTER_SECS`], because
+/// this sends a message to every moderator.
+pub const STOPPED_AFTER_SECS: u64 = 4 * 86_400;
 
 /// How far ahead of the server's clock the time of a copy may be. One further ahead was made with a wrong clock.
 const CLOCK_TOLERANCE_SECS: u64 = 300;
@@ -211,6 +216,28 @@ impl LastBackupResp {
             server_unix_ts: now,
         }
     }
+}
+
+/// Look at the backups, and if they have stopped or run again since the last look, store a message for the
+/// moderators. [`send_again`](crate::alert_retries::send_again) sends it. Waits [`LOOK_LIMIT`] at most for the
+/// file system.
+///
+/// # Errors
+///
+/// Returns [`DbError`] if the result cannot be stored.
+pub async fn watch(state: &AppState) -> Result<(), DbError> {
+    let newest = match state.last_backup().await {
+        LastBackup::NotSetUp => return state.db.forget_backup_looks(),
+        LastBackup::MadeAt(at) => Some(at),
+        LastBackup::NoneFound | LastBackup::Unreadable => None,
+    };
+    let change = state
+        .db
+        .record_backup_look(newest, state.clock.now_unix_ts())?;
+    if let Some(notice) = change {
+        tracing::warn!(?notice, "moderators are told about the backups");
+    }
+    Ok(())
 }
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {

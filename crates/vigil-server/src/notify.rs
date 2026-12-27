@@ -58,6 +58,9 @@ pub enum AlertKind {
     Notice(NoticeKind),
 }
 
+/// Stands for the device and the user in an alert that is about neither.
+pub(crate) const ABOUT_NOTHING: &str = "none";
+
 /// Notices the server raises without a [`TamperEventKind`] behind them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -93,6 +96,10 @@ pub enum NoticeKind {
     MoreAlerts,
     /// A moderator tests one of their own channels.
     ChannelTest,
+    /// The server has seen no new copy of its database for days.
+    BackupsStopped,
+    /// The server saw a new copy after [`Self::BackupsStopped`].
+    BackupsRunAgain,
 }
 
 impl NoticeKind {
@@ -120,6 +127,8 @@ impl NoticeKind {
             Self::WeeklyTimeUseDigest => "Weekly time-use digest",
             Self::MoreAlerts => "More alerts than were sent one by one",
             Self::ChannelTest => "Test: Vigil alerts reach you here",
+            Self::BackupsStopped => "Backups of the Vigil server have stopped",
+            Self::BackupsRunAgain => "Backups of the Vigil server run again",
         }
     }
 }
@@ -145,6 +154,8 @@ impl AlertKind {
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "WEEKLY_TIME_USE_DIGEST",
             Self::Notice(NoticeKind::MoreAlerts) => "MORE_ALERTS",
             Self::Notice(NoticeKind::ChannelTest) => "CHANNEL_TEST",
+            Self::Notice(NoticeKind::BackupsStopped) => "BACKUPS_STOPPED",
+            Self::Notice(NoticeKind::BackupsRunAgain) => "BACKUPS_RUN_AGAIN",
         }
     }
 
@@ -343,6 +354,10 @@ pub enum AlertDetails {
     },
     /// A test of a channel. There is nothing to read in the console.
     Test,
+    /// Backups of the server have stopped.
+    BackupsStopped,
+    /// Backups of the server run again.
+    BackupsRunAgain,
     /// The weekly time-use digest. It is the one alert with more text than the sign-in line.
     WeeklyTimeUse {
         /// First day of the week, `YYYY-MM-DD`.
@@ -358,7 +373,9 @@ pub enum AlertDetails {
 impl AlertDetails {
     fn metadata(&self) -> serde_json::Value {
         match self {
-            Self::None | Self::Test => serde_json::json!({}),
+            Self::None | Self::Test | Self::BackupsStopped | Self::BackupsRunAgain => {
+                serde_json::json!({})
+            }
             Self::MissedHeartbeat {
                 elapsed_sec,
                 heartbeat_grace_sec,
@@ -493,6 +510,18 @@ impl AlertDetails {
             }
             Self::Test => {
                 "Someone pressed the test button. Nothing happened on a device.".to_owned()
+            }
+            // Both can arrive days late, so they must stay true.
+            Self::BackupsStopped => {
+                "This is about the server, not about a person or a device. The server found no new backup of its \
+                 database for more than four days. If the server breaks, everything since the last backup is lost. \
+                 Please tell the person who runs the server. You get one more message when backups run again."
+                    .to_owned()
+            }
+            Self::BackupsRunAgain => {
+                "This is about the server, not about a person or a device. Backups of its database had stopped, and \
+                 the server found a new one. You need not do anything."
+                    .to_owned()
             }
             _ => SIGN_IN.to_owned(),
         }
@@ -1838,11 +1867,9 @@ impl AlertDispatcher {
         let mut found = Vec::new();
         for assignment in assignments {
             match db.list_alert_channels(&assignment.moderator_id) {
-                Ok(channels) => found.extend(channels.into_iter().filter(|channel| {
-                    let min_severity = TelemetrySeverity::parse(&channel.min_severity)
-                        .unwrap_or(TelemetrySeverity::Warn);
-                    channel.enabled && alert.severity >= min_severity
-                })),
+                Ok(channels) => {
+                    found.extend(channels.into_iter().filter(|c| c.takes(alert.severity)));
+                }
                 Err(err) => {
                     tracing::error!(
                         moderator_id = assignment.moderator_id,
@@ -1863,8 +1890,8 @@ impl AlertDispatcher {
         let alert = AlertMessage::new(
             TelemetrySeverity::Warn,
             NoticeKind::ChannelTest,
-            "none",
-            "none",
+            ABOUT_NOTHING,
+            ABOUT_NOTHING,
             now,
             &AlertDetails::Test,
         );

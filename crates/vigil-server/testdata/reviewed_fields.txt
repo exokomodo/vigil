@@ -57,6 +57,9 @@ column audit_log.entry_hash TEXT clear
 column audit_log.id INTEGER clear
 column audit_log.prev_hash TEXT clear
 column audit_log.target_id TEXT clear
+column backup_watch.id INTEGER clear
+column backup_watch.newest_at INTEGER clear
+column backup_watch.stopped INTEGER clear
 column block_suggestions.answer_reason TEXT private
 column block_suggestions.answered_at INTEGER clear
 column block_suggestions.answered_by TEXT clear

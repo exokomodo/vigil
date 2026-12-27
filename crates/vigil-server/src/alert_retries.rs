@@ -3,6 +3,8 @@
 //!
 //! A row in `alert_retries` says which channel lacks which alert. It is stored before the first attempt, so it
 //! survives a stop of the server.
+//!
+//! Messages about [backups of the server](crate::backups) wait in the same table, for their first attempt too.
 
 use vigil_core::TamperEventKind;
 
@@ -25,6 +27,18 @@ pub const RETRIED_KINDS: [AlertKind; 10] = [
     AlertKind::Notice(NoticeKind::ReleaseKeysChanged),
     AlertKind::Notice(NoticeKind::RulesLoosened),
     AlertKind::Notice(NoticeKind::RulesMayBeLoosened),
+];
+
+/// The kinds that are about the server, with what they say. They go to the channels of all moderators.
+const SERVER_KINDS: [(AlertKind, AlertDetails); 2] = [
+    (
+        AlertKind::Notice(NoticeKind::BackupsStopped),
+        AlertDetails::BackupsStopped,
+    ),
+    (
+        AlertKind::Notice(NoticeKind::BackupsRunAgain),
+        AlertDetails::BackupsRunAgain,
+    ),
 ];
 
 /// One attempt to give an alert to a channel that has a row for it.
@@ -101,7 +115,8 @@ impl Attempt {
 
 /// Start sending the alerts that are due again, each to the one channel that lacks it. Does not wait for the
 /// deliveries. An alert is dropped if its channel is no longer one of the user's moderators', is switched off,
-/// or does not take its severity any more.
+/// or does not take its severity any more. A message about backups is dropped if the operator no longer names a
+/// directory for them.
 ///
 /// # Errors
 ///
@@ -109,7 +124,15 @@ impl Attempt {
 pub fn send_again(state: &AppState) -> Result<(), DbError> {
     let now = state.clock.now_unix_ts();
     for due in state.db.claim_alert_retries(now)? {
-        let Some(kind) = RETRIED_KINDS.into_iter().find(|k| k.as_str() == due.kind) else {
+        let about_server = SERVER_KINDS.iter().find(|(k, _)| k.as_str() == due.kind);
+        if about_server.is_some() && state.backup_dir.is_none() {
+            state.db.finish_alert_retry(due.id)?;
+            continue;
+        }
+        let known = about_server
+            .map(|(kind, _)| *kind)
+            .or_else(|| RETRIED_KINDS.into_iter().find(|k| k.as_str() == due.kind));
+        let Some(kind) = known else {
             // Only a newer version can have stored it. The row stays until the attempts are used up.
             tracing::error!(
                 kind = due.kind,
@@ -117,9 +140,23 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
             );
             continue;
         };
-        let alert = late_alert(&due, kind);
-        let (channels, errors) = AlertDispatcher::user_channels(&state.db, &due.user_id, &alert);
-        if let Some(channel) = channels.into_iter().find(|c| c.id == due.channel_id) {
+        let (alert, channels, all_read) = if let Some((_, details)) = about_server {
+            let channels = state.db.every_alert_channel().inspect_err(
+                |err| tracing::error!(error = %err, "failed to load the alert channels"),
+            );
+            let all_read = channels.is_ok();
+            let alert = stored_alert(&due, kind, details);
+            (alert, channels.unwrap_or_default(), all_read)
+        } else {
+            let alert = late_alert(&due, kind);
+            let (channels, errors) =
+                AlertDispatcher::user_channels(&state.db, &due.user_id, &alert);
+            (alert, channels, errors.is_empty())
+        };
+        let channel = channels
+            .into_iter()
+            .find(|c| c.id == due.channel_id && c.takes(alert.severity));
+        if let Some(channel) = channel {
             let attempt = Attempt {
                 id: due.id,
                 number: due.attempt,
@@ -129,7 +166,7 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
             let _ = state
                 .dispatcher
                 .start_later_delivery(&state.db, channel, &alert, attempt);
-        } else if errors.is_empty() {
+        } else if all_read {
             state.db.finish_alert_retry(due.id)?;
         }
     }
@@ -139,14 +176,19 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
 /// The alert as it is sent again: the same kind, severity and time, without the details that were in it.
 fn late_alert(due: &DueAlert, kind: AlertKind) -> AlertMessage {
     let silence = kind == AlertKind::Event(TamperEventKind::CriticalDeadman);
+    let details = AlertDetails::Late {
+        heard_since: silence.then_some(due.heard_since),
+    };
+    stored_alert(due, kind, &details)
+}
+
+fn stored_alert(due: &DueAlert, kind: AlertKind, details: &AlertDetails) -> AlertMessage {
     AlertMessage::new(
         due.severity,
         kind,
         due.device_id.clone(),
         due.user_id.clone(),
         due.raised_at,
-        &AlertDetails::Late {
-            heard_since: silence.then_some(due.heard_since),
-        },
+        details,
     )
 }
