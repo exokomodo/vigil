@@ -139,6 +139,37 @@ switch on yet.
 before the fields warns that it does not know them, and signs the policy without them. An older server stores the
 policy without checking them, does not ask for the list, and may delete the list later as unused.
 
+### Closing denied apps
+
+`apps.close_denied` is optional and `false` by default. `true` says that a computer closes the apps in `apps.deny`, also
+those that run already (#529). Without it, `apps.deny` alone closes nothing on a computer. **No client follows it yet**,
+so signing it changes nothing on a device. `vigilctl sign-policy` and the console say so.
+
+It is left out of the payload when it is off, so a policy without it keeps its bytes, hash and signature, and it stays
+under the `v1` prefix. A policy signed before the field closes nothing for `apps.deny`, also after an update.
+
+`check_close_denied` in `crates/vigil-core/src/close_denied.rs` says for which names an ally may turn it on. The server
+refuses a policy with any of these with 400, and `vigilctl sign-policy` will not sign it. Both name the app and say what
+to do:
+
+| Name in `apps.deny` | Why |
+| --- | --- |
+| An interpreter, shell, runtime or sandbox, such as `python3`, `java`, `node` or `electron`, with or without a version | Many programs run under it, and all of them would close |
+| A program that [Vigil never closes](./platforms.md#closing-apps-on-linux) | A person could lose their session or could not use the computer |
+
+- Without the field, every name in `apps.deny` is accepted, as before. A device does not refuse a signed policy for this.
+- For a browser or a launcher, `vigilctl sign-policy` warns that everything in it closes too. The console says that for
+  every such policy.
+- The comparison of two policies names the switch and the denied apps, and calls turning it on tighter.
+- No starter profile turns it on.
+
+A client older than the field accepts the policy and ignores the field. It goes on doing with `apps.deny` what it did
+before, so apps stay open there.
+
+**Upgrade order:** the server first, then the clients that will follow the field, then `vigilctl`. A `vigilctl` from
+before the field warns that it does not know it, and signs the policy without it. An older server stores the policy
+without checking the names.
+
 ### Sites that content analysis leaves out
 
 `local_ai.excluded_sites` is an optional list of sites that content analysis never looks at. An ally can add sites with

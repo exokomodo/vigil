@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::close_denied::{CloseDeniedError, check_close_denied};
 use crate::excluded_sites::{ExcludedSitesError, check_excluded_sites};
 use crate::hidden_pictures::{HiddenPicturesError, check_hidden_pictures};
 use crate::interrupts::{InterruptsError, check_interrupts, check_steps_are_known};
@@ -84,7 +85,7 @@ pub enum LimitProblem {
 }
 
 /// Why a policy is refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PolicyLimitError {
     /// The policy has more than [`MAX_APP_LIMITS`] limits.
     #[error("apps.limits may hold at most {MAX_APP_LIMITS} limits")]
@@ -109,13 +110,17 @@ pub enum PolicyLimitError {
     /// The policy names a list for hiding pictures that no device would use.
     #[error("safesearch: {0}")]
     HiddenPictures(#[from] HiddenPicturesError),
+    /// The policy closes denied apps, and denies a name for which nobody may do that.
+    #[error("apps.close_denied: {0}")]
+    CloseDenied(#[from] CloseDeniedError),
     /// The section about the prompts on a blocked page is outside its bounds.
     #[error("interrupts: {0}")]
     Interrupts(#[from] InterruptsError),
 }
 
 /// Check how long `policy` lets a device be silent, its `unlisted_sites`, its `interrupts`, its
-/// `local_ai.excluded_sites`, the list that it names for hiding pictures, and every limit in `policy.apps.limits`.
+/// `local_ai.excluded_sites`, the list that it names for hiding pictures, the denied apps that it closes, and every
+/// limit in `policy.apps.limits`.
 ///
 /// # Errors
 ///
@@ -124,6 +129,7 @@ pub fn check_policy_limits(policy: &PolicyBundle) -> Result<(), PolicyLimitError
     check_silence_limits(&policy.enforcement)?;
     check_excluded_sites(&policy.local_ai.excluded_sites)?;
     check_hidden_pictures(policy)?;
+    check_close_denied(&policy.apps)?;
     if let Some(section) = &policy.unlisted_sites {
         // A policy that has no canonical form cannot be signed either.
         let payload_bytes = to_canonical_string(policy).map_or(usize::MAX, |text| text.len());

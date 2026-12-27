@@ -968,6 +968,9 @@ fn cmd_sign_policy(
     for warning in known_sites::warnings(policy, known_sites)? {
         eprintln!("warning: {warning}");
     }
+    for warning in block_choices::close_warnings(policy) {
+        eprintln!("warning: {warning}");
+    }
     block_choices::ask_first(policy)?;
     if policy.interrupts.is_some() {
         eprintln!(

@@ -265,6 +265,11 @@ pub struct AppSchedule {
 pub struct AppsConfig {
     /// Explicitly denied application IDs.
     pub deny: Vec<String>,
+    /// Whether a computer closes the apps in `deny`. Left out when off, so a policy without it serializes as it did
+    /// before the field existed. No client follows it yet. [`crate::check_close_denied`] says for which names an ally
+    /// may turn it on.
+    #[serde(skip_serializing_if = "is_false")]
+    pub close_denied: bool,
     /// Time-bounded curfew schedules.
     pub schedules: Vec<AppSchedule>,
     /// Time budgets, blocked hours, open limits and cool-downs. Left out when empty, so a policy
@@ -1678,6 +1683,7 @@ mod tests {
             },
             apps: AppsConfig {
                 deny: vec!["com.example.torbrowser".to_owned()],
+                close_denied: false,
                 schedules: vec![AppSchedule {
                     id: "night-curfew".to_owned(),
                     apps: vec!["category:browsers".to_owned()],

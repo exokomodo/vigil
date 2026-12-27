@@ -278,7 +278,8 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   On Linux limits and curfews are **measured, reported and enforced in part**: the daemon
   [closes an app that is opened although it is denied](#closing-apps-on-linux), and one that ran before after a notice, if
   notices were set up.
-  The list `apps.deny` alone closes nothing there. [App limits on Linux](#linux) has the details. The Android app blocks
+  The list `apps.deny` alone closes nothing there, also with [`apps.close_denied`](./protocol.md#closing-denied-apps),
+  which no client follows yet. [App limits on Linux](#linux) has the details. The Android app blocks
   [what is blocked at every hour](#blocked-apps-on-android) and nothing else of this section. The Apple shims do not evaluate it.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
 - The extension takes its settings from managed browser storage. Only the switches in `safesearch` and `unlisted_sites`

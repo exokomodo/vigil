@@ -277,6 +277,7 @@ pub fn build_starter_policy(
             },
             AppsConfig {
                 deny: Vec::new(),
+                close_denied: false,
                 schedules: vec![AppSchedule {
                     id: "nightly-rest-curfew".to_owned(),
                     apps: vec!["category:social".to_owned(), "category:video".to_owned()],

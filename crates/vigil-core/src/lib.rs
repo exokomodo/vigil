@@ -15,6 +15,7 @@ pub mod blocklist;
 pub mod browsers;
 pub mod categories;
 pub mod clock;
+pub mod close_denied;
 pub mod close_order;
 pub mod content;
 pub mod cross_check;
@@ -99,6 +100,9 @@ pub use blocklist::{
 pub use browsers::{BrowserProblem, BrowserReport, BrowserResolution, ExtensionState};
 pub use categories::{CategoryListState, CategoryReport};
 pub use clock::{ClockGuard, ClockHealth, ClockTamperReason, DEFAULT_MAX_WALL_DRIFT_SECS};
+pub use close_denied::{
+    CloseDeniedError, check_close_denied, closed_with_contents, is_shared_name,
+};
 pub use close_order::{
     CLOSER_VERSION, CloseOrder, CloserAnswer, CloserMessage, CloserRefusal, CloserRequest,
     MAX_CLOSER_REQUEST_BYTES, ObservedProcess, is_account_of_a_person,

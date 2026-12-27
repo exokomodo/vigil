@@ -1297,6 +1297,64 @@ fn cli_signs_hiding_pictures_and_says_what_that_means() {
 }
 
 #[test]
+fn cli_signs_closing_denied_apps_and_says_what_that_means() {
+    let dir = unique_temp_dir("close-denied");
+    let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
+    let [key, plain, closing] = ["key.json", "plain.toml", "closing.toml"].map(path);
+    run_ok(&["keygen", "--out", &key]);
+    let write = |file: &str, apps: &str| {
+        let text = format!(
+            "policy_id = \"pol\"\npolicy_version = 1\nuser_id = \"usr\"\nissued_at = 1\nnot_before = 1\n\
+             expires_at = 2\n[apps]\n{apps}\n"
+        );
+        fs::write(file, text).expect("write policy");
+    };
+    let sign = |policy: &str| run_shown(&["sign-policy", "--policy", policy, "--key", &key]);
+
+    write(&plain, r#"deny = ["supertux", "python3"]"#);
+    let (envelope, said) = sign(&plain);
+    assert!(!envelope.contains("close_denied") && !said.contains("close"));
+
+    write(&closing, "deny = [\"supertux\"]\nclose_denied = true");
+    let (envelope, said) = sign(&closing);
+    assert!(envelope.contains("close_denied"));
+    for part in [
+        "Tell the person",
+        "no Vigil client follows apps.close_denied yet",
+    ] {
+        assert!(said.contains(part), "{part}");
+    }
+    assert!(!said.contains("browsers and launchers"));
+    let changes = run_ok(&["compare-policies", "--old", &plain, "--new", &closing]);
+    assert!(changes.contains("Closes denied apps on computers"));
+
+    write(
+        &closing,
+        "deny = [\"steam\", \"firefox\", \"supertux\"]\nclose_denied = true",
+    );
+    assert!(
+        sign(&closing)
+            .1
+            .contains("such as every tab or game: steam, firefox\n")
+    );
+    write(&closing, "close_denied = true");
+    assert!(sign(&closing).1.contains("names no app"));
+
+    let refused = ["sign-policy", "--policy", &closing, "--key", &key];
+    for (name, expected) in [
+        ("python3", "many programs run under the name 'python3'"),
+        ("gnome-shell", "Vigil never closes 'gnome-shell'"),
+    ] {
+        write(
+            &closing,
+            &format!("deny = [\"{name}\"]\nclose_denied = true"),
+        );
+        assert_refused(&refused, expected);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_sign_policy_refuses_app_limits_outside_the_bounds() {
     let dir = unique_temp_dir("app-limits");
     let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
