@@ -21,6 +21,7 @@ const PAGE_HOSTS = new Set([
     "not_listed",
     "list_missing",
 ]);
+const PICTURE_HOSTS = new Set(["known", "approved", "unknown", "list_missing"]);
 function startClock(reached) {
     try {
         return new SignedClock(reached);
@@ -60,7 +61,7 @@ function readRules(stored, keys) {
     if (typeof block_unlisted_sites !== "boolean") {
         throw new TypeError("these are not the rules of an ally");
     }
-    // Rules from before this extension knew the next two. The next copy of the policy says what it has.
+    // Rules from before this extension knew the next ones. The next copy of the policy says what it has.
     const excluded_sites = rules.excluded_sites ?? null;
     if (excluded_sites !== null && !isTextList(excluded_sites)) {
         throw new TypeError("these are not the rules of an ally");
@@ -69,8 +70,16 @@ function readRules(stored, keys) {
     if (interrupts !== null && !isInterrupts(interrupts)) {
         throw new TypeError("these are not the rules of an ally");
     }
+    const hide_unknown_site_images = rules.hide_unknown_site_images ?? null;
+    const approved_sites = rules.approved_sites ?? [];
+    if (![null, true, false].includes(hide_unknown_site_images) || !isTextList(approved_sites)) {
+        throw new TypeError("these are not the rules of an ally");
+    }
     const isForKeys = rules.ally === keys.ally && rules.device === keys.device && isForUser(rules, keys);
-    return isForKeys ? { ...rules, block_unlisted_sites, excluded_sites, interrupts } : null;
+    if (!isForKeys)
+        return null;
+    const later = { excluded_sites, interrupts, hide_unknown_site_images, approved_sites };
+    return { ...rules, block_unlisted_sites, ...later };
 }
 export class DaemonLink {
     #keys;
@@ -90,10 +99,15 @@ export class DaemonLink {
     #front = null;
     /** An older daemon ends the connection over a message that it does not know. */
     #readsFront = false;
-    /** The same goes for a question about a host. */
-    #answersHosts = false;
+    /** The same goes for each question about a host, and for whether pictures are hidden. */
+    #answers = new Set();
     /** Who waits for the answer about a host. */
-    #questions = new Map();
+    #questions = {
+        page: new Map(),
+        pictures: new Map(),
+    };
+    /** Whether the daemon was told that this browser hides pictures on unknown sites. */
+    #saidHides = false;
     /** `null` unless an administrator set the keys that grants are checked with. */
     static forPolicy(policy, host) {
         if (!policy?.ally_public_key || !policy.server_public_key || !policy.device_id) {
@@ -147,8 +161,10 @@ export class DaemonLink {
             let work = Promise.resolve();
             port.onMessage.addListener((message) => {
                 if (isAnswer(message)) {
-                    if (this.#port === port)
-                        this.#settle(message.host, message.page);
+                    if (this.#port === port) {
+                        const question = Object.hasOwn(message, "pictures") ? "pictures" : "page";
+                        this.#settle(question, message.host, message[question]);
+                    }
                     return;
                 }
                 work = work.then(() => this.#take(port, message)).then(resolve, resolve);
@@ -189,29 +205,57 @@ export class DaemonLink {
         // No website has such a name.
         if (host.length > MAX_HOST_LENGTH)
             return "not_listed";
-        const late = new Promise((resolve) => setTimeout(() => resolve(null), ANSWER_TIMEOUT_MS));
-        return Promise.race([this.#ask(host), late]);
+        const page = await this.#answerInTime("page", host);
+        return PAGE_HOSTS.has(page) ? page : null;
     }
-    async #ask(host) {
+    /**
+     * What the daemon says about the pictures of a document at `host`, or `null` if it does not say in time, is too old to
+     * know, says something else, or follows no such rule. This is not signed either.
+     */
+    async picturesAt(host) {
+        if (host.length > MAX_HOST_LENGTH)
+            return "unknown";
+        const pictures = await this.#answerInTime("pictures", host);
+        return PICTURE_HOSTS.has(pictures) ? pictures : null;
+    }
+    #answerInTime(question, host) {
+        const late = new Promise((resolve) => setTimeout(() => resolve(null), ANSWER_TIMEOUT_MS));
+        return Promise.race([this.#ask(question, host), late]);
+    }
+    async #ask(question, host) {
         await this.#answered;
         const port = this.#port;
-        if (!port || !this.#answersHosts)
+        if (!port || !this.#answers.has(question))
             return null;
         return new Promise((resolve) => {
-            this.#questions.set(host, [...(this.#questions.get(host) ?? []), resolve]);
+            const waiting = this.#questions[question];
+            waiting.set(host, [...(waiting.get(host) ?? []), resolve]);
             try {
-                port.postMessage({ host });
+                port.postMessage(question === "page" ? { host } : { document: host });
             }
             catch {
                 resolve(null);
             }
         });
     }
-    #settle(host, page) {
-        const waiting = this.#questions.get(host) ?? [];
-        this.#questions.delete(host);
+    #settle(question, host, answer) {
+        const waiting = this.#questions[question].get(host) ?? [];
+        this.#questions[question].delete(host);
         for (const resolve of waiting)
-            resolve(PAGE_HOSTS.has(page) ? page : null);
+            resolve(answer);
+    }
+    /** Tells the daemon whether this browser hides pictures on unknown sites, when that changes. */
+    #reportHides(hides) {
+        if (!this.#answers.has("pictures") || hides === this.#saidHides)
+            return;
+        try {
+            this.#port?.postMessage({ hides_pictures: hides });
+            this.#saidHides = hides;
+        }
+        catch (error) {
+            // The daemon goes on counting this browser as one that does not follow the rule.
+            console.error("vigil: hiding of pictures not reported", error);
+        }
     }
     /**
      * The newest rules that the ally signed, or `null` if none have arrived yet. With `wait`, it gives the daemon time to
@@ -303,12 +347,15 @@ export class DaemonLink {
         this.#port = null;
         this.#grants = [];
         this.#readsFront = false;
-        this.#answersHosts = false;
-        for (const host of [...this.#questions.keys()])
-            this.#settle(host, null);
+        this.#answers = new Set();
+        this.#saidHides = false;
+        for (const question of ["page", "pictures"]) {
+            for (const host of [...this.#questions[question].keys()])
+                this.#settle(question, host, null);
+        }
     }
     async #take(port, message) {
-        const { time, grants, policy, uses, reads_front, answers_hosts } = (message ?? {});
+        const { time, grants, policy, uses, reads_front, answers_hosts, answers_pictures } = (message ?? {});
         const { ally, server, device } = this.#keys;
         const signedTime = await verifyServerTime(time, server, device);
         const clock = await this.#clock;
@@ -320,7 +367,8 @@ export class DaemonLink {
         if (this.#port !== port) {
             return;
         }
-        if (rules && isForUser(rules, this.#keys) && isNewer(rules, knownRules)) {
+        const isAccepted = rules !== null && isForUser(rules, this.#keys) && isNewer(rules, knownRules);
+        if (isAccepted) {
             this.#rules = Promise.resolve(rules);
             void this.#host
                 .saveRules({ ally, device, ...rules })
@@ -330,7 +378,9 @@ export class DaemonLink {
         if (knownUses)
             this.#syncUses(knownUses, usable, uses);
         this.#grants = usable;
-        this.#answersHosts = answers_hosts === true;
+        const answers = [["page", answers_hosts], ["pictures", answers_pictures]];
+        this.#answers = new Set(answers.filter(([, does]) => does === true).map(([question]) => question));
+        this.#reportHides((isAccepted ? rules : knownRules)?.hide_unknown_site_images === true);
         if (reads_front === true && !this.#readsFront) {
             this.#readsFront = true;
             this.tellFront(this.#front);
@@ -357,7 +407,8 @@ function isAnswer(message) {
 function isNewer(rules, known) {
     if (!known)
         return true;
-    const isFuller = rules.policy_version === known.policy_version && (known.excluded_sites === null || known.interrupts === null);
+    const isFuller = rules.policy_version === known.policy_version &&
+        [known.excluded_sites, known.interrupts, known.hide_unknown_site_images].includes(null);
     return rules.user_id === known.user_id && (isFuller || rules.policy_version > known.policy_version);
 }
 /** The kinds that open pages. */

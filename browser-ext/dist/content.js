@@ -15,6 +15,70 @@ function hide() {
 function hidePictures(on) {
     root?.toggleAttribute("data-vigil-hide-pictures", on);
 }
+/** For pictures.css. An SVG document has this too. */
+const UNKNOWN_SITE = "data-vigil-unknown-site";
+/**
+ * Hides the pictures of this document, also if a script of the page writes its root anew. What it returns shows them. A
+ * page can make a part of itself visible while its root is hidden, and an SVG document has no such root.
+ */
+function hideUnknownPictures() {
+    const observer = new MutationObserver(() => mark());
+    const mark = () => {
+        const { documentElement } = document;
+        if (!documentElement || documentElement.hasAttribute(UNKNOWN_SITE))
+            return;
+        documentElement.toggleAttribute(UNKNOWN_SITE, true);
+        observer.observe(documentElement, { attributes: true, attributeFilter: [UNKNOWN_SITE] });
+    };
+    mark();
+    observer.observe(document, { childList: true });
+    return () => {
+        observer.disconnect();
+        document.documentElement?.toggleAttribute(UNKNOWN_SITE, false);
+    };
+}
+/** Says at the bottom of the page why its pictures are hidden. The styles and scripts of the page do not reach it. */
+function showNotice({ title, text }) {
+    if (!root)
+        return;
+    const element = (tag, styles, content = "") => {
+        const made = document.createElement(tag);
+        made.textContent = content;
+        for (const [name, value] of Object.entries(styles))
+            made.style.setProperty(name, value, "important");
+        return made;
+    };
+    const host = element("vigil-notice", {
+        all: "initial",
+        position: "fixed",
+        inset: "auto 0 0 0",
+        "z-index": "2147483647",
+        display: "block",
+    });
+    const box = element("section", {
+        display: "flex",
+        "align-items": "flex-start",
+        gap: "16px",
+        padding: "10px 16px",
+        background: "#1f2937",
+        color: "#f9fafb",
+        font: "15px/1.45 system-ui, sans-serif",
+    });
+    box.setAttribute("aria-label", "Vigil");
+    const words = element("div", { flex: "1" });
+    words.append(element("strong", {}, title), ...text.map((line) => element("p", { margin: "2px 0 0" }, line)));
+    const close = element("button", { font: "inherit", padding: "4px 12px", color: "#1f2937", background: "#f9fafb", border: "0", "border-radius": "4px" }, "Close");
+    close.addEventListener("click", () => host.remove());
+    box.append(words, close);
+    host.attachShadow({ mode: "closed" }).append(box);
+    const show = () => root.append(host);
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", show, { once: true });
+    }
+    else {
+        show();
+    }
+}
 function block(blockedUrl) {
     hide();
     window.stop();
@@ -29,12 +93,18 @@ function block(blockedUrl) {
  */
 function guardDocument() {
     hide();
+    const showPictures = hideUnknownPictures();
     chrome.runtime.sendMessage({ type: "vigil:check_document", embedded: window !== window.top }, (resp) => {
         if (chrome.runtime.lastError || resp?.blockedUrl === undefined)
             return;
         if (resp.blockedUrl === null) {
             // Before anything is shown.
             hidePictures(resp.hidePictures === true);
+            // An answer that does not say it is no reason to show them.
+            if (resp.unknownSite === null)
+                showPictures();
+            else if (resp.unknownSite && window === window.top)
+                showNotice(resp.unknownSite);
             root?.style.removeProperty("visibility");
             guardLabel();
             watchPictures();

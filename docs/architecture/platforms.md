@@ -292,7 +292,7 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
 | Policy section | Linux daemon | Apple and Android shims | Browser extension |
 | --- | --- | --- | --- |
 | `domains` | Yes | Yes | Yes |
-| `safesearch` | Yes, in DNS, without the switches for image and video search | Yes, in DNS, without those switches | Only [those switches](#browser-extension), on Linux. No client [hides pictures on unknown sites](./protocol.md#hiding-pictures-on-unknown-sites) yet. The Linux daemon fetches the list for it, says for each host whether pictures stay, and reports which browsers follow the rule |
+| `safesearch` | Yes, in DNS, without the switches for image and video search | Yes, in DNS, without those switches | Only [those switches](#browser-extension) and [hidden pictures on unknown sites](#hidden-pictures-on-unknown-sites), on Linux |
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
@@ -785,6 +785,27 @@ With such a policy, the extension asks the daemon about the host of every page b
   a page.
 - **A page that is open** stays when the policy changes, until it is loaded again. A new address that it gives itself is
   on the same host and is not asked about.
+
+#### Hidden pictures on unknown sites
+
+With [a policy that says so](./protocol.md#hiding-pictures-on-unknown-sites), the extension asks the daemon whether the
+site of each document keeps its pictures. A document in a frame is asked about by its own host.
+
+- **No picture is shown before the answer.** `content.ts` marks each document as it begins, and takes the mark away only
+  when the answer is that pictures stay.
+- **Hidden are** pictures, videos, canvases, pictures in SVG and pictures that the style of the page puts behind text or
+  in borders and lists (`pictures.css`). Each keeps its place, with a dashed line around it. Drawings that the page has as
+  SVG stay. The sound of a video stays too. Not every way in which a page can show a picture is covered.
+- **Text, links and forms work as before**, and screen readers still get the alternative text of each picture.
+- **The page says why**, in a bar at its bottom that can be closed: that the site is not on the list, that there is no
+  list, or that Vigil on this computer did not answer. It says how to ask the ally for the site. A frame shows no bar.
+- **Without an answer pictures are hidden**: if the daemon does not run, is silent for 2 seconds, is older than the
+  question, or answers something that the extension does not know. Only places to get help and the sites in
+  `domains.allow` keep them then. The extension keeps those names with the rest of the policy.
+- **A grant that the extension checked itself keeps the pictures** of its site. A single-use one begins with the page.
+- **A page that is open** stays as it is when the policy changes, until it is loaded again.
+- **Reported as followed** is only a browser whose extension said that it hides pictures. An older extension does not
+  say so.
 
 After a [release](../linux-hardening.md#7-after-a-release) the extension stops asking once its settings are removed.
 

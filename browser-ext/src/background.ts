@@ -10,6 +10,7 @@ import { DaemonLink, type Exceptions, type LinkHost, type NativePort, type PageH
 import { usableEngines } from "./engines.js";
 import {
   collectSafeModeSelectors,
+  domainMatchesPattern,
   evaluateUrl,
   findDeniedTerm,
   parseUrlComponents,
@@ -23,10 +24,10 @@ import { Moments } from "./moments.js";
 import { pageAddress } from "./page-address.js";
 import { judgePage } from "./page-exclusions.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
-import type { UnlistedReason } from "./reason.js";
+import { describeHiddenPictures, type PicturesNotice, type UnlistedReason } from "./reason.js";
 import { type SiteCategory, categoryOfSite } from "./site-categories.js";
 import { StepTabs } from "./step-tabs.js";
-import { readUsageState, subjectOf, switchTo, type UsageAttributes } from "./usage.js";
+import { isHelpSite, readUsageState, subjectOf, switchTo, type UsageAttributes } from "./usage.js";
 
 /** What content.ts of one frame is told. */
 type FrameMessage =
@@ -409,6 +410,29 @@ async function mustHidePictures(url: string, wait: boolean): Promise<boolean> {
   return !(await isAlreadyOpened(url, current, wait));
 }
 
+/**
+ * What the document at `url` says about its pictures, which are hidden because its host is neither known nor approved, or
+ * null if they stay. Without an answer of the daemon they are hidden, except on what the ally approved by name and on
+ * places to get help. A page can begin the use of a single-use grant, and a frame cannot.
+ */
+async function judgeUnknownSite(url: string, isEmbedded: boolean): Promise<PicturesNotice | null> {
+  const current = await policy;
+  const daemon = linkFor(current);
+  const rules = await daemon?.signedRules(true);
+  if (!current || !daemon || rules?.hide_unknown_site_images !== true) {
+    return null;
+  }
+  const host = URL.canParse(url) ? new URL(url).hostname : "";
+  const found = await daemon.picturesAt(host);
+  const staysWithoutAnswer = (): boolean =>
+    isHelpSite(host) || rules.approved_sites.some((site) => domainMatchesPattern(host, site));
+  if (found === "known" || found === "approved" || (found === null && staysWithoutAnswer())) {
+    return null;
+  }
+  const isOpened = await (isEmbedded ? isAlreadyOpened(url, current, true) : isExcepted(url, current, true));
+  return isOpened ? null : describeHiddenPictures(host, found ?? "daemon_silent");
+}
+
 /** Whether an ally allows everything at `url` now. The page itself is open, so this begins no use of a grant. */
 async function isAlreadyOpened(url: string, current: ExtensionPolicy, wait: boolean): Promise<boolean> {
   const allowed = await exceptions(wait);
@@ -463,11 +487,12 @@ async function checkDocument(
   url: string,
   isEmbedded: boolean,
   tabId = NO_TAB,
-): Promise<{ blockedUrl: string | null; hidePictures: boolean }> {
+): Promise<{ blockedUrl: string | null; hidePictures: boolean; unknownSite: PicturesNotice | null }> {
   const blockedUrl = await (isEmbedded
     ? blockedUrlFor(url, true, hasNumericHost(url) ? tabId : undefined)
     : blockedUrlForPage(url, tabId));
-  return { blockedUrl, hidePictures: await mustHidePictures(url, true) };
+  const unknownSite = blockedUrl === null ? await judgeUnknownSite(url, isEmbedded) : null;
+  return { blockedUrl, hidePictures: await mustHidePictures(url, true), unknownSite };
 }
 
 /** The address each tab is being judged for. A tab may go elsewhere before the policy is loaded. */

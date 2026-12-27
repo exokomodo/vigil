@@ -7,7 +7,7 @@
 import { isBlockedForLabel } from "./adult-label.js";
 import { DaemonLink } from "./daemon-link.js";
 import { usableEngines } from "./engines.js";
-import { collectSafeModeSelectors, evaluateUrl, findDeniedTerm, parseUrlComponents, } from "./filter.js";
+import { collectSafeModeSelectors, domainMatchesPattern, evaluateUrl, findDeniedTerm, parseUrlComponents, } from "./filter.js";
 import { helpFor } from "./help.js";
 import { areImageResults, areVideoResults } from "./media-results.js";
 import { hidesPictures, isSearchEngine, judgeMediaSearch } from "./media-search.js";
@@ -16,9 +16,10 @@ import { Moments } from "./moments.js";
 import { pageAddress } from "./page-address.js";
 import { judgePage } from "./page-exclusions.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
+import { describeHiddenPictures } from "./reason.js";
 import { categoryOfSite } from "./site-categories.js";
 import { StepTabs } from "./step-tabs.js";
-import { readUsageState, subjectOf, switchTo } from "./usage.js";
+import { isHelpSite, readUsageState, subjectOf, switchTo } from "./usage.js";
 /** The policy in force, or null when it cannot be read. Null blocks every page. */
 function loadPolicy() {
     const managed = chrome.storage.managed;
@@ -278,6 +279,27 @@ async function mustHidePictures(url, wait) {
     }
     return !(await isAlreadyOpened(url, current, wait));
 }
+/**
+ * What the document at `url` says about its pictures, which are hidden because its host is neither known nor approved, or
+ * null if they stay. Without an answer of the daemon they are hidden, except on what the ally approved by name and on
+ * places to get help. A page can begin the use of a single-use grant, and a frame cannot.
+ */
+async function judgeUnknownSite(url, isEmbedded) {
+    const current = await policy;
+    const daemon = linkFor(current);
+    const rules = await daemon?.signedRules(true);
+    if (!current || !daemon || rules?.hide_unknown_site_images !== true) {
+        return null;
+    }
+    const host = URL.canParse(url) ? new URL(url).hostname : "";
+    const found = await daemon.picturesAt(host);
+    const staysWithoutAnswer = () => isHelpSite(host) || rules.approved_sites.some((site) => domainMatchesPattern(host, site));
+    if (found === "known" || found === "approved" || (found === null && staysWithoutAnswer())) {
+        return null;
+    }
+    const isOpened = await (isEmbedded ? isAlreadyOpened(url, current, true) : isExcepted(url, current, true));
+    return isOpened ? null : describeHiddenPictures(host, found ?? "daemon_silent");
+}
 /** Whether an ally allows everything at `url` now. The page itself is open, so this begins no use of a grant. */
 async function isAlreadyOpened(url, current, wait) {
     const allowed = await exceptions(wait);
@@ -322,7 +344,8 @@ async function checkDocument(url, isEmbedded, tabId = NO_TAB) {
     const blockedUrl = await (isEmbedded
         ? blockedUrlFor(url, true, hasNumericHost(url) ? tabId : undefined)
         : blockedUrlForPage(url, tabId));
-    return { blockedUrl, hidePictures: await mustHidePictures(url, true) };
+    const unknownSite = blockedUrl === null ? await judgeUnknownSite(url, isEmbedded) : null;
+    return { blockedUrl, hidePictures: await mustHidePictures(url, true), unknownSite };
 }
 /** The address each tab is being judged for. A tab may go elsewhere before the policy is loaded. */
 const judging = new Map();

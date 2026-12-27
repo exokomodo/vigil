@@ -222,7 +222,7 @@ test("rules that hide pictures say so, and need the list of known sites that the
   assert.doesNotMatch(text(rules()), /pictures/);
   assert.match(text(hiding({ known_sites_sha256: digest })), /neither on the list of known sites nor approved by you/);
   assert.match(text(hiding()), /nearly the whole web/);
-  assert.match(text(hiding()), /No Vigil client hides these pictures yet/);
+  assert.match(text(hiding()), /Only Vigil's browser extension hides these pictures/);
   assert.match(await knownSitesProblem(hiding({ known_sites_sha256: digest }), null), /Choose that file too/);
   assert.equal(await knownSitesProblem(hiding(), null), null);
   // A list for something that is off is not one that a device needs.

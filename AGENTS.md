@@ -221,7 +221,8 @@ reimplements `RegistrableDomain::from_host` in `crates/vigil-core/src/content.rs
 `crates/vigil-core/src/usage.rs`. `browser-ext/src/grants.ts` reimplements `verify_grant` and
 `verify_policy_with_unlisted_sites` in `crates/vigil-core/src/crypto.rs` and `verify_server_time` in `protocol.rs`, and both sides are tested with
 `browser_grants_kat.json` and `unlisted_sites_kat.json` in `crates/vigil-core/testdata/`. `browser-ext/src/daemon-link.ts`
-has the rules of `crates/vigil-core/src/grant_use.rs` and the names of `PageHost` in `unlisted_sites.rs` there.
+has the rules of `crates/vigil-core/src/grant_use.rs` and the names of `PageHost` in `unlisted_sites.rs` and
+`PictureHost` in `hidden_pictures.rs` there.
 `browser-ext/src/page-exclusions.ts` reimplements `crates/vigil-core/src/page_exclusions.rs`, both are tested with
 `page_exclusions_kat.json` there, and `browser-ext/src/private-sites.ts` is a copy of `data/page-exclusions.toml`.
 `browser-ext/src/interrupts.ts` reads the prompts of a policy like `Interrupts` and `check_interrupts` in

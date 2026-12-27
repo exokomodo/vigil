@@ -178,13 +178,13 @@ function parsePolicy(policy, deviceId) {
     if (typeof block_image_search !== "boolean" || typeof block_video_search !== "boolean") {
         return null;
     }
-    // Nothing here follows these two yet, but a device refuses a policy in which they are something else.
     const { hide_unknown_site_images = false, known_sites_sha256 } = safesearch;
     if (typeof hide_unknown_site_images !== "boolean" || typeof (known_sites_sha256 ?? "") !== "string") {
         return null;
     }
     const { excluded_sites = [] } = local_ai;
-    if (!isTextList(excluded_sites)) {
+    const approved_sites = hide_unknown_site_images && isObject(policy.domains) ? (policy.domains.allow ?? []) : [];
+    if (!isTextList(excluded_sites) || !isTextList(approved_sites)) {
         return null;
     }
     return {
@@ -195,6 +195,8 @@ function parsePolicy(policy, deviceId) {
         block_unlisted_sites,
         excluded_sites,
         interrupts,
+        hide_unknown_site_images,
+        approved_sites,
     };
 }
 /**

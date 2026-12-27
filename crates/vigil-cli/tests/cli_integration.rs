@@ -1267,7 +1267,7 @@ fn cli_signs_hiding_pictures_and_says_what_that_means() {
     for part in [
         "nearly the whole web",
         "Tell the person",
-        "no Vigil client follows safesearch.hide_unknown_site_images yet",
+        "only Vigil's browser extension hides these pictures",
     ] {
         assert!(said.contains(part), "{part}");
     }

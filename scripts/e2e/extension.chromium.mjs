@@ -160,6 +160,11 @@ class ChromiumPage extends Page {
     return answer?.result.value;
   }
 
+  /** What the page looks like, as a PNG in Base64. */
+  async screenshot() {
+    return (await this.browser.send("Page.captureScreenshot", { format: "png" }, this.sessionId)).data;
+  }
+
   /** The frame that shows an address beginning with `urlPrefix`, if there is one. It is from another website. */
   async frame(urlPrefix) {
     const target = await this.browser.target("iframe", urlPrefix);
