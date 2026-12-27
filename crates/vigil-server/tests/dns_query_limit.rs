@@ -35,7 +35,9 @@ struct Echo(AtomicUsize);
 impl GatewayUpstreamResolver for Echo {
     async fn forward(&self, query: &[u8]) -> Result<Vec<u8>, DnsGatewayError> {
         self.0.fetch_add(1, Ordering::Relaxed);
-        Ok(query.to_vec())
+        let mut answer = query.to_vec();
+        answer[2] |= 0x80;
+        Ok(answer)
     }
 }
 

@@ -31,7 +31,7 @@ use vigil_core::{
     DomainsConfig, EnforcementConfig, HealthFlags, HeartbeatPayload, KeywordsConfig, LocalAiConfig,
     ModeratorKeypair, PolicyBundle, ProtectionTier, RCODE_NOERROR, RCODE_NXDOMAIN, SVCB_PARAM_ECH,
     SafeSearchConfig, SafeSearchLevel, ServerKeypair, TYPE_A, TYPE_CNAME, TYPE_HTTPS,
-    TamperEventKind, TelemetryCounters, TelemetrySeverity, build_query, extract_cname_targets,
+    TamperEventKind, TelemetryCounters, TelemetrySeverity, build_query, extract_alias_targets,
     parse_query, sign_device_request, sign_heartbeat, verify_release,
 };
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
@@ -58,6 +58,7 @@ impl GatewayUpstreamResolver for MockGatewayUpstream {
         if let Some(template) = self.responses.get(&q.name) {
             let mut msg = DnsMessage::parse(template)?;
             msg.header.id = parsed.header.id;
+            msg.questions = parsed.questions;
             return Ok(msg.to_bytes()?);
         }
         let resp = DnsMessage {
@@ -221,8 +222,14 @@ struct FixedUpstream(Vec<u8>);
 
 #[async_trait]
 impl GatewayUpstreamResolver for FixedUpstream {
-    async fn forward(&self, _query: &[u8]) -> Result<Vec<u8>, DnsGatewayError> {
-        Ok(self.0.clone())
+    async fn forward(&self, query: &[u8]) -> Result<Vec<u8>, DnsGatewayError> {
+        let Ok(mut answer) = DnsMessage::parse(&self.0) else {
+            return Ok(self.0.clone());
+        };
+        let query = DnsMessage::parse(query)?;
+        answer.header.id = query.header.id;
+        answer.questions = query.questions;
+        Ok(answer.to_bytes()?)
     }
 }
 
@@ -364,7 +371,7 @@ async fn live_doh_dot_wireguard_and_gateway_witness_end_to_end() {
         DnsMessage::parse(&resp_google.bytes().await.expect("google bytes")).expect("parse");
     assert_eq!(parsed_google.header.rcode(), RCODE_NOERROR);
     assert_eq!(
-        extract_cname_targets(&parsed_google),
+        extract_alias_targets(&parsed_google).expect("targets"),
         vec!["forcesafesearch.google.com".to_owned()]
     );
 
@@ -459,7 +466,7 @@ async fn live_doh_dot_wireguard_and_gateway_witness_end_to_end() {
     client_stream.read_exact(&mut r2).await.expect("read r2");
     let parsed_r2 = DnsMessage::parse(&r2).expect("parse r2");
     assert_eq!(
-        extract_cname_targets(&parsed_r2),
+        extract_alias_targets(&parsed_r2).expect("targets"),
         vec!["forcesafesearch.google.com".to_owned()]
     );
 

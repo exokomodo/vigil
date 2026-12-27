@@ -178,7 +178,9 @@ Fetching over the network, storing, and the time between two heartbeats are left
 
 - A UDP DNS proxy (`crates/vigil-daemon/src/dns_proxy.rs`). It answers blocked names with `NXDOMAIN`,
   among them those in `BROWSER_VPN_DOMAINS` (`antibypass.rs`) if the policy blocks VPNs,
-  rewrites SafeSearch names, checks CNAME targets and strips ECH parameters. It handles up to 256 queries at
+  rewrites SafeSearch names, checks the names that an answer leads to and strips ECH parameters. It sends on only
+  a standard query with one question, answers any other query with an error, and passes on only a packet with
+  the same ID and the same question, or an error with no question. It handles up to 256 queries at
   once and drops more than that, along with upstream answers it cannot parse. A socket error does not end it.
   A dropped query is only logged. `dns_proxy_active` turns false when the proxy itself stops answering.
 - An `nftables` table named `inet vigil` (`firewall.rs`). It blocks direct DNS, known DNS-over-HTTPS
@@ -689,7 +691,8 @@ Linux. `VigilUsage.kt` keeps the state in a file of its own, and `VigilUsageAcce
 server over UDP is answered the same way, and never reaches that server.
 
 1. Rust decides on the query. A blocked name is answered at once. An allowed one goes to the DNS servers of the network that the
-   phone uses, whatever address they have. Only a standard query with one question is sent.
+   phone uses, whatever address they have. Only a standard query with one question is sent. Any other query is answered with
+   an error.
 2. Only a packet from the server that was asked, with the same ID and the same question, counts as the answer. Others are ignored.
    An answer that was cut is fetched again over TCP.
 3. Rust decides on the query once more, with the rules of that moment, and checks the answer as on Linux: names that it leads to,

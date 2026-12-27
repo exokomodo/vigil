@@ -376,10 +376,12 @@ class VigilDnsForwarderTest {
         val query = dnsQuery("example.org")
         val forwarder = forwarder(server.port)
         forwarder.ask(answerTo(query, address))
-        forwarder.ask(query.copyOf().also { it[2] = 0x28 })
         assertNull(replies.poll(200, TimeUnit.MILLISECONDS))
-        assertTrue(server.received.isEmpty())
         assertNull(health.answers())
+        forwarder.ask(query.copyOf().also { it[2] = 0x28 })
+        val refusal = replies.poll(1, TimeUnit.SECONDS)
+        assertEquals("not supported", 4, refusal!![3].toInt() and 0x0F)
+        assertTrue(server.received.isEmpty())
     }
 
     @Test

@@ -22,10 +22,11 @@ use tokio::net::UdpSocket;
 use uuid::Uuid;
 use vigil_core::{
     AntiBypassConfig, AntiBypassDetector, AppsConfig, BlocklistError, CategoriesConfig,
-    ClockHealth, Decision, DnsMessage, DomainsConfig, EnforcementConfig, KeywordsConfig,
-    LocalAiConfig, PolicyBundle, PolicyEvaluator, SafeSearchConfig, SafeSearchMap, TamperEventKind,
-    TelemetrySeverity, build_nxdomain_response, build_safesearch_cname_response,
-    extract_cname_targets, normalize_domain, parse_query, strip_ech_from_response,
+    ClientQuery, ClockHealth, Decision, DnsMessage, DomainsConfig, EnforcementConfig,
+    KeywordsConfig, LocalAiConfig, PolicyBundle, PolicyEvaluator, SafeSearchConfig, SafeSearchMap,
+    TamperEventKind, TelemetrySeverity, build_nxdomain_response, build_safesearch_cname_response,
+    extract_alias_targets, is_reply_packet, normalize_domain, read_client_query,
+    strip_ech_from_response,
 };
 
 use crate::AppState;
@@ -128,7 +129,15 @@ impl GatewayUpstreamResolver for UdpGatewayUpstream {
         sock.send(query).await?;
 
         let mut buf = vec![0u8; 4096];
-        let n = tokio::time::timeout(self.timeout, sock.recv(&mut buf))
+        let received = tokio::time::timeout(self.timeout, async {
+            loop {
+                let n = sock.recv(&mut buf).await?;
+                if is_reply_packet(query, &buf[..n]) {
+                    return Ok::<_, std::io::Error>(n);
+                }
+            }
+        });
+        let n = received
             .await
             .map_err(|_| DnsGatewayError::Upstream("upstream DNS query timed out".to_owned()))??;
         buf.truncate(n);
@@ -185,11 +194,11 @@ impl GatewayProfile {
 pub struct DnsGatewayOutcome {
     /// Enforced raw DNS wire response packet.
     pub response_packet: Vec<u8>,
-    /// Queried domain name.
+    /// Queried domain name. Empty if the query was refused because it is not a plain one.
     pub domain: String,
     /// Enrolled device ID bound to the matched profile, if any.
     pub matched_device_id: Option<String>,
-    /// `true` if blocked by policy, `lists.blk`, CNAME cloaking, or Layer 4 anti-bypass.
+    /// `true` if refused, or blocked by policy, `lists.blk`, CNAME cloaking, or Layer 4 anti-bypass.
     pub blocked: bool,
     /// `true` if rewritten to a `SafeSearch` / Restricted Mode CNAME.
     pub safesearch_rewritten: bool,
@@ -273,6 +282,8 @@ impl DnsGateway {
 
     /// Evaluate and resolve a raw DNS wire query under `profile_id` (or the default profile).
     ///
+    /// Only a plain query is evaluated. Anything else gets a refusal as [`read_client_query`] builds it.
+    ///
     /// Enforces:
     /// 1. Layer 4 anti-bypass (public `DoH` domains, iCloud Private Relay canaries & VPN domains of browsers
     ///    -> `NXDOMAIN`)
@@ -293,8 +304,21 @@ impl DnsGateway {
         query_packet: &[u8],
         now_ts: u64,
     ) -> Result<DnsGatewayOutcome, DnsGatewayError> {
-        let question = parse_query(query_packet)?;
+        let query = read_client_query(query_packet)?;
         let profile = self.resolve_profile(profile_id)?;
+        let question = match query {
+            ClientQuery::Plain(question) => question,
+            ClientQuery::Refused(refusal) => {
+                return Ok(DnsGatewayOutcome {
+                    response_packet: refusal,
+                    domain: String::new(),
+                    matched_device_id: profile.device_id,
+                    blocked: true,
+                    safesearch_rewritten: false,
+                    ech_stripped: false,
+                });
+            }
+        };
         let upstream = Arc::clone(&self.upstream.read().expect("gateway upstream lock"));
 
         let clock = ClockHealth::Verified {
@@ -358,11 +382,15 @@ impl DnsGateway {
         // 4. Forward allowed query to upstream DNS resolver.
         let upstream_resp = upstream.forward(query_packet).await?;
 
-        // 5. Fail closed on malformed upstream responses, and inspect every CNAME hop against
-        //    anti-bypass rules, policy, and lists.blk.
+        // 5. Fail closed on a response that is malformed or not the answer to the query, and inspect
+        //    every name it leads to against anti-bypass rules, policy, and lists.blk.
         let parsed_resp = DnsMessage::parse(&upstream_resp)?;
-        let cname_targets = extract_cname_targets(&parsed_resp);
-        for target in &cname_targets {
+        if !parsed_resp.is_response_to(&DnsMessage::parse(query_packet)?) {
+            return Err(DnsGatewayError::Upstream(
+                "this is not the answer to the query".to_owned(),
+            ));
+        }
+        for target in &extract_alias_targets(&parsed_resp)? {
             if antibypass.check_domain(target).is_some() {
                 return Ok(DnsGatewayOutcome {
                     response_packet: build_nxdomain_response(query_packet)?,

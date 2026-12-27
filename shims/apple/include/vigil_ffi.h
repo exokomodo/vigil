@@ -53,8 +53,11 @@ char *vigil_ffi_validate_moderator_key(const char *request_json);
  * An allowed or rewritten query that may go to a DNS server has forward_packet_b64: send exactly that, and nothing when it
  * is null. Then pass the original query as query_b64 along with each packet that comes back. The action is then:
  * "allow", "strip_ech" or "block", and response_packet_b64 is the whole answer to give; "ignore" for a packet that does
- * not answer the query, so keep waiting; "retry_tcp" for an answer that was cut, so ask the same server over TCP. The
- * query is decided on again, so a policy that changed meanwhile counts.
+ * not answer the query, so keep waiting; "retry_tcp" for an answer that was cut, so ask the same server over TCP. Who
+ * cannot do that gives response_packet_b64, which tells the app that the answer was cut. The query is decided on again,
+ * so a policy that changed meanwhile counts.
+ * Anything but a standard query with one question gets the action "block" with the reason "not_a_plain_query", and
+ * response_packet_b64 is the refusal to give.
  * Request JSON: { policy, grants?, grant_uses?, packet_b64, query_b64?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_dns_packet(const char *request_json);

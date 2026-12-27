@@ -13,11 +13,11 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{
-    AntiBypassDetector, Blocklist, BypassFinding, ClockHealth, Decision, DecisionReason,
-    DnsMessage, MAX_DNS_MESSAGE_LEN, PolicyBundle, PolicyEvaluator, SafeSearchMap, TYPE_A,
-    TelemetryCounters, TelemetryEvent, UnlockGrant, build_nxdomain_response, build_query,
-    build_safesearch_cname_response, extract_cname_targets, normalize_domain, parse_query,
-    records_use, strip_ech_from_response,
+    AntiBypassDetector, Blocklist, BypassFinding, ClientQuery, ClockHealth, Decision,
+    DecisionReason, DnsMessage, MAX_DNS_MESSAGE_LEN, PolicyBundle, PolicyEvaluator, SafeSearchMap,
+    TYPE_A, TelemetryCounters, TelemetryEvent, UnlockGrant, build_nxdomain_response, build_query,
+    build_safesearch_cname_response, extract_alias_targets, is_reply_packet, normalize_domain,
+    parse_query, read_client_query, records_use, strip_ech_from_response,
 };
 
 use crate::grant_ledger::GrantLedger;
@@ -73,7 +73,15 @@ impl UpstreamResolver for UdpUpstreamResolver {
         sock.send(query).await?;
 
         let mut buf = vec![0u8; 4096];
-        let n = tokio::time::timeout(self.timeout, sock.recv(&mut buf))
+        let received = tokio::time::timeout(self.timeout, async {
+            loop {
+                let n = sock.recv(&mut buf).await?;
+                if is_reply_packet(query, &buf[..n]) {
+                    return Ok::<_, std::io::Error>(n);
+                }
+            }
+        });
+        let n = received
             .await
             .map_err(|_| DnsProxyError::Upstream("upstream DNS query timed out".to_owned()))??;
         buf.truncate(n);
@@ -363,10 +371,9 @@ impl DnsProxy {
         });
     }
 
-    /// Whether an alias in `response` is blocked by the anti-bypass rules or the policy. Counts and
-    /// reports the block.
-    fn blocks_cname_chain(&self, domain: &str, response: &DnsMessage, now_ts: u64) -> bool {
-        let targets = extract_cname_targets(response);
+    /// Whether one of `targets`, which are the names that the answer for `domain` leads to, is blocked by the
+    /// anti-bypass rules or the policy. Counts and reports the block.
+    fn blocks_alias(&self, domain: &str, targets: &[String], now_ts: u64) -> bool {
         let for_server = self.is_server_host(domain);
         let (bypass, denied) = {
             let rt = self.runtime.read().expect("dns runtime read lock");
@@ -407,7 +414,15 @@ impl DnsProxy {
         if self.released.load(Ordering::Acquire) {
             return self.upstream.forward(query_packet).await;
         }
-        let question = parse_query(query_packet)?;
+        let question = match read_client_query(query_packet)? {
+            ClientQuery::Plain(question) => question,
+            ClientQuery::Refused(refusal) => {
+                let mut metrics = self.metrics.lock().expect("dns metrics lock");
+                metrics.counters.dns_queries_total += 1;
+                metrics.counters.dns_blocked += 1;
+                return Ok(refusal);
+            }
+        };
         let is_probe = self.count_query(&question.name);
 
         // Snapshot enforcement decision under a brief read lock before any async upstream I/O.
@@ -466,10 +481,16 @@ impl DnsProxy {
         // 4. Forward to upstream resolver.
         let upstream_resp = self.upstream.forward(query_packet).await?;
 
-        // 5. Fail closed if the upstream response cannot be parsed, and inspect every CNAME hop
-        //    against both anti-bypass and policy rules.
+        // 5. Fail closed if this is not the answer to the query or cannot be parsed, and inspect every
+        //    name it leads to against both anti-bypass and policy rules.
         let parsed_resp = DnsMessage::parse(&upstream_resp)?;
-        if self.blocks_cname_chain(&question.name, &parsed_resp, now_ts) {
+        if !parsed_resp.is_response_to(&DnsMessage::parse(query_packet)?) {
+            return Err(DnsProxyError::Upstream(
+                "this is not the answer to the query".to_owned(),
+            ));
+        }
+        let targets = extract_alias_targets(&parsed_resp)?;
+        if self.blocks_alias(&question.name, &targets, now_ts) {
             return Ok(build_nxdomain_response(query_packet)?);
         }
 
@@ -832,7 +853,7 @@ mod tests {
         let parsed_google = DnsMessage::parse(&r_google).expect("parse");
         assert_eq!(parsed_google.header.rcode(), RCODE_NOERROR);
         assert_eq!(
-            extract_cname_targets(&parsed_google),
+            extract_alias_targets(&parsed_google).expect("targets"),
             vec!["forcesafesearch.google.com".to_owned()]
         );
 
@@ -1217,7 +1238,7 @@ mod tests {
         cname_doh_rdata.push(0);
         let cname_doh = DnsMessage {
             header: DnsHeader {
-                id: 1,
+                id: 21,
                 flags: 0x8180,
                 qdcount: 1,
                 ancount: 1,
@@ -1247,7 +1268,7 @@ mod tests {
         map.insert("corrupt.test".to_owned(), vec![0x00, 0x01, 0x02]);
         let bad_https = DnsMessage {
             header: DnsHeader {
-                id: 2,
+                id: 23,
                 flags: 0x8180,
                 qdcount: 1,
                 ancount: 1,

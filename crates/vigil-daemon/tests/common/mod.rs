@@ -53,7 +53,9 @@ pub struct NoUpstream;
 #[async_trait]
 impl UpstreamResolver for NoUpstream {
     async fn forward(&self, query: &[u8]) -> Result<Vec<u8>, DnsProxyError> {
-        Ok(query.to_vec())
+        let mut answer = query.to_vec();
+        answer[2] |= 0x80;
+        Ok(answer)
     }
 }
 
