@@ -7,10 +7,10 @@ use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
-    SiteRequestError, TelemetrySeverity, contains_signing_key, exact_site, is_shared_domain,
+    ListedRequest, SiteRequestError, TelemetrySeverity, check_reason, exact_site, is_shared_domain,
     whole_site,
 };
 
@@ -27,8 +27,8 @@ pub const ACCESS_REQUEST_LIMIT: RateLimit = RateLimit {
     window_secs: 3_600,
 };
 
-/// Longest reason, in characters.
-pub const MAX_REASON_CHARS: usize = 2_000;
+/// Requests that a device gets when it asks how its own stand.
+const DEVICE_LIST_LIMIT: u32 = 20;
 
 /// Longest scope, in characters. A domain name has at most 253.
 pub const MAX_SCOPE_CHARS: usize = 300;
@@ -56,12 +56,8 @@ pub(crate) struct CreateAccessRequestReq {
 
 impl CreateAccessRequestReq {
     fn check(self) -> Result<Self, ApiError> {
-        let user_reason = self.user_reason.trim().to_owned();
-        if user_reason.is_empty() || user_reason.chars().count() > MAX_REASON_CHARS {
-            return Err(ApiError::BadRequest(format!(
-                "user_reason must have between 1 and {MAX_REASON_CHARS} characters"
-            )));
-        }
+        let user_reason =
+            check_reason(&self.user_reason).map_err(|e| ApiError::BadRequest(e.to_string()))?;
         if self.requested_scope.chars().count() > MAX_SCOPE_CHARS {
             return Err(ApiError::BadRequest(format!(
                 "requested_scope must have at most {MAX_SCOPE_CHARS} characters"
@@ -77,11 +73,6 @@ impl CreateAccessRequestReq {
         }
         refuse_binary_data("requested_scope", &self.requested_scope)?;
         refuse_binary_data("user_reason", &user_reason)?;
-        if contains_signing_key(&user_reason) {
-            return Err(ApiError::BadRequest(
-                "user_reason must not contain a signing key".to_owned(),
-            ));
-        }
         Ok(Self {
             user_reason,
             ..self
@@ -177,6 +168,37 @@ pub(crate) async fn submit(
         .await;
 
     Ok((StatusCode::CREATED, Json(record)))
+}
+
+/// The latest requests for one device, newest first.
+#[derive(Debug, Serialize)]
+pub(crate) struct DeviceRequestsResp {
+    requests: Vec<ListedRequest>,
+}
+
+/// How the requests for a device stand, also those that its user sent from the console. The device gets neither the
+/// reasons nor who answered.
+///
+/// The caller has authenticated the device.
+pub(crate) fn list_for_device(
+    state: &AppState,
+    device: &DeviceRecord,
+) -> Result<Json<DeviceRequestsResp>, ApiError> {
+    let requests = state
+        .db
+        .list_device_requests(&device.id, DEVICE_LIST_LIMIT)?
+        .into_iter()
+        .map(|own| ListedRequest {
+            id: own.request.id,
+            requested_scope: own.request.requested_scope,
+            requested_ttl_s: own.request.requested_ttl_s,
+            status: own.request.status,
+            grant_id: own.request.grant_id,
+            approved_until: own.granted.map(|grant| grant.expires_at),
+            created_at: own.request.created_at,
+        })
+        .collect();
+    Ok(Json(DeviceRequestsResp { requests }))
 }
 
 #[derive(Debug, Deserialize)]

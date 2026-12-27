@@ -2,6 +2,7 @@
 //! anti-bypass, offline challenge-response, wire-protocol, and clock-tamper
 //! verification primitives for Vigil.
 
+pub mod access_request;
 pub mod address_names;
 pub mod ally_request;
 pub mod android_usage;
@@ -68,6 +69,11 @@ pub mod usage;
 pub mod usage_collect;
 pub mod use_reports;
 
+pub use access_request::{
+    AccessRequest, AccessRequestError, AskedFor, ListedRequest, MAX_REASON_CHARS, RequestState,
+    SendResult, ShownRequest, Subject, UnconfirmedRequest, check_reason, prepare_access_request,
+    show_requests,
+};
 pub use address_names::AddressNames;
 pub use ally_request::{ALLY_REQUEST_MOOD, ALLY_REQUEST_NOTE, AllyRequest, AskedAt};
 pub use android_usage::{

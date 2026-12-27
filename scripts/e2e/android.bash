@@ -49,7 +49,7 @@ finish() {
   "${sdk}/platform-tools/adb" kill-server >/dev/null 2>&1 || true
   if ((status != 0)); then
     [[ -z ${token:-} ]] || api mod/events 2>/dev/null | jq . >"${work}/events.log" || true
-    for name in server front reports greetings events emulator; do
+    for name in server front reports greetings screen events emulator; do
       echo "--- The end of ${name}:" >&2
       tail -n 30 "${work}/${name}".{log,jsonl,txt} 2>/dev/null | cut -c1-400 >&2 || true
     done
@@ -210,7 +210,7 @@ mapfile -t settings < <(jq -r '.["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BU
 before=$(newest_round)
 adb_is_off() { ! "${sdk}/platform-tools/adb" devices | grep -q "^${serial}[[:space:]]*device$"; }
 ! adb_is_off || fail "adb was off before the locks"
-adb shell am instrument "${settings[@]}" com.exokomodo.vigil.test/com.exokomodo.vigil.e2e.HandOver >/dev/null
+adb shell am instrument "${settings[@]}" -e host 10.0.2.2 -e reports "$(port_of reports)" com.exokomodo.vigil.test/com.exokomodo.vigil.e2e.HandOver >/dev/null
 
 device() { api mod/devices | jq -e ".[0] | $1"; }
 wait_for "the server accepted a heartbeat with policy version 1" 180 \
@@ -250,6 +250,25 @@ for ((later = round; later <= $(newest_round); later++)); do
   ! arrived "${later}" "${denied}" || fail "the relay carried a connection to a blocked site"
 done
 ok "the relay carries TLS connections to the allowed site only"
+
+step "Ask the ally for the blocked name"
+# As a person would paste it. The page must not go out with it.
+echo "https://${denied}/some/page" >ask.new
+mv ask.new ask
+asked() { api mod/requests | jq -e --arg scope "domain:${denied}" 'length == 1 and .[0].requested_scope == $scope'; }
+wait_for "the request that was typed on the phone reached the ally, with the name of the site only" 60 asked
+says() { grep -qF "$1" screen.txt; }
+wait_for "the phone says that it waits for an answer" 60 says "Waiting for your ally"
+before=$(($(newest_round) + 1))
+wait_for "asking opened nothing" 30 reported "${before}" '.denied == "refused"'
+request=$(api mod/requests | jq -r '.[0].id')
+vigilctl sign-grant --device-id "$(device .id | jq -r .)" --scope "domain:${denied}" --ttl-secs 60 --reason "test" \
+  --key moderator.key --out grant.json >/dev/null 2>&1
+jq '{approve: true, grant_envelope: .}' grant.json | api "mod/requests/${request}/resolve" -d @- >/dev/null
+wait_for "once the ally signed, the name resolves" 50 reported "${before}" '.vpn and .denied == "resolved"'
+says "Approved until" || wait_for "the phone says until when" 5 says "Approved until"
+wait_for "after the end of the approval the name is blocked again" 90 reported "$(newest_round)" '.denied == "refused"'
+wait_for "the phone says that the time is over" 10 says "The time is over"
 
 step "Look at what the phone reported"
 # The heartbeats after the enrollment follow each other for 15 seconds at most. Only an alarm brings one after that.

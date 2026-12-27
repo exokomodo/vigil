@@ -11,6 +11,7 @@
 //! - Success: `{"ok":true,"data":{...}}`
 //! - Failure: `{"ok":false,"error":"<message>"}`
 
+mod access_requests;
 mod android_usage;
 mod app_blocks;
 mod device;

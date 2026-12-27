@@ -22,7 +22,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Linux | Workspace, release binaries, Debian, Arch Linux and Fedora packages | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the packages in containers: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser, SELinux |
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
-| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server. The debug app [in an emulator](#the-android-app-in-an-emulator) with the real server | Release build, lint, a phone, setup from a QR code, blocked apps, grants, a release, Android's own events about apps |
+| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server. The debug app [in an emulator](#the-android-app-in-an-emulator) with the real server | Release build, lint, a phone, setup from a QR code, blocked apps, grants for an app or for one use, a pause, a release, Android's own events about apps |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
 | Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium and Firefox | The extension installed from a package, or running in another browser |
 
@@ -61,6 +61,8 @@ run proves this, with the real `vigil-server` and `vigilctl`:
   what happens on the phone.
 - The app takes a signed policy and fetches the next one with a later heartbeat.
 - Two names resolve for the test app before that, through the VPN. When a new policy blocks one of them, only the other one still resolves.
+- [Asking the ally](#asking-the-ally-on-android) works for a whole round. A request that is typed on the phone's page reaches the ally and opens
+  nothing. The site opens once the ally signed, the page says until when, and the site is blocked again after that.
 - The relay carries TCP connections and UDP of the test app. A TLS connection that names the blocked site does not arrive any more, on
   a port that is not 443. One that names the other site does.
 
@@ -142,6 +144,9 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_list_apps_to_check` | Name the apps that an Android phone has to look at, because the policy blocks them or Vigil suspended them |
 | `vigil_ffi_check_apps` | Say which of those apps to suspend, which to open again, and what to report |
 | `vigil_ffi_count_unnamed_connections` | Add up the [connections to addresses that no DNS answer named](#connections-without-a-site-name), and say once a day what to report |
+| `vigil_ffi_prepare_access_request` | Make a [request to the ally](#asking-the-ally-on-android) from what a person asks for |
+| `vigil_ffi_settle_access_request` | Say what a try to send it came to |
+| `vigil_ffi_show_access_requests` | Say how things stand with the requests that the server lists |
 | `vigil_ffi_verify_grant` | Check a signed grant, its device, its time and its use |
 | `vigil_ffi_begin_grant_use` | Begin the use of a grant |
 | `vigil_ffi_report_grant_uses` | Say what a heartbeat reports about the [uses of grants](./protocol.md#uses-of-grants) |
@@ -1084,6 +1089,7 @@ cargo build --release -p vigil-daemon
 - `VigilKeepRunningService.kt` starts the VPN service again after Android ended the app.
 - `VigilFilterWatch.kt` and `VigilFilterNotice.kt` tell the user when the filter is not running.
 - `VigilStatus.kt` says for the start screen whether the phone is protected and who the ally is.
+- `VigilAsk.kt` and `VigilRequests.kt` let the user [ask the ally](#asking-the-ally-on-android) and show how each request stands.
 - `VigilOtherProfiles.kt` reports users and profiles that Vigil does not cover.
 - `VigilAppBlocks.kt` and `VigilAndroidApps.kt` suspend the apps that the policy blocks at every hour.
 - `VigilUnnamedConnections.kt` reports once a day how many connections and UDP flows went to
@@ -1157,6 +1163,28 @@ about another version, or if the phone is silent.
 **Not covered:** curfews and blocked hours that leave some time open, daily budgets, the number of opens, the cool-down, every other
 category, app stores inside other apps, and websites in a browser, for which there is `categories`. A phone without Device Owner blocks no app and
 reports that.
+
+### Asking the ally on Android
+
+"Ask your ally for something" on the start screen leads to a page where the user asks for a website, an app or a pause of the
+filter, for a time and with a reason. Rust (`access_request.rs`) checks and makes the request, and the phone signs and sends it.
+
+- **Asking opens nothing.** Only a grant that Rust verified does. The page says "Approved until" only when that grant is on
+  the phone. If the server says "approved" and the grant is not here, the page says so and has a heartbeat sent, which fetches it.
+- **"Your ally said no" is the word of the server**, without a signature. A server that lies about it opens nothing.
+- **The phone asks the server for the state** with [`GET /access-requests`](server.md#asking-for-access), every 20 seconds
+  while the page is open. If that fails, the page says that the state is not known, or that it is an old one.
+- **A request that could not be sent stays on the phone**, also after a restart. The page says why, and it goes out with a later
+  heartbeat. If there was no answer, the phone first looks whether the server has the request, so that the ally does not get it
+  twice. A request that the server refuses stays until the user sends it again or drops it. Only one can wait.
+- **The reason is on the phone only until the server has it**, in `request.json`. Neither the reason nor what was asked for goes into
+  the log or an event. The list of requests is in memory only.
+- **The apps to choose from are those that Vigil closed on this phone.** Limits on time are not
+  [enforced on Android](#blocked-apps-on-android), so there is no more time to ask for.
+- **A website is asked for by its name.** The rest of a pasted address stays on the phone. A name with letters such as `ü` has to
+  be typed in its `xn--` form.
+
+A pause changes nothing about heartbeats and reports.
 
 ### Locks and heartbeats on Android
 

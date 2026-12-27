@@ -881,6 +881,18 @@ internal class VigilDeviceClient(
         return answerOf(transport.send(state().getString("server_url"), path, headers, body))
     }
 
+    /**
+     * Send a request that this device signs, or GET when [body] is `null`. For any thread, also while [run] is under way.
+     *
+     * Returns `null` if this phone is not enrolled or was released.
+     */
+    fun sendSigned(path: String, body: ByteArray?): VigilReply? {
+        if (isReleased() || saved == null) return null
+        val bodyB64 = Base64.getEncoder().encodeToString(body ?: ByteArray(0))
+        val headers = signedHeaders(if (body == null) "GET" else "POST", path, bodyB64, facts.wallUnixSecs())
+        return transport.send(state().getString("server_url"), path, headers, body)
+    }
+
     private fun answerOf(reply: VigilReply): VigilReply.Answer =
         when (reply) {
             is VigilReply.NotConnected -> throw VigilNotYet("no connection: ${reply.reason}")

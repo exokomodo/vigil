@@ -341,6 +341,33 @@ char *vigil_ffi_check_apps(const char *request_json);
 char *vigil_ffi_count_unnamed_connections(const char *request_json);
 
 /**
+ * Make the body of a request to the moderator from what a person asks for. It opens nothing.
+ * asked_for is { kind: "pause" }, { kind: "site", address, whole_site? } or { kind: "app", name }.
+ * A refusal has a code: "no_reason", "reason_too_long", "key_in_reason", "not_a_website", "shared_domain", "not_an_app"
+ * or "time".
+ * Request JSON: { asked_for, secs, reason }
+ * Response data: { request }
+ */
+char *vigil_ffi_prepare_access_request(const char *request_json);
+
+/**
+ * Say what a try to send a request came to. Leave out status if there was no answer.
+ * data.result is "sent", "not_reached", "no_answer", "too_many" or "refused". After "no_answer", look at the requests
+ * that the server lists before you send it again.
+ * Request JSON: { connected, status? }
+ * Response data: { result, try_again }
+ */
+char *vigil_ffi_settle_access_request(const char *request_json);
+
+/**
+ * Say how things stand with the requests that the server lists. One is "approved" only if its verified grant is in grants.
+ * unconfirmed is { requested_scope, requested_ttl_s, first_try_at }, the request that got no answer.
+ * Request JSON: { requests, grants?, grant_uses?, trusted_now, clock_tampered?, unconfirmed? }
+ * Response data: { requests: [{ id, asked_for, asked_secs, asked_at, state, ... }], has_arrived }
+ */
+char *vigil_ffi_show_access_requests(const char *request_json);
+
+/**
  * Check that the pinned server signed the answer for this device, and take over its time.
  * Pass answer as it arrived, with every field. request_body_b64 is the body_b64 of finish_heartbeat that was sent, and
  * answer_record what you saved, or {} at first. They go together. With them, the answer has to be the one to this very

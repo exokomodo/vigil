@@ -88,6 +88,9 @@ fn device_routes() -> Vec<(Method, String, Vec<u8>)> {
         request.clone(),
     ));
     routes.push((Method::POST, "/api/v1/device/requests".to_owned(), request));
+    for path in ["/api/v1/access-requests", "/api/v1/device/requests"] {
+        routes.push((Method::GET, path.to_owned(), Vec::new()));
+    }
     for path in ["summary", "usage"] {
         routes.push((
             Method::GET,

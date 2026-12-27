@@ -252,6 +252,8 @@ private fun TestKey.signAnswer(answer: JSONObject, requestBody: ByteArray): Stri
     return Base64.getUrlEncoder().withoutPadding().encodeToString(sign(message.toByteArray()))
 }
 
+internal const val REQUESTS_PATH = "/api/v1/access-requests"
+
 /** Answers like `vigil-server`, unless [next] has an answer of its own. */
 internal class TestServer(private val facts: TestFacts) : VigilTransport {
     val key = TestKey()
@@ -306,6 +308,25 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
     var signsAnswers = false
     private var lastBody = ByteArray(0)
 
+    /** The requests to the ally that it has, newest first, as it lists them. */
+    val requests = mutableListOf<JSONObject>()
+
+    private fun listRequests() = VigilReply.Answer(200, JSONObject().put("requests", JSONArray(requests)).toString())
+
+    private fun takeRequest(request: Received): VigilReply {
+        val listed = JSONObject()
+            .put("id", "req_${requests.size + 1}")
+            .put("requested_scope", request.body.getString("requested_scope"))
+            .put("requested_ttl_s", request.body.getLong("requested_ttl_s"))
+            .put("status", "pending")
+            .put("grant_id", JSONObject.NULL)
+            .put("created_at", facts.wall)
+        requests.add(0, listed)
+        // The answer to a new request has the reason too, and the list does not.
+        val answer = JSONObject(listed.toString()).put("user_reason", request.body.getString("user_reason"))
+        return VigilReply.Answer(201, answer.toString())
+    }
+
     /** The grants that run, as it hands them out. */
     var grants: List<Any> = emptyList()
     val files = HashMap<String, ByteArray>()
@@ -327,6 +348,7 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
         next.removeFirstOrNull()?.let { return it() }
         return when (path) {
             "/api/v1/enroll" -> VigilReply.Answer(201, enrollment().toString())
+            REQUESTS_PATH -> if (body == null) listRequests() else takeRequest(request)
             "/api/v1/policy/latest" ->
                 (handedOut ?: policy)?.let { VigilReply.Answer(200, it.toString()) } ?: VigilReply.Answer(404, "")
             "/api/v1/grants/active" ->

@@ -1,0 +1,268 @@
+// Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
+//
+// What the user asks the ally for: sending it, and how it stands. Rust makes each request and says what became of it.
+//
+// Nothing here uses an Android class directly, so the tests run it with a stand-in for the server.
+
+package com.exokomodo.vigil
+
+import java.io.IOException
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** What the screen shows. */
+internal class VigilRequestsShown(
+    /** The one that the server does not have yet, or may not have. Its reason is not in here. */
+    val waiting: VigilWaitingRequest?,
+    /** Those that the server listed, newest first, as Rust describes them. `null` if they are not known. */
+    val listed: List<JSONObject>?,
+    /** Whether the server listed them when it was asked last. */
+    val isCurrent: Boolean,
+)
+
+internal class VigilWaitingRequest(
+    /** `SendResult` of the last try in `vigil-core`, or `null` before the first one and during each. */
+    val result: String?,
+    /** Whether the phone sends it again by itself. */
+    val triesAgain: Boolean,
+)
+
+/**
+ * Sends what the user asks for, and keeps in [store] only the one request that the server does not have yet.
+ *
+ * Asking opens nothing. Only a grant that Rust verified does, and that comes to the phone with a heartbeat. Neither the
+ * reason nor what was asked for goes into an event or the log.
+ */
+internal class VigilRequests(
+    private val store: VigilStateStore,
+    /** Send a signed request. `null` if this phone is not enrolled or was released. */
+    private val send: (path: String, body: ByteArray?) -> VigilReply?,
+    private val log: (String) -> Unit,
+) {
+    /** Held for as long as something is sent, and never by [ask] and [shown], which the screen calls. */
+    private val sending = Any()
+
+    /** Held for each look at the fields below. */
+    private val lock = Any()
+
+    /** As on disk. An empty object means that nothing waits. `null` until it was read. */
+    private var kept: JSONObject? = null
+
+    /** As the server sent them, without the reasons. In memory only. */
+    private var listed: JSONArray? = null
+    private var isCurrent = false
+
+    /** Whether a try is under way. What is on disk says "no answer" during that time. */
+    private var isSending = false
+
+    /** Whether there is a request that the server does not have yet, and that takes the place of a new one. */
+    fun isWaiting(): Boolean = synchronized(lock) { waiting() != null }
+
+    /**
+     * Take over what the user asks for. [sendWaiting] sends it.
+     *
+     * Throws [VigilRefusal] with a code from Rust if it cannot be asked for, and [IOException] if it cannot be saved.
+     */
+    fun ask(askedFor: JSONObject, secs: Long, reason: String) {
+        val request = VigilNative.dataOf(
+            VigilNative.prepareAccessRequest(
+                JSONObject().put("asked_for", askedFor).put("secs", secs).put("reason", reason).toString(),
+            ),
+        ).getJSONObject("request")
+        synchronized(lock) {
+            check(waiting() == null) { "another request waits" }
+            keep(JSONObject().put("request", request))
+        }
+    }
+
+    /** Send what waits. With [byItself], only if the server did not refuse it before. */
+    fun sendWaiting(byItself: Boolean) {
+        synchronized(sending) {
+            try {
+                val waits = synchronized(lock) { waiting() } ?: return
+                if (byItself && !waits.optBoolean("try_again", true)) return
+                if (waits.stringOrNull("result") == NO_ANSWER) {
+                    val hasArrived = lookFor(waits)
+                    if (hasArrived == true) return keep(JSONObject())
+                    // It could reach the ally twice. The user can decide to risk that.
+                    if (hasArrived == null && byItself) return
+                }
+                sendOnce(waits)
+            } catch (failure: Exception) {
+                log("a request was not sent: ${failure.javaClass.simpleName}")
+            } catch (failure: LinkageError) {
+                log("a request was not sent: ${failure.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun sendOnce(waits: JSONObject) {
+        val request = waits.getJSONObject("request")
+        // On disk first. If the app ends before the answer, nobody knows whether it arrived.
+        val tried = JSONObject().put("request", request).put("first_try_at", now().trustedNow).put("result", NO_ANSWER)
+        synchronized(lock) {
+            keep(tried)
+            isSending = true
+        }
+        try {
+            settle(tried, request)
+        } finally {
+            synchronized(lock) { isSending = false }
+        }
+    }
+
+    private fun settle(tried: JSONObject, request: JSONObject) {
+        val reply = send(PATH, request.toString().toByteArray()) ?: VigilReply.NotConnected("not enrolled")
+        val answer = reply as? VigilReply.Answer
+        val settled = VigilNative.dataOf(
+            VigilNative.settleAccessRequest(
+                JSONObject()
+                    .put("connected", reply !is VigilReply.NotConnected)
+                    .putOpt("status", answer?.status)
+                    .toString(),
+            ),
+        )
+        if (settled.getString("result") != "sent") {
+            keep(
+                JSONObject(tried.toString())
+                    .put("result", settled.getString("result"))
+                    .put("try_again", settled.getBoolean("try_again")),
+            )
+            return
+        }
+        keep(JSONObject())
+        val sent = runCatching { withoutReason(JSONObject(answer?.body.orEmpty())) }.getOrNull()
+        synchronized(lock) {
+            // Shown at once, also if the server cannot be asked right after this.
+            if (sent != null) listed = JSONArray(listOf(sent) + (listed?.objects().orEmpty()))
+            isCurrent = isCurrent && sent != null
+        }
+        refresh()
+    }
+
+    /** Drop the request that the server does not have, if there is one. The reason goes with it. */
+    fun discard() {
+        synchronized(sending) {
+            if (!isWaiting()) return
+            try {
+                keep(JSONObject())
+            } catch (failure: IOException) {
+                log("a request was not dropped: ${failure.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /** Ask the server how the requests of this phone stand. */
+    fun refresh() {
+        synchronized(sending) {
+            val found = try {
+                val answer = send(PATH, null) as? VigilReply.Answer
+                answer?.takeIf { it.status == 200 }
+                    ?.let { runCatching { JSONObject(it.body).getJSONArray("requests") }.getOrNull() }
+            } catch (failure: Exception) {
+                log("the requests are not known: ${failure.javaClass.simpleName}")
+                null
+            }
+            synchronized(lock) {
+                isCurrent = found != null
+                if (found != null) listed = found
+            }
+        }
+    }
+
+    /** What is known now. Asks no server. */
+    fun shown(): VigilRequestsShown {
+        val (waits, list, current) = synchronized(lock) {
+            val waits = waiting()?.let {
+                VigilWaitingRequest(it.stringOrNull("result").takeUnless { isSending }, it.optBoolean("try_again", true))
+            }
+            Triple(waits, listed, isCurrent)
+        }
+        val shown = list?.let {
+            try {
+                show(it, null).getJSONArray("requests").objects()
+            } catch (failure: Exception) {
+                log("the requests cannot be shown: ${failure.javaClass.simpleName}")
+                null
+            }
+        }
+        return VigilRequestsShown(waits, shown, current && shown != null)
+    }
+
+    /** Whether the server has the request that got no answer, or `null` if it does not say. */
+    private fun lookFor(waits: JSONObject): Boolean? {
+        refresh()
+        val list = synchronized(lock) { listed.takeIf { isCurrent } } ?: return null
+        val request = waits.getJSONObject("request")
+        val unconfirmed = JSONObject()
+            .put("requested_scope", request.getString("requested_scope"))
+            .put("requested_ttl_s", request.getLong("requested_ttl_s"))
+            .put("first_try_at", waits.getLong("first_try_at"))
+        return show(list, unconfirmed).getBoolean("has_arrived")
+    }
+
+    private fun show(list: JSONArray, unconfirmed: JSONObject?): JSONObject {
+        val now = now()
+        return VigilNative.dataOf(
+            VigilNative.showAccessRequests(
+                JSONObject()
+                    .put("requests", list)
+                    .put("grants", JSONArray(now.grantsJson))
+                    .putOpt("grant_uses", now.grantUsesJson?.let(::JSONObject))
+                    .put("trusted_now", now.trustedNow)
+                    .put("clock_tampered", now.clockTampered)
+                    .putOpt("unconfirmed", unconfirmed)
+                    .toString(),
+            ),
+        )
+    }
+
+    private class Now(
+        val grantsJson: String,
+        val grantUsesJson: String?,
+        val trustedNow: Long,
+        val clockTampered: Boolean,
+    )
+
+    /** Without a policy there is no trusted time to judge a grant by, so no approval is shown then. */
+    private fun now(): Now {
+        val snapshot = VigilRuntimeState.snapshot()
+            ?: return Now("[]", null, VigilRuntimeState.wallUnixSecs(), clockTampered = true)
+        return Now(snapshot.grantsJson, snapshot.grantUsesJson, snapshot.trustedNowUnixSecs, snapshot.clockTampered)
+    }
+
+    /** The request on disk that the server does not have, or `null`. */
+    private fun waiting(): JSONObject? {
+        val saved = kept ?: try {
+            store.load() ?: JSONObject()
+        } catch (failure: IOException) {
+            log("the request that waits cannot be read: ${failure.javaClass.simpleName}")
+            // Shown as lost, so that the user can write it again.
+            JSONObject().put("result", UNREADABLE).put("try_again", false)
+        }.also { kept = it }
+        return saved.takeIf { it.length() > 0 }
+    }
+
+    private fun keep(next: JSONObject) {
+        synchronized(lock) {
+            store.save(next)
+            kept = next
+        }
+    }
+
+    private fun withoutReason(record: JSONObject): JSONObject =
+        LISTED.fold(JSONObject()) { kept, name -> kept.putOpt(name, record.opt(name)) }
+
+    private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map(::getJSONObject)
+
+    companion object {
+        private const val PATH = "/api/v1/access-requests"
+        private const val NO_ANSWER = "no_answer"
+
+        /** The file is damaged. Rust does not know this one, because it is about this phone. */
+        const val UNREADABLE = "unreadable"
+
+        /** The fields of `ListedRequest` in `vigil-core` that the answer to a new request has. */
+        private val LISTED = listOf("id", "requested_scope", "requested_ttl_s", "status", "grant_id", "created_at")
+    }
+}

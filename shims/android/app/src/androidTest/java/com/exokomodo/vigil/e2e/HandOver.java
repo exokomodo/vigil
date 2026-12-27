@@ -2,19 +2,32 @@
 
 package com.exokomodo.vigil.e2e;
 
+import android.app.Activity;
 import android.app.Instrumentation;
 import android.app.admin.DevicePolicyManager;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.PersistableBundle;
+import android.util.Log;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.TextView;
+import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 
 /**
- * Gives the Vigil app the settings from a QR code the way Android's setup does at its end, which `adb` cannot.
+ * Gives the Vigil app the settings from a QR code the way Android's setup does at its end, which `adb` cannot. Later, when
+ * the computer says so, it fills in the app's page for a request to the ally, and tells the computer what the page says.
  *
- * It runs in the process of the Vigil app, and never finishes, because Android would end that process with it. After
- * the hand-over it does nothing.
+ * It runs in the process of the Vigil app, and never finishes, because Android would end that process with it. It uses the
+ * views of the page only, and none of the app's own code.
  */
 public final class HandOver extends Instrumentation {
+    private static final String TAG = "VigilHandOver";
+    private static final int TIMEOUT_MS = 5_000;
     private Bundle settings;
 
     @Override
@@ -35,5 +48,69 @@ public final class HandOver extends Instrumentation {
                         .setClassName(getTargetContext(), "com.exokomodo.vigil.VigilProvisioningActivity")
                         .putExtra(DevicePolicyManager.EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE, extras)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        String address = "";
+        while (address.isEmpty()) {
+            pause();
+            address = exchange("GET /ask", "");
+        }
+        ask(address);
+    }
+
+    private void ask(String address) {
+        Activity page = startActivitySync(
+                new Intent()
+                        .setClassName(getTargetContext(), "com.exokomodo.vigil.VigilAskActivity")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        runOnMainSync(() -> {
+            ((EditText) find(page, "address")).setText(address);
+            ((EditText) find(page, "reason")).setText("The test needs it");
+            find(page, "send").performClick();
+        });
+        while (true) {
+            StringBuilder shown = new StringBuilder();
+            runOnMainSync(() -> read(find(page, "list"), shown));
+            exchange("POST /screen", shown.toString());
+            pause();
+        }
+    }
+
+    private View find(Activity page, String name) {
+        return page.findViewById(page.getResources().getIdentifier(name, "id", page.getPackageName()));
+    }
+
+    private static void read(View view, StringBuilder into) {
+        if (view instanceof TextView) into.append(((TextView) view).getText()).append('\n');
+        if (!(view instanceof ViewGroup)) return;
+        ViewGroup group = (ViewGroup) view;
+        for (int place = 0; place < group.getChildCount(); place++) read(group.getChildAt(place), into);
+    }
+
+    /** The body of the answer. The app allows no plain HTTP, and this must not change that, so it is written by hand. */
+    private String exchange(String request, String body) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(settings.getString("host"), Integer.parseInt(settings.getString("reports"))),
+                    TIMEOUT_MS);
+            socket.setSoTimeout(TIMEOUT_MS);
+            byte[] content = body.getBytes(StandardCharsets.UTF_8);
+            String head = request + " HTTP/1.0\r\nContent-Length: " + content.length + "\r\n\r\n";
+            socket.getOutputStream().write(head.getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().write(content);
+            StringBuilder answer = new StringBuilder();
+            InputStream in = socket.getInputStream();
+            for (int next = in.read(); next >= 0; next = in.read()) answer.append((char) next);
+            int end = answer.indexOf("\r\n\r\n");
+            return end < 0 ? "" : answer.substring(end + 4).trim();
+        } catch (Exception problem) {
+            Log.w(TAG, "no exchange with the computer: " + problem);
+            return "";
+        }
+    }
+
+    private static void pause() {
+        try {
+            Thread.sleep(1_000);
+        } catch (InterruptedException ignored) {
+            // Nobody interrupts it.
+        }
     }
 }

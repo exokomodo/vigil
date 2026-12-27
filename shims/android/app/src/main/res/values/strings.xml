@@ -35,4 +35,72 @@
     <string name="usage_reason">Vigil counts how long each app is in front, for you and your ally. Your ally is told if you turn this off.</string>
     <string name="usage_no_setting">Vigil cannot open the setting. Look for “Usage access” in Android\'s settings.</string>
     <string name="usage_open_settings">Open the setting</string>
+    <string name="ask_open">Ask your ally for something</string>
+    <string name="ask_title">Ask your ally</string>
+    <string name="ask_explanation">Asking opens nothing. Your ally gets a message and decides. If they say yes, this phone opens what they allow, for as long as they allow it. Vigil keeps reporting during that time.</string>
+    <string name="ask_what">What do you need?</string>
+    <string name="ask_site">A website</string>
+    <string name="ask_app">An app that Vigil closed</string>
+    <string name="ask_pause">A pause of the filter</string>
+    <string name="ask_address">Address of the website, such as example.com</string>
+    <string name="ask_address_note">Only the name of the site is sent, not the page.</string>
+    <string name="ask_whole_site">Also everything under this name</string>
+    <string name="ask_which_app">Which app?</string>
+    <string name="ask_no_app">Vigil keeps no app on this phone closed right now.</string>
+    <string name="ask_apps_unknown">Not known. Vigil could not look up which apps it keeps closed.</string>
+    <string name="ask_how_long">For how long?</string>
+    <string name="ask_reason">Why do you need it?</string>
+    <string name="ask_reason_note">Your ally reads this. This phone keeps it only until your Vigil server has it.</string>
+    <string name="ask_send">Send to your ally</string>
+    <string name="ask_saved">Sending. You see below how it goes.</string>
+    <string name="ask_error_no_reason">Write why you need it, so that your ally can decide. Nothing was sent.</string>
+    <string name="ask_error_reason_too_long">Your reason is too long. Use at most 2,000 characters. Nothing was sent.</string>
+    <string name="ask_error_key_in_reason">Your reason holds a signing key. Take it out: nobody but its owner should ever have it. Nothing was sent.</string>
+    <string name="ask_error_not_a_website">That is not the address of a website. Write it like example.com. Nothing was sent.</string>
+    <string name="ask_error_shared_domain">Anybody can have a site under this name. Ask for the exact name instead, without everything under it. Nothing was sent.</string>
+    <string name="ask_error_other">This could not be asked. Nothing was sent.</string>
+    <string name="ask_waiting_title">Not sent yet</string>
+    <string name="ask_waiting_sending">Your request is being sent.</string>
+    <string name="ask_waiting_not_reached">Your request was not sent, because your Vigil server could not be reached. This phone keeps it and tries again by itself.</string>
+    <string name="ask_waiting_no_answer">Your Vigil server gave no answer, so it is not known whether your request arrived. This phone checks that before it tries again.</string>
+    <string name="ask_waiting_too_many">Your request was not sent, because there were too many in the last hour. This phone keeps it and tries again later by itself.</string>
+    <string name="ask_waiting_refused">Your Vigil server did not take your request, so your ally did not get it. You can try again, or drop it and write a new one.</string>
+    <string name="ask_waiting_unreadable">A request that was not sent yet can no longer be read. Drop it and write it again.</string>
+    <string name="ask_waiting_again">Try to send it now</string>
+    <string name="ask_waiting_drop">Drop this request</string>
+    <string name="ask_list_title">Your requests for this phone</string>
+    <string name="ask_list_looking">Asking your Vigil server…</string>
+    <string name="ask_list_none">You have not asked for anything yet.</string>
+    <string name="ask_list_unknown">Not known. Your Vigil server could not be asked.</string>
+    <string name="ask_list_old">Your Vigil server could not be asked just now. This is how things stood before, and there may be an answer since.</string>
+    <string name="ask_list_refresh">Look for an answer</string>
+    <string name="ask_subject_pause">A pause of the filter</string>
+    <string name="ask_subject_whole_site">%1$s and everything under it</string>
+    <string name="ask_subject_other">Something that this app has no words for</string>
+    <string name="ask_item">%1$s, for %2$s\nAsked: %3$s\n%4$s</string>
+    <string name="ask_state_waiting">Waiting for your ally\'s answer.</string>
+    <string name="ask_state_refused">Your ally said no.</string>
+    <string name="ask_state_expired">Nobody answered in time. You can ask again.</string>
+    <string name="ask_state_over">Your ally said yes. The time is over.</string>
+    <string name="ask_state_missing">Your Vigil server says that your ally said yes, but this phone does not have the approval. Nothing is open until it does.</string>
+    <string name="ask_state_unknown">Not known. This phone cannot tell how it stands.</string>
+    <string name="ask_state_approved">Approved until %1$s.</string>
+    <string name="ask_state_begins">Approved from %1$s until %2$s.</string>
+    <string name="ask_state_one_use">Approved for one use, at most one hour. The use begins when you open it, until %1$s.</string>
+    <string name="ask_state_differs">Your ally approved something else than you asked for: %1$s.</string>
+    <string-array name="ask_times">
+        <item>15 minutes</item>
+        <item>1 hour</item>
+        <item>4 hours</item>
+        <item>1 day</item>
+        <item>7 days</item>
+    </string-array>
+    <!-- In seconds, in the order of ask_times. A pause gets no more than a day, so the last one is left out for it. -->
+    <integer-array name="ask_seconds">
+        <item>900</item>
+        <item>3600</item>
+        <item>14400</item>
+        <item>86400</item>
+        <item>604800</item>
+    </integer-array>
 </resources>

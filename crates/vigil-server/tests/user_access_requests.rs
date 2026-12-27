@@ -13,12 +13,11 @@ use test_log::TestLog;
 use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{
-    DeviceKeypair, GrantScope, ModeratorKeypair, OfflineSecret, ServerKeypair, TelemetrySeverity,
-    UnlockGrant, UsageReport, moderator_key_text, sign_device_request, sign_grant,
+    DeviceKeypair, GrantScope, MAX_REASON_CHARS, ModeratorKeypair, OfflineSecret, ServerKeypair,
+    TelemetrySeverity, UnlockGrant, UsageReport, moderator_key_text, sign_device_request,
+    sign_grant,
 };
-use vigil_server::access_requests::{
-    ACCESS_REQUEST_LIMIT, MAX_REASON_CHARS, MAX_TTL_SECS, USER_BODY_LIMIT,
-};
+use vigil_server::access_requests::{ACCESS_REQUEST_LIMIT, MAX_TTL_SECS, USER_BODY_LIMIT};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{DEFAULT_ORGANIZATION, Database, NewDevice, PolicyRecord};
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
@@ -759,4 +758,93 @@ async fn only_an_acting_ally_opens_an_app_and_only_with_a_signed_grant() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert!(is_open());
+    let path = "/api/v1/access-requests";
+    let (_, listed) = h.list_as(path, SAM_LAPTOP, &h.keypair).await;
+    let listed = &listed["requests"][0];
+    assert_eq!(listed["status"], "approved");
+    assert_eq!(listed["grant_id"], format!("grt_{SIGNER}"));
+    assert_eq!(listed["approved_until"], T0 + 600);
+}
+
+impl Harness {
+    /// Ask with this device ID and signature key how the requests for the device stand.
+    async fn list_as(
+        &self,
+        path: &str,
+        device_id: &str,
+        key: &DeviceKeypair,
+    ) -> (StatusCode, Value) {
+        let signature = sign_device_request(key, Method::GET.as_str(), path, T0, &[]);
+        let request = Request::get(path)
+            .header("X-Device-Id", device_id)
+            .header("X-Device-Timestamp", T0.to_string())
+            .header("X-Device-Signature", signature)
+            .body(Body::empty())
+            .expect("request");
+        self.send(request).await
+    }
+}
+
+#[tokio::test]
+async fn a_device_sees_how_its_requests_stand_and_not_the_reasons() {
+    let h = harness();
+    for path in ["/api/v1/access-requests", "/api/v1/device/requests"] {
+        let (status, none) = h.list_as(path, SAM_LAPTOP, &h.keypair).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(none, json!({ "requests": [] }));
+    }
+    let (_, first) = h.post_as_sam(&ask(SAM_LAPTOP)).await;
+    let (status, _) = h.post(ALEX, Some(&session(ALEX)), &ask(ALEX_LAPTOP)).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let path = "/api/v1/access-requests";
+    let (_, waiting) = h.list_as(path, SAM_LAPTOP, &h.keypair).await;
+    let mut expected = json!({
+        "id": first["id"],
+        "requested_scope": "domain:forum.example.com",
+        "requested_ttl_s": 3_600,
+        "status": "pending",
+        "grant_id": null,
+        "approved_until": null,
+        "created_at": T0,
+    });
+    assert_eq!(waiting, json!({ "requests": [expected] }));
+
+    let id = first["id"].as_str().expect("id");
+    let deny = json!({ "approve": false });
+    assert_eq!(h.resolve(&session(ALLY), id, &deny).await, StatusCode::OK);
+    expected["status"] = "denied".into();
+    let (_, answered) = h.list_as(path, SAM_LAPTOP, &h.keypair).await;
+    assert_eq!(answered, json!({ "requests": [expected] }));
+}
+
+#[tokio::test]
+async fn only_the_device_itself_can_ask_how_its_requests_stand() {
+    let h = harness();
+    let path = "/api/v1/access-requests";
+    let (status, _) = h
+        .list_as(path, SAM_LAPTOP, &DeviceKeypair::generate())
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // The right key for another device.
+    let (status, _) = h.list_as(path, ALEX_LAPTOP, &h.keypair).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // A session of the user or of a moderator is no signature.
+    for token in [None, Some(session(SAM)), Some(session(ALLY))] {
+        let mut request = Request::get(path);
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let (status, _) = h.send(request.body(Body::empty()).expect("request")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    // A signature for sending a request does not count for reading them.
+    let signature = sign_device_request(&h.keypair, Method::POST.as_str(), path, T0, &[]);
+    let request = Request::get(path)
+        .header("X-Device-Id", SAM_LAPTOP)
+        .header("X-Device-Timestamp", T0.to_string())
+        .header("X-Device-Signature", signature)
+        .body(Body::empty())
+        .expect("request");
+    assert_eq!(h.send(request).await.0, StatusCode::UNAUTHORIZED);
 }

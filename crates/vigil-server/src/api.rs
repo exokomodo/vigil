@@ -25,7 +25,7 @@ use vigil_core::{
 };
 
 use crate::AppState;
-use crate::access_requests::{self, CreateAccessRequestReq};
+use crate::access_requests::{self, CreateAccessRequestReq, DeviceRequestsResp};
 use crate::alert_groups;
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::category_lists;
@@ -419,11 +419,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/v1/access-requests",
-            device_form(post(device_create_access_request)),
+            device_form(post(device_create_access_request).get(device_list_access_requests)),
         )
         .route(
             "/api/v1/device/requests",
-            device_form(post(device_create_access_request)),
+            device_form(post(device_create_access_request).get(device_list_access_requests)),
         )
         .route("/api/v1/grants/active", get(device_active_grants))
         .route("/api/v1/device/grants/active", get(device_active_grants))
@@ -2946,9 +2946,18 @@ async fn device_create_access_request(
     body: Bytes,
 ) -> Result<(StatusCode, Json<AccessRequestRecord>), ApiError> {
     let device = authenticate_device_request(&state, &headers, "POST", uri.path(), &body)?;
-    let req: CreateAccessRequestReq =
-        serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let Json(req) = Json::<CreateAccessRequestReq>::from_bytes(&body)
+        .map_err(|e| ApiError::BadRequest(e.body_text()))?;
     access_requests::submit(&state, device, req).await
+}
+
+async fn device_list_access_requests(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Result<Json<DeviceRequestsResp>, ApiError> {
+    let device = authenticate_device_request(&state, &headers, "GET", uri.path(), &[])?;
+    access_requests::list_for_device(&state, &device)
 }
 
 #[derive(Debug, Serialize)]

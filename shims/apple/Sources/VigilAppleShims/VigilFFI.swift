@@ -402,6 +402,21 @@ public final class VigilFFI: Sendable {
         return try invokeRaw(requestJSON, fn: vigil_ffi_count_unnamed_connections)
     }
 
+    /// Make the body of a request to the moderator from what a person asks for.
+    public func prepareAccessRequest(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_prepare_access_request)
+    }
+
+    /// Say what a try to send a request came to.
+    public func settleAccessRequest(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_settle_access_request)
+    }
+
+    /// Say how things stand with the requests that the server lists. Only a verified grant makes one approved.
+    public func showAccessRequests(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_show_access_requests)
+    }
+
     /// Check that the pinned server signed the answer for this device, and take over its time.
     public func verifyHeartbeatAnswer(requestJSON: String) throws -> String {
         return try invokeRaw(requestJSON, fn: vigil_ffi_verify_heartbeat_answer)
