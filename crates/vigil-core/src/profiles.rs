@@ -115,8 +115,8 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "strict".to_owned(),
             name: "Strict Guardrail".to_owned(),
             tagline: "Tight dead-man telemetry, strict SafeSearch everywhere, and URL keyword checks".to_owned(),
-            summary: "Denies adult, explicit-video, ai-companions, proxy-bypass and anonymizer categories, and search engines other than Google and DuckDuckGo. Enforces Strict YouTube Restricted Mode, turns off image and video search, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Limits social and video apps and websites to 1 hour a day, and the apps to 20 opens a day with a 15-minute cool-down.".to_owned(),
-            safesearch_summary: "Strict All Providers + No Image or Video Search".to_owned(),
+            summary: "Denies adult, explicit-video, ai-companions, proxy-bypass and anonymizer categories, and search engines other than Google and DuckDuckGo. Enforces Strict YouTube Restricted Mode, turns off image and video search, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Limits social and video apps and websites to 1 hour a day, and the apps to 20 opens a day with a 15-minute cool-down. Hides the pictures on every site that is neither known nor approved, in browsers on Linux that have Vigil's extension connected. The rules name no list of known sites until you add one, so that is nearly the whole web, except places to get help. Text and links stay. Tell the person before you sign this.".to_owned(),
+            safesearch_summary: "Strict All Providers + No Image or Video Search + No Pictures on Unknown Sites".to_owned(),
             heartbeat_interval_sec: 300,
             heartbeat_grace_sec: 1_800,
             has_curfew: false,
@@ -216,7 +216,7 @@ pub fn build_starter_policy(
                 duckduckgo: SafeSearchLevel::Strict,
                 block_image_search: true,
                 block_video_search: true,
-                hide_unknown_site_images: false,
+                hide_unknown_site_images: true,
                 known_sites_sha256: None,
             },
             CategoriesConfig {
@@ -396,6 +396,12 @@ mod tests {
             assert_eq!(bundle.apps.schedules.len(), want_schedules);
             let built = build_starter_policy(kind, "pol", "usr", None, 1_797_500_000, 90);
             assert_eq!(bundle.apps.limits, built.apps.limits, "{kind}");
+            assert_eq!(bundle.safesearch, built.safesearch, "{kind}");
+            assert_eq!(
+                bundle.safesearch.hide_unknown_site_images,
+                kind == StarterProfileKind::Strict,
+                "{kind}"
+            );
             assert!(bundle.anti_bypass.block_icloud_private_relay);
 
             let eval = PolicyEvaluator::new(bundle);

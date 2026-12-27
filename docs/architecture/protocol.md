@@ -140,8 +140,8 @@ Neither message is signed.
 - The server answers 409 if [nobody uploaded the list](./server.md#the-list-of-known-sites-comes-first).
 - The comparison of two policies calls hiding pictures tighter, and naming a list where there was none looser.
 
-A client older than the fields accepts the policy and ignores them, so pictures stay there. `strict` does not turn the
-switch on yet.
+A client older than the fields accepts the policy and ignores them, so pictures stay there. The `strict` starter
+profile turns the switch on and names no list, because each server has its own.
 
 **Upgrade order:** the server first, then the Linux daemon and the extension, then `vigilctl`. A `vigilctl` from
 before the fields warns that it does not know them, and signs the policy without them. An older server stores the

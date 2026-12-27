@@ -29,6 +29,7 @@ bing = "strict"
 duckduckgo = "strict"
 block_image_search = true
 block_video_search = true
+hide_unknown_site_images = true
 
 [categories]
 deny = ["adult", "explicit-video", "proxy-bypass", "ai-companions", "anonymizer", "search-engines"]
