@@ -5,6 +5,7 @@
 // navigations to `blocked.html`. It also keeps active-tab time per registrable domain (`usage.ts`).
 // Zero page content or screenshots are ever captured.
 
+import { isBlockedForLabel } from "./adult-label.js";
 import { DaemonLink, type Exceptions, type LinkHost, type NativePort } from "./daemon-link.js";
 import { usableEngines } from "./engines.js";
 import {
@@ -246,6 +247,19 @@ async function blockedUrlForSearch(url: string, searches: readonly string[]): Pr
   return blockPage(host, "search_query_keyword_deny", `${denied.list}:form:${denied.term}`);
 }
 
+/** The page to show in place of the one at `url`, which labels itself as adult, or null when it may stay. */
+async function blockedUrlForLabel(url: string): Promise<string | null> {
+  const { host } = parseUrlComponents(url);
+  const current = await policy;
+  if (!current) {
+    return blockPage(host, "policy_unreadable", "managed settings");
+  }
+  if (!isBlockedForLabel(host, current) || (await isExcepted(url, current, true))) {
+    return null;
+  }
+  return blockPage(host, "adult_label", "the label of the page");
+}
+
 async function mustHidePictures(url: string, wait: boolean): Promise<boolean> {
   const current = await policy;
   if (!current || !hidesPictures(parseUrlComponents(url), await mediaSearchRules(url, current, wait))) {
@@ -371,6 +385,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       void blockedUrlForSearch(sender.url ?? "", message.searches ?? []).then((blockedUrl) => {
         sendResponse({ blockedUrl });
       });
+      return true;
+    case "vigil:check_label":
+      void blockedUrlForLabel(sender.url ?? "").then((blockedUrl) => sendResponse({ blockedUrl }));
       return true;
     case "vigil:must_watch_pictures":
       void mustWatchPictures(sender.url ?? "").then((watchPictures) => sendResponse({ watchPictures }));

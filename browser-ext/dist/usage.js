@@ -108,6 +108,11 @@ export const HELP_SITES = new Set([
     "yourbrainonporn.com",
 ]);
 // cspell:enable
+/** Whether `host` is a place to get help, or below one. */
+export function isHelpSite(host) {
+    const labels = host.toLowerCase().replace(/\.$/, "").split(".");
+    return labels.some((_, at) => HELP_SITES.has(labels.slice(at).join(".")));
+}
 /** `RegistrableDomain::from_host` in vigil-core: the last two labels, or null where they could name too much. */
 export function registrableDomain(host) {
     const name = (host.endsWith(".") ? host.slice(0, -1) : host).toLowerCase();

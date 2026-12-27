@@ -36,6 +36,7 @@ function guardDocument() {
             // Before anything is shown.
             hidePictures(resp.hidePictures === true);
             root?.style.removeProperty("visibility");
+            guardLabel();
             watchPictures();
         }
         else {
@@ -50,6 +51,49 @@ function guardDocument() {
             hidePictures(msg.hidePictures === true);
         }
     });
+}
+/** How a page says that it is for adults: https://developers.google.com/search/docs/specialty/explicit/guidelines */
+const ADULT_LABEL = /^\s*(?:adult|RTA-5042-1996-1400-1577-RTA)\s*$/i;
+/** Only the head counts, because what other people write into a page ends up in its body. */
+function hasAdultLabel() {
+    const labels = document.head?.querySelectorAll('meta[name="rating" i]') ?? [];
+    return Array.from(labels).some((label) => ADULT_LABEL.test(label.getAttribute("content") ?? ""));
+}
+/**
+ * Hide a page once it turns out to label itself as adult, until the background script has said whether it may stay.
+ * The label comes before the page itself, so nothing of the page is on the screen yet.
+ */
+function guardLabel() {
+    const look = () => {
+        if (!hasAdultLabel())
+            return;
+        stop();
+        hide();
+        chrome.runtime.sendMessage({ type: "vigil:check_label" }, (resp) => {
+            if (chrome.runtime.lastError || resp?.blockedUrl === undefined)
+                return;
+            if (resp.blockedUrl === null) {
+                root?.style.removeProperty("visibility");
+            }
+            else {
+                block(resp.blockedUrl);
+            }
+        });
+    };
+    const observer = new MutationObserver(look);
+    const stop = () => {
+        observer.disconnect();
+        document.removeEventListener("DOMContentLoaded", finish);
+    };
+    const finish = () => {
+        stop();
+        look();
+    };
+    if (document.readyState === "loading") {
+        observer.observe(document, { childList: true, subtree: true });
+        document.addEventListener("DOMContentLoaded", finish);
+    }
+    look();
 }
 function hideMatchingElements(selectors) {
     for (const selector of selectors) {

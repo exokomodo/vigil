@@ -514,7 +514,7 @@ export function hasSearch(rawUrl: string): boolean {
   return searchesInUrl(rawUrl, parseUrlComponents(rawUrl)).some(([, text]) => normalizeSearchText(text) !== "");
 }
 
-function domainMatchesPattern(host: string, rawPattern: string): boolean {
+export function domainMatchesPattern(host: string, rawPattern: string): boolean {
   const pattern = normalizeDomain(rawPattern);
   if (!pattern) return false;
   if (pattern.startsWith("*.")) {
