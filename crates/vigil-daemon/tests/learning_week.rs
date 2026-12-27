@@ -139,6 +139,8 @@ async fn nobody_else_gets_a_name_and_errors_say_what_to_do() {
     let mut plain = build_starter_policy(StarterProfileKind::Standard, "pol", "usr", None, NOW, 30);
     plain.unlisted_sites = None;
     proxy.learning().follow_policy(&plain, NOW);
+    // A path of its own. The program that the test beside this one starts can still have the first socket open.
+    let socket = tmp.path().join("again.sock");
     let _task = serve(&socket, me, proxy);
     assert!(error_of(&learning_week(&socket, &[]).await).contains("no notes of a learning week"));
 }
