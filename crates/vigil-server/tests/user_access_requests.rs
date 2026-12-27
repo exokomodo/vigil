@@ -1,14 +1,16 @@
 //! A user asks for access from the console with their own session, and for nobody else.
 
-use std::io;
-use std::sync::{Arc, Mutex};
+#[path = "support/test_log.rs"]
+mod test_log;
+
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
+use test_log::TestLog;
 use tower::ServiceExt;
-use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 use vigil_core::{
     DeviceKeypair, OfflineSecret, ServerKeypair, TelemetrySeverity, sign_device_request,
@@ -401,37 +403,10 @@ async fn requests_are_counted_per_user_over_the_console_and_their_devices() {
     assert_eq!(status, StatusCode::CREATED);
 }
 
-#[derive(Clone, Default)]
-struct LogBuffer(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for LogBuffer {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().expect("log").extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl MakeWriter<'_> for LogBuffer {
-    type Writer = Self;
-
-    fn make_writer(&self) -> Self {
-        self.clone()
-    }
-}
-
 #[tokio::test]
 async fn neither_the_log_the_audit_entries_nor_the_alert_repeat_what_was_asked() {
     let h = harness();
-    let log = LogBuffer::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(log.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let log = TestLog::start();
     tracing::info!("capturing");
 
     let secret = Uuid::new_v4().simple().to_string();
@@ -442,7 +417,8 @@ async fn neither_the_log_the_audit_entries_nor_the_alert_repeat_what_was_asked()
     body["requested_ttl_s"] = secret.clone().into();
     assert_eq!(h.post_as_sam(&body).await.0, StatusCode::BAD_REQUEST);
 
-    let logged = String::from_utf8(log.0.lock().expect("log").clone()).expect("text");
+    assert!(log.take().contains("capturing"));
+    let logged = log.with_other_threads();
     assert!(logged.contains("capturing"));
     assert!(!logged.contains(&secret));
     let audit = h.state.db.list_audit_log(100).expect("audit");
