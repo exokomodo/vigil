@@ -3,16 +3,15 @@
 //! The file is JSON lines. The first line says where the chain stands with the server, and each line after
 //! it is one entry, in order. New entries are appended and synced before anything is sent. The file is
 //! replaced in one step only when the server acknowledges entries, when entries are first sent, and when
-//! usage samples are compacted.
+//! usage samples are compacted. `vigil_core::kept_journal` has the rules, and this module the file.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
 use vigil_core::{
-    DeviceKeypair, DevicePublicKey, JOURNAL_GENESIS_HASH, JournalChain, JournalEntry,
-    JournalEntryBody, JournalRecord, UsageReport, sign_journal_entry, verify_journal_entry,
+    DeviceKeypair, DevicePublicKey, JournalEntry, JournalRecord, KeptJournal,
+    journal_signing_message,
 };
 
 use crate::state::{StateError, io_error, replace_file};
@@ -22,53 +21,16 @@ pub const JOURNAL_FILE: &str = "journal.jsonl";
 
 const TEMPORARY_FILE: &str = "journal.jsonl.tmp";
 
-/// Version of the file layout.
-const FORMAT: u32 = 1;
-
 /// Size above which unsent usage samples are merged. Heartbeat ticks and tamper events are never
 /// compacted, so the file can still grow past it.
 pub const MAX_JOURNAL_BYTES: u64 = 8 * 1024 * 1024;
-
-/// Most entries in one upload. The server takes up to 5,000.
-const MAX_UPLOAD_ENTRIES: usize = 1_000;
-
-/// Most bytes of entries in one upload. The server refuses a body over 2 MiB.
-const MAX_UPLOAD_BYTES: usize = 1024 * 1024;
-
-/// The first line of the file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Header {
-    format: u32,
-    /// Last entry the server acknowledged, or 0.
-    acked_seq: u64,
-    /// Its hash, or [`JOURNAL_GENESIS_HASH`].
-    acked_hash: String,
-    /// Last entry that was ever sent. The server may have stored it, so it and every entry before it
-    /// stay as they are.
-    sent_seq: u64,
-}
-
-impl Header {
-    fn genesis() -> Self {
-        Self {
-            format: FORMAT,
-            acked_seq: 0,
-            acked_hash: JOURNAL_GENESIS_HASH.to_owned(),
-            sent_seq: 0,
-        }
-    }
-}
 
 /// The entries of the device's journal that the server has not acknowledged.
 #[derive(Debug)]
 pub struct Journal {
     path: PathBuf,
-    device_id: String,
     max_bytes: u64,
-    header: Header,
-    entries: Vec<JournalEntry>,
-    /// Size of the file.
-    bytes: u64,
+    kept: KeptJournal,
 }
 
 impl Journal {
@@ -86,52 +48,24 @@ impl Journal {
         max_bytes: u64,
     ) -> Result<Self, StateError> {
         let path = dir.join(JOURNAL_FILE);
-        let mut journal = Self {
-            path: path.clone(),
-            device_id: device_id.to_owned(),
-            max_bytes,
-            header: Header::genesis(),
-            entries: Vec::new(),
-            bytes: 0,
-        };
         let raw = match fs::read_to_string(&path) {
             Ok(raw) => raw,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                journal.rewrite()?;
-                return Ok(journal);
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(io_error(&path, e)),
         };
-        let unreadable = |reason: String| StateError::Unreadable {
-            path: path.clone(),
-            reason,
+        let whole = raw.rfind('\n').map_or("", |end| &raw[..=end]);
+        let kept = KeptJournal::parse(whole, device_id, public_key).map_err(|e| {
+            StateError::Unreadable {
+                path: path.clone(),
+                reason: e.to_string(),
+            }
+        })?;
+        let journal = Self {
+            path,
+            max_bytes,
+            kept,
         };
-        let mut lines: Vec<&str> = raw.split_inclusive('\n').collect();
-        let torn = lines.last().is_some_and(|line| !line.ends_with('\n'));
-        if torn {
-            lines.pop();
-        }
-        let Some((first, rest)) = lines.split_first() else {
-            journal.rewrite()?;
-            return Ok(journal);
-        };
-        let header: Header =
-            serde_json::from_str(first).map_err(|_| unreadable("invalid header".to_owned()))?;
-        if header.format != FORMAT {
-            return Err(unreadable(format!("unknown format {}", header.format)));
-        }
-        let mut chain = JournalChain::resume(device_id, header.acked_seq, &header.acked_hash);
-        for (index, line) in rest.iter().enumerate() {
-            let at = |reason| unreadable(format!("entry on line {} {reason}", index + 2));
-            let value = serde_json::from_str(line).map_err(|_| at("is not JSON"))?;
-            let entry =
-                verify_journal_entry(&value, public_key).map_err(|_| at("does not verify"))?;
-            chain.push(&entry).map_err(|_| at("does not follow"))?;
-            journal.entries.push(entry);
-        }
-        journal.header = header;
-        journal.bytes = lines.iter().map(|line| line.len() as u64).sum();
-        if torn {
+        if whole.is_empty() || whole.len() < raw.len() {
             journal.rewrite()?;
         }
         Ok(journal)
@@ -140,17 +74,17 @@ impl Journal {
     /// Entries the server has not acknowledged, oldest first.
     #[must_use]
     pub fn entries(&self) -> &[JournalEntry] {
-        &self.entries
+        self.kept.entries()
     }
 
-    /// Size of the file in bytes.
+    /// Size of the entries in the file, in bytes.
     #[must_use]
     pub const fn bytes(&self) -> u64 {
-        self.bytes
+        self.kept.entry_bytes()
     }
 
-    /// Sign `records` as entries at device time `ts` and append them, synced to disk. Then, if the file is
-    /// larger than its limit, merge the usage samples that were never sent.
+    /// Sign `records` as entries at device time `ts` and append them, synced to disk. If the entries would be
+    /// larger than their limit, the file is replaced instead, with the usage samples merged that were never sent.
     ///
     /// # Errors
     ///
@@ -161,54 +95,19 @@ impl Journal {
         ts: u64,
         keypair: &DeviceKeypair,
     ) -> Result<(), StateError> {
-        let (mut seq, mut prev_hash) = self.head();
-        let mut fresh = Vec::with_capacity(records.len());
-        let mut text = String::new();
-        for record in records {
-            seq += 1;
-            let entry = sign_journal_entry(
-                JournalEntryBody {
-                    device_id: self.device_id.clone(),
-                    seq,
-                    ts,
-                    prev_hash: prev_hash.clone(),
-                    record,
-                },
-                keypair,
-            )?;
-            prev_hash.clone_from(&entry.entry_hash);
-            text.push_str(&line(&entry)?);
-            fresh.push(entry);
-        }
-        let write = || -> io::Result<()> {
-            let mut file = OpenOptions::new().append(true).open(&self.path)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_data()
-        };
-        write().map_err(|e| io_error(&self.path, e))?;
-        self.bytes += text.len() as u64;
-        self.entries.extend(fresh);
-        if self.bytes > self.max_bytes {
-            self.compact(keypair)?;
-        }
-        Ok(())
+        let draft = self.kept.draft(records, ts, self.max_bytes)?;
+        let signatures = draft
+            .bodies()
+            .iter()
+            .map(|body| Ok(keypair.sign_raw(&journal_signing_message(body)?)))
+            .collect::<Result<Vec<_>, StateError>>()?;
+        self.change(|kept| Ok(kept.accept(draft, &signatures, keypair.public_key())?))
     }
 
     /// The oldest entries, as many as one upload may carry.
     #[must_use]
     pub fn next_upload(&self) -> &[JournalEntry] {
-        let mut size = 0;
-        let count = self
-            .entries
-            .iter()
-            .take(MAX_UPLOAD_ENTRIES)
-            .take_while(|entry| {
-                size += serde_json::to_vec(entry).map_or(usize::MAX, |json| json.len());
-                size <= MAX_UPLOAD_BYTES
-            })
-            .count();
-        // An entry larger than an upload still goes out alone, or nothing after it ever would.
-        &self.entries[..count.max(self.entries.len().min(1))]
+        self.kept.next_upload()
     }
 
     /// Record that entries up to `seq` are about to be sent, so they are never compacted.
@@ -217,11 +116,7 @@ impl Journal {
     ///
     /// Returns [`StateError::Io`] if the file cannot be replaced.
     pub fn mark_sent(&mut self, seq: u64) -> Result<(), StateError> {
-        if seq <= self.header.sent_seq {
-            return Ok(());
-        }
-        self.header.sent_seq = seq;
-        self.rewrite()
+        self.change(|kept| Ok((!kept.mark_sent(seq)).then(String::new)))
     }
 
     /// Forget the entries up to `seq`, which the server acknowledged.
@@ -230,115 +125,68 @@ impl Journal {
     ///
     /// Returns [`StateError::Io`] if the file cannot be replaced.
     pub fn acknowledge(&mut self, seq: u64) -> Result<(), StateError> {
-        let count = self
-            .entries
-            .iter()
-            .take_while(|e| e.body.seq <= seq)
-            .count();
-        let Some(last) = count.checked_sub(1).map(|i| &self.entries[i]) else {
-            return Ok(());
-        };
-        self.header.acked_seq = last.body.seq;
-        self.header.acked_hash.clone_from(&last.entry_hash);
-        self.header.sent_seq = self.header.sent_seq.max(last.body.seq);
-        self.entries.drain(..count);
-        self.rewrite()
+        self.change(|kept| Ok((kept.acknowledge(seq) == 0).then(String::new)))
     }
 
-    /// Start again from the first entry, because the server has no journal and kept none of this one.
+    /// Start again from the first entry, because the server has no journal. Returns whether that happened: it does not
+    /// if the server acknowledged entries before.
     ///
     /// # Errors
     ///
     /// Returns [`StateError::Io`] if the file cannot be replaced.
-    pub fn start_over(&mut self) -> Result<(), StateError> {
-        self.header = Header::genesis();
-        self.entries.clear();
-        self.rewrite()
+    pub fn start_over(&mut self) -> Result<bool, StateError> {
+        let mut started = false;
+        self.change(|kept| {
+            started = kept.start_over();
+            Ok((!started).then(String::new))
+        })?;
+        Ok(started)
     }
 
-    /// Sequence number and hash of the last entry, acknowledged or not.
-    fn head(&self) -> (u64, String) {
-        self.entries.last().map_or_else(
-            || (self.header.acked_seq, self.header.acked_hash.clone()),
-            |entry| (entry.body.seq, entry.entry_hash.clone()),
-        )
+    /// Append the text that `edit` returns to the file, or replace the file if it returns `None`. If that
+    /// fails, the entries in memory stay as they were.
+    fn change(
+        &mut self,
+        edit: impl FnOnce(&mut KeptJournal) -> Result<Option<String>, StateError>,
+    ) -> Result<(), StateError> {
+        let before = self.kept.clone();
+        let written = edit(&mut self.kept).and_then(|text| match text {
+            Some(text) if text.is_empty() => Ok(()),
+            Some(text) => self.write_lines(&text),
+            None => self.rewrite(),
+        });
+        if written.is_err() {
+            self.kept = before;
+        }
+        written
     }
 
-    /// Merge every usage sample that was never sent into one, at the place of the last of them, and sign
-    /// the entries from the first of them again. Usage totals are cumulative for each bucket, so the merge
-    /// loses no time. Heartbeat ticks and tamper events keep their order and content.
-    fn compact(&mut self, keypair: &DeviceKeypair) -> Result<(), StateError> {
-        let first_unsent = self
-            .entries
-            .iter()
-            .position(|e| e.body.seq > self.header.sent_seq)
-            .unwrap_or(self.entries.len());
-        let is_usage =
-            |e: &JournalEntry| matches!(e.body.record, JournalRecord::UsageSample { .. });
-        let usage: Vec<usize> = (first_unsent..self.entries.len())
-            .filter(|&i| is_usage(&self.entries[i]))
-            .collect();
-        let (Some(&first), Some(&last)) = (usage.first(), usage.last()) else {
-            return Ok(());
+    fn write_lines(&self, text: &str) -> Result<(), StateError> {
+        let write = || -> io::Result<()> {
+            let mut file = OpenOptions::new().append(true).open(&self.path)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_data()
         };
-        if first == last {
-            return Ok(());
-        }
-        let mut merged = UsageReport::default();
-        let mut bodies = Vec::with_capacity(self.entries.len() - first);
-        for (index, entry) in self.entries.drain(first..).enumerate() {
-            let mut body = entry.body;
-            if let JournalRecord::UsageSample { usage } = body.record {
-                merged.merge(usage);
-                if index + first != last {
-                    continue;
-                }
-                body.record = JournalRecord::UsageSample {
-                    usage: std::mem::take(&mut merged),
-                };
-            }
-            bodies.push(body);
-        }
-        let (mut seq, mut prev_hash) = self.head();
-        for mut body in bodies {
-            seq += 1;
-            body.seq = seq;
-            body.prev_hash.clone_from(&prev_hash);
-            let entry = sign_journal_entry(body, keypair)?;
-            prev_hash.clone_from(&entry.entry_hash);
-            self.entries.push(entry);
-        }
-        self.rewrite()
+        write().map_err(|e| io_error(&self.path, e))
     }
 
     /// Replace the file with the header and every entry.
-    fn rewrite(&mut self) -> Result<(), StateError> {
-        let mut text = line(&self.header)?;
-        for entry in &self.entries {
-            text.push_str(&line(entry)?);
-        }
+    fn rewrite(&self) -> Result<(), StateError> {
+        let text = self.kept.text()?;
         let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
         replace_file(dir, JOURNAL_FILE, TEMPORARY_FILE, text.as_bytes())
-            .map_err(|e| io_error(&self.path, e))?;
-        self.bytes = text.len() as u64;
-        Ok(())
+            .map_err(|e| io_error(&self.path, e))
     }
-}
-
-fn line(value: &impl Serialize) -> Result<String, StateError> {
-    let mut text = serde_json::to_string(value).map_err(|e| StateError::Unreadable {
-        path: PathBuf::from(JOURNAL_FILE),
-        reason: e.to_string(),
-    })?;
-    text.push('\n');
-    Ok(text)
 }
 
 #[cfg(test)]
 mod tests {
     use vigil_core::{
-        TamperEventKind, TelemetryEvent, TelemetrySeverity, UsageAttributes, UsageRecord,
+        JournalChain, TamperEventKind, TelemetryEvent, TelemetrySeverity, UsageAttributes,
+        UsageRecord, UsageReport, verify_journal_entry,
     };
+
+    use vigil_core::kept_journal::MAX_UPLOAD_ENTRIES;
 
     use super::*;
 

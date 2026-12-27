@@ -270,6 +270,12 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
     /** What it answers to those, if not what a server does. */
     var reportAnswer: (() -> VigilReply)? = null
 
+    /** The entries of each journal request, which is not in [received]. */
+    val journals = mutableListOf<List<JSONObject>>()
+
+    /** What it answers to those, given the number of the last entry. */
+    var journalAnswer: (Long) -> VigilReply = { VigilReply.Answer(200, JSONObject().put("last_seq", it).toString()) }
+
     /** The server took the report of a release, and takes nothing more. */
     var unenrolled = false
 
@@ -306,6 +312,11 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
         if (path == "/api/v1/release/sync") {
             releaseRequests += request
             return releaseAnswer()
+        }
+        if (path == "/api/v1/journal") {
+            val entries = request.body.getJSONArray("entries").let { all -> all.indices.map(all::getJSONObject) }
+            journals += entries
+            return journalAnswer(entries.last().getLong("seq"))
         }
         if (path == "/api/v1/events") return takeReport(request)
         received += request
@@ -453,6 +464,9 @@ internal class TestPhoneRelease : VigilPhoneRelease {
 /** No app is installed, and the policies of these tests block none. */
 internal fun noAppBlocks(folder: File, events: VigilEventQueue) =
     VigilAppBlocks(VigilStateStore(File(folder, "blocked-apps.json")), TestPhoneApps(), { false }, events) { }
+
+internal fun journalIn(folder: File, key: VigilDeviceKey, events: VigilEventQueue) =
+    VigilJournal(VigilStateStore(File(folder, "journal.json")), key, events, { })
 
 /** Preferences in memory. */
 internal class TestPreferences : SharedPreferences {

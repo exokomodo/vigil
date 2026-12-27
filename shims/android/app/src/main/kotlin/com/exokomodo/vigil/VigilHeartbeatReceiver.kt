@@ -180,6 +180,12 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
                     events,
                     ::logWarning,
                 ),
+                journal = VigilJournal(
+                    VigilStateStore(File(app.filesDir, "journal.json")),
+                    VigilKeystoreKey,
+                    events,
+                    ::logWarning,
+                ),
                 appBlocks = appBlocks(app),
                 phone = VigilAndroidRelease(app),
                 log = ::logWarning,

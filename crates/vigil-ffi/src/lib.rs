@@ -14,6 +14,7 @@
 mod android_usage;
 mod app_blocks;
 mod device;
+mod journal;
 mod lists;
 mod other_profiles;
 mod relay;

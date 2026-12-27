@@ -58,6 +58,7 @@ class VigilGrantTest {
             events,
             VigilLists(folder.root, server, { it() }) { },
             VigilUsage(VigilStateStore(File(folder.root, "usage.json")), TestUsageSource(facts), events) { },
+            journalIn(folder.root, key, events),
             noAppBlocks(folder.root, events),
             TestPhoneRelease(),
         ) { }

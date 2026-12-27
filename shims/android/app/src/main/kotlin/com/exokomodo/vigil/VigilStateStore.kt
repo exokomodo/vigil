@@ -7,8 +7,10 @@ package com.exokomodo.vigil
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -39,5 +41,11 @@ internal class VigilStateStore(private val file: File) {
             out.fd.sync()
         }
         Files.move(next.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        // Without this, a power cut can bring the state before this one back. That is no reason to go on as if nothing
+        // was saved, so a file system that cannot do it is left at that.
+        try {
+            FileChannel.open(file.toPath().toAbsolutePath().parent, StandardOpenOption.READ).use { it.force(true) }
+        } catch (_: IOException) {
+        }
     }
 }

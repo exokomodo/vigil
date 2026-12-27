@@ -2140,8 +2140,7 @@ impl DaemonAgent {
             })
             .collect();
         if self.usage_unjournaled {
-            // A server from before `hours` would refuse the entry, and the ones after it.
-            let usage = self.usage.report(wall_unix_ts).readable_by(1);
+            let usage = self.usage.report(wall_unix_ts);
             records.push(JournalRecord::UsageSample { usage });
         }
         records.push(JournalRecord::HeartbeatTick {
@@ -2160,7 +2159,8 @@ impl DaemonAgent {
     /// The server forgets nothing it acknowledged, so each acknowledged entry is removed from the disk.
     /// Returns how many entries were acknowledged.
     ///
-    /// A server without the route kept none of the journal, so it starts again from its first entry.
+    /// A server without the route kept none of the journal, so it starts again from its first entry, unless the
+    /// server acknowledged entries before.
     ///
     /// # Errors
     ///
@@ -2184,9 +2184,12 @@ impl DaemonAgent {
                 .map_err(|e| http_error(&e))?;
             let status = resp.status();
             if status == StatusCode::NOT_FOUND {
-                tracing::warn!("the server keeps no journal; starting it again");
                 if let Some(journal) = &mut self.journal {
-                    journal.start_over()?;
+                    if journal.start_over()? {
+                        tracing::warn!("the server keeps no journal; starting it again");
+                    } else {
+                        tracing::warn!("the server does not find its journal; keeping this one");
+                    }
                 }
                 return Ok(acknowledged);
             }

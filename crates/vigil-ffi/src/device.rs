@@ -90,7 +90,7 @@ impl From<GrantNotUsable> for FfiError {
     }
 }
 
-fn decode_b64(name: &str, value: &str) -> Result<Vec<u8>, FfiError> {
+pub(crate) fn decode_b64(name: &str, value: &str) -> Result<Vec<u8>, FfiError> {
     BASE64_STANDARD
         .decode(value.trim())
         .map_err(|e| format!("invalid base64 in {name}: {e}").into())
@@ -477,7 +477,7 @@ fn handle_prepare_enrollment(
     })
 }
 
-fn json_b64(body: &impl Serialize) -> Result<String, FfiError> {
+pub(crate) fn json_b64(body: &impl Serialize) -> Result<String, FfiError> {
     serde_json::to_vec(body)
         .map(|bytes| BASE64_STANDARD.encode(bytes))
         .map_err(|e| e.to_string().into())

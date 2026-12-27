@@ -266,6 +266,42 @@ char *vigil_ffi_collect_android_usage(const char *request_json);
 char *vigil_ffi_settle_android_usage(const char *request_json);
 
 /**
+ * Make entries of the device journal, and get what the device key has to sign for each. The library keeps no journal:
+ * pass the text that was saved last, or leave journal out if there never was one. That is so for all four functions.
+ * records: [{ type: "tamper_event", event } | { type: "usage_sample", usage } | { type: "heartbeat_tick",
+ * monotonic_uptime_sec }]. ts is the wall clock in seconds. Above max_bytes, usage samples that were never sent are
+ * merged and the entries after them are signed again.
+ * An error with the code "journal_unusable" says that the text is damaged. Do not begin another one then.
+ * Request JSON: { journal?, device_id, device_pk_b64, records, ts, max_bytes }
+ * Response data: { draft_json, messages_b64 }
+ */
+char *vigil_ffi_prepare_journal_entries(const char *request_json);
+
+/**
+ * Check the signatures, one for each message, and get the journal with the entries. Save it before anything is sent.
+ * Pass draft_json back exactly as it came, with the same journal.
+ * Request JSON: { journal?, device_id, device_pk_b64, draft_json, signatures_b64 }
+ * Response data: { journal }
+ */
+char *vigil_ffi_finish_journal_entries(const char *request_json);
+
+/**
+ * Get the oldest entries that the server has not acknowledged. Save journal, then send the body as a signed device
+ * request. upload is null if nothing waits.
+ * Request JSON: { journal?, device_id, device_pk_b64 }
+ * Response data: { journal, upload: { path, body_b64, last_seq } | null }
+ */
+char *vigil_ffi_next_journal_upload(const char *request_json);
+
+/**
+ * Take the entries out that the server acknowledged. Save journal. If complete, there can be another upload.
+ * Not needed if no answer arrived. answer is the body of it as text.
+ * Request JSON: { journal?, device_id, device_pk_b64, last_seq, status, answer? }
+ * Response data: { journal, complete }
+ */
+char *vigil_ffi_settle_journal_upload(const char *request_json);
+
+/**
  * Say whether the number of other users and profiles on an Android phone has to be reported. Leave out count if Android
  * does not say. Queue the event before you save state.
  * Request JSON: { state?, count? }

@@ -111,6 +111,10 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_plan_android_usage` | Say which of Android's events about apps to read |
 | `vigil_ffi_collect_android_usage` | Count time in apps from those events, and return the usage for the next heartbeat |
 | `vigil_ffi_settle_android_usage` | Take over what the answer to a heartbeat says about its usage |
+| `vigil_ffi_prepare_journal_entries` | Make entries of the [device journal](./protocol.md#device-journal) and return the bytes to sign |
+| `vigil_ffi_finish_journal_entries` | Check the signatures and return the journal to save |
+| `vigil_ffi_next_journal_upload` | Return the oldest entries that the server has not acknowledged, as a request body |
+| `vigil_ffi_settle_journal_upload` | Take the acknowledged entries out of the journal |
 | `vigil_ffi_check_other_profiles` | Say whether the number of other users and profiles on an Android phone has to be reported |
 | `vigil_ffi_list_apps_to_check` | Name the apps that an Android phone has to look at, because the policy blocks them or Vigil suspended them |
 | `vigil_ffi_check_apps` | Say which of those apps to suspend, which to open again, and what to report |
@@ -752,14 +756,14 @@ acknowledged yet, and the [events and counters not acknowledged yet](./protocol.
 readable by the daemon's user only and stays below about 8 MiB. It is replaced in one step before and after each
 heartbeat, every 15 seconds if something happened, and when the use of a single-use grant begins. A lock lets only one daemon use the directory.
 
-**Journal.** `journal.rs` keeps the [device journal](./protocol.md#device-journal) in `journal.jsonl` in the same
+**Journal.** `journal.rs`, with the rules of `crates/vigil-core/src/kept_journal.rs`, keeps the [device journal](./protocol.md#device-journal) in `journal.jsonl` in the same
 directory. Before each heartbeat is sent, the daemon appends the events queued since the last one, the usage if it
 changed, and a heartbeat tick, each signed with the device key, and syncs the file. After an acknowledged heartbeat
 it sends the entries the server has not acknowledged, oldest first, and removes them once the server acknowledges
 them. The first line of the file records the last acknowledged entry and the last entry ever sent. Above 8 MiB, the
 usage samples that were never sent are merged into one and the entries after them are signed again. Ticks and
 events are never merged or dropped, so the file can grow past that. A server without the journal route answers
-404, and the daemon starts the journal again from entry 1. A journal that cannot be read or does not verify is
+404, and the daemon starts the journal again from entry 1, unless a server acknowledged entries of it before. A journal that cannot be read or does not verify is
 logged and not used, and the server's gaps then stay unexplained.
 
 A restart continues as the same device. It enforces the saved policy before it reaches the server, and queues a
@@ -1113,6 +1117,20 @@ Linux. `VigilUsage.kt` keeps the state in a file of its own, and `VigilUsageAcce
   that runs on during sleep. The hours are those of trusted time. If the clock was changed while the phone was off, some of
   the time around that can be unknown.
 
+**Journal.** Before each heartbeat goes out, the app writes the events that are new, the time in apps if it changed, and that it was
+running to the [device journal](./protocol.md#device-journal), in `journal.json`. Rust makes, links and checks the entries, by the same rules as [on
+Linux](#linux), and the key store signs each. `VigilJournal.kt` stores the text.
+
+- After a heartbeat that the server acknowledged, the app sends the entries that the server does not have, oldest first. It goes on for up to
+  15 seconds, and the rest follows with the next heartbeat. An entry leaves the phone's file only once the server says that it has it.
+- Above 256 KiB, time in apps that was never sent is merged into one entry. Events and heartbeat ticks are never merged or dropped, so the
+  file can grow past that. The limit is lower than on Linux because the entries after the merged one are signed again.
+- A server that answers 404 has no journal route, and the journal starts again from entry 1, unless a server acknowledged entries of it before.
+- A journal that cannot be read, does not verify or cannot be saved is reported once, as `FIREWALL_RULE_TAMPER`. A damaged one stays as it is and is not used. Heartbeats go on,
+  and the server's gaps then stay unexplained.
+- An event that a full queue dropped before it was in the journal is in there only as a count, as in the heartbeats.
+- After a release, the final events go out without the journal.
+
 **DNS.** Lookups of the apps go to Vigil's own address in the tunnel, over IPv4 or IPv6. A lookup that an app sends to another DNS
 server over UDP is answered the same way, and never reaches that server.
 
@@ -1186,7 +1204,8 @@ still checks each query and each answer, and the block for the apps stays. The l
     word about it.
   - It is not shown if the phone has no network, if the DNS server does not answer, or if the relay ends connections after an error.
   - No text says whether emergency calls work in this state. Android's documentation does not say so, as far as we found, and nobody tried it on a phone.
-- The phone keeps no journal (#25). The time in apps that waits to be sent is in one file.
+- Rust checks the whole journal for each step with it. That is quick while the phone has a connection, and slower the longer it was offline.
+  How long the key store of a phone takes to sign the entries was not measured.
 - **What stays after the end**: automatic network time stays on until somebody changes it, the permission to show notifications stays with the app
   until it is removed, and settings that a lock had protected are as they were.
 - The end was tried in the emulator (Android 14) only, also with the app ended in the middle and with a server that did not take the report.

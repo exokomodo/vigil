@@ -53,7 +53,8 @@ class VigilDeviceClientTest {
         val usage = VigilUsage(VigilStateStore(File(folder.root, "usage.json")), phone, events) { }
         val appBlocks = noAppBlocks(folder.root, events)
         client = VigilDeviceClient(
-            { settings }, VigilStateStore(file), key, server, facts, events, lists, usage, appBlocks, TestPhoneRelease(),
+            { settings }, VigilStateStore(file), key, server, facts, events, lists, usage,
+            journalIn(folder.root, key, events), appBlocks, TestPhoneRelease(),
         ) { }
     }
 

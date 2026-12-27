@@ -57,7 +57,8 @@ internal class VigilEventQueue(
         val metadata: String? = null,
     )
 
-    private class Entry(val event: Event, var count: Long)
+    /** [journaled] says whether [VigilJournal] has it. */
+    private class Entry(val event: Event, var count: Long, var journaled: Boolean = false)
 
     /** Every stored entry by its key, oldest first. */
     private val entries: LinkedHashMap<String, Entry> by lazy { readEntries() }
@@ -168,6 +169,26 @@ internal class VigilEventQueue(
         )
     }
 
+    /** The events that the journal does not have, oldest first. As in [nextBatch], they do not change any more. */
+    @Synchronized
+    fun unjournaled(): List<VigilQueuedEvent> {
+        currentKeys.clear()
+        return entries.filterValues { !it.journaled }.keys.map(::queued)
+    }
+
+    /** Note that the journal has these. If that is lost, it gets them twice, with the same IDs. */
+    @Synchronized
+    fun markJournaled(events: List<VigilQueuedEvent>) {
+        val editor = prefs.edit()
+        for (event in events) {
+            // Another thread may have added events since, and a full queue removed this one.
+            val entry = entries[event.key] ?: continue
+            entry.journaled = true
+            editor.putString(event.key, toJson(entry))
+        }
+        editor.apply()
+    }
+
     /** Remove what the server confirmed. If that cannot be saved, it is sent again with the same IDs. */
     @Synchronized
     fun forget(batch: VigilEventBatch) {
@@ -243,7 +264,7 @@ internal class VigilEventQueue(
                 detail = json.optString("detail"),
                 metadata = json.stringOrNull("metadata"),
             )
-            key to Entry(event, json.optLong("count", 1L))
+            key to Entry(event, json.optLong("count", 1L), json.optBoolean("journaled"))
         }
         return read.sortedBy { (_, entry) -> entry.event.unixSecs }.toMap(LinkedHashMap())
     }
@@ -258,6 +279,7 @@ internal class VigilEventQueue(
             .put("detail", entry.event.detail)
             .putOpt("metadata", entry.event.metadata)
             .put("count", entry.count)
+            .putOpt("journaled", true.takeIf { entry.journaled })
             .toString()
 
     companion object {

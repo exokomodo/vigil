@@ -126,6 +126,49 @@ pub struct JournalEntry {
     pub signature_ed25519: String,
 }
 
+impl JournalEntryBody {
+    fn digest(&self) -> Result<[u8; 32], JournalError> {
+        Ok(Sha256::digest(to_canonical_string(self)?.as_bytes()).into())
+    }
+
+    /// The `entry_hash` of an entry with these fields.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError::Jcs`] if canonicalization fails.
+    pub fn entry_hash(&self) -> Result<String, JournalError> {
+        Ok(hex_encode(&self.digest()?))
+    }
+}
+
+/// The bytes that a device has to sign for an entry, where its key is kept outside this library.
+///
+/// # Errors
+///
+/// Returns [`JournalError::Jcs`] if canonicalization fails.
+pub fn journal_signing_message(body: &JournalEntryBody) -> Result<Vec<u8>, JournalError> {
+    Ok(signing_message(&body.digest()?))
+}
+
+/// Make an entry of `body` and its signature in unpadded base64url, which is checked first.
+///
+/// # Errors
+///
+/// Returns [`JournalError`] if canonicalization fails or the signature does not hold.
+pub fn attach_journal_signature(
+    body: JournalEntryBody,
+    signature: &str,
+    public_key: &DevicePublicKey,
+) -> Result<JournalEntry, JournalError> {
+    let digest = body.digest()?;
+    public_key.verify_raw(&signing_message(&digest), signature)?;
+    Ok(JournalEntry {
+        body,
+        entry_hash: hex_encode(&digest),
+        signature_ed25519: signature.to_owned(),
+    })
+}
+
 fn signing_message(digest: &[u8]) -> Vec<u8> {
     let mut msg = Vec::with_capacity(JOURNAL_DOMAIN_PREFIX.len() + digest.len());
     msg.extend_from_slice(JOURNAL_DOMAIN_PREFIX);
@@ -142,7 +185,7 @@ pub fn sign_journal_entry(
     body: JournalEntryBody,
     keypair: &DeviceKeypair,
 ) -> Result<JournalEntry, JournalError> {
-    let digest = Sha256::digest(to_canonical_string(&body)?.as_bytes());
+    let digest = body.digest()?;
     Ok(JournalEntry {
         body,
         entry_hash: hex_encode(&digest),

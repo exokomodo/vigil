@@ -357,6 +357,26 @@ public final class VigilFFI: Sendable {
         return try invokeRaw(requestJSON, fn: vigil_ffi_settle_android_usage)
     }
 
+    /// Make entries of the device journal, and get what the device key has to sign for each.
+    public func prepareJournalEntries(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_prepare_journal_entries)
+    }
+
+    /// Check the signatures and get the journal with the entries, to save before anything is sent.
+    public func finishJournalEntries(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_finish_journal_entries)
+    }
+
+    /// Get the oldest journal entries that the server has not acknowledged.
+    public func nextJournalUpload(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_next_journal_upload)
+    }
+
+    /// Take the journal entries out that the server acknowledged.
+    public func settleJournalUpload(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_settle_journal_upload)
+    }
+
     /// Say whether the number of other users and profiles on an Android phone has to be reported.
     public func checkOtherProfiles(requestJSON: String) throws -> String {
         return try invokeRaw(requestJSON, fn: vigil_ffi_check_other_profiles)
