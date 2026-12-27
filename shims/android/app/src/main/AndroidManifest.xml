@@ -111,7 +111,6 @@
                 android:value="true" />
         </service>
 
-        <!-- Optional AccessibilityService curfew & settings-tamper guard -->
         <!-- Android keeps it bound while this app is Device Owner. That needs no exported service. -->
         <service
             android:name=".VigilKeepRunningService"
@@ -121,6 +120,8 @@
                 <action android:name="android.app.action.DEVICE_ADMIN_SERVICE" />
             </intent-filter>
         </service>
+
+        <!-- Optional AccessibilityService curfew & settings-tamper guard -->
         <service
             android:name=".VigilAccessibilityGuard"
             android:exported="false"
