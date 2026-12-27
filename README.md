@@ -39,7 +39,7 @@ vigil/
 │   │                          # collecting release signatures, embedded web UI)
 │   ├── vigil-daemon/          # Linux client (nftables, DNS proxy, heartbeats), macOS status & hardening templates,
 │   │                          # Windows WFP rule compiler & policy templates
-│   └── vigil-cli/             # `vigilctl` Moderator & Operator CLI (keygen, policy sign/verify, compile-lists,
+│   └── vigil-cli/             # `vigilctl` Moderator & Operator CLI (keys, policies, grants, releases, blocklists,
 │                              # offline-code, mobileconfig, android-qr)
 ├── shims/
 │   ├── apple/                 # Razor-thin Swift shims: macOS NetExt + iOS Tier 1 FamilyControls / Tier 2 MDM
@@ -58,11 +58,11 @@ vigil/
 Linux is the only platform with a working device client. This is a summary: the [feature inventory](./docs/architecture/features.md) has the status of every feature, and [platforms](./docs/architecture/platforms.md) lists the gaps on each one.
 
 - **Server, web console and `vigilctl`:** work. That covers signed policies and grants, the dead-man's switch, alerts, the digest, check-ins and the release workflow. The inventory lists their gaps.
-- **Linux:** `vigil-daemon run` enrolls, filters DNS, applies `nftables` rules and sends signed heartbeats. Categories are blocked only with [a compiled list that you supply](./docs/linux-hardening.md#content-categories). App blocks and curfews have no effect.
+- **Linux:** `vigil-daemon run` enrolls, filters DNS, applies `nftables` rules and sends signed heartbeats. Categories are blocked only with [a compiled list](./docs/linux-hardening.md#content-categories), which `vigilctl fetch-lists` makes from public lists and the server delivers. Strict time limits and curfews [close the app in front](./docs/architecture/platforms.md#closing-apps-on-linux) if the desktop tells Vigil which one that is. An app that was open before its time ran out closes only where notices are set up. An app that the policy only names as denied is not closed.
 - **macOS:** posture status, the hardening bundle and the menu bar app work. Filtering does not: the network extension never receives a policy, and blocks all external traffic without one.
 - **Windows:** no filtering. The rule compiler and policy templates exist, but the native backend is a placeholder that returns an error.
-- **Android, iOS and iPadOS:** no usable client. The Android app can enroll, send heartbeats and fetch new policies and grants, but nobody has tried it on a phone. The Android app answers DNS queries and carries allowed TCP connections and UDP, so websites load. Calls and games are untried. No Apple shim can carry connections. The server's Apple MDM support is partial.
-- **Browser extension:** filters URL paths and searches from managed browser settings. From the signed policy it takes only the switches for image and video search, on Linux.
+- **Android, iOS and iPadOS:** no usable client. The Android app can enroll, send heartbeats and fetch new policies and grants. It answers DNS queries and carries allowed TCP connections and UDP, so websites load. It was tried in an emulator, and never on a phone. Calls and games are untried. No Apple shim can carry connections. The server's Apple MDM support is partial.
+- **Browser extension:** filters URL paths and searches from managed browser settings. On Linux an administrator can [connect it to the daemon](./docs/linux-hardening.md#exceptions-in-the-browser-extension). It then also follows some parts of the signed policy, such as image and video search, unlisted sites and the prompts on the block page, and the ally's temporary approvals.
 - **DNS gateway:** answers DNS over HTTPS with one default profile. Per-device profiles, DNS over TLS, WireGuard setup and the gateway witness check are not connected.
 - **On-device AI:** a library that no client uses, without a trained model.
 
@@ -110,7 +110,7 @@ No client has a way to enter a code yet.
 
 ### 4. Multi-Moderator Alerting, DNS Gateway & Two-Signature Release
 
-- Configure **Webhook**, **`ntfy`**, **SMTP**, **Matrix**, or **Signal** channels per moderator via `PUT /api/v1/mod/alerts/channels`. Alerts fan out automatically to every assigned moderator (`primary`, `backup`, `quorum_cosigner`, `viewer`).
+- Each moderator sets up **`ntfy`** or email in the console, under **How Alerts Reach You**. Email needs [a mail account on the server](./docs/self-hosting.md#add-the-protected-person-and-an-alert-channel). **Webhook**, **Matrix**, **Signal** and a mail account of the moderator's own go through `PUT /api/v1/mod/alerts/channels`. Alerts fan out automatically to every assigned moderator (`primary`, `backup`, `quorum_cosigner`, `viewer`).
 - Serve RFC 8484 DoH directly from `vigil-server` at `POST`/`GET /dns-query`, with the default profile.
 - Releasing a device takes signatures from at least two of the key holders it pinned at enrollment, and the device checks them itself. Sign with `vigilctl sign-release` and `vigilctl cosign`. See [Release](./docs/architecture/trust-and-keys.md#release).
 
