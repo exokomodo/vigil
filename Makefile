@@ -101,6 +101,11 @@ build/rpm: ## Package the same for Fedora in target/rpm (Linux with rpmbuild onl
 	$(CARGO) build -p vigil-daemon -p vigil-cli $(CARGO_FLAGS)
 	scripts/build-rpm.bash "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/rpm
 
+.PHONY: build/rpm/server
+build/rpm/server: ## Package vigil-server as a .rpm in target/rpm-server (Linux with rpmbuild only)
+	$(CARGO) build -p vigil-server $(CARGO_FLAGS)
+	scripts/build-rpm.bash --server "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/rpm-server
+
 .PHONY: build/licenses
 build/licenses: ## Write the licence texts of the packages compiled into the programs (needs Node.js)
 	node scripts/third-party-licenses.mjs --output "$${CARGO_TARGET_DIR:-target}/THIRD-PARTY-LICENSES.txt"
@@ -260,6 +265,12 @@ test/rpm: build/rpm ## Install, upgrade and remove the .rpm in a container of Fe
 	$(CARGO) build -p vigil-server $(CARGO_FLAGS)
 	newest="$$(ls -t target/rpm/*.rpm | sed -n 1p)"
 	$(SUDO) scripts/test-rpm.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)"
+
+.PHONY: test/rpm/server
+test/rpm/server: build/rpm/server ## Install, upgrade and remove the server's .rpm in a container of Fedora (Linux with podman and rpmbuild only)
+	$(CARGO) build -p vigil-cli $(CARGO_FLAGS)
+	newest="$$(ls -t target/rpm-server/*.rpm | sed -n 1p)"
+	$(SUDO) scripts/test-server-rpm.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)"
 
 ##@ Dependencies
 

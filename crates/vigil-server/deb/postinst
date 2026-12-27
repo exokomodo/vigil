@@ -27,6 +27,8 @@ if ! getent passwd vigil-server >/dev/null; then
     useradd --system --user-group --no-create-home --home-dir "$data" --shell /usr/sbin/nologin vigil-server
 fi
 install -d -m 0750 -o root -g vigil-server "$settings"
+# Not every system has the directory for backups. The umask would make it private.
+[ -d "${backups%/*}" ] || install -d -m 0755 "${backups%/*}"
 install -d -m 0700 -o vigil-server -g vigil-server "$data" "$backups"
 
 # Not a conffile: dpkg would delete it on a purge, and it may hold the server's keys.
@@ -57,6 +59,9 @@ if [ -e "/etc/systemd/system/$unit" ] || [ -L "/etc/systemd/system/$unit" ]; the
     say "  systemctl daemon-reload && systemctl reenable $unit && systemctl restart $unit"
 fi
 
+# Whether something listens on 127.0.0.1:8080, as the kernel writes it.
+listens() { grep -q '^ *[0-9]*: 0100007F:1F90 00000000:0000 0A ' /proc/net/tcp; }
+
 running=
 if [ -d /run/systemd/system ] && [ -z "$overridden" ]; then
     systemctl daemon-reload
@@ -65,10 +70,20 @@ if [ -d /run/systemd/system ] && [ -z "$overridden" ]; then
     fi
     if systemctl --quiet is-enabled "$unit" || systemctl --quiet is-active "$unit"; then
         deb-systemd-invoke restart "$unit" || true
-        # A server that refuses its database or its keys ends at once.
+        # A server that refuses its database or its keys ends before it listens. On a slow computer, or with a large
+        # database to upgrade, that takes a while. The first seconds show whether something else has its port.
         sleep 3
+        seconds=57
+        while systemctl --quiet is-active "$unit" && ! listens && [ "$seconds" -gt 0 ]; do
+            sleep 1
+            seconds=$((seconds - 1))
+        done
         if systemctl --quiet is-active "$unit"; then
             running=yes
+            listens || {
+                say "the server was started a minute ago and does not answer yet. Until it does, no device can report"
+                say "and nobody gets an alert. See: journalctl -u $unit -n 20"
+            }
         else
             say "THE SERVER DOES NOT RUN, so no device can report and nobody gets an alert. The reason is in:"
             say "  journalctl -u $unit -n 20"
