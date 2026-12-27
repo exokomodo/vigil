@@ -53,17 +53,40 @@ pub enum News {
         /// How many seconds are left.
         secs_left: u64,
     },
+    /// A limit, a curfew or the end of a grant will apply to an app that runs.
+    Ending {
+        /// The app.
+        app: AppId,
+        /// How many seconds are left until then.
+        secs_left: u64,
+    },
+    /// An app was closed.
+    Closed {
+        /// The app.
+        app: AppId,
+    },
+}
+
+/// Which [`News`] it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum What {
+    Closing,
+    Ending,
+    Closed,
 }
 
 /// A notice for one account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoticeFor {
     /// The account whose session it is about.
-    account: u32,
-    id: String,
-    app: AppId,
-    /// When the app will be closed.
-    until: u64,
+    pub(crate) account: u32,
+    pub(crate) id: String,
+    pub(crate) app: AppId,
+    pub(crate) what: What,
+    /// When what it says happens.
+    pub(crate) until: u64,
+    /// Up to when the user can see it.
+    pub(crate) shown_until: u64,
 }
 
 /// The notices in `all` that `account` gets at `now`. It hears nothing of the others, not even that there are any.
@@ -71,13 +94,18 @@ pub struct NoticeFor {
 pub fn notices_of(all: &[NoticeFor], account: u32, now: u64) -> Vec<Notice> {
     let own = all
         .iter()
-        .filter(|notice| notice.account == account && now < notice.until);
-    own.map(|notice| Notice {
-        id: notice.id.clone(),
-        news: News::Closing {
-            app: notice.app.clone(),
-            secs_left: (notice.until - now).div_ceil(SECOND),
-        },
+        .filter(|notice| notice.account == account && now < notice.shown_until);
+    own.map(|notice| {
+        let app = notice.app.clone();
+        let secs_left = notice.until.saturating_sub(now).div_ceil(SECOND);
+        Notice {
+            id: notice.id.clone(),
+            news: match notice.what {
+                What::Closing => News::Closing { app, secs_left },
+                What::Ending => News::Ending { app, secs_left },
+                What::Closed => News::Closed { app },
+            },
+        }
     })
     .collect()
 }
@@ -388,6 +416,31 @@ impl Notices {
             .collect()
     }
 
+    /// The account whose session was last seen in front.
+    #[must_use]
+    pub const fn account_in_front(&self) -> Option<u32> {
+        self.in_front
+    }
+
+    /// The apps that are remembered as running in the session that was last in front, without the process `front`.
+    #[must_use]
+    pub fn running_behind(&self, front: Option<&FrontProcess>) -> Vec<AppId> {
+        let front = front.and_then(|front| front.order.as_ref());
+        let seen = self.seen.iter().filter(|seen| {
+            let account = seen.process.window.as_ref().map(FrontWindow::account);
+            front.is_none_or(|front| !is_same_process(front, &seen.order))
+                && account.is_some()
+                && account == self.in_front
+        });
+        let mut apps: Vec<AppId> = Vec::new();
+        for seen in seen {
+            if !apps.contains(&seen.app) {
+                apps.push(seen.app.clone());
+            }
+        }
+        apps
+    }
+
     /// The notices to show, and to whom. Only the session that was last in front gets any, and none for an app that may
     /// run by now.
     #[must_use]
@@ -400,7 +453,9 @@ impl Notices {
                     account,
                     id: given.id.clone(),
                     app: given.app.clone(),
+                    what: What::Closing,
                     until: given.until(),
+                    shown_until: given.until(),
                 })
             })
             .collect()
@@ -473,7 +528,9 @@ mod tests {
         let all = notices.to_show();
         let own = notices_of(&all, 1_000, 1_450);
         let secs = own.iter().map(|notice| {
-            let News::Closing { app, secs_left } = &notice.news;
+            let News::Closing { app, secs_left } = &notice.news else {
+                panic!("{:?}", notice.news);
+            };
             (app.as_str(), *secs_left)
         });
         assert_eq!(secs.collect::<Vec<_>>(), [("game", 51)]);

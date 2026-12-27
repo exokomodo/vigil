@@ -28,6 +28,8 @@ pub enum AppTimeLeft {
         ends_at: u64,
         /// What denies it then.
         reason: DecisionReason,
+        /// The grant that lets the app run until then, if one does.
+        grant_id: Option<String>,
     },
 }
 
@@ -71,6 +73,7 @@ impl PolicyEvaluator {
                 crate::Decision::Deny(reason) => AppTimeLeft::Until {
                     ends_at: now,
                     reason,
+                    grant_id: None,
                 },
                 crate::Decision::Allow(_) => AppTimeLeft::NoEnd,
             };
@@ -87,13 +90,15 @@ impl PolicyEvaluator {
         let horizon = now.saturating_add(APP_TIME_LOOKAHEAD_SECS);
         let mut uses = uses.clone();
         let mut at = now;
+        let mut last_grant: Option<(&UnlockGrant, u64)> = None;
         // Each round moves `at` ahead or begins the use of one more grant.
         loop {
-            if let Some(end) = self.granted_until(app_id, at, &uses) {
+            if let Some((grant, end)) = self.granted_until(app_id, at, &uses) {
                 if end >= horizon {
                     return AppTimeLeft::NoEnd;
                 }
                 at = end + 1;
+                last_grant = Some((grant, at));
                 continue;
             }
             let Some((ends_at, reason)) = forecast.next_denial(at) else {
@@ -110,25 +115,37 @@ impl PolicyEvaluator {
                 at = ends_at;
                 continue;
             }
-            match self.unused_grant(app_id, at, &uses) {
-                Some(grant) => uses.begin(grant, at),
-                None => return AppTimeLeft::Until { ends_at, reason },
+            if let Some(grant) = self.unused_grant(app_id, at, &uses) {
+                uses.begin(grant, at);
+                continue;
             }
+            let grant = last_grant.filter(|(_, over_at)| *over_at == ends_at);
+            return AppTimeLeft::Until {
+                ends_at,
+                reason,
+                grant_id: grant.map(|(grant, _)| grant.grant_id.clone()),
+            };
         }
     }
 
-    /// The last second of the grant that covers `app_id` at `at` for the longest, if one does.
-    fn granted_until(&self, app_id: &str, at: u64, uses: &GrantUses) -> Option<u64> {
+    /// The grant that covers `app_id` at `at` for the longest, if one does, and its last second.
+    fn granted_until(
+        &self,
+        app_id: &str,
+        at: u64,
+        uses: &GrantUses,
+    ) -> Option<(&UnlockGrant, u64)> {
         let covering = self.app_grants_at(app_id, at);
         let ends = covering.filter_map(|grant| {
             if records_use(grant) {
                 let end = uses.ends_at(&grant.grant_id)?;
-                Some(end.min(grant.expires_at))
+                Some((grant, end.min(grant.expires_at)))
             } else {
-                Some(grant.expires_at)
+                Some((grant, grant.expires_at))
             }
         });
-        ends.filter(|end| *end >= at).max()
+        ends.filter(|(_, end)| *end >= at)
+            .max_by_key(|(_, end)| *end)
     }
 
     fn unused_grant(&self, app_id: &str, at: u64, uses: &GrantUses) -> Option<&UnlockGrant> {
@@ -383,6 +400,20 @@ mod tests {
         AppTimeLeft::Until {
             ends_at,
             reason: DecisionReason::LimitReached { limit_id, kind },
+            grant_id: None,
+        }
+    }
+
+    /// The end of the budget, which is when `grant` is over.
+    fn after(grant: &str, ends_at: u64) -> AppTimeLeft {
+        let AppTimeLeft::Until { reason, .. } = by_limit(ends_at, "budget", LimitKind::DailyBudget)
+        else {
+            unreachable!("it has an end");
+        };
+        AppTimeLeft::Until {
+            ends_at,
+            reason,
+            grant_id: Some(grant.to_owned()),
         }
     }
 
@@ -391,6 +422,7 @@ mod tests {
         AppTimeLeft::Until {
             ends_at,
             reason: DecisionReason::ScheduleCurfew { schedule_id },
+            grant_id: None,
         }
     }
 
@@ -458,7 +490,8 @@ mod tests {
             left(&evaluator, 0),
             AppTimeLeft::Until {
                 ends_at: NOON,
-                reason: DecisionReason::ExplicitDeny
+                reason: DecisionReason::ExplicitDeny,
+                grant_id: None
             }
         );
         assert_eq!(
@@ -540,15 +573,13 @@ mod tests {
             forecast(true, GAME),
             AppTimeLeft::Until {
                 ends_at: NOON,
-                reason: DecisionReason::ClockTamperFailClosed
+                reason: DecisionReason::ClockTamperFailClosed,
+                grant_id: None
             },
             "whatever a grant says"
         );
         assert_eq!(forecast(true, "org.example.other"), AppTimeLeft::NoEnd);
-        assert_eq!(
-            forecast(false, GAME),
-            by_limit(NOON + 9_001, "budget", LimitKind::DailyBudget)
-        );
+        assert_eq!(forecast(false, GAME), after("g", NOON + 9_001));
     }
 
     #[test]
@@ -561,7 +592,7 @@ mod tests {
         let ends = |at| by_limit(at, "budget", LimitKind::DailyBudget);
         assert_eq!(
             used_up(vec![allow_game("g", 0, NOON + 600)]),
-            ends(NOON + 601)
+            after("g", NOON + 601)
         );
         // The second one takes over where the first one ends.
         assert_eq!(
@@ -569,10 +600,10 @@ mod tests {
                 allow_game("a", 0, NOON + 600),
                 allow_game("b", NOON + 601, NOON + 900),
             ]),
-            ends(NOON + 901)
+            after("b", NOON + 901)
         );
         let pause = grant("p", GrantScope::PauseFiltering, 0, NOON + 60);
-        assert_eq!(used_up(vec![pause]), ends(NOON + 61));
+        assert_eq!(used_up(vec![pause]), after("p", NOON + 61));
 
         let other_app = GrantScope::AllowApp("org.example.chat".to_owned());
         let other_device = UnlockGrant {
@@ -607,12 +638,15 @@ mod tests {
             |uses: &GrantUses| left_with(&evaluator, Some(0), uses, Some(used(30 * MIN)));
         assert_eq!(
             half_used(&uses),
-            ends(NOON + 30 * MIN + SINGLE_USE_SECS + 1)
+            after("one", NOON + 30 * MIN + SINGLE_USE_SECS + 1)
         );
         assert_eq!(uses.ends_at("one"), None, "looking begins nothing");
 
         uses.begin(&single("one", day), NOON - 600);
-        assert_eq!(half_used(&uses), ends(NOON - 600 + SINGLE_USE_SECS + 1));
+        assert_eq!(
+            half_used(&uses),
+            after("one", NOON - 600 + SINGLE_USE_SECS + 1)
+        );
         let mut spent = GrantUses::default();
         spent.begin(&single("one", day), NOON - 2 * SINGLE_USE_SECS);
         assert_eq!(half_used(&spent), ends(NOON + 30 * MIN));
@@ -639,6 +673,7 @@ mod tests {
                 return AppTimeLeft::Until {
                     ends_at: ts,
                     reason,
+                    grant_id: None,
                 };
             }
         }

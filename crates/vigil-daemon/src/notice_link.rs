@@ -50,6 +50,10 @@ mod shown {
 
     /// Has the desktop show it even if it shows nothing else for now.
     const CRITICAL: u8 = 2;
+    const NORMAL: u8 = 1;
+
+    /// How long a message is there that asks for nothing.
+    const MESSAGE_SECS: u64 = 30;
 
     const fn of_the_desktop(member: &str) -> Method<'_> {
         Method {
@@ -94,7 +98,16 @@ mod shown {
         stream.set_read_timeout(Some(PATIENCE))?;
         let mut json = Vec::new();
         stream.take(MAX_ANSWER_BYTES).read_to_end(&mut json)?;
-        Ok(serde_json::from_slice(&json)?)
+        read_notices(&json)
+    }
+
+    /// The notices in `json`, without those of a kind that this version does not know.
+    pub(super) fn read_notices(json: &[u8]) -> io::Result<Vec<Notice>> {
+        let all: Vec<serde_json::Value> = serde_json::from_slice(json)?;
+        let known = all.into_iter();
+        Ok(known
+            .filter_map(|notice| serde_json::from_value(notice).ok())
+            .collect())
     }
 
     /// The notifications on the desktop, by the ID of the notice.
@@ -132,16 +145,34 @@ mod shown {
 
     /// Show `news` and return the number that the desktop gave the notification.
     fn show<S: Read + Write>(bus: &mut SessionBus<S>, news: &News) -> io::Result<Option<u32>> {
-        let (title, text, secs) = match news {
+        let (title, text, secs, urgency) = match news {
             News::Closing { app, secs_left } => (
                 format!("{} closes in {secs_left} seconds", app.as_str()),
                 "One of your limits applies to it now. Save your work.",
                 *secs_left,
+                CRITICAL,
+            ),
+            News::Ending { app, secs_left } => (
+                format!(
+                    "About {} minutes left for {}",
+                    secs_left.div_ceil(60),
+                    app.as_str()
+                ),
+                "One of your limits applies to it after that, and it will close.",
+                MESSAGE_SECS,
+                CRITICAL,
+            ),
+            News::Closed { app } => (
+                format!("{} was closed", app.as_str()),
+                "One of your limits applies to it now. You can ask for more time in the Vigil console, under Ask for \
+                 Time in an App.",
+                MESSAGE_SECS,
+                NORMAL,
             ),
         };
         let shown_ms = i32::try_from(secs * 1_000).unwrap_or(i32::MAX);
         let hints = [
-            ("urgency", Named::Byte(CRITICAL)),
+            ("urgency", Named::Byte(urgency)),
             // Asks the desktop not to keep it in a list of old ones, because it names an app. Not every desktop obeys.
             ("transient", Named::Flag(true)),
         ];
@@ -167,7 +198,7 @@ mod tests {
 
     use vigil_core::AppId;
 
-    use super::shown::Shown;
+    use super::shown::{Shown, read_notices};
     use crate::notices::{News, Notice};
     use crate::session_bus::Method;
     use crate::session_bus::testing::connected;
@@ -187,6 +218,39 @@ mod tests {
                 secs_left: 47,
             },
         }
+    }
+
+    #[test]
+    fn news_of_a_kind_that_this_version_does_not_know_is_skipped_and_the_rest_is_shown() {
+        let json = br#"[
+            {"id":"a","kind":"closing","app":"supertux","secs_left":47},
+            {"id":"b","kind":"from_a_newer_daemon","app":"supertux","more":[1]},
+            {"id":"c"},
+            {"id":"d","kind":"ending","app":"supertux","secs_left":290},
+            {"id":"e","kind":"closed","app":"supertux"}
+        ]"#;
+        let read = read_notices(json).expect("a list");
+        let ids: Vec<&str> = read.iter().map(|notice| notice.id.as_str()).collect();
+        assert_eq!(ids, ["a", "d", "e"]);
+        assert_eq!(read[0], notice("a"));
+        let again = serde_json::to_vec(&read).expect("json");
+        assert_eq!(read_notices(&again).expect("a list"), read);
+        assert!(read_notices(b"{}").is_err());
+
+        let (mut bus, mut peer) = connected(NAME);
+        let showing = thread::spawn(move || {
+            Shown::default().follow(&mut bus, &read).expect("shown");
+        });
+        for expected in [
+            "supertux closes in 47 seconds",
+            "About 5 minutes left for supertux",
+            "supertux was closed",
+        ] {
+            let (serial, _, texts) = peer.asked();
+            assert_eq!(texts[2], expected);
+            peer.answer_number(serial, 1);
+        }
+        showing.join().expect("thread");
     }
 
     #[test]

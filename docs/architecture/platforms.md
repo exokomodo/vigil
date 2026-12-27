@@ -479,7 +479,7 @@ hears that it did.
 - The log has the number of the process, the ID of the limit and the answer, never the app.
 
 **What it does not do:** it takes up to 15 seconds to notice an app, and gives it 10 seconds to close, so one that is opened again is there for up to half a minute. The user
-is not told afterwards why it closed (#529). Only the window with the focus counts, so an app on a second screen is neither measured nor closed
+hears afterwards that it closed, [if notices were set up](#before-and-after). Only the window with the focus counts, so an app on a second screen is neither measured nor closed
 while another one is in use. A program that runs as root is refused, and nothing closes a website. No soft limit closes
 anything, and an `allow_app` grant for the app or a pause keeps it open.
 
@@ -507,12 +507,27 @@ option, so that no app closes without a word on a computer where nobody set up a
 
 `vigil-daemon show-notices` runs in the session, as the user, asks every three seconds and shows each notice once, over the
 notifications of the desktop (`notice_link.rs`). An account gets only the notices about its own session, and only while that
-session is the last one seen in front. All others, root included, get an empty list. The answer holds a random ID, the name of
+session is the last one seen in front. All others, root included, get an empty list. The answer holds a random ID, the kind of news, the name of
 the app and the seconds left. It does not name the limit. The log names neither the app nor the account. The desktop is asked
 not to keep the notification, but some programs that show them, such as `mako`, keep it in their history.
 
-If the socket cannot be opened, notices count as not set up. The warning five minutes before and a message after an app was
-closed are still missing (#529).
+If the socket cannot be opened, notices count as not set up.
+
+#### Before and after
+
+Two more kinds of news go over the same socket, to the same account and under the same rules (`warnings.rs`). Neither decides
+anything.
+
+- **A warning when five minutes or less are left** of a strict daily budget, or before blocked hours, a curfew or the end of a
+  grant closes an app that runs. In the last minute there is none, because the notice follows. The user can see it for a
+  minute. It goes away earlier if it is not true any more.
+- **Once for each app, rule and day**, also across a restart of the daemon. A grant that ends counts as a rule of its own.
+- **Only if the time is certain.** There is no warning if the app in front is unknown, the session is idle or locked, the
+  server has not confirmed the time since the daemon started, or the local time is unknown. A budget needs
+  [an exact count](#what-is-left-of-a-daily-limit), and only the app in front uses it up. There is none for an app that would not be closed.
+- **A message after Vigil closed an app** says that a limit applies and where to ask for more time. The user can see it for a
+  minute. It comes for an app that was opened while denied too.
+- `show-notices` skips a kind of news that it does not know, and shows the others.
 
 ### What is left of a daily limit
 

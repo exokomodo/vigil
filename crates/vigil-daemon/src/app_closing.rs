@@ -22,7 +22,7 @@ use vigil_core::{
 
 use crate::held_process::FrontProcess;
 use crate::notices::{Notices, Standing, is_same_process};
-use crate::usage::SessionReports;
+use crate::usage::{FrontWindow, SessionReports};
 
 /// How long an app that was asked to close has for it. A Wayland session hears of it within half of that.
 pub const TIME_TO_CLOSE: Duration = Duration::from_secs(10);
@@ -74,6 +74,12 @@ pub struct CloseJob {
 }
 
 impl CloseJob {
+    /// The account whose session the app was in, if that is known.
+    #[must_use]
+    pub fn account(&self) -> Option<u32> {
+        self.process.window.as_ref().map(FrontWindow::account)
+    }
+
     /// Ask the window to close within [`TIME_TO_CLOSE`]. Returns whether there was a way to ask it. This blocks.
     #[must_use]
     pub fn ask_window(&self, sessions: &SessionReports) -> bool {
@@ -202,6 +208,12 @@ impl AppClosing {
             return BTreeSet::new();
         };
         self.notices.apps_with_time(now)
+    }
+
+    /// When the last look was.
+    #[must_use]
+    pub const fn looked_at(&self) -> Option<u64> {
+        self.looked_at
     }
 
     /// Begin a look at `uptime`. `was_read` is whether it could tell what is in front.
