@@ -37,6 +37,8 @@ export class Browser {
       "network.proxy.http": "127.0.0.1",
       "network.proxy.http_port": port,
       "dom.security.https_first": false,
+      // Nobody clicks in this test.
+      "dom.disable_open_during_load": false,
     };
     const lines = Object.entries(prefs).map((pref) => `user_pref(${pref.map((part) => JSON.stringify(part))});\n`);
     await writeFile(join(browser.profile, "user.js"), lines.join(""));
@@ -127,6 +129,15 @@ export class Browser {
     const { handle } = await this.send("WebDriver:NewWindow", { type: "tab", focus: true });
     await this.send("WebDriver:SwitchToWindow", { handle });
     await this.send("WebDriver:Navigate", { url });
+    return new FirefoxPage(this, handle);
+  }
+
+  /** The tab that `action` opens. */
+  async openedBy(action) {
+    const tabs = () => this.send("WebDriver:GetWindowHandles");
+    const before = await tabs();
+    await action();
+    const handle = await until("a new tab", async () => (await tabs()).find((tab) => !before.includes(tab)));
     return new FirefoxPage(this, handle);
   }
 

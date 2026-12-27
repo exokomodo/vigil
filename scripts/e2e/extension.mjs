@@ -9,6 +9,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import { grantText, newSigner } from "../../browser-ext/tests/signing.mjs";
 import { until } from "./extension.shared.mjs";
@@ -49,6 +50,26 @@ async function writeHelper() {
   const [helper, message] = [join(WORK, "helper"), join(WORK, "message")];
   await writeFile(message, Buffer.concat([length, json]));
   await writeFile(helper, `#!/bin/sh\ncat '${message}'\ncat >>'${REQUESTS}'\n`, { mode: 0o755 });
+  return { name: "org.exokomodo.vigil", description: "Test", path: helper, type: "stdio" };
+}
+
+/** The same under a policy that blocks every site that nobody listed. It says what each host is. */
+async function writeListedHelper() {
+  const time = timekeeper.signTime(DEVICE, Math.floor(Date.now() / 1000));
+  const message = { time, grants: [], policy: ally.signListed({ block_video_search: true }), answers_hosts: true };
+  const hosts = {
+    "known.test": "site",
+    "search.yahoo.co.jp": "site",
+    "denied.test": "site",
+    "img.cdn.test": "part",
+    "login.test": "step",
+    "unlisted.test": "not_listed",
+    "192.0.2.1": "not_listed",
+  };
+  const [helper, file] = [join(WORK, "listed-helper"), join(WORK, "listed")];
+  await writeFile(file, JSON.stringify({ message, hosts }));
+  const script = fileURLToPath(new URL("extension.helper.mjs", import.meta.url));
+  await writeFile(helper, `#!/bin/sh\nexec '${process.execPath}' '${script}' '${file}'\n`, { mode: 0o755 });
   return { name: "org.exokomodo.vigil", description: "Test", path: helper, type: "stdio" };
 }
 
@@ -331,6 +352,66 @@ const CHECKS = {
   },
 };
 
+const LISTED_CHECKS = {
+  async "where unlisted sites are blocked, only a known site opens"(browser) {
+    await (await browser.open("http://known.test/")).assertShown("http://known.test/");
+    for (const [host, reason] of [
+      ["unlisted.test", "not_listed"],
+      ["192.0.2.1", "not_listed"],
+      ["img.cdn.test", "page_part"],
+      ["login.test", "page_step"],
+      ["silent.test", "daemon_silent"],
+      ["denied.test", "domain_deny"],
+    ]) {
+      await (await browser.open(`http://${host}/`)).assertBlocked(reason);
+    }
+  },
+
+  async "the switches of such a policy count too"(browser) {
+    await (await browser.open("http://search.yahoo.co.jp/video/search?p=lighthouse")).assertBlocked("video_search_deny");
+  },
+
+  async "a part is shown in a known site, and does not open from it"(browser) {
+    const page = "http://known.test/with-part";
+    const tab = await browser.open(page);
+    await tab.assertShown(page);
+    const frame = await until("the part loads", () => tab.frame("http://img.cdn.test/"));
+    await frame.assertShown("http://img.cdn.test/");
+    await tab.eval("void (location.href = 'http://img.cdn.test/')");
+    await tab.assertBlocked("page_part");
+    // Only the document at the new address can tell that the first one led there.
+    await (await browser.open("http://known.test/to-part")).assertBlocked("page_part");
+  },
+
+  async "a step opens from a known site, in its tab, in a new one and by a redirect"(browser) {
+    const step = "http://login.test/";
+    const open = async () => {
+      const tab = await browser.open("http://known.test/");
+      await tab.assertShown("http://known.test/");
+      return tab;
+    };
+    const tab = await open();
+    await tab.eval(`void (location.href = '${step}')`);
+    await tab.assertShown(step);
+    await (await browser.open("http://known.test/to-step")).assertShown(step);
+    for (const features of ["", "noopener"]) {
+      const site = await open();
+      const opened = await browser.openedBy(() => site.eval(`void window.open('${step}', '_blank', '${features}')`));
+      await opened.assertShown(step);
+    }
+    await (await browser.open(step)).assertBlocked("page_step");
+  },
+
+  async "the tab of a known site is remembered while the background script is stopped"(browser) {
+    const tab = await browser.open("http://known.test/");
+    await tab.assertShown("http://known.test/");
+    await until("the background script runs", () => browser.backgroundRuns());
+    await browser.stopBackground();
+    await tab.eval("void (location.href = 'http://login.test/')");
+    await tab.assertShown("http://login.test/");
+  },
+};
+
 /** Twelve pictures as different websites show them. */
 function tiles(kind) {
   const picture = (size) =>
@@ -373,11 +454,17 @@ const CONTENTS = new Map([
   ["/article", `<article>${"<p>A sentence about lighthouses, which is long enough to be read.</p>".repeat(20)}</article>`],
   ["/empty", '<input type="search">'],
   ["/labelled-in-body", LABEL],
+  ["/with-part", '<iframe src="http://img.cdn.test/"></iframe>'],
   ["/with-other-frame", '<iframe src="http://route.test/"></iframe>'],
 ]);
 
 /** What the search form sent. The browser posts requests of its own too. */
 const posted = [];
+
+const REDIRECTS = new Map([
+  ["/to-part", "http://img.cdn.test/"],
+  ["/to-step", "http://login.test/"],
+]);
 
 const server = createServer(async (request, response) => {
   // Firefox gives the whole address, because the server is its proxy.
@@ -387,7 +474,8 @@ const server = createServer(async (request, response) => {
     return;
   }
   if (pathname === "/found") posted.push((await request.toArray()).join(""));
-  response.setHeader("content-type", "text/html");
+  if (REDIRECTS.has(pathname)) response.writeHead(302, { location: REDIRECTS.get(pathname) });
+  else response.setHeader("content-type", "text/html");
   response.write(`<!doctype html><title>page</title>${HEADS.get(pathname) ?? ""}`);
   if (pathname === "/labelled-late") {
     await sleep(300);
@@ -397,16 +485,24 @@ const server = createServer(async (request, response) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-const browser = await Browser.start(SETTINGS, await writeHelper(), server.address().port);
-try {
-  for (const [name, check] of Object.entries(CHECKS)) {
-    await check(browser).catch((error) => {
-      throw new Error(`NOT OK: ${name}\n${browser.log}`, { cause: error });
-    });
-    console.log(`ok: ${name}`);
+async function run(checks, helper) {
+  const browser = await Browser.start(SETTINGS, helper, server.address().port);
+  try {
+    for (const [name, check] of Object.entries(checks)) {
+      await check(browser).catch((error) => {
+        throw new Error(`NOT OK: ${name}\n${browser.log}`, { cause: error });
+      });
+      console.log(`ok: ${name}`);
+    }
+  } finally {
+    await browser.stop();
   }
+}
+
+try {
+  await run(CHECKS, await writeHelper());
+  await run(LISTED_CHECKS, await writeListedHelper());
 } finally {
-  await browser.stop();
   server.closeAllConnections();
   server.close();
 }

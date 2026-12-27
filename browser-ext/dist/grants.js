@@ -2,16 +2,21 @@
 //
 // Checks an ally's grant and policy and the server's time inside the extension, so that whoever hands them over can
 // neither make nor change one. They can still hold one back: a signature does not say that a time is recent. These
-// are `verify_grant` and `verify_policy` in crates/vigil-core/src/crypto.rs and `verify_server_time` in protocol.rs. Both sides are tested with
+// are `verify_grant` and `verify_policy_with_unlisted_sites` in crates/vigil-core/src/crypto.rs and `verify_server_time` in protocol.rs. Both sides are tested with
 // crates/vigil-core/testdata/browser_grants_kat.json and unlisted_sites_kat.json.
 const GRANT_DOMAIN_PREFIX = "exokomodo-vigil:grant:v1\n";
-/** Not `v2`, which is for a policy with `unlisted_sites`. */
 const POLICY_DOMAIN_PREFIX = "exokomodo-vigil:policy:v1\n";
+/** For a policy with `unlisted_sites`, so that a client from before that section refuses it. */
+const POLICY_V2_DOMAIN_PREFIX = "exokomodo-vigil:policy:v2\n";
 const SERVER_TIME_DOMAIN_PREFIX = "exokomodo-vigil:server-time:v1\n";
 /** How long a signed time is good for. */
 const MAX_TIME_AGE_SECS = 3600;
 /** `DEFAULT_MAX_WALL_DRIFT_SECS` in crates/vigil-core/src/clock.rs. */
 const MAX_DRIFT_SECS = 300;
+// The bounds of `unlisted_sites` in crates/vigil-core/src/unlisted_sites.rs.
+const MAX_LEARNING_SECS = 14 * 86_400;
+const MAX_HELPER_HOSTS = 500;
+const MAX_POLICY_BYTES = 400_000;
 const SCOPES_WITH_VALUE = new Set(["allow_domain", "allow_app"]);
 const SCOPES_WITHOUT_VALUE = new Set([
     "captive_portal_bypass",
@@ -107,9 +112,50 @@ function parseGrant(grant) {
     }
     return { grant_id, device_id, scope, not_before, expires_at, single_use };
 }
+/** `is_host_name` in crates/vigil-core/src/content.rs. */
+function isHostName(host) {
+    if (typeof host !== "string" || host.length > 253)
+        return false;
+    const labels = host.split(".");
+    const top = labels.at(-1) ?? "";
+    return (labels.length > 1 &&
+        labels.every((label) => /^(?!-)[a-z0-9-]{1,63}$/.test(label) && !label.endsWith("-")) &&
+        (/^[a-z]{2,}$/.test(top) || top.startsWith("xn--")));
+}
+/**
+ * `check_unlisted_sites` in crates/vigil-core/src/unlisted_sites.rs: whether a device accepts this `section` of a policy
+ * that begins at `notBefore` and takes `policyBytes`.
+ */
+function isUnlistedSites(section, notBefore, policyBytes) {
+    if (!isObject(section) || policyBytes > MAX_POLICY_BYTES)
+        return false;
+    const { mode, list_sha256, starts_at, part_hosts = [], step_hosts = [] } = section;
+    // Rust reads `null` here as no start at all.
+    const start = starts_at ?? 0;
+    if ((mode !== "known_sites" && mode !== "approved_only") ||
+        typeof list_sha256 !== "string" ||
+        !/^[0-9a-f]{64}$/.test(list_sha256) ||
+        !isCount(notBefore) ||
+        !isCount(start) ||
+        start > notBefore + MAX_LEARNING_SECS) {
+        return false;
+    }
+    const lists = [part_hosts, step_hosts];
+    const areHosts = lists.every((list) => Array.isArray(list) && list.length <= MAX_HELPER_HOSTS && list.every(isHostName));
+    const hosts = lists.flat();
+    return areHosts && new Set(hosts).size === hosts.length;
+}
+/** `null` is a section too, which no device accepts. */
+function hasUnlistedSites(policy) {
+    return isObject(policy) && "unlisted_sites" in policy;
+}
 function parsePolicy(policy, deviceId) {
-    // This extension cannot block unlisted sites yet. Without this, the section would be ignored.
-    if (!isObject(policy) || "unlisted_sites" in policy) {
+    if (!isObject(policy)) {
+        return null;
+    }
+    const block_unlisted_sites = hasUnlistedSites(policy);
+    const policyBytes = new TextEncoder().encode(canonicalJson(policy)).length;
+    if (block_unlisted_sites && !isUnlistedSites(policy.unlisted_sites, policy.not_before, policyBytes)) {
         return null;
     }
     const { user_id, policy_version, safesearch = {} } = policy;
@@ -124,10 +170,13 @@ function parsePolicy(policy, deviceId) {
     if (typeof block_image_search !== "boolean" || typeof block_video_search !== "boolean") {
         return null;
     }
-    return { user_id, policy_version, block_image_search, block_video_search };
+    return { user_id, policy_version, block_image_search, block_video_search, block_unlisted_sites };
 }
-/** What the envelope holds, or `null` unless the ally with the key `allyPublicKey` signed it as what `prefix` names. */
-async function openEnvelope(envelope, prefix, allyPublicKey) {
+/**
+ * What the envelope holds, or `null` unless the ally with the key `allyPublicKey` signed it as what `prefixFor` says
+ * about it.
+ */
+async function openEnvelope(envelope, prefixFor, allyPublicKey) {
     try {
         const key = fromBase64Url(allyPublicKey, 32);
         if (!key || !isObject(envelope) || typeof envelope.payload_jcs !== "string") {
@@ -144,7 +193,7 @@ async function openEnvelope(envelope, prefix, allyPublicKey) {
         }
         const encoder = new TextEncoder();
         const message = new Uint8Array([
-            ...encoder.encode(prefix),
+            ...encoder.encode(prefixFor(payload)),
             ...(await sha256(encoder.encode(text))),
         ]);
         return (await isSignedBy(key, envelope.signature_ed25519, message)) ? payload : null;
@@ -159,7 +208,7 @@ async function openEnvelope(envelope, prefix, allyPublicKey) {
  * device. It says nothing about time: `evaluateUrl` compares that with the time of a `SignedClock`.
  */
 export async function verifyGrant(envelope, allyPublicKey, deviceId) {
-    const grant = parseGrant(await openEnvelope(envelope, GRANT_DOMAIN_PREFIX, allyPublicKey));
+    const grant = parseGrant(await openEnvelope(envelope, () => GRANT_DOMAIN_PREFIX, allyPublicKey));
     return grant?.device_id === deviceId ? grant : null;
 }
 /**
@@ -167,7 +216,8 @@ export async function verifyGrant(envelope, allyPublicKey, deviceId) {
  * `daemon-link.ts` keeps the newest. When a policy begins is up to the daemon, which hands over the one in force.
  */
 export async function verifyPolicy(envelope, allyPublicKey, deviceId) {
-    return parsePolicy(await openEnvelope(envelope, POLICY_DOMAIN_PREFIX, allyPublicKey), deviceId);
+    const prefixFor = (policy) => hasUnlistedSites(policy) ? POLICY_V2_DOMAIN_PREFIX : POLICY_DOMAIN_PREFIX;
+    return parsePolicy(await openEnvelope(envelope, prefixFor, allyPublicKey), deviceId);
 }
 /** The time in `signed`, or `null` unless the server with the key `serverPublicKey` signed it for this device. */
 export async function verifyServerTime(signed, serverPublicKey, deviceId) {

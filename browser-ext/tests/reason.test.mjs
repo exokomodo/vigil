@@ -19,6 +19,12 @@ for (const [label, { describeReason }] of [
       "image_search_deny",
       "video_search_deny",
       "adult_label",
+      "not_listed",
+      "page_part",
+      "page_step",
+      "signed_policy_deny",
+      "list_missing",
+      "daemon_silent",
       "policy_unreadable",
     ];
     const sentences = reasons.map(describeReason);

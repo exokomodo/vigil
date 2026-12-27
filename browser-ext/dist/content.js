@@ -29,7 +29,7 @@ function block(blockedUrl) {
  */
 function guardDocument() {
     hide();
-    chrome.runtime.sendMessage({ type: "vigil:check_document" }, (resp) => {
+    chrome.runtime.sendMessage({ type: "vigil:check_document", embedded: window !== window.top }, (resp) => {
         if (chrome.runtime.lastError || resp?.blockedUrl === undefined)
             return;
         if (resp.blockedUrl === null) {

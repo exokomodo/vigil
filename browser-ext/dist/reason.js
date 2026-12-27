@@ -8,6 +8,12 @@ const SENTENCES = {
     image_search_deny: "Searching for images is blocked.",
     video_search_deny: "Searching for videos is blocked.",
     adult_label: "This page labels itself as adult.",
+    not_listed: "Nobody has approved this website yet.",
+    page_part: "This address only delivers parts of other websites. It does not open as a page.",
+    page_step: "This page opens only as a step of another website, such as signing in. Go to that website and start there.",
+    signed_policy_deny: "The rules that your ally signed block this website.",
+    list_missing: "Vigil cannot use its list of websites right now. Until it can, it opens only what your ally approved by name.",
+    daemon_silent: "Vigil on this computer did not say whether this website may open. It may not be running, or it needs an update.",
     policy_unreadable: "The settings of the extension cannot be read. Until they can, it blocks every page.",
 };
 /** A sentence for `reason`, which comes from the address of the block page and can be anything. */

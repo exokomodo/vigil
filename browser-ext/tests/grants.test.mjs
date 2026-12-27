@@ -80,12 +80,16 @@ for (const [label, mod] of [
     assert.equal(await mod.verifyGrant(good, ally, device), null);
   });
 
-  test(`[${label}] a policy with rules for unlisted sites is refused, however it is signed`, async () => {
+  test(`[${label}] a policy that blocks unlisted sites is read as vigil-core reads it`, async () => {
     const verify = (envelope) => mod.verifyPolicy(envelope, unlisted.ally_public_key, unlisted.device_id);
-    assert.equal((await verify(unlisted.plain))?.block_image_search, true);
-    const cases = Object.entries({ ...unlisted.readable, ...unlisted.refused });
-    assert.ok(cases.length > 10);
-    for (const [name, envelope] of cases) {
+    const rules = { user_id: "usr_01TEST", policy_version: 7, block_image_search: true, block_video_search: false };
+    assert.deepEqual(await verify(unlisted.plain), { ...rules, block_unlisted_sites: false });
+    assert.ok(Object.keys(unlisted.readable).length >= 5);
+    for (const [name, envelope] of Object.entries(unlisted.readable)) {
+      assert.deepEqual(await verify(envelope), { ...rules, block_unlisted_sites: true }, name);
+    }
+    assert.ok(Object.keys(unlisted.refused).length > 10);
+    for (const [name, envelope] of Object.entries(unlisted.refused)) {
       assert.equal(await verify(envelope), null, name);
     }
   });

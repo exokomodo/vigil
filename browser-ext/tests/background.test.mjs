@@ -43,7 +43,7 @@ let starts = 0;
  * Start the background script as the browser does. `answer` replies to its read of managed storage.
  * Only the one started last works, because the scripts share the global `chrome`.
  */
-async function startBackground({ unsupported = false, local = {} } = {}) {
+async function startBackground({ unsupported = false, local = {}, session = {} } = {}) {
   const reads = [];
   const browserState = { idle: "active", window: { focused: true, tabs: [{ active: true, url: "about:blank" }] } };
   const redirects = [];
@@ -77,12 +77,17 @@ async function startBackground({ unsupported = false, local = {} } = {}) {
         get: async (key) => ({ [key]: structuredClone(local[key]) }),
         set: async (items) => void Object.assign(local, structuredClone(items)),
       },
+      session: {
+        get: async (key) => ({ [key]: structuredClone(session[key]) }),
+        set: async (items) => void Object.assign(session, structuredClone(items)),
+      },
     },
     alarms: { get: async () => undefined, create: () => {}, onAlarm: event() },
     idle: { setDetectionInterval: () => {}, queryState: async () => browserState.idle, onStateChanged: event() },
     windows: { getLastFocused: async () => structuredClone(browserState.window), onFocusChanged: event() },
     tabs: {
       onActivated: event(),
+      onRemoved: event(),
       onUpdated: event(),
       update: (tabId, { url }) => redirects.push({ tabId, url: new URL(url) }),
       sendMessage: (tabId, message, { frameId }) => frameMessages.push({ tabId, frameId, message }),
@@ -90,6 +95,7 @@ async function startBackground({ unsupported = false, local = {} } = {}) {
     webNavigation: {
       onBeforeNavigate: event(),
       onCommitted: event(),
+      onCreatedNavigationTarget: event(),
       onHistoryStateUpdated: event(),
       onReferenceFragmentUpdated: event(),
     },
@@ -101,6 +107,7 @@ async function startBackground({ unsupported = false, local = {} } = {}) {
   return {
     chrome,
     local,
+    session,
     stored: () => local.vigil_usage,
     browserState,
     redirects,
@@ -490,8 +497,7 @@ test("only a newer policy of the same ally for the same person replaces the one 
     ["another one with this version", ally.signRules({ version: 5 })],
     ["for somebody else", ally.signRules({ version: 6, user_id: "usr_other" })],
     ["signed by a stranger", newSigner().signRules({ version: 6 })],
-    ["with rules for unlisted sites", ally.signListed("v2")],
-    ["with such rules in the older format", ally.signListed("v1")],
+    ["with rules for unlisted sites in the older format", ally.signListed({ version: 6, format: "v1" })],
   ]) {
     await sendPolicy(browser, policy);
     assert.equal(await judge(browser, IMAGES), "image_search_deny", name);
@@ -1195,4 +1201,249 @@ test("the daemon hears what the page that the user looks at is for, and no websi
   await wait();
   assert.deepEqual(port.sent, expected);
   assert.deepEqual(browser.ports[1].sent, []);
+});
+
+const SITE_PAGE = "https://www.known.test/";
+const PART_PAGE = "https://img.cdn.test/a.png";
+const STEP_PAGE = "https://login.test/start";
+/** What the daemon of these tests says about a host. */
+const HOSTS = {
+  "www.known.test": "site",
+  "www.google.com": "site",
+  "www.denied.test": "site",
+  "img.cdn.test": "part",
+  "login.test": "step",
+  "bank.test": "step",
+  "bets.test": "denied",
+  "unlisted.test": "not_listed",
+  "192.0.2.1": "not_listed",
+  "[2001:db8::1]": "not_listed",
+  "waiting.test": "list_missing",
+};
+
+/** Lets a daemon answer each question about a host, unless `hosts` has none for it. */
+function answerHosts(browser, hosts = HOSTS) {
+  const port = browser.ports.at(-1);
+  const { postMessage } = port;
+  port.postMessage = (message) => {
+    postMessage(message);
+    if (Object.hasOwn(hosts, message.host)) {
+      setImmediate(() => port.onMessage.fire({ host: message.host, page: hosts[message.host] }));
+    }
+  };
+}
+
+/** What a daemon sends that knows such a policy. */
+async function sendListed(browser, { policy = ally.signListed(), grants = [], ...rest } = {}) {
+  const time = server.signTime("dev_1", now());
+  browser.ports.at(-1).onMessage.fire({ time, grants, uses: {}, policy, answers_hosts: true, ...rest });
+  await checked();
+}
+
+/** A browser under a policy that blocks every site that nobody listed. */
+async function startListed({ hosts, settings = KEYS, message, ...options } = {}) {
+  const browser = await startBackground(options);
+  await browser.answer(settings);
+  answerHosts(browser, hosts);
+  await sendListed(browser, message);
+  return browser;
+}
+
+/** What becomes of the document at `url` in a tab: the reason why it is blocked, or null. */
+async function judgeInTab(browser, tab, url, message = {}) {
+  const { blockedUrl } = await browser.ask({ type: "vigil:check_document", ...message }, { url, tab });
+  return blockedUrl && new URL(blockedUrl).searchParams.get("reason");
+}
+
+/** Every host that the daemon was asked about. */
+const asked = (browser) => browser.ports.flatMap(({ sent }) => sent.map(({ host }) => host).filter(Boolean));
+
+test("only a site opens as a page where unlisted sites are blocked", async () => {
+  const browser = await startListed();
+  for (const [url, reason] of [
+    [PART_PAGE, "page_part"],
+    [STEP_PAGE, "page_step"],
+    [SITE_PAGE, null],
+    ["https://bets.test/", "signed_policy_deny"],
+    ["https://unlisted.test/", "not_listed"],
+    ["http://192.0.2.1:8080/", "not_listed"],
+    ["http://[2001:db8::1]/", "not_listed"],
+    ["https://waiting.test/", "list_missing"],
+  ]) {
+    assert.equal(await judge(browser, url), reason, url);
+    browser.redirects.length = 0;
+    await browser.navigate(url);
+    await settled();
+    assert.deepEqual(reasons(browser), reason ? [reason] : [], url);
+  }
+});
+
+test("without such a policy the daemon is asked about no host", async () => {
+  const browser = await startBackground();
+  await browser.answer(KEYS);
+  await sendListed(browser, { policy: ally.signRules({ block_image_search: true }) });
+  assert.equal(await judge(browser, "https://unlisted.test/"), null);
+  await browser.navigate("https://unlisted.test/");
+  assert.deepEqual(asked(browser), []);
+  assert.deepEqual(browser.session, {});
+});
+
+test("a page is blocked when the daemon is old, silent, gone, or says something else", async () => {
+  const old = await startListed({ message: { answers_hosts: undefined } });
+  assert.equal(await judge(old, SITE_PAGE), "daemon_silent");
+  assert.deepEqual(asked(old), [], "an old daemon would end the connection");
+
+  const silent = await startListed({ hosts: {} });
+  assert.equal(await judgeWithoutAnswer(silent, SITE_PAGE), "daemon_silent");
+  // An answer that comes too late does not open the next page.
+  silent.ports[0].onMessage.fire({ host: "www.known.test", page: "site" });
+  assert.equal(await judgeWithoutAnswer(silent, SITE_PAGE), "daemon_silent");
+  const lost = judge(silent, SITE_PAGE);
+  await settled();
+  silent.ports[0].onDisconnect.fire();
+  await settled();
+  // It connects again for the grants of the ally.
+  silent.endWait();
+  assert.equal(await lost, "daemon_silent");
+  assert.equal(silent.ports.length, 2);
+  assert.equal(await judge(silent, SITE_PAGE), "daemon_silent", "nobody is there any more");
+
+  for (const page of [null, undefined, "", "Site", true, ["site"], "added_later"]) {
+    const browser = await startListed({ hosts: { "www.known.test": page } });
+    assert.equal(await judge(browser, SITE_PAGE), "daemon_silent", String(page));
+  }
+  const other = await startListed({ hosts: {} });
+  const waiting = judge(other, SITE_PAGE);
+  await settled();
+  other.ports[0].onMessage.fire({ host: "another.test", page: "site" });
+  await settled();
+  other.endWait();
+  assert.equal(await waiting, "daemon_silent", "an answer about another host");
+});
+
+test("a stored policy blocks unlisted sites before the daemon has answered", async () => {
+  const { local } = await startListed();
+  const browser = await startBackground({ local });
+  await browser.answer(KEYS);
+  assert.equal(await judgeWithoutAnswer(browser, SITE_PAGE), "daemon_silent");
+  answerHosts(browser);
+  await sendListed(browser);
+  assert.equal(await judge(browser, SITE_PAGE), null);
+});
+
+test("a site opens again without the daemon once a newer policy has no such section", async () => {
+  const browser = await startListed();
+  await sendListed(browser, { policy: ally.signRules({ version: 2 }) });
+  assert.equal(await judge(browser, "https://unlisted.test/"), null);
+});
+
+test("an answer of the daemon opens nothing that another rule blocks", async () => {
+  const settings = { ...RULES, url_path_deny: ["/blocked-path/"] };
+  const policy = ally.signListed({ block_video_search: true });
+  const browser = await startListed({ settings, message: { policy } });
+  assert.equal(await judge(browser, DENIED), "domain_deny");
+  assert.equal(await judge(browser, `${SITE_PAGE}blocked-path/a`), "url_path_deny");
+  assert.equal(await judge(browser, IMAGES), "image_search_deny");
+  assert.equal(await judge(browser, VIDEOS), "video_search_deny", "the switches of the same policy");
+  assert.equal(await judge(browser, "https://www.google.com/"), null);
+});
+
+test("a grant of the ally opens a site that nobody listed, and a step may follow", async () => {
+  const allow = (value, changes) => signedGrant({ type: "allow_domain", value }, changes);
+  const browser = await startListed({ message: { grants: [allow("unlisted.test", { single_use: true })] } });
+  assert.equal(await judge(browser, "https://192.0.2.1/"), "not_listed");
+  assert.equal(browser.local.vigil_grant_uses, undefined);
+  assert.equal(await judgeInTab(browser, { id: 7 }, "https://unlisted.test/"), null);
+  assert.equal(browser.local.vigil_grant_uses.length, 1);
+  assert.equal(await judgeInTab(browser, { id: 7 }, STEP_PAGE), null);
+  await sendListed(browser, { grants: [allow("img.cdn.test"), signedGrant({ type: "allow_app", value: "x" })] });
+  assert.equal(await judge(browser, PART_PAGE), null);
+});
+
+test("a step opens only in a tab that showed an open site or a step within ten minutes", async (t) => {
+  let time = 1_797_600_000_000;
+  t.mock.method(Date, "now", () => time);
+  const minutes = (count) => (time += count * 60_000);
+  const browser = await startListed();
+  const open = (url, id = 7) => judgeInTab(browser, { id }, url);
+  assert.equal(await open(STEP_PAGE), "page_step", "typed into a new tab");
+  assert.equal(await open(SITE_PAGE), null);
+  minutes(60);
+  assert.equal(await open(STEP_PAGE), null, "the site was shown until now");
+  minutes(60);
+  assert.equal(await open("https://bank.test/"), null, "from step to step");
+  assert.equal(await open(STEP_PAGE, 8), "page_step", "another tab");
+  assert.equal(await open("https://unlisted.test/"), "not_listed");
+  minutes(10);
+  assert.equal(await open(STEP_PAGE), null);
+  await browser.navigate("about:blank");
+  minutes(10.1);
+  assert.equal(await open(STEP_PAGE), "page_step", "too late");
+  assert.equal(await open(PART_PAGE), "page_part");
+
+  assert.equal(await open(SITE_PAGE), null);
+  assert.equal(await open(PART_PAGE), "page_part", "a part never opens, from no site");
+  minutes(-1);
+  assert.equal(await open(STEP_PAGE), "page_step", "the clock was set back");
+
+  // A page outside of tabs has no page before it.
+  assert.equal(await judge(browser, SITE_PAGE), null);
+  assert.equal(await judge(browser, STEP_PAGE), "page_step");
+  assert.doesNotMatch(JSON.stringify([browser.session, browser.local]), /\.test\b/, "no website is kept");
+});
+
+test("a step opens in a tab that such a page opened, and tabs are remembered while the script is stopped", async () => {
+  const browser = await startListed();
+  const opens = (sourceTabId, tabId) =>
+    browser.chrome.webNavigation.onCreatedNavigationTarget.fire({ sourceTabId, tabId });
+  const step = (id, from = browser) => judgeInTab(from, { id }, STEP_PAGE);
+  opens(1, 2);
+  assert.equal(await step(2), "page_step", "nobody knows the tab that opened it");
+  await judgeInTab(browser, { id: 1 }, SITE_PAGE);
+  opens(1, 3);
+  assert.equal(await step(3), null);
+
+  const { local, session } = browser;
+  const second = await startListed({ local, session });
+  assert.equal(await step(1, second), null);
+  assert.equal(await step(4, second), "page_step");
+  second.chrome.tabs.onRemoved.fire(1);
+  await settled();
+  assert.equal(await step(1, second), "page_step", "a new tab may get the number of a closed one");
+});
+
+test("what a web page embeds is left to the DNS filter, and what anything else embeds is not", async () => {
+  const browser = await startListed();
+  const embedded = { embedded: true };
+  assert.equal(await judgeInTab(browser, { id: 7, url: SITE_PAGE }, PART_PAGE, embedded), null);
+  assert.deepEqual(asked(browser), []);
+  for (const url of ["file:///home/a/page.html", "data:text/html,x", "about:blank", undefined]) {
+    assert.equal(await judgeInTab(browser, { id: 7, url }, PART_PAGE, embedded), "page_part", url);
+  }
+  assert.equal(await judgeInTab(browser, { id: 7, url: PART_PAGE }, PART_PAGE), "page_part");
+});
+
+test("a name that is too long is blocked, and the daemon is not asked", async () => {
+  const name = (length) => "a.".repeat(length / 2) + (length % 2 ? "a" : "");
+  const browser = await startListed({ hosts: { [name(253)]: "site" } });
+  assert.equal(await judge(browser, `https://${name(254)}/`), "not_listed");
+  assert.deepEqual(asked(browser), []);
+  assert.equal(await judge(browser, `https://${name(253)}/`), null);
+});
+
+test("a page that changes its own address is not asked about again", async () => {
+  const browser = await startListed();
+  await browser.changeRoute(`${SITE_PAGE}next`);
+  assert.deepEqual(browser.redirects, []);
+  assert.deepEqual(asked(browser), []);
+});
+
+test("the hosts of pages are neither stored nor logged", async (t) => {
+  const logged = ["error", "warn", "log", "info", "debug"].map((level) => t.mock.method(console, level, () => {}));
+  const browser = await startListed();
+  await judge(browser, "https://unlisted.test/private");
+  await judge(browser, STEP_PAGE);
+  assert.deepEqual(asked(browser), ["unlisted.test", "login.test"]);
+  assert.doesNotMatch(JSON.stringify([browser.local, browser.session]), /unlisted\.test|login\.test/);
+  assert.equal(logged.reduce((count, { mock }) => count + mock.callCount(), 0), 0);
 });

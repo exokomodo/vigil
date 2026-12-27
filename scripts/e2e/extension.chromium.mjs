@@ -51,6 +51,8 @@ export class Browser {
         "--no-first-run",
         "--disable-gpu",
         "--disable-background-networking",
+        // Nobody clicks in this test.
+        "--disable-popup-blocking",
         // The web server of this test has no certificates.
         "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable",
         "--remote-debugging-port=0",
@@ -121,6 +123,15 @@ export class Browser {
   async open(url) {
     const { targetId } = await this.send("Target.createTarget", { url });
     return this.attach(targetId);
+  }
+
+  /** The tab that `action` opens. */
+  async openedBy(action) {
+    const tabs = async () =>
+      (await this.send("Target.getTargets")).targetInfos.filter(({ type }) => type === "page").map((tab) => tab.targetId);
+    const before = await tabs();
+    await action();
+    return this.attach(await until("a new tab", async () => (await tabs()).find((id) => !before.includes(id))));
   }
 
   async stop() {
