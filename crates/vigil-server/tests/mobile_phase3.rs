@@ -22,6 +22,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use reqwest::Client;
 use tokio::net::TcpListener;
+use uuid::Uuid;
 use vigil_core::{
     DeviceKeypair, MdmCommand, MobileConfigOptions, ModeratorKeypair, PlistValue, ServerKeypair,
     TamperEventKind, TelemetrySeverity, parse_plist_dict, render_mdm_command_plist,
@@ -55,7 +56,7 @@ struct CapturedNtfy {
 #[allow(clippy::too_many_lines)]
 async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
     // 1. Spin up mock Webhook + ntfy receivers to verify end-to-end alert delivery.
-    let webhook_secret = b"phase3-mdm-webhook-secret";
+    let webhook_secret = Uuid::new_v4().simple().to_string();
     let captured_webhooks: Arc<Mutex<Vec<CapturedWebhook>>> = Arc::new(Mutex::new(Vec::new()));
     let captured_ntfy: Arc<Mutex<Vec<CapturedNtfy>>> = Arc::new(Mutex::new(Vec::new()));
 
@@ -130,7 +131,7 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
         Arc::new(
             WebhookNotifier::new(
                 &format!("{sink_url}/webhook"),
-                webhook_secret.to_vec(),
+                webhook_secret.clone().into_bytes(),
                 Arc::clone(&policy),
             )
             .expect("webhook"),
@@ -600,7 +601,7 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
     let wh_list = captured_webhooks.lock().expect("wh lock").clone();
     assert_eq!(wh_list.len(), 1, "expected 1 webhook alert on CheckOut");
     assert!(verify_webhook_signature(
-        webhook_secret,
+        webhook_secret.as_bytes(),
         &wh_list[0].body,
         &wh_list[0].signature
     ));

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
 use reqwest::{Client, RequestBuilder};
+use uuid::Uuid;
 use vigil_core::{
     DeviceKeypair, OfflineSecret, ServerKeypair, TelemetrySeverity, sign_device_request,
 };
@@ -40,7 +41,8 @@ async fn harness() -> Harness {
     let keypair = DeviceKeypair::generate();
 
     for (id, email) in [("mod_ally", "ally"), ("mod_stranger", "stranger")] {
-        db.create_moderator(id, email, id, "pw", id, id, T0)
+        let password = Uuid::new_v4().simple().to_string();
+        db.create_moderator(id, email, id, &password, id, id, T0)
             .expect("moderator");
         db.create_moderator_session(id, id, T0, T0 + 86_400)
             .expect("moderator session");
