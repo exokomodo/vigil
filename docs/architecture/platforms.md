@@ -178,6 +178,11 @@ connections are asked about, and when, is in `crates/vigil-core/src/tcp_relay.rs
 - **An error inside** ends all connections and the relay starts afresh. It opens nothing in that case and counts it.
 - It logs nothing. Its status has numbers only, no names and no addresses.
 
+An app that connects to port 443 gets a connection before the relay knows whether the server answers. If it does not, the
+app sees a connection that ends, and may not try the site's other addresses. So the relay refuses an address at once
+if the network has no way to it, such as a public IPv6 address when the phone has only a local one. It does not notice IPv6
+that is broken further away.
+
 UDP, and with it QUIC, is not carried. Nor are fragments of IP packets and IPv6 packets with extension headers.
 
 ## Policy sections by client

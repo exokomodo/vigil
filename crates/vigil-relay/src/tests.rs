@@ -16,7 +16,7 @@ use smoltcp::socket::tcp::{Socket, SocketBuffer, State};
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, Ipv4Address, Ipv6Address};
 use vigil_core::{build_test_client_hello_handshake, wrap_tls_records};
 
-use crate::engine::Outside;
+use crate::engine::{Outside, leads_there};
 use crate::{Limits, Question, Relay};
 
 const SOON: Duration = Duration::from_secs(20);
@@ -489,6 +489,23 @@ fn some_destinations_are_refused_without_a_question() {
     }
     assert_eq!(opened.load(Ordering::SeqCst), 0);
     assert_eq!(questions.try_iter().count(), 0);
+}
+
+#[test]
+fn a_local_ipv6_address_leads_to_no_public_one() {
+    for (from, destination, leads) in [
+        ("2001:db8::2", "2001:db8:1::1", true),
+        ("2001:db8::2", "fd00::1", true),
+        ("fd00::2", "fd00::1", true),
+        ("fd00::2", "2001:db8:1::1", false),
+        ("fec0::2", "2001:db8:1::1", false),
+        ("fe80::2", "2001:db8:1::1", false),
+        ("192.168.1.2", "192.0.2.1", true),
+    ] {
+        let parse = |address: &str| address.parse().expect("address");
+        let result = leads_there(parse(from), parse(destination));
+        assert_eq!(result, leads, "{from} to {destination}");
+    }
 }
 
 #[test]

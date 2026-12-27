@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, UdpSocket};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -620,7 +620,26 @@ fn has_route(destination: SocketAddr) -> bool {
     } else {
         (Ipv6Addr::UNSPECIFIED, 0).into()
     };
-    UdpSocket::bind(any).is_ok_and(|socket| socket.connect(destination).is_ok())
+    let from = UdpSocket::bind(any).and_then(|socket| {
+        socket.connect(destination)?;
+        socket.local_addr()
+    });
+    from.is_ok_and(|from| leads_there(from.ip(), destination.ip()))
+}
+
+/// Whether answers from `destination` can find `from`. A network without IPv6 to the internet can still give the phone
+/// a local IPv6 address and a route, and then connections to public addresses only time out.
+pub fn leads_there(from: IpAddr, destination: IpAddr) -> bool {
+    let is_local = |address: Ipv6Addr| {
+        // `fec0::/10` is an old form of `fc00::/7`, which emulators still use.
+        address.is_unique_local()
+            || address.is_unicast_link_local()
+            || address.segments()[0] & 0xFFC0 == 0xFEC0
+    };
+    match (from, destination) {
+        (IpAddr::V6(from), IpAddr::V6(destination)) => !is_local(from) || is_local(destination),
+        _ => true,
+    }
 }
 
 fn random_seed() -> u64 {
