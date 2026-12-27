@@ -19,7 +19,7 @@ pages are in [docs/architecture/](./docs/architecture/README.md), and
 - `crates/vigil-ffi` exposes `vigil-core` through a C ABI to the Swift shims in `shims/apple` and the
   Kotlin shims in `shims/android`.
 - `browser-ext/` is a TypeScript extension that filters URL paths and search terms.
-- `crates/vigil-relay` carries allowed TCP connections from a VPN tunnel to the internet. The Android app uses it.
+- `crates/vigil-relay` carries allowed TCP connections and UDP from a VPN tunnel to the internet. The Android app uses it.
 - `crates/vigil-ai` is an on-device classifier library. No client uses it yet.
 
 **The control plane** is `crates/vigil-server`: one binary with an HTTP API, a SQLite database, the

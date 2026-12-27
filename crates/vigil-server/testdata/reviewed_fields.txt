@@ -992,6 +992,7 @@ field SmtpConfig.password: Option<String>
 field SmtpConfig.to: String
 field SmtpConfig.username: Option<String>
 field StartKeyCheckResp.challenge: String
+field StartRequest.tunnel_addresses: Vec<IpAddr>
 field StarterProfileMetadata.denied_categories: Vec<String>
 field StarterProfileMetadata.id: String
 field StarterProfileMetadata.name: String

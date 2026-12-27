@@ -8,13 +8,15 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 use vigil_core::{
-    GrantScope, GrantUses, UnlockGrant, build_test_client_hello_handshake, wrap_tls_records,
+    GrantScope, GrantUses, UnlockGrant, build_test_client_hello_handshake,
+    build_test_quic_initial_packet, wrap_tls_records,
 };
 
 use super::*;
 use crate::tests::{call_ffi, sample_policy};
 
 const NOW: u64 = 2_000;
+const SOON: Duration = Duration::from_secs(20);
 const SYN: u8 = 0x02;
 const RST: u8 = 0x04;
 const ACK: u8 = 0x10;
@@ -62,22 +64,42 @@ fn segment(to: SocketAddrV4, flags: u8, sequence: u32, acknowledged: u32, data: 
     tcp.extend(acknowledged.to_be_bytes());
     tcp.extend([5 << 4, flags, 0xFF, 0xFF, 0, 0, 0, 0]);
     tcp.extend(data);
+    in_ip(to, 6, 16, tcp)
+}
+
+fn datagram(to: SocketAddrV4, data: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(8 + data.len()).expect("small");
+    let mut udp = [APP.port(), to.port(), length, 0]
+        .map(u16::to_be_bytes)
+        .concat();
+    udp.extend(data);
+    in_ip(to, 17, 6, udp)
+}
+
+/// An IP packet with `message`, whose checksum belongs at `sum_at`.
+fn in_ip(to: SocketAddrV4, protocol: u8, sum_at: usize, mut message: Vec<u8>) -> Vec<u8> {
     let ends = [APP.ip().octets(), to.ip().octets()].concat();
-    let tcp_length = u32::try_from(tcp.len()).expect("small");
-    let tcp_sum = checksum(sum(&ends) + 6 + tcp_length + sum(&tcp));
-    tcp[16..18].copy_from_slice(&tcp_sum);
-    let length = u16::try_from(20 + tcp.len()).expect("small").to_be_bytes();
-    let mut packet = vec![0x45, 0, length[0], length[1], 0, 0, 0, 0, 64, 6, 0, 0];
+    let length = u32::try_from(message.len()).expect("small");
+    let message_sum = checksum(sum(&ends) + u32::from(protocol) + length + sum(&message));
+    message[sum_at..sum_at + 2].copy_from_slice(&message_sum);
+    let length = u16::try_from(20 + message.len())
+        .expect("small")
+        .to_be_bytes();
+    let mut packet = vec![
+        0x45, 0, length[0], length[1], 0, 0, 0, 0, 64, protocol, 0, 0,
+    ];
     packet.extend(ends);
     let ip_sum = checksum(sum(&packet));
     packet[10..12].copy_from_slice(&ip_sum);
-    packet.extend(tcp);
+    packet.extend(message);
     packet
 }
 
 impl TestRelay {
     fn start() -> Self {
-        let started = call_ffi(vigil_ffi_relay_start, &json!({ "mtu": 1_400 }));
+        let request =
+            json!({ "mtu": 1_400, "tunnel_addresses": ["198.18.0.1", "fd00:7669:6769:6c::1"] });
+        let started = call_ffi(vigil_ffi_relay_start, &request);
         Self(started["data"]["relay"].as_u64().expect("a relay"))
     }
 
@@ -89,15 +111,21 @@ impl TestRelay {
         assert_eq!(result, 0);
     }
 
-    /// The flags, the sequence number and the data of the next segment for the app.
+    /// The next packet for the app.
     #[allow(unsafe_code)]
-    fn receive(&self) -> (u8, u32, Vec<u8>) {
+    fn packet(&self) -> Vec<u8> {
         let mut buffer = vec![0; 1_400];
         // SAFETY: The pointer and the length are those of a buffer that only this test uses.
         let length =
             unsafe { vigil_ffi_relay_next_packet(self.0, buffer.as_mut_ptr(), 1_400, 20_000) };
         buffer.truncate(usize::try_from(length).expect("a packet"));
         assert!(!buffer.is_empty(), "no packet came");
+        buffer
+    }
+
+    /// The flags, the sequence number and the data of the next segment for the app.
+    fn receive(&self) -> (u8, u32, Vec<u8>) {
+        let buffer = self.packet();
         let tcp = &buffer[20..];
         let sequence = u32::from_be_bytes(tcp[4..8].try_into().expect("four bytes"));
         let data = tcp[usize::from(tcp[12] >> 4) * 4..].to_vec();
@@ -169,7 +197,8 @@ fn an_allowed_connection_reaches_the_server_and_a_refused_one_does_not() {
     };
     assert_eq!(data, b"welcome");
     let status = call_ffi(vigil_ffi_relay_status, &json!({ "relay": relay.0 }));
-    let numbers = json!({ "open": 1, "over_limit": 0, "undecided": 0, "restarts": 0 });
+    let numbers =
+        json!({ "open": 1, "open_udp": 0, "over_limit": 0, "undecided": 0, "restarts": 0 });
     assert_eq!(status["data"], numbers);
 
     // A policy that changed refuses it.
@@ -208,6 +237,112 @@ fn an_encrypted_dns_port_is_blocked_and_flagged() {
     assert_eq!(answer["data"]["action"], "block", "{answer}");
     assert!(answer["data"]["tamper_kind"].is_string(), "{answer}");
     relay.until_reset();
+}
+
+#[test]
+fn dns_over_tls_to_the_tunnel_itself_is_refused_without_a_question() {
+    let relay = TestRelay::start();
+    let own = SocketAddrV4::new(Ipv4Addr::new(198, 18, 0, 1), 853);
+    relay.send(&segment(own, SYN, 1_000, 0, &[]));
+    relay.until_reset();
+    // The next question is about the server after it, and that one is flagged.
+    let other = SocketAddrV4::new(this_computer(), 853);
+    relay.send(&segment(other, SYN, 1_000, 0, &[]));
+    let answer = relay.decide(&relay.connection(), json!({}));
+    assert_eq!(answer["data"]["tamper_kind"], "BYPASS_DNS_ATTEMPT");
+    let asked = json!({ "relay": relay.0, "timeout_ms": 50 });
+    let asked = call_ffi(vigil_ffi_relay_next_question, &asked);
+    assert!(asked["data"]["connection"].is_null(), "{asked}");
+}
+
+#[test]
+fn an_allowed_datagram_reaches_the_server_and_the_answer_the_app() {
+    let relay = TestRelay::start();
+    let server = UdpSocket::bind((this_computer(), 0)).expect("server");
+    server.set_read_timeout(Some(SOON)).expect("timeout");
+    let SocketAddr::V4(to) = server.local_addr().expect("address") else {
+        unreachable!("it is an IPv4 socket")
+    };
+    relay.send(&datagram(to, b"hello"));
+    let answer = relay.decide(&relay.connection(), json!({}));
+    assert_eq!(answer["data"]["action"], "allow", "{answer}");
+    let mut received = [0; 100];
+    let (length, from) = server.recv_from(&mut received).expect("a datagram");
+    assert_eq!(&received[..length], b"hello");
+    server.send_to(b"welcome", from).expect("answer");
+    assert_eq!(&relay.packet()[28..], b"welcome");
+    let status = call_ffi(vigil_ffi_relay_status, &json!({ "relay": relay.0 }));
+    assert_eq!(status["data"]["open_udp"], 1);
+}
+
+#[test]
+fn udp_that_the_policy_blocks_is_refused_and_flagged() {
+    let quic = |name| build_test_quic_initial_packet(name, &[1; 8]);
+    for (block_quic, port, payload, action, tamper_kind) in [
+        // The name in the greeting counts, on every port.
+        (
+            false,
+            443,
+            quic(Some("blocked.example.test")),
+            "block",
+            None,
+        ),
+        (
+            false,
+            8_443,
+            quic(Some("blocked.example.test")),
+            "block",
+            None,
+        ),
+        (false, 443, quic(Some("docs.rs")), "allow", None),
+        (
+            true,
+            443,
+            quic(Some("docs.rs")),
+            "block",
+            Some("BYPASS_QUIC_ATTEMPT"),
+        ),
+        // Without a name, it still counts as QUIC.
+        (
+            true,
+            8_443,
+            quic(None),
+            "block",
+            Some("BYPASS_QUIC_ATTEMPT"),
+        ),
+        (
+            false,
+            853,
+            b"doq".to_vec(),
+            "block",
+            Some("BYPASS_DNS_ATTEMPT"),
+        ),
+        (
+            false,
+            51_820,
+            b"vpn".to_vec(),
+            "block",
+            Some("BYPASS_VPN_ATTEMPT"),
+        ),
+        (true, 3_478, b"call".to_vec(), "allow", None),
+    ] {
+        let relay = TestRelay::start();
+        let mut policy = sample_policy();
+        policy.enforcement.block_quic_for_monitored = block_quic;
+        relay.send(&datagram(
+            SocketAddrV4::new(this_computer(), port),
+            &payload,
+        ));
+        let lie =
+            json!({ "policy": policy, "is_udp": false, "is_quic": false, "hostname": "docs.rs" });
+        let answer = relay.decide(&relay.connection(), lie);
+        assert_eq!(answer["data"]["action"], action, "{port}: {answer}");
+        assert_eq!(
+            answer["data"]["tamper_kind"].as_str(),
+            tamper_kind,
+            "{port}: {answer}"
+        );
+    }
 }
 
 #[test]
@@ -300,6 +435,9 @@ fn unusable_calls_are_refused() {
         assert_eq!(started["code"], "mtu");
     }
     assert_eq!(call_ffi(vigil_ffi_relay_start, &json!({}))["ok"], false);
+    let no_address = json!({ "mtu": 1_400, "tunnel_addresses": ["dns"] });
+    let started = call_ffi(vigil_ffi_relay_start, &no_address);
+    assert_eq!(started["ok"], false);
     let relay = TestRelay::start();
     let nothing = relay.decide(&json!(1), json!({}));
     assert_eq!(nothing["code"], "no_question");

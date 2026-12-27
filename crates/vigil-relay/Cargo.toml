@@ -1,6 +1,6 @@
 [package]
 name = "vigil-relay"
-description = "Carries allowed TCP connections of apps from a VPN tunnel to the internet"
+description = "Carries allowed TCP connections and UDP of apps from a VPN tunnel to the internet"
 version.workspace = true
 edition.workspace = true
 license = "MIT-0"

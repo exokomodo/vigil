@@ -1,6 +1,6 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
-// The threads around the TCP relay in Rust. Nothing here uses an Android class, so the tests run it.
+// The threads around the relay in Rust. Nothing here uses an Android class, so the tests run it.
 
 package com.exokomodo.vigil
 
@@ -8,12 +8,12 @@ import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Carries the TCP connections of the apps to the internet. `vigil-relay` does the work and connects to nothing without
- * a yes, which only Rust can give. This hands it the packets and the policy to decide by.
+ * Carries the TCP connections and the UDP of the apps to the internet. `vigil-relay` does the work and sends nothing
+ * without a yes, which only Rust can give. This hands it the packets and the policy to decide by.
  *
- * Throws [VigilRefusal] if the relay cannot start. Then no TCP connection gets out.
+ * Throws [VigilRefusal] if the relay cannot start. Then nothing but DNS gets out.
  */
-internal class VigilTcpRelay(
+internal class VigilRelay(
     private val decisions: VigilDecisions,
     /** What a decision goes by now, or `null` when everything has to be refused. */
     private val snapshot: () -> VigilRuntimeState.Snapshot?,
@@ -24,16 +24,18 @@ internal class VigilTcpRelay(
     /** Is told of connections that were refused because of a limit. It can happen often. */
     private val onLimit: (what: String) -> Unit,
     mtu: Int,
+    /** Addresses that exist only in the tunnel. Nothing is carried to them, and trying them is no finding. */
+    tunnelAddresses: List<String>,
 ) : Closeable {
-    private val id = VigilNative.startRelay(mtu)
+    private val id = VigilNative.startRelay(mtu, tunnelAddresses)
     private val open = AtomicBoolean(true)
-    private val writer = worker("vigil-tcp-out") { writePackets(ByteArray(mtu)) }
+    private val writer = worker("vigil-relay-out") { writePackets(ByteArray(mtu)) }
 
     init {
-        worker("vigil-tcp-ask", ::answerQuestions)
+        worker("vigil-relay-ask", ::answerQuestions)
     }
 
-    /** Hand over a TCP packet that an app sent. */
+    /** Hand over a TCP or UDP packet that an app sent. */
     fun packetFromApp(packet: ByteArray) {
         VigilNative.relayPacketFromApp(id, packet)
     }
@@ -109,9 +111,10 @@ internal class VigilTcpRelay(
     }
 }
 
-/** Numbers of the relay since it started, and the connections [open] now. */
+/** Numbers of the relay since it started, and the TCP connections [open] and the UDP flows [openUdp] now. */
 internal data class VigilRelayStatus(
     val open: Long = 0,
+    val openUdp: Long = 0,
     val overLimit: Long = 0,
     val undecided: Long = 0,
     val restarts: Long = 0,
@@ -126,5 +129,5 @@ internal data class VigilRelayStatus(
 
     /** The errors inside since [before], each of which ended all connections, or `null`. */
     fun errorsSince(before: VigilRelayStatus): String? =
-        (restarts - before.restarts).takeIf { it > 0 }?.let { "the TCP relay restarted after errors inside: $it" }
+        (restarts - before.restarts).takeIf { it > 0 }?.let { "the relay restarted after errors inside: $it" }
 }

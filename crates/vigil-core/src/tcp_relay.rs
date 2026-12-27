@@ -1,24 +1,26 @@
-//! What a TCP relay may do with a new connection before the policy decides on it.
+//! What a relay may do with a new TCP connection or UDP flow before the policy decides on it.
 
 use std::net::{IpAddr, SocketAddr};
 
-use crate::sni::{SniParseResult, extract_client_hello_sni};
+use crate::quic::read_crypto_stream;
+use crate::sni::{SniParseResult, extract_client_hello_sni, extract_handshake_sni};
 
 /// The longest TLS greeting that a relay waits for: one full record and its header.
 pub const MAX_GREETING_BYTES: usize = 5 + 16_384;
 
-/// What a relay does with a new TCP connection.
+/// What a relay does with a new TCP connection or UDP flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirstStep {
     /// Refuse it, whatever the policy says.
     Refuse,
-    /// Accept it from the app, read the TLS greeting and then have the policy decide. Connect only after that.
+    /// Accept it from the app, read the TLS greeting and then have the policy decide. Connect only after that. Over UDP
+    /// the greeting is that of QUIC, and anything else is refused.
     ReadGreeting,
     /// Have the policy decide on the address and the port alone.
     Decide,
 }
 
-/// What a relay does with a new TCP connection to `destination`.
+/// What a relay does with a new TCP connection or UDP flow to `destination`.
 ///
 /// Refused in any case are port 53, because nobody would check the DNS answers, and addresses that are not another
 /// computer's: the relay would connect to the phone itself in the name of an app.
@@ -50,7 +52,7 @@ fn is_other_computer(address: IpAddr) -> bool {
     }
 }
 
-/// What the start of a connection to port 443 says.
+/// What the start of a connection says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Greeting {
     /// Wait for more bytes.
@@ -74,9 +76,27 @@ pub fn read_greeting(received: &[u8]) -> Greeting {
     }
 }
 
+/// Read what an app sent first in a UDP flow. `None` if it does not start as a QUIC connection does.
+///
+/// The greeting can need more than one datagram, so a relay passes all that it has so far. One that this cannot read,
+/// such as of an unknown version of QUIC, is [`Greeting::Unreadable`].
+#[must_use]
+pub fn read_quic_greeting(datagrams: &[Vec<u8>]) -> Option<Greeting> {
+    let Ok(stream) = read_crypto_stream(datagrams)? else {
+        return Some(Greeting::Unreadable);
+    };
+    Some(match extract_handshake_sni(&stream) {
+        Ok(SniParseResult::Found(name)) => Greeting::Complete(Some(name)),
+        Ok(SniParseResult::NoSni) => Greeting::Complete(None),
+        Ok(SniParseResult::Incomplete) if stream.len() < MAX_GREETING_BYTES => Greeting::Incomplete,
+        Ok(SniParseResult::Incomplete) | Err(_) => Greeting::Unreadable,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quic::{build_test_quic_initial_packet, build_test_quic_initial_part};
     use crate::sni::{build_test_client_hello_handshake, wrap_tls_records};
 
     #[test]
@@ -131,5 +151,48 @@ mod tests {
         assert_eq!(read_greeting(&long), Greeting::Incomplete);
         long.push(0);
         assert_eq!(read_greeting(&long), Greeting::Unreadable);
+    }
+
+    #[test]
+    fn a_quic_greeting_is_read_from_all_its_datagrams() {
+        const ID: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8];
+        let hello = build_test_client_hello_handshake(Some("Example.org"));
+        let (start, end) = hello.split_at(30);
+        let first = build_test_quic_initial_part(start, 0, ID);
+        let second = build_test_quic_initial_part(end, 30, ID);
+        let named = Some(Greeting::Complete(Some("example.org".to_owned())));
+        let read = |datagrams: &[&Vec<u8>]| {
+            read_quic_greeting(&datagrams.iter().map(|&d| d.clone()).collect::<Vec<_>>())
+        };
+
+        assert_eq!(read(&[&first]), Some(Greeting::Incomplete));
+        // In any order, sent twice, and with something else between.
+        assert_eq!(read(&[&first, &second]), named);
+        assert_eq!(read(&[&second]), Some(Greeting::Incomplete));
+        assert_eq!(read(&[&second, &second, &first]), named);
+        assert_eq!(read(&[&first, &vec![0x40; 60], &second]), named);
+        // A part of another connection does not count.
+        let other = build_test_quic_initial_part(end, 30, &[9; 8]);
+        assert_eq!(read(&[&first, &other]), Some(Greeting::Incomplete));
+
+        let unnamed = build_test_quic_initial_packet(None, ID);
+        assert_eq!(read(&[&unnamed]), Some(Greeting::Complete(None)));
+        let mut damaged = first.clone();
+        *damaged.last_mut().expect("a byte") ^= 1;
+        assert_eq!(read(&[&damaged]), Some(Greeting::Unreadable));
+        let mut unknown_version = first.clone();
+        unknown_version[1] = 0xFF;
+        assert_eq!(read(&[&unknown_version]), Some(Greeting::Unreadable));
+        let no_greeting = build_test_quic_initial_part(&[0xFF; 40], 0, ID);
+        assert_eq!(read(&[&no_greeting]), Some(Greeting::Unreadable));
+
+        assert_eq!(read(&[]), None);
+        assert_eq!(read(&[&Vec::new()]), None);
+        // The middle of a QUIC connection, and STUN.
+        assert_eq!(read(&[&vec![0x40; 60]]), None);
+        assert_eq!(read(&[&vec![0, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42]]), None);
+        for length in 0..first.len() {
+            let _ = read(&[&first[..length].to_vec(), &second]);
+        }
     }
 }

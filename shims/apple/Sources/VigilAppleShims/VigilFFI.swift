@@ -387,7 +387,7 @@ public final class VigilFFI: Sendable {
         return try invokeRaw(requestJSON, fn: vigil_ffi_begin_grant_use)
     }
 
-    // The TCP relay of a VPN tunnel. No Apple shim uses it yet. `vigil_ffi.h` says how.
+    // The relay of a VPN tunnel. No Apple shim uses it yet. `vigil_ffi.h` says how.
 
     /// Start a relay.
     public func startRelay(requestJSON: String) throws -> String {
