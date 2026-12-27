@@ -19,7 +19,7 @@ const WORDS: Readonly<Record<Prompt, { title: string; text: readonly string[] }>
   pause: {
     title: "Let's take a second.",
     text: [
-      "This search stays closed in this browser. Nothing bad has happened, and Vigil has not told anybody.",
+      "This search stays closed in this browser. Nothing bad has happened, and Vigil has not told anybody about this search.",
       "What would help right now?",
     ],
   },
@@ -27,20 +27,20 @@ const WORDS: Readonly<Record<Prompt, { title: string; text: readonly string[] }>
     title: "A rough moment?",
     text: [
       "Get up, drink some water, look out of a window. This page waits here with you.",
-      "This search stays closed after the wait too, and Vigil has not told anybody.",
+      "This search stays closed after the wait too, and Vigil has not told anybody about this search.",
     ],
   },
   ally_prompt: {
     title: "You don't have to do this alone.",
     text: [
       "Would you like to write to somebody you trust? A few words are enough.",
-      "This search stays closed, and Vigil has not told anybody.",
+      "This search stays closed, and Vigil has not told anybody about this search.",
     ],
   },
   block: {
     title: "This stays closed.",
     text: [
-      "That is what you wanted Vigil for, and you can leave this page now. Vigil has not told anybody.",
+      "That is what you wanted Vigil for, and you can leave this page now. Vigil has not told anybody about this search.",
       "If it is hard right now, you don't have to be alone with it.",
     ],
   },

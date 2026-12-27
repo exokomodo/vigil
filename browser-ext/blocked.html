@@ -69,6 +69,10 @@
     #blocked-wait p { color: var(--text); font-size: 1.05rem; font-variant-numeric: tabular-nums; }
     /* Not hidden, or a screen reader might miss what it says later. */
     #blocked-wait p:empty { margin: 0; }
+    #ask-status:focus-visible { outline-offset: 6px; }
+    #ask-status p, #ask-offer p { color: var(--text); }
+    #ask-status p:empty { margin: 0; }
+    button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
     label { display: block; margin-bottom: 0.4rem; }
     textarea {
       display: block;
@@ -114,6 +118,19 @@
       <button id="copy-message" type="button">Copy a message</button>
       <p id="copy-status" role="status"></p>
       <p>Vigil does not send or keep the message, and does not see whom you write to.</p>
+    </section>
+    <section id="blocked-ask" aria-labelledby="blocked-ask-title" hidden>
+      <h2 id="blocked-ask-title">Ask your ally to get in touch</h2>
+      <div id="ask-status" role="status" tabindex="-1">
+        <p><strong id="ask-lead"></strong> <span id="ask-text"></span></p>
+      </div>
+      <div id="ask-offer">
+        <p>Vigil can ask for you, so you don't have to find the words.</p>
+        <p><strong>They will see</strong> that you want to talk, when you asked, and that it came from one of your devices. It is marked "tempted", like a check-in.</p>
+        <p><strong>Vigil does not tell them</strong> what you searched for, which page it was, or that it came from a search.</p>
+        <p>This goes to everyone who is your ally in Vigil. Nothing is sent unless you press the button.</p>
+        <button id="ask-ally" type="button">Ask my ally to get in touch</button>
+      </div>
     </section>
     <section id="blocked-help" aria-labelledby="blocked-help-title" hidden>
       <h2 id="blocked-help-title">If you want to talk to somebody</h2>

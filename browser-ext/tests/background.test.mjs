@@ -2317,3 +2317,158 @@ test("shadow roots get the rules that pictures.css has for the document", () => 
     .replaceAll(":root[data-vigil-unknown-site] ", "");
   assert.equal(own.trim().replaceAll(/\n+/g, "\n"), withoutRoot.trim().replaceAll(/\n+/g, "\n"));
 });
+
+const ASKED = { state: "sent", asked_at: 1_797_600_000, is_new: true };
+const SEARCH = "https://find.example.test/?q=porn";
+
+/** A browser that is connected to a daemon that can ask the ally, with a search blocked in tab 7. */
+async function startAsking({ message = {}, search = SEARCH, ...options } = {}) {
+  const browser = await startBackground(options);
+  await browser.answer(KEYS);
+  browser.ports.at(-1).onMessage.fire({ time: null, grants: [], uses: {}, asks_ally: true, ...message });
+  await checked();
+  if (search) await browser.navigate(search);
+  return browser;
+}
+
+const BLOCK_PAGE = "chrome-extension://vigil/blocked.html?reason=search_query_keyword_deny&prompt=pause";
+
+/** Asks as the block page of tab 7 does, or as `sender`. */
+const askAlly = (browser, question, sender = {}) =>
+  browser.ask({ type: "vigil:ally", question }, { url: BLOCK_PAGE, frameId: 0, tab: { id: 7 }, ...sender });
+
+/** Everything that the daemon was asked for the ally. */
+const askedForAlly = (browser) => browser.ports.flatMap(({ sent }) => sent.filter((message) => "ally" in message));
+
+test("a press asks the daemon once, and says nothing of the search", async () => {
+  const browser = await startAsking();
+  assert.deepEqual(askedForAlly(browser), [], "a blocked search alone asks for nothing");
+  const reply = askAlly(browser, "ask");
+  await settled();
+  assert.deepEqual(askedForAlly(browser), [{ ally: "ask" }]);
+  browser.ports[0].onMessage.fire({ ally: ASKED });
+  assert.deepEqual(await reply, ASKED);
+  assert.doesNotMatch(JSON.stringify([browser.ports[0].sent, browser.session, browser.local]), /porn/);
+});
+
+test("only the block page of a tab where a search was blocked can ask the ally", async () => {
+  const browser = await startAsking();
+  for (const sender of [
+    { url: "https://find.example.test/" },
+    { url: "https://chrome-extension.example.test/blocked.html?prompt=pause" },
+    { url: "chrome-extension://vigil/other.html?prompt=pause" },
+    { url: undefined },
+    { frameId: 3 },
+    { frameId: undefined },
+    { tab: undefined },
+    // A website can open the block page in a tab of its own.
+    { tab: { id: 8 } },
+  ]) {
+    for (const question of ["ask", "status"]) assert.equal(await askAlly(browser, question, sender), null);
+  }
+  for (const question of [undefined, "", "Ask", "example.com", ["ask"], { ask: true }]) {
+    assert.equal(await askAlly(browser, question), null);
+  }
+  assert.deepEqual(askedForAlly(browser), []);
+});
+
+test("the ally cannot be asked from another block page, or once another page has opened", async () => {
+  const other = await startAsking({ search: null });
+  assert.equal(await askAlly(other, "ask"), null, "nothing was blocked");
+  await other.open("https://www.denied.test/r/nsfw");
+  assert.equal(await askAlly(other, "ask"), null, "blocked for something else");
+  await other.navigate(SEARCH);
+  await other.open("https://fine.example.test/");
+  assert.equal(await askAlly(other, "ask"), null, "a page has opened since");
+  assert.deepEqual(askedForAlly(other), []);
+});
+
+test("the ally can be asked however the search was found, also after the worker was stopped", async () => {
+  const page = { url: "https://find.example.test/", frameId: 0, tab: { id: 7 } };
+  const isOffered = async (browser) => {
+    const reply = askAlly(browser, "status");
+    await settled();
+    browser.ports.at(-1).onMessage.fire({ ally: { state: "none", asked_at: null, is_new: false } });
+    return (await reply) !== null;
+  };
+  for (const [message, sender] of [
+    [{ type: "vigil:check_document" }, { ...page, url: SEARCH }],
+    [{ type: "vigil:check_search", searches: ["porn"] }, page],
+    [{ type: "vigil:check_typed", searches: ["porn"] }, { ...page, url: "https://www.bing.com/" }],
+  ]) {
+    const session = {};
+    const browser = await startAsking({ search: null, session });
+    browser.ports[0].onMessage.fire({ time: null, grants: [], uses: {}, asks_ally: true, policy: ally.signRules({}) });
+    await checked();
+    const { blockedUrl } = await browser.ask(message, sender);
+    assert.ok(blockedUrl, message.type);
+    await settled();
+    assert.equal(await isOffered(browser), true, message.type);
+    assert.equal(await isOffered(await startAsking({ search: null, session })), true, message.type);
+  }
+});
+
+test("a daemon that does not say that it can ask the ally is not asked", async () => {
+  for (const asks_ally of [undefined, false, "true", null]) {
+    const browser = await startAsking({ message: { asks_ally } });
+    for (const question of ["status", "ask"]) assert.equal(await askAlly(browser, question), null);
+    assert.deepEqual(askedForAlly(browser), [], "an old daemon would end the connection");
+  }
+  const unlinked = await startBackground();
+  await unlinked.answer({});
+  await unlinked.navigate(SEARCH);
+  assert.equal(await askAlly(unlinked, "ask"), null);
+});
+
+test("without an answer to a press nobody knows whether it worked", async () => {
+  const late = await startAsking();
+  const waiting = askAlly(late, "ask");
+  await settled();
+  late.endWait();
+  assert.equal(await waiting, "unknown");
+  // The next question waits for that answer, and does not take it for its own.
+  const next = askAlly(late, "status");
+  await settled();
+  assert.deepEqual(askedForAlly(late), [{ ally: "ask" }]);
+  late.ports[0].onMessage.fire({ ally: ASKED });
+  await settled();
+  assert.deepEqual(askedForAlly(late), [{ ally: "ask" }, { ally: "status" }]);
+  late.ports[0].onMessage.fire({ ally: { ...ASKED, is_new: false } });
+  assert.deepEqual(await next, { ...ASKED, is_new: false });
+
+  const gone = await startAsking();
+  const lost = askAlly(gone, "ask");
+  await settled();
+  gone.ports[0].onDisconnect.fire();
+  assert.equal(await lost, "unknown");
+
+  for (const wrong of [null, "sent", { state: "read" }, { ...ASKED, asked_at: null }]) {
+    const browser = await startAsking();
+    const reply = askAlly(browser, "ask");
+    await settled();
+    browser.ports[0].onMessage.fire({ ally: wrong });
+    assert.equal(await reply, "unknown");
+  }
+});
+
+test("a press that could not be passed on in time is not passed on later", async () => {
+  const browser = await startAsking();
+  void askAlly(browser, "status");
+  await settled();
+  const press = askAlly(browser, "ask");
+  await settled();
+  browser.endWait();
+  assert.equal(await press, null, "nothing was sent");
+  browser.ports[0].onMessage.fire({ ally: { ...ASKED, is_new: false } });
+  await settled();
+  assert.deepEqual(askedForAlly(browser), [{ ally: "status" }]);
+});
+
+test("an answer about the ally does not end the grants", async () => {
+  const browser = await startBackground();
+  await browser.answer(RULES);
+  await sendFromDaemon(browser, [signedGrant(SITE)]);
+  browser.ports[0].onMessage.fire({ ally: ASKED });
+  await checked();
+  assert.equal(await judge(browser), null);
+});

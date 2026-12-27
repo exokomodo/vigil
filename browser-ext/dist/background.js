@@ -365,7 +365,7 @@ async function blockTab({ tabId, frameId, url }, wait) {
     judging.delete(tabId);
     if (blockedUrl) {
         chrome.tabs.update(tabId, { url: blockedUrl });
-        await forgetOpenPage(tabId, url);
+        await forgetOpenPage(tabId, url, blockedUrl);
     }
     return blockedUrl === null;
 }
@@ -394,15 +394,20 @@ async function rememberOpenPage(tabId, url) {
         return;
     }
     const page = pageAddress(url);
-    await updateOpenPages(tabId, (pages) => (pages.page === page ? pages : { page, before: pages.page }));
+    await updateOpenPages(tabId, (pages) => ({ page, before: pages.page === page ? pages.before : pages.page }));
 }
-/** `url` is blocked, maybe only after it had begun to open. "Go Back" must not lead to it. */
-async function forgetOpenPage(tabId, url) {
+/** Whether `blockedUrl` is the block page for a search that people get help for. See `withPrompt`. */
+function hasPrompt(blockedUrl) {
+    return new URL(blockedUrl).searchParams.has("prompt");
+}
+/** `url` is blocked with `blockedUrl`, maybe only after it had begun to open. "Go Back" must not lead to it. */
+async function forgetOpenPage(tabId, url, blockedUrl) {
     lastBlocked.set(tabId, url);
     const blocked = pageAddress(url);
     await updateOpenPages(tabId, ({ page, before }) => {
         const known = before === blocked ? undefined : before;
-        return page === blocked ? { page: known } : { page, before: known };
+        const mayAskAlly = hasPrompt(blockedUrl) || undefined;
+        return page === blocked ? { page: known, mayAskAlly } : { page, before: known, mayAskAlly };
     });
 }
 /**
@@ -426,6 +431,29 @@ async function goBack({ id, index }) {
     await chrome.tabs.create({ index });
     await chrome.tabs.remove(id);
     return true;
+}
+/** The page in `tab` stays the last one that opened, and what somebody searched for on it is blocked with `blockedUrl`. */
+async function noteBlockedSearch({ frameId, tab }, blockedUrl) {
+    if (frameId === 0 && tab?.id !== undefined && blockedUrl !== null && hasPrompt(blockedUrl)) {
+        await updateOpenPages(tab.id, (pages) => ({ ...pages, mayAskAlly: true }));
+    }
+}
+/**
+ * Passes a question of the block page for the ally on to the daemon. Only the page that fills a tab may ask, and only
+ * where a search was blocked, because a website can open the block page too. Nothing of the search is passed on.
+ */
+async function askAlly(question, { url, frameId, tab }) {
+    const isBlockPage = url?.startsWith(`${chrome.runtime.getURL("blocked.html")}?`) === true;
+    if (!isBlockPage || frameId !== 0 || tab?.id === undefined || !isAllyQuestion(question)) {
+        return null;
+    }
+    const key = openPageKey(tab.id);
+    await openPageUpdates;
+    const pages = (await chrome.storage.session.get(key))[key];
+    return pages?.mayAskAlly === true ? ((await linkFor(await policy)?.askAlly(question)) ?? null) : null;
+}
+function isAllyQuestion(question) {
+    return question === "ask" || question === "status";
 }
 /** The address at which each tab began to load a document, and whether that is allowed. */
 const begun = new Map();
@@ -525,8 +553,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 sendResponse(answer);
                 // `commitNavigation` does not hear of the tabs that the browser opens as it starts.
                 if (sender.frameId === 0 && sender.tab?.id !== undefined) {
-                    const note = answer.blockedUrl === null ? rememberOpenPage : forgetOpenPage;
-                    void note(sender.tab.id, sender.url ?? "");
+                    const [tabId, url] = [sender.tab.id, sender.url ?? ""];
+                    void (answer.blockedUrl === null
+                        ? rememberOpenPage(tabId, url)
+                        : forgetOpenPage(tabId, url, answer.blockedUrl));
                 }
             });
             return true;
@@ -537,6 +567,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             return true;
         case "vigil:check_search":
             void blockedUrlForSearch(sender.url ?? "", message.searches ?? []).then((blockedUrl) => {
+                void noteBlockedSearch(sender, blockedUrl);
                 sendResponse({ blockedUrl });
             });
             return true;
@@ -545,13 +576,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             return true;
         case "vigil:check_typed":
             void blockedUrlForTyped(sender.url ?? "", message.searches ?? []).then((blockedUrl) => {
+                void noteBlockedSearch(sender, blockedUrl);
                 sendResponse({ blockedUrl });
             });
             return true;
         case "vigil:check_label":
             void blockedUrlForLabel(sender.url ?? "").then(async (blockedUrl) => {
                 if (blockedUrl !== null && sender.frameId === 0 && sender.tab?.id !== undefined) {
-                    await forgetOpenPage(sender.tab.id, sender.url ?? "");
+                    await forgetOpenPage(sender.tab.id, sender.url ?? "", blockedUrl);
                 }
                 sendResponse({ blockedUrl });
             });
@@ -570,6 +602,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 const selectors = collectSafeModeSelectors(applied, allowed?.grants, message.host ?? "", allowed?.clock);
                 sendResponse({ selectors });
             });
+            return true;
+        case "vigil:ally":
+            // If this fails, nobody knows whether the daemon was reached.
+            void askAlly(message.question, sender)
+                .catch(() => "unknown")
+                .then(sendResponse);
             return true;
         case "vigil:go_back":
             if (sender.frameId !== 0)

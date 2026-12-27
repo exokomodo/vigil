@@ -217,6 +217,13 @@ class FirefoxPage extends Page {
     return (await this.browser.send("WebDriver:TakeScreenshot", { full: false })).value;
   }
 
+  /** Presses the element as a person does, and not as a script. */
+  async press(selector) {
+    await this.browser.send("WebDriver:SwitchToWindow", { handle: this.handle });
+    const { value } = await this.browser.send("WebDriver:FindElement", { using: "css selector", value: selector });
+    await this.browser.send("WebDriver:ElementClick", { id: Object.values(value)[0] });
+  }
+
   /** The frame of this page, if it shows an address beginning with `urlPrefix`. */
   async frame(urlPrefix) {
     const frame = new FirefoxPage(this.browser, this.handle, true);

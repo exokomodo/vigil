@@ -1,12 +1,13 @@
 // Stands in for `vigil-browser-helper` and the daemon behind it, under a policy that blocks every site that nobody
 // listed, or one that hides pictures on unknown sites: sends the message in FILE, and then answers from the tables in it.
+// It adds each question for the ally to FILE.ally.
 //
 //   node extension.helper.mjs FILE
 
-import { readFile } from "node:fs/promises";
+import { appendFile, readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const { message, hosts = {}, pictures = {}, slow = [] } = JSON.parse(await readFile(process.argv[2], "utf8"));
+const { message, hosts = {}, pictures = {}, slow = [], ally = {} } = JSON.parse(await readFile(process.argv[2], "utf8"));
 
 function send(value) {
   const json = Buffer.from(JSON.stringify(value));
@@ -21,8 +22,12 @@ for await (const chunk of process.stdin) {
   while (received.length >= 4) {
     const end = 4 + new Uint32Array(Uint8Array.from(received.subarray(0, 4)).buffer)[0];
     if (received.length < end) break;
-    const { host, document } = JSON.parse(received.subarray(4, end));
+    const { host, document, ally: question } = JSON.parse(received.subarray(4, end));
     received = received.subarray(end);
+    if (question !== undefined) {
+      await appendFile(`${process.argv[2]}.ally`, `${JSON.stringify(question)}\n`);
+      send({ ally: ally[question] });
+    }
     // It never answers about a host that is not in the table.
     if (Object.hasOwn(hosts, host)) send({ host, page: hosts[host] });
     if (Object.hasOwn(pictures, document)) {
