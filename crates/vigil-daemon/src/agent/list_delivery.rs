@@ -1,6 +1,6 @@
-//! Fetches the category list that a policy names, and holds a new policy back until its list is here.
+//! Fetches the lists that a policy names, and holds a new policy back until they are all here.
 //!
-//! The policy in force stays in force with its own list meanwhile. Without that, every new list would
+//! The policy in force stays in force with its own lists meanwhile. Without that, every new list would
 //! block the whole web until it has arrived.
 
 use std::time::Duration;
@@ -11,7 +11,7 @@ use tokio::time::Instant;
 use vigil_core::{PolicyBundle, PolicyVersionGuard, SignedEnvelope, sign_device_request};
 
 use super::{DaemonAgent, DaemonError};
-use crate::category_list::missing_list_event;
+use crate::category_list::ListKind;
 
 /// Largest list that is accepted from the server.
 const MAX_LIST_BYTES: usize = 64 * 1024 * 1024;
@@ -22,8 +22,8 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_mins(10);
 /// Longest time without any data during a download.
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Longest time that a new device waits for its first list before it applies the policy without it.
-const FIRST_LIST_TIMEOUT: Duration = Duration::from_mins(1);
+/// Longest time that a new device waits for its first lists before it applies the policy without them.
+const FIRST_LISTS_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// Wait between attempts.
 const RETRY_AFTER: Duration = Duration::from_mins(1);
@@ -37,23 +37,23 @@ const REPORT_AGAIN_AFTER: Duration = Duration::from_hours(24);
 
 type Download = Result<Vec<u8>, String>;
 
-/// A verified policy that waits for its list.
+/// A verified policy that waits for its lists.
 #[derive(Debug)]
 struct WaitingPolicy {
     envelope: SignedEnvelope,
     policy: PolicyBundle,
     /// The guard as it would be with this policy applied. The server may not offer an older one meanwhile.
     guard: PolicyVersionGuard,
-    /// When the server was last told that the list is missing.
-    reported_at: Option<Instant>,
+    /// The digest of the list that the server was last told is missing, and when.
+    reported: Option<(String, Instant)>,
 }
 
-/// The policy that waits for its list, and the download.
+/// The policy that waits for its lists, and the download.
 #[derive(Debug, Default)]
 pub(super) struct ListDelivery {
     waiting: Option<Box<WaitingPolicy>>,
-    /// The digest that is being fetched, or was last.
-    digest: String,
+    /// The list that is being fetched, or was last, with its digest.
+    list: Option<(ListKind, String)>,
     running: Option<oneshot::Receiver<Download>>,
     failures: u32,
     ended_at: Option<Instant>,
@@ -77,59 +77,53 @@ impl DaemonAgent {
 
     /// Hold `policy` back, which was just verified, if it names a list that is not here and the policy in
     /// force has all it needs. Returns whether it waits.
-    pub(super) fn wait_for_list(
+    pub(super) fn wait_for_lists(
         &mut self,
         envelope: &SignedEnvelope,
         policy: &PolicyBundle,
     ) -> bool {
-        let is_ready = |policy| {
-            self.category_list
-                .is_ready_for(policy, self.store.as_deref())
-        };
+        let store = self.store.as_deref();
+        let is_ready = |policy| self.lists.is_ready_for(policy, store);
         // What names no real digest can never arrive. It is applied, and reported as a missing list.
         let waits = self.active_policy.as_ref().is_some_and(is_ready)
-            && !is_ready(policy)
-            && policy.categories.list_to_fetch().is_some();
+            && self.lists.can_wait_for(policy, store);
         let before = self.list_delivery.waiting.take();
         self.list_delivery.waiting = waits.then(|| {
             Box::new(WaitingPolicy {
                 envelope: envelope.clone(),
                 policy: policy.clone(),
                 guard: self.policy_guard.clone(),
-                reported_at: before
+                reported: before
                     .filter(|before| before.policy == *policy)
-                    .and_then(|before| before.reported_at),
+                    .and_then(|before| before.reported),
             })
         });
         if waits {
             tracing::info!(
                 version = policy.policy_version,
-                "a new policy waits for its category list; the old one stays in force"
+                "a new policy waits for its lists; the old one stays in force"
             );
             self.start_list_download();
         }
         waits
     }
 
-    /// Fetch the list of the first policy of a new device, which has nothing else to go by.
-    pub(super) async fn fetch_first_list(&mut self, policy: &PolicyBundle) {
-        if self
-            .category_list
-            .is_ready_for(policy, self.store.as_deref())
-        {
-            return;
+    /// Fetch the lists of the first policy of a new device, which has nothing else to go by.
+    pub(super) async fn fetch_first_lists(&mut self, policy: &PolicyBundle) {
+        let deadline = Instant::now() + FIRST_LISTS_TIMEOUT;
+        while let Some(list) = self.lists.next_to_fetch(policy, self.store.as_deref()) {
+            let Some(download) = self.list_download(&list.1) else {
+                return;
+            };
+            self.list_delivery.list = Some(list);
+            let result = tokio::time::timeout_at(deadline, download)
+                .await
+                .unwrap_or_else(|_| Err("it takes too long".to_owned()));
+            self.take_download(result);
+            if self.list_delivery.failures > 0 {
+                return;
+            }
         }
-        let Some(digest) = policy.categories.list_to_fetch() else {
-            return;
-        };
-        let Some(download) = self.list_download(&digest) else {
-            return;
-        };
-        self.list_delivery.digest = digest;
-        let result = tokio::time::timeout(FIRST_LIST_TIMEOUT, download)
-            .await
-            .unwrap_or_else(|_| Err("it takes too long".to_owned()));
-        self.take_download(result);
     }
 
     /// Take a list that has arrived, apply the policy that waited for it, and fetch one that is missing.
@@ -158,7 +152,7 @@ impl DaemonAgent {
             .list_delivery
             .waiting
             .as_ref()
-            .is_some_and(|waiting| self.category_list.is_ready_for(&waiting.policy, store));
+            .is_some_and(|waiting| self.lists.is_ready_for(&waiting.policy, store));
         if !is_ready {
             return Ok(());
         }
@@ -186,26 +180,22 @@ impl DaemonAgent {
             .waiting
             .as_ref()
             .map(|waiting| &waiting.policy);
-        let lacks_list = |policy: &&PolicyBundle| {
-            !self
-                .category_list
-                .is_ready_for(policy, self.store.as_deref())
-        };
-        let policy = waiting.or(self.active_policy.as_ref()).filter(lacks_list);
-        let Some(digest) = policy.and_then(|policy| policy.categories.list_to_fetch()) else {
-            // Somebody installed the list, or no policy needs one any more.
+        let policy = waiting.or(self.active_policy.as_ref());
+        let store = self.store.as_deref();
+        let Some(list) = policy.and_then(|policy| self.lists.next_to_fetch(policy, store)) else {
+            // Everything is here, or no policy needs a list any more.
             self.list_delivery.running = None;
             return;
         };
         let delivery = &mut self.list_delivery;
         if delivery.running.is_some() {
-            if delivery.digest == digest {
+            if delivery.list.as_ref() == Some(&list) {
                 return;
             }
             delivery.running = None;
         }
-        if delivery.digest != digest {
-            delivery.digest.clone_from(&digest);
+        if delivery.list.as_ref() != Some(&list) {
+            delivery.list = Some(list.clone());
             delivery.failures = 0;
             delivery.ended_at = None;
         }
@@ -215,7 +205,7 @@ impl DaemonAgent {
         {
             return;
         }
-        let Some(download) = self.list_download(&digest) else {
+        let Some(download) = self.list_download(&list.1) else {
             return;
         };
         let (sender, receiver) = oneshot::channel();
@@ -227,11 +217,13 @@ impl DaemonAgent {
     }
 
     fn take_download(&mut self, result: Download) {
-        let digest = self.list_delivery.digest.clone();
+        let Some((kind, digest)) = self.list_delivery.list.clone() else {
+            return;
+        };
         let mut problem = "not_delivered";
         let taken = result.and_then(|bytes| {
             let copy = self.store.as_ref().map(|store| (store, bytes.clone()));
-            self.category_list.deliver(bytes, &digest).map_err(|e| {
+            self.lists.deliver(bytes, &digest).map_err(|e| {
                 problem = e.problem();
                 e.to_string()
             })?;
@@ -239,7 +231,7 @@ impl DaemonAgent {
                 && let Err(err) = store.save_category_list(&digest, &bytes)
             {
                 // It works from memory, and is fetched again after a restart.
-                tracing::error!(error = %err, "could not save the category list");
+                tracing::error!(error = %err, "could not save a list of the policy");
             }
             Ok(())
         });
@@ -247,20 +239,21 @@ impl DaemonAgent {
         delivery.ended_at = Some(Instant::now());
         let Err(err) = taken else {
             delivery.failures = 0;
-            tracing::info!("the server delivered the category list");
+            tracing::info!(?kind, "the server delivered a list of the policy");
             return;
         };
         delivery.failures = delivery.failures.saturating_add(1);
-        tracing::warn!(error = %err, failures = delivery.failures, "could not fetch the category list");
+        tracing::warn!(?kind, error = %err, failures = delivery.failures, "could not fetch a list of the policy");
         if delivery.failures >= REPORT_AFTER
             && let Some(waiting) = &mut delivery.waiting
             && waiting
-                .reported_at
-                .is_none_or(|at| at.elapsed() >= REPORT_AGAIN_AFTER)
+                .reported
+                .as_ref()
+                .is_none_or(|(list, at)| *list != digest || at.elapsed() >= REPORT_AGAIN_AFTER)
         {
-            waiting.reported_at = Some(Instant::now());
+            waiting.reported = Some((digest, Instant::now()));
             let now = self.clock.high_water_unix_ts();
-            let event = missing_list_event(&waiting.policy, problem, now);
+            let event = kind.missing_event(&waiting.policy, problem, now);
             self.pending_events.extend(event);
             self.save(false);
         }

@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use vigil_core::{ModeratorPublicKey, TYPE_A, build_query, verify_policy};
+use vigil_core::{ModeratorPublicKey, TYPE_A, build_query, verify_policy_with_unlisted_sites};
 
 use crate::state::DaemonState;
 
@@ -91,7 +91,7 @@ pub fn render_operational_lines(
 #[must_use]
 pub fn saved_policy_version(state: &DaemonState) -> Option<u64> {
     let key = ModeratorPublicKey::from_base64url(&state.moderator_pk_b64).ok()?;
-    let verified = verify_policy(state.policy.as_ref()?, &key).ok()?;
+    let verified = verify_policy_with_unlisted_sites(state.policy.as_ref()?, &key).ok()?;
     Some(verified.policy.policy_version)
 }
 

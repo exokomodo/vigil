@@ -50,6 +50,8 @@ pub struct EnrollmentRequest {
     platform: String,
     device_pk_b64: String,
     protection_tier: ProtectionTier,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    enforces_unlisted_sites: bool,
 }
 
 impl EnrollmentRequest {
@@ -68,7 +70,16 @@ impl EnrollmentRequest {
             platform,
             device_pk_b64: device_key.to_base64url(),
             protection_tier,
+            enforces_unlisted_sites: false,
         }
+    }
+
+    /// Say that this device enforces `unlisted_sites`. The server then lets it enroll while the rules have that
+    /// section, so only a client that applies such rules may say it.
+    #[must_use]
+    pub const fn enforcing_unlisted_sites(mut self) -> Self {
+        self.enforces_unlisted_sites = true;
+        self
     }
 }
 
@@ -151,6 +162,7 @@ impl EnrollmentAnswer {
 mod tests {
     use super::*;
     use crate::crypto::ModeratorKeypair;
+    use crate::protocol::DeviceKeypair;
     use crate::protocol::{ServerKeypair, sign_server_time};
 
     const NOW: u64 = 1_797_532_800;
@@ -172,6 +184,23 @@ mod tests {
             server_unix_ts: NOW,
             server_time_sig_ed25519: sign_server_time(signer, signed_for, NOW, signed_version),
         }
+    }
+
+    #[test]
+    fn a_request_claims_to_enforce_unlisted_sites_only_if_the_client_says_so() {
+        let request = EnrollmentRequest::new(
+            String::new(),
+            "laptop".to_owned(),
+            "linux".to_owned(),
+            DeviceKeypair::generate().public_key(),
+            ProtectionTier::default(),
+        );
+        let claim = |request: EnrollmentRequest| {
+            let sent = serde_json::to_value(request).expect("json");
+            sent.get("enforces_unlisted_sites").cloned()
+        };
+        assert_eq!(claim(request.clone()), None);
+        assert_eq!(claim(request.enforcing_unlisted_sites()), Some(true.into()));
     }
 
     #[test]

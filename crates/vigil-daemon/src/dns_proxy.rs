@@ -20,6 +20,7 @@ use vigil_core::{
     parse_query, read_client_query, records_use, strip_ech_from_response,
 };
 
+use crate::category_list::PolicyLists;
 use crate::grant_ledger::GrantLedger;
 
 /// Errors produced by [`DnsProxy`] or upstream DNS resolution.
@@ -96,8 +97,8 @@ struct EnforcementRuntime {
     antibypass: AntiBypassDetector,
     clock_health: ClockHealth,
     domain_categories: HashMap<String, Vec<String>>,
-    /// The compiled list that the policy names. `None` while there is none that matches.
-    category_list: Option<Arc<Blocklist>>,
+    /// The compiled lists that the policy names, as far as there are any that match.
+    lists: PolicyLists,
 }
 
 impl EnforcementRuntime {
@@ -105,14 +106,37 @@ impl EnforcementRuntime {
         let (recorded, others) = grants.into_iter().partition(records_use);
         self.recorded_grants = PolicyEvaluator::new(policy.clone()).with_grants(recorded);
         self.evaluator = PolicyEvaluator::new(policy).with_grants(others);
+        self.use_known_sites();
+    }
+
+    /// Give the evaluator its list of known sites. A new one has none, and blocks every name that needs it.
+    fn use_known_sites(&mut self) {
+        let list = self.lists.known_sites.clone();
+        if let Err(err) = self.evaluator.set_known_sites(list) {
+            tracing::error!(error = %err, "the list of known sites is not the one that the policy names");
+        }
+    }
+
+    /// Whether a single-use grant opens `name`. This begins its use.
+    fn opens_once(&self, name: &str, ledger: &GrantLedger) -> bool {
+        self.recorded_grants
+            .active_domain_grants(name, self.clock_health)
+            .any(|grant| ledger.permits(grant, self.clock_health.trusted_now()))
     }
 
     /// Whether `name` is blocked, which is what the lookup of `asked` leads to, or `asked` itself. A
     /// single-use grant is used only when nothing else allows the name.
     ///
-    /// `for_server` says that the lookup is for the Vigil server, which a missing category list does not
-    /// block. Every other rule applies to it.
-    fn denies(&self, asked: &str, name: &str, for_server: bool, ledger: &GrantLedger) -> bool {
+    /// `for_server` says that the lookup is for the Vigil server, which is not blocked because a list is missing or
+    /// has no entry for it. Every other rule applies to it.
+    fn denies(
+        &self,
+        asked: &str,
+        name: &str,
+        for_server: bool,
+        safesearch: &SafeSearchMap,
+        ledger: &GrantLedger,
+    ) -> bool {
         let categories: Vec<&str> = self
             .domain_categories
             .get(name)
@@ -120,7 +144,7 @@ impl EnforcementRuntime {
             .flatten()
             .map(String::as_str)
             .collect();
-        let list = self.category_list.as_deref().map(Blocklist::view);
+        let list = self.lists.categories.as_deref().map(Blocklist::view);
         let decision = self.evaluator.evaluate_alias_requiring_blocklist(
             asked,
             name,
@@ -128,13 +152,24 @@ impl EnforcementRuntime {
             list.as_ref(),
             self.clock_health,
         );
-        let exempt = for_server && decision == Decision::Deny(DecisionReason::BlocklistMissing);
-        decision.is_denied()
-            && !exempt
-            && !self
-                .recorded_grants
-                .active_domain_grants(name, self.clock_health)
-                .any(|grant| ledger.permits(grant, self.clock_health.trusted_now()))
+        let Decision::Deny(reason) = decision else {
+            return false;
+        };
+        let is_unlisted = matches!(
+            reason,
+            DecisionReason::NotListed | DecisionReason::KnownSitesMissing
+        );
+        if for_server && (is_unlisted || reason == DecisionReason::BlocklistMissing) {
+            return false;
+        }
+        if self.opens_once(name, ledger) {
+            return false;
+        }
+        // A resolver that follows aliases itself asks for the name that SafeSearch answered with. The evaluator opens
+        // it with the search engine, but does not know the grants that are used once.
+        let config = &self.evaluator.policy().safesearch;
+        let mut engines = safesearch.domains_answered_with(name, config);
+        !(is_unlisted && engines.any(|engine| self.opens_once(engine, ledger)))
     }
 }
 
@@ -207,7 +242,7 @@ impl DnsProxy {
                 antibypass,
                 clock_health,
                 domain_categories: HashMap::new(),
-                category_list: None,
+                lists: PolicyLists::default(),
             }),
             safesearch_map: SafeSearchMap::bundled(),
             upstream,
@@ -232,7 +267,7 @@ impl DnsProxy {
         self.released.store(true, Ordering::Release);
     }
 
-    /// Name the host of the Vigil server, which stays reachable while the category list is missing.
+    /// Name the host of the Vigil server, which stays reachable while a list is missing, and if none has it.
     ///
     /// The daemon looks its server up through this proxy. Without the exception it could neither report
     /// the missing list nor get a corrected policy.
@@ -248,28 +283,27 @@ impl DnsProxy {
             .is_some_and(|host| *host == normalize_domain(name))
     }
 
-    /// Atomically replace the active [`PolicyBundle`], its grants and the category list that it names,
+    /// Atomically replace the active [`PolicyBundle`], its grants and the lists that it names,
     /// while preserving clock state.
     #[allow(clippy::missing_panics_doc)]
     pub fn update_policy(
         &self,
         policy: PolicyBundle,
         grants: Vec<UnlockGrant>,
-        category_list: Option<Arc<Blocklist>>,
+        lists: PolicyLists,
     ) {
         let mut rt = self.runtime.write().expect("dns runtime write lock");
         rt.antibypass = AntiBypassDetector::new(policy.anti_bypass.clone());
-        rt.category_list = category_list;
+        rt.lists = lists;
         rt.enforce(policy, grants);
     }
 
-    /// Replace the category list. The caller has checked that it is the one the active policy names.
+    /// Replace the lists. The caller has checked that they are the ones that the active policy names.
     #[allow(clippy::missing_panics_doc)]
-    pub fn set_category_list(&self, category_list: Option<Arc<Blocklist>>) {
-        self.runtime
-            .write()
-            .expect("dns runtime write lock")
-            .category_list = category_list;
+    pub fn set_lists(&self, lists: PolicyLists) {
+        let mut rt = self.runtime.write().expect("dns runtime write lock");
+        rt.lists = lists;
+        rt.use_known_sites();
     }
 
     /// The uses of single-use grants.
@@ -381,9 +415,10 @@ impl DnsProxy {
                 .iter()
                 .find_map(|target| Some((target, rt.antibypass.check_domain(target)?)));
             let denied = bypass.is_none()
-                && targets
-                    .iter()
-                    .any(|target| rt.denies(domain, target, for_server, &self.grant_ledger));
+                && targets.iter().any(|target| {
+                    let (map, ledger) = (&self.safesearch_map, &self.grant_ledger);
+                    rt.denies(domain, target, for_server, map, ledger)
+                });
             (bypass, denied)
         };
         if let Some((target, finding)) = bypass {
@@ -436,6 +471,7 @@ impl DnsProxy {
                     &question.name,
                     &question.name,
                     for_server,
+                    &self.safesearch_map,
                     &self.grant_ledger,
                 );
             let ss = self
@@ -987,7 +1023,10 @@ mod tests {
                 ("harmless.test", "other.test"),
             ],
         );
-        proxy.set_category_list(Some(Arc::new(list)));
+        proxy.set_lists(PolicyLists {
+            categories: Some(Arc::new(list)),
+            known_sites: None,
+        });
 
         assert_rcodes(
             &proxy,
@@ -1055,18 +1094,18 @@ mod tests {
         .await;
 
         policy.domains.deny = vec!["edge.hosting.test".to_owned()];
-        proxy.update_policy(policy.clone(), Vec::new(), None);
+        proxy.update_policy(policy.clone(), Vec::new(), PolicyLists::default());
         assert_eq!(rcode(&proxy, "vigil.example.test").await, RCODE_NXDOMAIN);
         assert_eq!(rcode(&proxy, "www.988lifeline.org").await, RCODE_NXDOMAIN);
         policy.domains.deny = vec!["988lifeline.org".to_owned()];
-        proxy.update_policy(policy.clone(), Vec::new(), None);
+        proxy.update_policy(policy.clone(), Vec::new(), PolicyLists::default());
         assert_eq!(rcode(&proxy, "988lifeline.org").await, RCODE_NXDOMAIN);
         policy.domains.deny = vec!["vigil.example.test".to_owned()];
-        proxy.update_policy(policy.clone(), Vec::new(), None);
+        proxy.update_policy(policy.clone(), Vec::new(), PolicyLists::default());
         assert_eq!(rcode(&proxy, "vigil.example.test").await, RCODE_NXDOMAIN);
 
         policy.categories.list_bundle_sha256 = None;
-        proxy.update_policy(policy, Vec::new(), None);
+        proxy.update_policy(policy, Vec::new(), PolicyLists::default());
         assert_eq!(rcode(&proxy, "undecided.test").await, RCODE_NOERROR);
     }
 

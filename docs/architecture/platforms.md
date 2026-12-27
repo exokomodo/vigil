@@ -160,7 +160,7 @@ Fetching over the network, storing, and the time between two heartbeats are left
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
 | `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions, not enforced. [Websites](#linux) are measured in every session, and so are browsers taken together | No | No |
-| `unlisted_sites` | No. A policy with it [is refused](./protocol.md#unlisted-sites) | No. Refused | No. Refused |
+| `unlisted_sites` | [In DNS](#unlisted-sites), on Linux only. The daemon on macOS and Windows [refuses a policy with it](./protocol.md#unlisted-sites). Nobody can publish one yet | No. Refused | No. Refused |
 
 - A policy that denies categories without naming a compiled blocklist blocks nothing by category on any
   client. The Linux daemon [reports that](./protocol.md#denied-categories), and no other client does. The starter
@@ -354,6 +354,33 @@ complete. The console shows the ally and the user the latest report of each devi
 none or whose report is about another version of the policy. It adds when the list of that version was uploaded, or that this
 is unknown because the server does not have it. `vigilctl sign-policy` warns about the same before the policy
 is signed, and compares it with the list that it gets with `--category-list`.
+
+### Unlisted sites
+
+The Linux daemon enforces a policy with [`unlisted_sites`](./protocol.md#unlisted-sites) in its DNS proxy: a name that nothing
+opens gets no answer, whatever kind of record is asked for. `vigilctl` does not sign such a policy and the server does not
+store one yet, so no device has one. The daemon says `"enforces_unlisted_sites": true` when it enrolls, and its
+heartbeats name the version and the digest of the policy in force, as for every policy.
+
+- **The list of known sites** comes from the server like a [category list](#category-lists), with the same checks, and is kept
+  beside it. It cannot be installed by hand. A new policy waits until both of its lists are here, and the old one stays in
+  force with its own.
+- **If the list is missing, damaged or another one**, the daemon opens only what needs no list: grants, `domains.allow`,
+  time, certificate checks, system updates and places to get help. It sends `FIREWALL_RULE_TAMPER` with the reason
+  `known_sites_missing` and the same problems as for a category list, and fetches the list again. It never allows the rest
+  meanwhile. If the category list cannot be used, the rules for that apply, and they are stricter.
+- **The host in `--server-url`** opens without being listed, unless the policy denies it by name.
+- **What an open site leads to** is not blocked for being unlisted. That holds for a CNAME and for the target of an
+  `HTTPS` or `SVCB` record. It is blocked if the policy denies its name or its category. Whoever asks for that name itself
+  gets no answer if it is not listed. A browser that got it from an `HTTPS` record can still use the plain address of the
+  site.
+- **The name that SafeSearch answers with** opens while the search engine does, also if a grant that is used once opens
+  the engine.
+- **A restart without the server** goes on with the saved policy and lists. An older daemon does not start with such a
+  policy. It then answers no lookups, and its silence is reported.
+
+It covers names that go through the DNS proxy, and not pages. A host that only delivers parts of other sites can be opened
+as a page, because the browser extension does not know this section yet. It keeps the image and video switches that it had.
 
 ### What blocking gambling covers
 

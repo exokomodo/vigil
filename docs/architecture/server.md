@@ -195,8 +195,8 @@ access request or a check-in (`DEVICE_FORM_BODY_LIMIT`). `tests/device_route_lim
   `vigil-core`). It answers with 409 and says what the moderator has to do. The first refusal of each user and reason in an
   hour is recorded as `ENROLLMENT_REFUSED`, [with the number of the others](#repeated-refusals).
 - **Rules with [`unlisted_sites`](./protocol.md#unlisted-sites)**, unless the request has `"enforces_unlisted_sites": true`.
-  The device would refuse the rules and filter almost nothing. No client sends that yet, and no route stores such rules
-  yet. This is answered and recorded like the first case, and holds for `ios` and `macos` too, because MDM alone cannot
+  The device would refuse the rules and filter almost nothing. Only the Linux daemon sends that, and no route stores such
+  rules yet. This is answered and recorded like the first case, and holds for `ios` and `macos` too, because MDM alone cannot
   block every site that nobody listed.
 - **A request that cannot be read**, such as a wrong `offline_ikm_b64`, gets 400.
 
@@ -506,7 +506,7 @@ and no route can assign a moderator to a user who has none with an acting role.
 `POST /api/v1/mod/policies` returns 403 for a policy that names a device of another user, and 400 for one
 whose [app limits](./protocol.md#app-limits) are outside the bounds or whose `categories.list_bundle_sha256` is not a
 SHA-256 digest. This route and the next also return 400 for a policy with
-[`unlisted_sites`](./protocol.md#unlisted-sites), which no device can enforce yet, and for one whose version is
+[`unlisted_sites`](./protocol.md#unlisted-sites), which only the Linux daemon can enforce yet, and for one whose version is
 [far above the last](./protocol.md#anti-rollback).
 
 `POST /api/v1/mod/policies/compare` says what a new policy loosens and tightens, for a moderator who may publish it. It

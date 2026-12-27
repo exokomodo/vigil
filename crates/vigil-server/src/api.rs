@@ -2198,7 +2198,7 @@ struct EnrollReq {
     protection_tier: ProtectionTier,
     /// Optional client-contributed 32-byte key exchange secret (base64url) for deriving `K_offline`.
     offline_ikm_b64: Option<String>,
-    /// Whether the device enforces the section `unlisted_sites` of a policy. No client says so yet.
+    /// Whether the device enforces the section `unlisted_sites` of a policy. Only the Linux daemon says so.
     #[serde(default)]
     enforces_unlisted_sites: bool,
 }

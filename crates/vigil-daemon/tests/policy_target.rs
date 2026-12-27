@@ -3,13 +3,10 @@
 #[expect(dead_code, reason = "the other tests use the rest")]
 mod common;
 
-use axum::routing::post;
-use axum::{Json, Router};
 use common::{T0, UPTIME, World};
 use serde_json::json;
 use vigil_core::{
-    GrantUses, ModeratorKeypair, PolicyBundle, StarterProfileKind, UnlistedSites,
-    UnlistedSitesMode, build_starter_policy,
+    GrantUses, ModeratorKeypair, PolicyBundle, StarterProfileKind, build_starter_policy,
 };
 use vigil_daemon::{DaemonAgent, StateStore};
 
@@ -92,95 +89,105 @@ async fn a_policy_signed_with_another_key_is_reported() {
     assert_eq!(refusals(&world), [json!("policy_not_applied")]);
 }
 
-fn listed_policy(version: u64) -> PolicyBundle {
-    let mut listed = policy(version, "usr_sam", None);
-    listed.unlisted_sites = Some(UnlistedSites {
-        mode: UnlistedSitesMode::KnownSites,
-        list_sha256: "a".repeat(64),
-        starts_at: None,
-        part_hosts: Vec::new(),
-        step_hosts: Vec::new(),
-    });
-    listed
-}
+/// Only the Linux daemon enforces `unlisted_sites`. `unlisted_sites.rs` tests that.
+#[cfg(not(target_os = "linux"))]
+mod without_unlisted_sites {
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use vigil_core::{UnlistedSites, UnlistedSitesMode};
 
-/// A server that enrolls devices like the one at `real`, but without asking what they can enforce.
-async fn server_that_does_not_ask(real: String) -> String {
-    let enroll = move |Json(mut request): Json<serde_json::Value>| {
-        let url = format!("{real}/api/v1/enroll");
-        async move {
-            request["enforces_unlisted_sites"] = json!(true);
-            let sent = reqwest::Client::new().post(url).json(&request).send().await;
-            let answer = sent.expect("send").error_for_status().expect("enrolled");
-            Json(answer.json::<serde_json::Value>().await.expect("json"))
-        }
-    };
-    let app = Router::new().route("/api/v1/enroll", post(enroll));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
-    let listener = listener.expect("bind");
-    let url = format!("http://{}", listener.local_addr().expect("address"));
-    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
-    url
-}
+    use super::*;
 
-#[tokio::test]
-async fn a_first_policy_with_unlisted_sites_is_refused_and_reported() {
-    let world = World::new().await;
-    let tmp = tempfile::tempdir().expect("tempdir");
-    world.store_policy(&listed_policy(1), &world.moderator);
-    // The server turns the device away, which leaves nothing behind.
-    let refused = world.try_enroll(tmp.path()).await.err().expect("refused");
-    let refused = refused.to_string();
-    assert!(refused.contains("token was not used up"), "{refused}");
+    fn listed_policy(version: u64) -> PolicyBundle {
+        let mut listed = policy(version, "usr_sam", None);
+        listed.unlisted_sites = Some(UnlistedSites {
+            mode: UnlistedSitesMode::KnownSites,
+            list_sha256: "a".repeat(64),
+            starts_at: None,
+            part_hosts: Vec::new(),
+            step_hosts: Vec::new(),
+        });
+        listed
+    }
 
-    // The device does not rely on that: another server may hand it the policy all the same.
-    let mut options = world.options(world.enrollment_token());
-    options.server_url = server_that_does_not_ask(options.server_url).await;
-    let enrolled = world.start_with(tmp.path(), options, UPTIME, T0).await;
-    let refused = enrolled.err().expect("refused");
-    assert!(refused.to_string().contains("unlisted_sites"), "{refused}");
+    /// A server that enrolls devices like the one at `real`, but without asking what they can enforce.
+    async fn server_that_does_not_ask(real: String) -> String {
+        let enroll = move |Json(mut request): Json<serde_json::Value>| {
+            let url = format!("{real}/api/v1/enroll");
+            async move {
+                request["enforces_unlisted_sites"] = json!(true);
+                let sent = reqwest::Client::new().post(url).json(&request).send().await;
+                let answer = sent.expect("send").error_for_status().expect("enrolled");
+                Json(answer.json::<serde_json::Value>().await.expect("json"))
+            }
+        };
+        let app = Router::new().route("/api/v1/enroll", post(enroll));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+        let listener = listener.expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        url
+    }
 
-    // The device is enrolled all the same. It reports the refusal and takes the next policy that it can enforce.
-    let mut agent = world.restart(tmp.path(), T0).await.expect("restart");
-    assert_eq!(agent.active_policy_version(), 0);
-    assert!(!heartbeat(&world, &mut agent, 1).await);
-    assert_eq!(agent.active_policy_version(), 0);
-    assert_eq!(refusals(&world), [json!("policy_not_applied")]);
-    world.store_policy(&policy(2, "usr_sam", None), &world.moderator);
-    assert!(heartbeat(&world, &mut agent, 2).await);
-    assert!(blocks_the_site(&agent));
-}
+    #[tokio::test]
+    async fn a_first_policy_with_unlisted_sites_is_refused_and_reported() {
+        let world = World::new().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        world.store_policy(&listed_policy(1), &world.moderator);
+        // The server turns the device away, which leaves nothing behind.
+        let refused = world.try_enroll(tmp.path()).await.err().expect("refused");
+        let refused = refused.to_string();
+        assert!(refused.contains("token was not used up"), "{refused}");
 
-#[tokio::test]
-async fn a_saved_policy_with_unlisted_sites_is_not_put_in_force() {
-    let world = World::new().await;
-    let tmp = tempfile::tempdir().expect("tempdir");
-    world.store_policy(&policy(1, "usr_sam", None), &world.moderator);
-    drop(world.enroll(tmp.path()).await);
-    let listed = vigil_core::sign_policy(&listed_policy(2), &world.moderator).expect("sign");
-    edit_state(tmp.path(), |state| state["policy"] = json!(listed));
-    // As with every saved policy that cannot be verified, the daemon does not start without its rules.
-    let refused = world.restart(tmp.path(), T0).await.err().expect("refused");
-    assert!(refused.to_string().contains("unlisted_sites"), "{refused}");
-}
+        // The device does not rely on that: another server may hand it the policy all the same.
+        let mut options = world.options(world.enrollment_token());
+        options.server_url = server_that_does_not_ask(options.server_url).await;
+        let enrolled = world.start_with(tmp.path(), options, UPTIME, T0).await;
+        let refused = enrolled.err().expect("refused");
+        assert!(refused.to_string().contains("unlisted_sites"), "{refused}");
 
-#[tokio::test]
-async fn a_policy_with_unlisted_sites_is_refused_and_reported_and_the_old_one_stays() {
-    let world = World::new().await;
-    let tmp = tempfile::tempdir().expect("tempdir");
-    world.store_policy(&policy(1, "usr_sam", None), &world.moderator);
-    let mut agent = world.enroll(tmp.path()).await;
-    let listed = listed_policy(2);
-    world.store_policy(&listed, &world.moderator);
-    assert!(!heartbeat(&world, &mut agent, 1).await);
-    assert!(!heartbeat(&world, &mut agent, 2).await);
-    assert_eq!(agent.active_policy_version(), 1);
-    assert!(blocks_the_site(&agent));
-    assert_eq!(refusals(&world), [json!("policy_not_applied")]);
+        // The device is enrolled all the same. It reports the refusal and takes the next policy that it can enforce.
+        let mut agent = world.restart(tmp.path(), T0).await.expect("restart");
+        assert_eq!(agent.active_policy_version(), 0);
+        assert!(!heartbeat(&world, &mut agent, 1).await);
+        assert_eq!(agent.active_policy_version(), 0);
+        assert_eq!(refusals(&world), [json!("policy_not_applied")]);
+        world.store_policy(&policy(2, "usr_sam", None), &world.moderator);
+        assert!(heartbeat(&world, &mut agent, 2).await);
+        assert!(blocks_the_site(&agent));
+    }
 
-    world.store_policy(&policy(3, "usr_sam", None), &world.moderator);
-    assert!(heartbeat(&world, &mut agent, 3).await);
-    assert_eq!(agent.active_policy_version(), 3);
+    #[tokio::test]
+    async fn a_saved_policy_with_unlisted_sites_is_not_put_in_force() {
+        let world = World::new().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        world.store_policy(&policy(1, "usr_sam", None), &world.moderator);
+        drop(world.enroll(tmp.path()).await);
+        let listed = vigil_core::sign_policy(&listed_policy(2), &world.moderator).expect("sign");
+        edit_state(tmp.path(), |state| state["policy"] = json!(listed));
+        // As with every saved policy that cannot be verified, the daemon does not start without its rules.
+        let refused = world.restart(tmp.path(), T0).await.err().expect("refused");
+        assert!(refused.to_string().contains("unlisted_sites"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_policy_with_unlisted_sites_is_refused_and_reported_and_the_old_one_stays() {
+        let world = World::new().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        world.store_policy(&policy(1, "usr_sam", None), &world.moderator);
+        let mut agent = world.enroll(tmp.path()).await;
+        let listed = listed_policy(2);
+        world.store_policy(&listed, &world.moderator);
+        assert!(!heartbeat(&world, &mut agent, 1).await);
+        assert!(!heartbeat(&world, &mut agent, 2).await);
+        assert_eq!(agent.active_policy_version(), 1);
+        assert!(blocks_the_site(&agent));
+        assert_eq!(refusals(&world), [json!("policy_not_applied")]);
+
+        world.store_policy(&policy(3, "usr_sam", None), &world.moderator);
+        assert!(heartbeat(&world, &mut agent, 3).await);
+        assert_eq!(agent.active_policy_version(), 3);
+    }
 }
 
 #[tokio::test]
