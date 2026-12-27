@@ -66,7 +66,8 @@ impl From<ReleaseError> for ApiError {
             | ReleaseError::VersionMismatch { .. }
             | ReleaseError::OnlyOneHolder
             | ReleaseError::Waiting { .. } => Self::Conflict(message),
-            ReleaseError::Crypto(_)
+            ReleaseError::NotAnEnvelope(_)
+            | ReleaseError::Crypto(_)
             | ReleaseError::DeviceMismatch
             | ReleaseError::ThresholdTooLow { .. }
             | ReleaseError::OutsideValidity { .. }

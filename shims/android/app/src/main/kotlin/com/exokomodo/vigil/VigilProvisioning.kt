@@ -17,7 +17,27 @@ data class VigilProvisioningExtras(
     val enrollmentToken: String,
     val moderatorPkB64: String,
     val expectedTier: String,
-)
+    /** The keys of the others who can release the phone together with the moderator, separated by commas. */
+    val releaseHolders: String = "",
+    /** How many of them all have to sign a release. */
+    val releaseThreshold: String = DEFAULT_RELEASE_THRESHOLD,
+) {
+    /** The keys to pin. Rust checks them. */
+    val holderKeys: List<String>
+        get() = listOf(moderatorPkB64) + releaseHolders.split(',').map(String::trim).filter(String::isNotEmpty)
+
+    /** Text that is no number becomes 0, which Rust refuses. */
+    val threshold: Int get() = releaseThreshold.trim().toIntOrNull() ?: 0
+
+    /** Whether a phone that took these settings has nothing to change for [other]. */
+    fun pinsTheSameAs(other: VigilProvisioningExtras): Boolean =
+        serverUrl == other.serverUrl && holderKeys == other.holderKeys && threshold == other.threshold
+
+    companion object {
+        /** What applies to a code without the number, which an older `vigilctl` made. */
+        const val DEFAULT_RELEASE_THRESHOLD = "2"
+    }
+}
 
 /** Current verified Android protection tier and lock posture. */
 data class AndroidPostureStatus(
@@ -33,6 +53,8 @@ object VigilProvisioning {
     const val EXTRA_ENROLLMENT_TOKEN = "vigil_enrollment_token"
     const val EXTRA_MODERATOR_PK_B64 = "vigil_moderator_pk_b64"
     const val EXTRA_EXPECTED_TIER = "vigil_expected_tier"
+    const val EXTRA_RELEASE_HOLDERS = "vigil_release_holders"
+    const val EXTRA_RELEASE_THRESHOLD = "vigil_release_threshold"
 
     private const val PREFS_NAME = "vigil_bootstrap"
 
@@ -64,18 +86,23 @@ object VigilProvisioning {
             enrollmentToken = enrollmentToken,
             moderatorPkB64 = moderatorPkB64,
             expectedTier = expectedTier,
+            // Not `getString`, which gives nothing for a value of another type, so that a number would be lost.
+            releaseHolders = bundle.get(EXTRA_RELEASE_HOLDERS)?.toString().orEmpty(),
+            releaseThreshold = bundle.get(EXTRA_RELEASE_THRESHOLD)?.toString()
+                ?: VigilProvisioningExtras.DEFAULT_RELEASE_THRESHOLD,
         )
     }
 
     /**
      * Persist QR-delivered bootstrap configuration into private app storage prior to enrollment.
      *
-     * This pins the moderator key, so it succeeds once. A later call changes nothing. With the same
-     * server and key it returns `true`, because Android delivers the settings more than once. With
-     * others it is reported and returns `false`. Replacing the key needs a statement signed by the
-     * pinned one, which `vigil-ffi` cannot verify yet.
+     * This pins the moderator key and the keys that can release the phone, so it succeeds once. A later call
+     * changes nothing. With the same server and keys it returns `true`, because Android delivers the settings more
+     * than once. With others it is reported and returns `false`. Replacing the moderator key needs a statement
+     * signed by the pinned one, which `vigil-ffi` cannot verify yet. The keys for a release change only through
+     * [VigilDeviceClient].
      *
-     * Rust checks the key first, and the phone has to make its own key. When one of them fails,
+     * Rust checks the keys first, and the phone has to make its own key. When one of them fails,
      * nothing is stored, that is reported and `false` is returned.
      */
     @Synchronized
@@ -83,19 +110,17 @@ object VigilProvisioning {
         val prefs = prefs(context)
         if (prefs.contains(EXTRA_MODERATOR_PK_B64)) {
             val pinned = savedSettings(context)
-            if (pinned?.moderatorPkB64 == extras.moderatorPkB64 && pinned.serverUrl == extras.serverUrl) {
-                return true
-            }
+            if (pinned != null && pinned.pinsTheSameAs(extras)) return true
             // The nearest kind that `TamperEventKind` knows.
             VigilTelemetryBridge.emit(
                 context = context,
                 kind = "UNINSTALL_ATTEMPT",
                 severity = "HIGH_TAMPER",
-                detail = "Refused to replace the pinned moderator key and server settings",
+                detail = "Refused to replace the pinned keys and server settings",
             )
             return false
         }
-        val problem = moderatorKeyProblem(extras.moderatorPkB64) ?: deviceKeyProblem()
+        val problem = moderatorKeyProblem(extras.moderatorPkB64) ?: enrollmentProblem(context, extras)
         if (problem != null) {
             VigilTelemetryBridge.emit(
                 context = context,
@@ -110,6 +135,8 @@ object VigilProvisioning {
             .putString(EXTRA_ENROLLMENT_TOKEN, extras.enrollmentToken)
             .putString(EXTRA_MODERATOR_PK_B64, extras.moderatorPkB64)
             .putString(EXTRA_EXPECTED_TIER, extras.expectedTier)
+            .putString(EXTRA_RELEASE_HOLDERS, extras.releaseHolders)
+            .putString(EXTRA_RELEASE_THRESHOLD, extras.releaseThreshold)
             .commit()
         if (!saved) {
             VigilTelemetryBridge.emit(
@@ -131,11 +158,17 @@ object VigilProvisioning {
         return if (isValid) null else response.stringOrNull("error") ?: "no reason given"
     }
 
-    /** Why this phone cannot enroll, or `null` when it has a key. A phone without one must not be locked. */
-    private fun deviceKeyProblem(): String? =
-        runCatching { VigilKeystoreKey.createIfMissing() }
+    /**
+     * Why this phone cannot enroll, or `null` when it has a key and Rust accepts the keys that can release it. A
+     * phone that cannot enroll must not be locked.
+     */
+    private fun enrollmentProblem(context: Context, extras: VigilProvisioningExtras): String? {
+        val devicePk = runCatching { VigilKeystoreKey.createIfMissing() }
+            .getOrElse { return "this phone cannot make an Ed25519 key (${it.javaClass.simpleName})" }
+        return runCatching { VigilDeviceClient.prepareEnrollment(extras, devicePk, VigilAndroidFacts(context)) }
             .exceptionOrNull()
-            ?.let { "this phone cannot make an Ed25519 key (${it.javaClass.simpleName})" }
+            ?.let { (it as? VigilRefusal)?.message ?: "they could not be checked (${it.javaClass.simpleName})" }
+    }
 
     /**
      * Take the settings that Android delivers at the end of the setup, lock the phone and enroll.
@@ -169,6 +202,10 @@ object VigilProvisioning {
             enrollmentToken = prefs.getString(EXTRA_ENROLLMENT_TOKEN, null) ?: return null,
             moderatorPkB64 = prefs.getString(EXTRA_MODERATOR_PK_B64, null) ?: return null,
             expectedTier = prefs.getString(EXTRA_EXPECTED_TIER, null) ?: return null,
+            // A phone from before there were others has none of these, and pinned the moderator alone.
+            releaseHolders = prefs.getString(EXTRA_RELEASE_HOLDERS, null).orEmpty(),
+            releaseThreshold = prefs.getString(EXTRA_RELEASE_THRESHOLD, null)
+                ?: VigilProvisioningExtras.DEFAULT_RELEASE_THRESHOLD,
         )
     }
 

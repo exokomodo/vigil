@@ -13,6 +13,7 @@ use crate::crypto::{
     CryptoError, ModeratorKeypair, ModeratorPublicKey, sign_domain_separated,
     verify_payload_signature,
 };
+use crate::grant_check::payload_sha256_hex;
 use crate::jcs::{canonicalize_json_str, to_canonical_string};
 
 /// Domain separation prefix for releases.
@@ -43,6 +44,10 @@ pub const fn one_lost_key_locks_device(holders: usize, threshold: u32) -> bool {
 /// Why a release, a change of the key holders, or a set of key holders is refused.
 #[derive(Debug, thiserror::Error)]
 pub enum ReleaseError {
+    /// What arrived is not a signed envelope. The text does not say more, because the cause can quote what arrived.
+    #[error("not a signed envelope")]
+    NotAnEnvelope(serde_json::Error),
+
     /// A signature, a key or the payload is not valid.
     #[error(transparent)]
     Crypto(#[from] CryptoError),
@@ -120,6 +125,39 @@ pub enum ReleaseError {
     /// The set of key holders cannot be used.
     #[error("invalid key holders: {0}")]
     InvalidHolders(&'static str),
+}
+
+impl ReleaseError {
+    /// Whether the refusal is only a matter of time. The signatures were good, so it is no sign of tampering.
+    #[must_use]
+    pub const fn is_early_or_late(&self) -> bool {
+        matches!(self, Self::OutsideValidity { .. } | Self::Waiting { .. })
+    }
+
+    /// The metadata of the event with which a device reports that it refused `entry`, or `None` if there is
+    /// nothing to report.
+    ///
+    /// No event kind names this. `POLICY_ROLLBACK_ATTEMPT` is the closest: something arrived that the device
+    /// refused.
+    #[must_use]
+    pub fn report(
+        &self,
+        kind: CosignedKind,
+        entry: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        if self.is_early_or_late() {
+            return None;
+        }
+        let reason = match kind {
+            CosignedKind::Release => "release_not_applied",
+            CosignedKind::KeyHolders => "key_holder_change_not_applied",
+        };
+        Some(serde_json::json!({
+            "reason": reason,
+            "payload_sha256": payload_sha256_hex(entry),
+            "error": self.to_string(),
+        }))
+    }
 }
 
 impl From<serde_json::Error> for ReleaseError {
@@ -451,6 +489,27 @@ impl ReleaseKeyHolders {
         })
     }
 
+    /// The set of a device that is about to enroll: its `moderator` and the `others`, whose keys are separated by
+    /// commas.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReleaseError`] if a key cannot be read, or for the reasons of [`Self::at_enrollment`].
+    pub fn with_moderator(
+        moderator: &ModeratorPublicKey,
+        others: &str,
+        threshold: u32,
+    ) -> Result<Self, ReleaseError> {
+        let others = others
+            .split(',')
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(ModeratorPublicKey::from_base64url)
+            .collect::<Result<Vec<_>, _>>()?;
+        let keys = std::iter::once(moderator.clone()).chain(others).collect();
+        Self::at_enrollment(keys, threshold)
+    }
+
     /// The set of a device that pinned one moderator key before there were sets.
     #[must_use]
     pub fn from_single_key(key: ModeratorPublicKey) -> Self {
@@ -537,6 +596,15 @@ fn start_envelope<T: Serialize>(
 }
 
 impl CosignedEnvelope {
+    /// Read an `entry` that a server handed over. No signature is checked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReleaseError::NotAnEnvelope`] if it has another form.
+    pub fn read(entry: &serde_json::Value) -> Result<Self, ReleaseError> {
+        serde_json::from_value(entry.clone()).map_err(ReleaseError::NotAnEnvelope)
+    }
+
     /// Sign the payload as one more key holder. The caller has shown the payload to that person.
     ///
     /// # Errors
@@ -1305,6 +1373,54 @@ mod tests {
             )),
             "VersionMismatch"
         );
+    }
+
+    #[test]
+    fn only_a_refusal_that_is_not_about_time_is_reported() {
+        let entry = serde_json::json!({ "payload_jcs": "{}", "signatures": [] });
+        let late = ReleaseError::OutsideValidity {
+            not_before: 1,
+            expires_at: 2,
+            now: 3,
+        };
+        for quiet in [late, ReleaseError::Waiting { until: 4 }] {
+            assert_eq!(quiet.report(CosignedKind::Release, &entry), None);
+        }
+        let report = ReleaseError::DeviceMismatch
+            .report(CosignedKind::Release, &entry)
+            .expect("report");
+        assert_eq!(report["reason"], "release_not_applied");
+        assert_eq!(report["payload_sha256"].as_str().map(str::len), Some(64));
+
+        // What the server sent is not quoted.
+        let odd = serde_json::json!({ "from": "the future" });
+        let err = CosignedEnvelope::read(&odd).expect_err("no envelope");
+        let report = err.report(CosignedKind::KeyHolders, &odd).expect("report");
+        assert_eq!(report["reason"], "key_holder_change_not_applied");
+        assert_eq!(report["error"], "not a signed envelope");
+        assert!(report["payload_sha256"].is_null());
+    }
+
+    #[test]
+    fn a_set_at_enrollment_has_the_moderator_first_and_each_key_once() {
+        let [a, b] = [1, 2].map(|seed| ModeratorKeypair::from_secret_bytes(&[seed; 32]));
+        let (moderator, other) = (a.public_key(), b.public_key().to_base64url());
+        let set = ReleaseKeyHolders::with_moderator(moderator, &format!(" {other}, "), 2);
+        assert_eq!(
+            set.expect("holders").keys(),
+            [a.public_key().clone(), b.public_key().clone()]
+        );
+        let alone = ReleaseKeyHolders::with_moderator(moderator, "", 2).expect("one holder");
+        assert!(alone.has_only_one_holder());
+        for (others, threshold) in [
+            (moderator.to_base64url(), 2),
+            (format!("{other},{other}"), 2),
+            ("no key".to_owned(), 2),
+            (other.clone(), 1),
+            (other.clone(), 3),
+        ] {
+            assert!(ReleaseKeyHolders::with_moderator(moderator, &others, threshold).is_err());
+        }
     }
 
     #[test]

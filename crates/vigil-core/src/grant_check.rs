@@ -65,10 +65,7 @@ impl GrantRefusal {
             return None;
         }
         let grant_id = self.signed_grant_id();
-        let payload_sha256 = entry
-            .get("payload_jcs")
-            .and_then(serde_json::Value::as_str)
-            .map(payload_sha256_hex);
+        let payload_sha256 = payload_sha256_hex(entry);
         Some(serde_json::json!({
             "reason": "grant_not_applied",
             "signed_by_moderator": grant_id.is_some(),
@@ -114,8 +111,10 @@ pub fn check_device_grant(
     Ok((verified, envelope))
 }
 
-fn payload_sha256_hex(payload: &str) -> String {
-    hex_encode(&Sha256::digest(payload.as_bytes()))
+/// The digest of the payload that `entry` says it has, whether a signature is good or not.
+pub(crate) fn payload_sha256_hex(entry: &serde_json::Value) -> Option<String> {
+    let payload = entry.get("payload_jcs")?.as_str()?;
+    Some(hex_encode(&Sha256::digest(payload.as_bytes())))
 }
 
 fn grant_id_in(signed_payload: &str) -> String {
@@ -240,7 +239,8 @@ mod tests {
             assert_eq!(report["signed_by_moderator"], false);
             assert_eq!(report["grant_id"], serde_json::Value::Null);
             let payload = refused["payload_jcs"].as_str().expect("payload");
-            assert_eq!(report["grant_payload_sha256"], payload_sha256_hex(payload));
+            let digest = hex_encode(&Sha256::digest(payload.as_bytes()));
+            assert_eq!(report["grant_payload_sha256"], digest);
         }
         let empty = serde_json::json!({});
         let refusal = check_device_grant(&empty, pinned, "dev_check").expect_err("no envelope");

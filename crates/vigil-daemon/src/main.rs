@@ -510,11 +510,14 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                     platform,
                     os_version: std::env::consts::OS.to_owned(),
                     protection_tier: ProtectionTier::Tier2Hardened,
-                    release_holders: parse_release_holders(
+                    release_holders: ReleaseKeyHolders::with_moderator(
                         &pinned_mod_pk,
                         &release_holders,
                         release_threshold,
-                    )?,
+                    )
+                    .map_err(|e| {
+                        format!("invalid --release-holders or --release-threshold: {e}")
+                    })?,
                     pinned_moderator_pk: pinned_mod_pk,
                     nft_config: NftablesConfig {
                         local_dns_port: dns_bind.port(),
@@ -581,24 +584,6 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
         } => handle_macos_bundle(&out_dir, &binary_path, &config_path, org, server_url)
             .map(|()| ExitCode::SUCCESS),
     }
-}
-
-/// The pinned moderator and the `others`, whose keys are separated by commas.
-fn parse_release_holders(
-    pinned: &ModeratorPublicKey,
-    others: &str,
-    threshold: u32,
-) -> Result<ReleaseKeyHolders, String> {
-    let others = others
-        .split(',')
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(ModeratorPublicKey::from_base64url)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("invalid --release-holders: {e}"))?;
-    let keys = std::iter::once(pinned.clone()).chain(others).collect();
-    ReleaseKeyHolders::at_enrollment(keys, threshold)
-        .map_err(|e| format!("invalid --release-holders or --release-threshold: {e}"))
 }
 
 /// Why the daemon ended without an error.
@@ -1462,32 +1447,6 @@ expires_at = 1
             .expect("ExecStart");
         assert!(!command.contains(DEVICE_NAME_ENV));
         assert!(SYSTEMD_UNIT_TEMPLATE.contains(DEVICE_NAME_ENV));
-    }
-
-    #[test]
-    fn release_holders_are_checked_before_the_token_is_used() {
-        let key = || {
-            vigil_core::ModeratorKeypair::generate()
-                .public_key()
-                .clone()
-        };
-        let (pinned, second, third) = (key(), key(), key());
-        let others = format!("{}, {}", second.to_base64url(), third.to_base64url());
-        let holders = parse_release_holders(&pinned, &others, 2).expect("holders");
-        assert_eq!(holders.keys(), [pinned.clone(), second, third]);
-        assert!(
-            parse_release_holders(&pinned, "", 2)
-                .expect("one holder")
-                .has_only_one_holder()
-        );
-        for (others, threshold) in [
-            (others.as_str(), 1),
-            (others.as_str(), 4),
-            ("not a key", 2),
-            (pinned.to_base64url().as_str(), 2),
-        ] {
-            assert!(parse_release_holders(&pinned, others, threshold).is_err());
-        }
     }
 
     /// First start with a token, restart with an empty token, and restart after removing the token line.

@@ -819,11 +819,12 @@ A signed example is in `release_kat.json`, next to the source in `crates/vigil-c
 
 ### Fetching a release
 
-After each accepted heartbeat the daemon posts the key holders that it pinned to `/api/v1/release/sync`: `version`,
+After each accepted heartbeat the Linux daemon and the Android app post the key holders that they pinned to `/api/v1/release/sync`: `version`,
 `threshold`, `holders` and `release_not_before`. The answer has a `key_holder_change` and a `release`, each a
-`CosignedEnvelope` or null. The daemon verifies both itself. If it takes over a change, it asks again. It reports what it
+`CosignedEnvelope` or null. The device verifies both itself. If it takes over a change, it asks again. It reports what it
 refuses once, as a `POLICY_ROLLBACK_ATTEMPT` with the reason `release_not_applied` or
-`key_holder_change_not_applied`, except a message that is only early or late.
+`key_holder_change_not_applied` and the SHA-256 of the payload as received (`payload_sha256`), except a message that is only
+early or late. The Android app does not [act on a release](./platforms.md#android) yet.
 
 ## Device journal
 

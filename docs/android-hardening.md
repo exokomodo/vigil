@@ -60,12 +60,17 @@ vigilctl android-qr \
   --server-url "https://vigil.example.test" \
   --enrollment-token "${ENROLL_TOKEN}" \
   --moderator-pk "${MODERATOR_PK_B64}" \
+  --release-holders "${SECOND_PK_B64},${THIRD_PK_B64}" \
   --wifi-ssid "HomeWiFi" \
   --wifi-password "WiFiPassword" \
   --out android-provisioning.json
 ```
 
-`vigilctl` refuses a moderator key that Vigil's parser does not accept, an APK URL that is not `https`, a
+`--release-holders` names the others who can [release the phone](./architecture/trust-and-keys.md#who-can-release-a-device)
+together with the moderator. It takes two of all of them, or as many as `--release-threshold` says. Name two others, so that
+one lost key does not lock the phone for good. The phone pins these keys when it is set up, and no other QR code changes them later.
+
+`vigilctl` refuses keys that Vigil's parser does not accept, an APK URL that is not `https`, a
 checksum that is not a SHA-256 digest in URL-safe base64 and a server URL that is not `http` or `https`. It cannot
 tell whether a well-formed value is the right one, so compare the key with your `.pub` file before you reset the
 phone.
@@ -114,9 +119,10 @@ Device Owner or lifts the Tier 2 locks, whatever is signed. Once
 `applyTier2HardeningLocks` has run, only a factory reset removes the locks. Keep this in mind before you provision
 a phone.
 
-`vigil-ffi` can verify a release that enough key holders signed (`vigil_ffi_verify_release`). The app does not call it
-yet, and it pins only one [release key holder](./architecture/trust-and-keys.md#release), the moderator of the QR code. A release
-needs two.
+The app does check a [release](./architecture/trust-and-keys.md#release) that enough key holders signed, and pins those holders
+from the QR code. Acting on it is the next step of #205. Name the holders now, so that the phone can be released once the app can do
+it. A phone that was set up without them needs a [change of the key
+holders](./architecture/trust-and-keys.md#a-device-with-one-key-holder) first, and then 14 days pass before a release counts.
 
 ---
 

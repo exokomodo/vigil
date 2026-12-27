@@ -80,6 +80,42 @@ internal class TestAlly {
         return envelope("policy", payload, signedBy)
     }
 
+    /** A release of the phone by this ally and [others]. */
+    fun release(
+        vararg others: TestAlly,
+        id: String = "rel_test",
+        deviceId: String = Kat.deviceId,
+        holdersVersion: Long = 1,
+        threshold: Int = 2,
+        beginsAt: Long = Kat.now,
+        secs: Long = 7 * 86_400,
+    ): JSONObject =
+        cosigned(
+            "release",
+            "{\"device_id\":\"$deviceId\",\"expires_at\":${beginsAt + secs},\"holders_version\":$holdersVersion," +
+                "\"not_before\":$beginsAt,\"reason\":\"test\",\"release_id\":\"$id\",\"threshold\":$threshold}",
+            listOf(this) + others,
+        )
+
+    /** A change to [holders], signed by this ally and [others]. */
+    fun holderChange(holders: List<TestAlly>, vararg others: TestAlly, version: Long = 2, threshold: Int = 2): JSONObject =
+        cosigned(
+            "key-holders",
+            "{\"device_id\":\"${Kat.deviceId}\",\"expires_at\":${Kat.now + 7 * 86_400}," +
+                "\"holders\":${JSONArray(holders.map { it.publicKey })},\"not_before\":${Kat.now}," +
+                "\"reason\":\"test\",\"threshold\":$threshold,\"version\":$version}",
+            listOf(this) + others,
+        )
+
+    private fun cosigned(kind: String, payload: String, signers: List<TestAlly>): JSONObject {
+        val signatures = signers.map { signer ->
+            val signed = envelope(kind, payload, signer)
+            signed.remove("payload_jcs")
+            signed
+        }
+        return JSONObject().put("payload_jcs", payload).put("signatures", JSONArray(signatures))
+    }
+
     /** A grant that begins at [Kat.now] and lasts [secs]. */
     fun grant(
         id: String,
@@ -216,6 +252,20 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
     var enrolledModeratorPk = Kat.moderatorPk
     val next = ArrayDeque<() -> VigilReply>()
 
+    /** What the phone sent when it asked for a release, which is not in [received]. */
+    val releaseRequests = mutableListOf<Received>()
+
+    /** What it answers then, whether that is right or not. */
+    var releaseAnswer: () -> VigilReply = { releaseOffer() }
+
+    fun releaseOffer(release: Any? = null, change: Any? = null): VigilReply = VigilReply.Answer(
+        200,
+        JSONObject()
+            .put("release", release ?: JSONObject.NULL)
+            .put("key_holder_change", change ?: JSONObject.NULL)
+            .toString(),
+    )
+
     /** What the server has for this device, and the lists by the path that it gives them out at. */
     var policy: JSONObject? = null
 
@@ -234,7 +284,12 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
     val files = HashMap<String, ByteArray>()
 
     override fun send(serverUrl: String, path: String, headers: Map<String, String>, body: ByteArray?): VigilReply {
-        received += Received(path, headers, body?.let { JSONObject(String(it)) } ?: JSONObject())
+        val request = Received(path, headers, body?.let { JSONObject(String(it)) } ?: JSONObject())
+        if (path == "/api/v1/release/sync") {
+            releaseRequests += request
+            return releaseAnswer()
+        }
+        received += request
         lastBody = body ?: ByteArray(0)
         next.removeFirstOrNull()?.let { return it() }
         return when (path) {

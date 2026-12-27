@@ -962,6 +962,15 @@ on disk before the grant opens anything. If it cannot be saved, or the saved use
 Grants are not saved. After a restart they apply again from the first heartbeat on, except those that are used up. A pause
 opens sites. Heartbeats, events and counters go on during it, and ways around the filter stay blocked.
 
+**Key holders and releases.** The app pins the
+[release key holders](./trust-and-keys.md#who-can-release-a-device) and the threshold of the QR code. Rust checks them before the
+app stores anything or locks the phone. A second QR code with others is refused and reported. After each answer to a heartbeat the
+app tells the server what it pinned, and [asks for a release](./protocol.md#fetching-a-release) or a change of the key holders. Rust
+checks both, by trusted time and not by the clock of the phone. **A release that counts ends nothing yet.** That is the next step
+of #205. The console shows such a phone as not released. A phone that was enrolled before QR codes had key holders pinned the
+moderator alone and keeps that. The moderator can
+[add others](./trust-and-keys.md#a-device-with-one-key-holder).
+
 **Time in apps.** Before each heartbeat the app reads what Android recorded about activities and the screen, through
 `UsageStatsManager`. `crates/vigil-core/src/android_usage.rs` counts it into the same [hourly report](./protocol.md#usage) as on
 Linux. `VigilUsage.kt` keeps the state in a file of its own, and `VigilUsageAccess.kt` reads the events.
@@ -1052,8 +1061,8 @@ still checks each query and each answer, and the block for the apps stays. The l
   - It is not shown if the phone has no network, if the DNS server does not answer, or if the relay ends connections after an error.
   - No text says whether emergency calls work in this state. Android's documentation does not say so, as far as we found, and nobody tried it on a phone.
 - The phone keeps no journal (#25). The time in apps that waits to be sent is in one file.
-- The app cannot release a device: nothing clears Device Owner or lifts its locks. The C ABI can verify a release, but
-  the app does not call it. It pins the moderator of the QR code as the only release key holder, and a release needs two.
+- The app cannot release a device: nothing clears Device Owner or lifts its locks. It checks a release and
+  only notes in the system log that it counts.
 
 **Build.** `make build/shims/android` builds `libvigil_ffi.so` for three ABIs and the debug app around it. See the
 [Android guide](../android-hardening.md).
