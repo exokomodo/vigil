@@ -515,6 +515,8 @@ field CheckInRecord.id: String
 field CheckInRecord.mood: String
 field CheckInRecord.note: String
 field CheckInRecord.user_id: String
+field CheckSitesReq.sites: Vec<String>
+field CheckedSite::Site.0: String
 field ChooseReportsRequest.removed: Vec<usize>
 field ChooseReportsResponse.places: Vec<usize>
 field ClockReading.tamper_metadata: Option<serde_json::Value>
@@ -654,6 +656,9 @@ field EvaluateUrlResponse.normalized_path: String
 field EvaluateUrlResponse.reason: String
 field EvidenceLine.said: String
 field EvidenceLine.signal: String
+field ExcludedSites.device_ids: Vec<String>
+field ExcludedSites.not_in_use_device_ids: Vec<String>
+field ExcludedSites.sites: Option<Vec<String>>
 field Exclusions.host_labels: BTreeMap<String, NotAnalysed>
 field Exclusions.network_names: Vec<String>
 field FetchSummary.categories_without_sites: Vec<String>

@@ -387,6 +387,24 @@
       </div>
 
       <div class="card">
+        <h2>Sites That Content Analysis Never Looks At</h2>
+        <p><strong>No Vigil client analyses pages yet.</strong> Today the list has one use: on a search engine that is in it, the browser extension does not check a search before it is sent. Searches that are sent are still checked, as on every other site. This applies only where the extension is connected to Vigil on Linux.</p>
+        <p class="muted">Once a client does, it will not look at any page of a site that you add here, so adding one loosens the rules. Blocked sites stay blocked. Vigil always leaves out banking, health, password managers, messages and places to get help, as far as it knows them. You cannot take those away.</p>
+        <h3>Added by an Ally</h3>
+        <p class="muted">For the user selected under Daily Ally Check-In. The user sees the same list.</p>
+        <div id="mod-excluded-sites"><p class="muted">Select a protected user to see which sites an ally added.</p></div>
+        <h3>Add Sites</h3>
+        <form id="sites-form" method="post" class="form-stack">
+          <label>Sites, one on each line
+            <textarea id="sites-typed" name="sites" rows="4" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="example.com"></textarea>
+          </label>
+          <p class="muted field-note">A site stands for every name below it. This checks the sites and then says how to put them in the rules. If you paste a longer address, only the name of the site is sent.</p>
+          <button type="submit" class="btn btn-primary">Check These Sites</button>
+        </form>
+        <div id="sites-result" class="held-flow" aria-live="polite"></div>
+      </div>
+
+      <div class="card">
         <h2>What Can Be Blocked</h2>
         <p class="muted">You decide together what to block. <code>vigilctl init-policy --block gambling</code> adds a choice to new rules, and <code>vigilctl block gambling-apps --policy policy.toml --out policy-next.toml</code> to rules that you have. To block one app, add <code>--app</code> with its package name. You sign the rules with your own key. Websites and apps are separate choices. What each device really blocks is under Enrolled Devices.</p>
         <div id="mod-block-choices" class="profiles-grid"><p class="muted">Loading what can be blocked…</p></div>
@@ -735,6 +753,13 @@
         <h2>What Changed in Your Rules</h2>
         <p class="muted">Every version of the rules that an ally published for you, newest first, with what it loosened and tightened. If something was loosened and you do not know why, ask them. The server made this comparison. Not every device enforces every setting.</p>
         <div id="user-rule-changes"><p class="muted">Sign in above to see what changed in your rules.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Sites That Content Analysis Never Looks At</h2>
+        <p><strong>No Vigil client analyses pages yet.</strong> Today the list has one use: on a search engine that is in it, the browser extension does not check a search before it is sent. Searches that are sent are still checked, as on every other site. This applies only where the extension is connected to Vigil on Linux.</p>
+        <p class="muted">Your allies can add sites to it in your rules, and see the same list. Once a client analyses pages, it will not look at any page of these sites. Blocked sites stay blocked. Vigil always leaves out banking, health, password managers, messages and places to get help, as far as it knows them, and your allies cannot take those away.</p>
+        <div id="user-excluded-sites"><p class="muted">Sign in above to see which sites your allies added.</p></div>
       </div>
 
       <div class="card">

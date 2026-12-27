@@ -130,6 +130,24 @@ export function changeStep(choice: BlockChoice): Step {
   };
 }
 
+const withoutLists = (file: string): string =>
+  `If your file has another name, put it in place of ${file}. If the rules deny no categories, skip this step, keep the policy_id that you just gave the file, raise policy_version by one yourself, and in the next one sign ${file} without --category-list.`;
+
+/** How changed rules are signed. `last` says how to publish them, and `note` what to know before the lists are fetched. */
+export function signSteps(last: string, file = "policy.toml", note = withoutLists(file)): Step[] {
+  return [
+    {
+      text: `Get the lists of sites. This also raises policy_version. A newer vigilctl sets another new policy_id too, and that is fine. ${note}`,
+      code: fetchCommand(file),
+    },
+    {
+      text: "Sign the rules. Put the path of your key file in first, or replace --key with --key-cmd if a password manager holds the key.",
+      code: SIGN,
+    },
+    { text: last },
+  ];
+}
+
 /** What to do with the file once the choice is in it. */
 export function publishSteps(choice: BlockChoice): Step[] {
   const file = rulesFile(choice);
@@ -139,20 +157,12 @@ export function publishSteps(choice: BlockChoice): Step[] {
       : " There is no recommended list for this choice yet, so nothing blocks it until you make one with vigilctl compile-lists.";
   const withoutSites = choice.app_category
     ? `If the rules deny no categories, skip this step, and in the next one sign ${file} without --category-list.`
-    : `If your file has another name, put it in place of ${file}. If the rules deny no categories, skip this step, keep the policy_id that you just gave the file, raise policy_version by one yourself, and in the next one sign ${file} without --category-list.`;
-  return [
-    {
-      text: `Get the lists of sites. This also raises policy_version. A newer vigilctl sets another new policy_id too, and that is fine. ${withoutSites}${noList}`,
-      code: fetchCommand(file),
-    },
-    {
-      text: "Sign the rules. Put the path of your key file in first, or replace --key with --key-cmd if a password manager holds the key.",
-      code: SIGN,
-    },
-    {
-      text: "Publish policy.signed.json together with lists.blk under Publish Signed Rules on this page. It shows what the rules change before you publish them. Then mark the suggestion as done.",
-    },
-  ];
+    : withoutLists(file);
+  return signSteps(
+    "Publish policy.signed.json together with lists.blk under Publish Signed Rules on this page. It shows what the rules change before you publish them. Then mark the suggestion as done.",
+    file,
+    withoutSites + noList
+  );
 }
 
 export async function suggestBlock(
@@ -212,6 +222,35 @@ function find<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) throw new Error(`Missing required element #${id}`);
   return el as T;
+}
+
+function stepEl(step: Step, page: Pick<SuggestConsole, "setStatus">): HTMLElement {
+  const item = textEl("li", step.text);
+  if (step.code !== undefined) item.append(codeBox(step.code, page));
+  return item;
+}
+
+function codeBox(code: string, page: Pick<SuggestConsole, "setStatus">): HTMLElement {
+  const box = textEl("div", "", "held-secret");
+  box.append(
+    textEl("code", code),
+    button("Copy", async () => {
+      try {
+        await navigator.clipboard.writeText(code);
+        page.setStatus("Copied");
+      } catch {
+        page.setStatus("This browser did not allow copying. Select the text instead", true);
+      }
+    })
+  );
+  return box;
+}
+
+/** Numbered steps, with a button that copies each piece of code. */
+export function stepList(steps: Step[], page: Pick<SuggestConsole, "setStatus">): HTMLElement {
+  const list = document.createElement("ol");
+  list.append(...steps.map((step) => stepEl(step, page)));
+  return list;
 }
 
 /** The user's form and their earlier suggestions. */
@@ -396,8 +435,7 @@ export function setupSuggestionAnswers(page: SuggestConsole) {
         ),
       ];
     }
-    const steps = document.createElement("ol");
-    steps.append(...[changeStep(choice), ...publishSteps(choice)].map(stepEl));
+    const steps = stepList([changeStep(choice), ...publishSteps(choice)], page);
     const parts: HTMLElement[] = [
       textEl(
         "p",
@@ -417,32 +455,10 @@ export function setupSuggestionAnswers(page: SuggestConsole) {
           "p",
           "If there are no rules yet, this command writes the first ones, from the standard starter profile with this choice. Then go on with step 2. Do not use it to replace rules, because it leaves out what you changed in them."
         ),
-        codeBox(command)
+        codeBox(command, page)
       );
     }
     return parts;
-  }
-
-  function stepEl(step: Step): HTMLElement {
-    const item = textEl("li", step.text);
-    if (step.code !== undefined) item.append(codeBox(step.code));
-    return item;
-  }
-
-  function codeBox(code: string): HTMLElement {
-    const box = textEl("div", "", "held-secret");
-    box.append(
-      textEl("code", code),
-      button("Copy", async () => {
-        try {
-          await navigator.clipboard.writeText(code);
-          page.setStatus("Copied");
-        } catch {
-          page.setStatus("This browser did not allow copying. Select the text instead", true);
-        }
-      })
-    );
-    return box;
   }
 
   function showUnavailable(): void {

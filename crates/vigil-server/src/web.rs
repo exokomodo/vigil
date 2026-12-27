@@ -39,6 +39,7 @@ const LIMITS_EDITOR_JS: &str = include_str!("../../../web/dist/limits-editor.js"
 const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
 const RELEASE_DEVICE_JS: &str = include_str!("../../../web/dist/release-device.js");
 const RELEASE_TEXT_JS: &str = include_str!("../../../web/dist/release-text.js");
+const EXCLUDED_SITES_JS: &str = include_str!("../../../web/dist/excluded-sites.js");
 const RULE_CHANGES_JS: &str = include_str!("../../../web/dist/rule-changes.js");
 const GRANT_TEXT_JS: &str = include_str!("../../../web/dist/grant-text.js");
 const APPROVE_PANEL_JS: &str = include_str!("../../../web/dist/approve-panel.js");
@@ -248,6 +249,11 @@ pub async fn release_device_js() -> Response {
 /// Serve the module that says how the release of a device stands and checks a pasted one.
 pub async fn release_text_js() -> Response {
     script(RELEASE_TEXT_JS)
+}
+
+/// Serve the module about the sites that content analysis never looks at.
+pub async fn excluded_sites_js() -> Response {
+    script(EXCLUDED_SITES_JS)
 }
 
 /// Serve the module that shows a user what each version of their rules changed.

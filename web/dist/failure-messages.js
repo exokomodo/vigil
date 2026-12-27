@@ -178,6 +178,15 @@ const WORDINGS = {
         failed: "Who reviewed your week is unknown, because it could not be loaded.",
         view: "user",
     },
+    mod_excluded_sites: {
+        failed: "It is unknown which sites an ally added, because the list could not be loaded.",
+        view: "mod",
+    },
+    user_excluded_sites: {
+        failed: "It is unknown which sites your allies added, because the list could not be loaded.",
+        view: "user",
+    },
+    check_sites: { failed: "The sites could not be checked.", view: "mod" },
     load_own_suggestions: {
         failed: "The state of your suggestions is unknown, because they could not be loaded.",
         view: "user",

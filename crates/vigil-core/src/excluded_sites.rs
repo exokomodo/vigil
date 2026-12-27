@@ -2,7 +2,7 @@
 //!
 //! The list only ever adds. What Vigil itself leaves out is not in the policy, so no policy can take it away.
 
-use crate::site_request::whole_site;
+use crate::site_request::{SiteRequestError, whole_site};
 
 /// Most sites in `local_ai.excluded_sites`.
 pub const MAX_EXCLUDED_SITES: usize = 500;
@@ -24,6 +24,16 @@ pub enum ExcludedSitesError {
     },
 }
 
+/// The entry of `local_ai.excluded_sites` that leaves out `host` and every name below it. A leading `www.` is dropped,
+/// because people paste it and mean the whole site.
+///
+/// # Errors
+///
+/// Returns [`SiteRequestError`] if no entry can stand for `host`.
+pub fn excluded_site(host: &str) -> Result<String, SiteRequestError> {
+    whole_site(host).map(|whole| whole.trim_start_matches("*.").to_owned())
+}
+
 /// Check the sites that an ally wants to leave out of content analysis.
 ///
 /// It is for signing and publishing. The lists behind it grow, so a device must never refuse a signed policy for it.
@@ -35,9 +45,7 @@ pub fn check_excluded_sites(sites: &[String]) -> Result<(), ExcludedSitesError> 
     if sites.len() > MAX_EXCLUDED_SITES {
         return Err(ExcludedSitesError::TooMany);
     }
-    let is_site = |site: &String| {
-        whole_site(site).is_ok_and(|whole| whole.strip_prefix("*.") == Some(site.as_str()))
-    };
+    let is_site = |site: &String| excluded_site(site).is_ok_and(|entry| entry == *site);
     match sites.iter().position(|site| !is_site(site)) {
         Some(index) => Err(ExcludedSitesError::Site { number: index + 1 }),
         None => Ok(()),
@@ -97,6 +105,25 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn what_somebody_typed_becomes_an_entry_that_is_accepted() {
+        for (typed, entry) in [
+            (" WWW.Example.com. ", "example.com"),
+            ("forum.example.com", "forum.example.com"),
+        ] {
+            assert_eq!(excluded_site(typed).as_deref(), Ok(entry));
+            assert_eq!(check_excluded_sites(&[entry.to_owned()]), Ok(()));
+        }
+        assert_eq!(
+            excluded_site("github.io"),
+            Err(SiteRequestError::SharedDomain)
+        );
+        assert_eq!(
+            excluded_site("*.example.com"),
+            Err(SiteRequestError::NotAWebsite)
+        );
     }
 
     #[test]

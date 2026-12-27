@@ -31,6 +31,8 @@ export interface Rules {
   list: string | null;
   allowedSites: number;
   blockedSites: number;
+  /** Sites that content analysis never looks at. */
+  excludedSites: string[];
   /** Which searches are turned off: "image", "video". */
   searchesOff: string[];
   /** `null` if a site that nobody listed opens. */
@@ -160,6 +162,7 @@ export function readRules(text: string, nowSecs: number): Rules | { problem: str
   const digest = categories.list_bundle_sha256;
   const domains = objectOf(policy.domains);
   const safesearch = objectOf(policy.safesearch);
+  const excluded = objectOf(policy.local_ai).excluded_sites;
   return {
     envelope,
     userId: user_id,
@@ -171,6 +174,7 @@ export function readRules(text: string, nowSecs: number): Rules | { problem: str
     list: typeof digest === "string" && deny.length > 0 ? digest.trim().toLowerCase() : null,
     allowedSites: countOf(domains.allow),
     blockedSites: countOf(domains.deny),
+    excludedSites: Array.isArray(excluded) ? excluded.map(String) : [],
     searchesOff: ["image", "video"].filter((kind) => safesearch[`block_${kind}_search`] === true),
     unlisted,
   };
@@ -259,6 +263,11 @@ export function summaryLines(rules: Rules, users: KnownUser[], devices: KnownDev
     rules.searchesOff.length === 0
       ? "Image and video search stay on."
       : `Turned off: ${rules.searchesOff.join(" and ")} search, in browsers that have Vigil's extension connected.`,
+    ...(rules.excludedSites.length === 0
+      ? []
+      : [
+          `Content analysis never looks at these sites: ${rules.excludedSites.join(", ")}. No Vigil client analyses pages yet. Today the list has one use: on a search engine that is in it, a browser extension that is connected to Vigil on Linux does not check a search before it is sent.`,
+        ]),
   ];
 }
 
