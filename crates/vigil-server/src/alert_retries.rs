@@ -4,7 +4,8 @@
 //! A row in `alert_retries` says which channel lacks which alert. It is stored before the first attempt, so it
 //! survives a stop of the server.
 //!
-//! Messages about [backups of the server](crate::backups) wait in the same table, for their first attempt too.
+//! Messages about [backups of the server](crate::backups) and reminders of [key check-ups](crate::key_checks)
+//! wait in the same table, for their first attempt too.
 
 use vigil_core::TamperEventKind;
 
@@ -29,8 +30,12 @@ pub const RETRIED_KINDS: [AlertKind; 10] = [
     AlertKind::Notice(NoticeKind::RulesMayBeLoosened),
 ];
 
-/// The kinds that are about the server, with what they say. They go to the channels of all moderators.
-const SERVER_KINDS: [(AlertKind, AlertDetails); 2] = [
+const KEY_CHECK_DUE: AlertKind = AlertKind::Notice(NoticeKind::KeyCheckDue);
+
+/// The kinds that are about no user and no device, with what they say. Each waits only for channels that are to
+/// get it.
+const GENERAL_KINDS: [(AlertKind, AlertDetails); 3] = [
+    (KEY_CHECK_DUE, AlertDetails::KeyCheckDue),
     (
         AlertKind::Notice(NoticeKind::BackupsStopped),
         AlertDetails::BackupsStopped,
@@ -115,7 +120,8 @@ impl Attempt {
 
 /// Start sending the alerts that are due again, each to the one channel that lacks it. Does not wait for the
 /// deliveries. An alert is dropped if its channel is no longer one of the user's moderators', is switched off,
-/// or does not take its severity any more. A message about backups is dropped if the operator no longer names a
+/// or does not take its severity any more. A reminder of a key check-up is dropped if the key was proven or its
+/// holder may act for nobody any more. A message about backups is dropped if the operator no longer names a
 /// directory for them.
 ///
 /// # Errors
@@ -124,12 +130,13 @@ impl Attempt {
 pub fn send_again(state: &AppState) -> Result<(), DbError> {
     let now = state.clock.now_unix_ts();
     for due in state.db.claim_alert_retries(now)? {
-        let about_server = SERVER_KINDS.iter().find(|(k, _)| k.as_str() == due.kind);
-        if about_server.is_some() && state.backup_dir.is_none() {
+        let general = GENERAL_KINDS.iter().find(|(k, _)| k.as_str() == due.kind);
+        let about_backups = general.is_some_and(|(kind, _)| *kind != KEY_CHECK_DUE);
+        if about_backups && state.backup_dir.is_none() {
             state.db.finish_alert_retry(due.id)?;
             continue;
         }
-        let known = about_server
+        let known = general
             .map(|(kind, _)| *kind)
             .or_else(|| RETRIED_KINDS.into_iter().find(|k| k.as_str() == due.kind));
         let Some(kind) = known else {
@@ -140,7 +147,7 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
             );
             continue;
         };
-        let (alert, channels, all_read) = if let Some((_, details)) = about_server {
+        let (alert, channels, all_read) = if let Some((_, details)) = general {
             let channels = state.db.every_alert_channel().inspect_err(
                 |err| tracing::error!(error = %err, "failed to load the alert channels"),
             );
@@ -157,6 +164,19 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
             .into_iter()
             .find(|c| c.id == due.channel_id && c.takes(alert.severity));
         if let Some(channel) = channel {
+            if kind == KEY_CHECK_DUE {
+                match state.db.key_check_is_due(&channel.moderator_id, now) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        state.db.finish_alert_retry(due.id)?;
+                        continue;
+                    }
+                    Err(err) => {
+                        tracing::error!(error = %err, "a reminder waits: it is unknown whether it is still due");
+                        continue;
+                    }
+                }
+            }
             let attempt = Attempt {
                 id: due.id,
                 number: due.attempt,

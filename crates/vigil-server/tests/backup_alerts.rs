@@ -1,16 +1,16 @@
 //! Moderators are told once when backups of the server stop, and once when they run again.
 
-use std::collections::HashMap;
+#[path = "support/channel_destination.rs"]
+mod channel_destination;
+
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use axum::Router;
-use axum::http::{StatusCode, Uri};
+use channel_destination::Destination;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::net::TcpListener;
 use uuid::Uuid;
 use vigil_core::{DeviceKeypair, OfflineSecret, ServerKeypair};
 use vigil_server::alert_retries::send_again;
@@ -41,51 +41,6 @@ const RUN_AGAIN: &str = "BACKUPS_RUN_AGAIN";
 
 fn random() -> String {
     Uuid::new_v4().simple().to_string()
-}
-
-/// A web server on loopback, on which each channel has a path of its own.
-#[derive(Clone, Default)]
-struct Destination {
-    /// How many more messages a channel refuses.
-    refusals: Arc<Mutex<HashMap<String, usize>>>,
-    got: Arc<Mutex<Vec<(String, String)>>>,
-}
-
-impl Destination {
-    async fn start(&self) -> String {
-        let this = self.clone();
-        let router = Router::new().fallback(move |uri: Uri, text: String| {
-            std::future::ready(this.answer(uri.path().trim_start_matches('/'), text))
-        });
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let url = format!("http://{}", listener.local_addr().expect("address"));
-        tokio::spawn(async move { axum::serve(listener, router).await });
-        url
-    }
-
-    fn answer(&self, channel: &str, text: String) -> StatusCode {
-        if let Some(left) = self.refusals.lock().expect("refusals").get_mut(channel)
-            && *left > 0
-        {
-            *left -= 1;
-            return StatusCode::SERVICE_UNAVAILABLE;
-        }
-        let entry = (channel.to_owned(), text);
-        self.got.lock().expect("got").push(entry);
-        StatusCode::OK
-    }
-
-    fn refuse(&self, channel: &str, times: usize) {
-        let mut refusals = self.refusals.lock().expect("refusals");
-        refusals.insert(channel.to_owned(), times);
-    }
-
-    /// Channel and text of what arrived since the last call.
-    fn texts(&self) -> Vec<(String, String)> {
-        let mut got = std::mem::take(&mut *self.got.lock().expect("got"));
-        got.sort();
-        got
-    }
 }
 
 /// The files that outlive a server, and where its messages go.
