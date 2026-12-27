@@ -385,6 +385,49 @@ class VigilDnsForwarderTest {
     }
 
     @Test
+    fun `when no app asked, a query of our own finds out whether there are answers`() {
+        val server = server { listOf(answerTo(it, flags = 0x8183)) }
+        path = Path(server.address)
+        val forwarder = forwarder(server.port)
+        assertEquals(true, forwarder.answers())
+        assertEquals("one is enough for a while", true, forwarder.answers())
+        val sent = server.received.single()
+        assertArrayEquals(dnsQuery("probe.invalid").drop(2).toByteArray(), sent.drop(2).toByteArray())
+        assertEquals("only the apps count", 0L, counted()["dns_queries_total"])
+        assertTrue(replies.isEmpty() && problems.isEmpty() && findings.isEmpty())
+        ms += VigilDnsHealth.RECENT_MS + 1
+        assertEquals(true, forwarder.answers())
+        assertEquals(2, server.received.size)
+    }
+
+    @Test
+    fun `a query of our own without an answer is bad health, and without a network it is unknown`() {
+        val silent = server { emptyList() }
+        val forwarder = forwarder(silent.port)
+        assertNull(forwarder.answers())
+        path = Path(silent.address)
+        assertEquals(false, forwarder.answers())
+        assertEquals(0L, counted()["dns_queries_total"])
+    }
+
+    @Test
+    fun `without a policy there is no query of our own`() {
+        val server = server { listOf(answerTo(it, address)) }
+        path = Path(server.address)
+        val forwarder = forwarder(server.port)
+        VigilRuntimeState.stopEnforcing()
+        assertNull(forwarder.answers())
+        assertTrue(server.received.isEmpty())
+    }
+
+    @Test
+    fun `a blocked query of our own is an answer that does not count as blocked`() {
+        enforce(2, "probe.invalid")
+        assertEquals(true, forwarder(1).answers())
+        assertEquals(0L, counted()["dns_blocked"])
+    }
+
+    @Test
     fun `the health is what happened to the last queries, and unknown when there were none`() {
         assertNull(health.answers())
         health.answered()

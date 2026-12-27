@@ -90,6 +90,9 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
         /** Whether the server answered that the release does not count. */
         fun isEndNotCounted(context: Context): Boolean = client(context.applicationContext).isEndNotCounted()
 
+        /** When the server last answered a heartbeat of this phone, or `null` if that is not known. */
+        fun lastContactUnixSecs(context: Context): Long? = client(context.applicationContext).lastContactUnixSecs()
+
         /** Begin the use of a single-use grant. Returns whether it applies now. For a thread that may wait. */
         fun beginGrantUse(context: Context, id: String): Boolean =
             client(context.applicationContext).beginGrantUse(id)
@@ -199,11 +202,14 @@ internal class VigilAndroidFacts(private val context: Context) : VigilDeviceFact
 
     override fun protectionTier(): String = VigilProvisioning.inspectDeviceOwnerPosture(context).protectionTier
 
-    override fun health() = VigilMeasuredHealth(
+    override fun health() = health(VigilVpnService.dnsAnswers())
+
+    /** With [dnsAnswers] measured already, because that can take seconds. */
+    fun health(dnsAnswers: Boolean?) = VigilMeasuredHealth(
         tunnelRunning = VigilVpnService.isTunnelRunning(),
         lockedDown = measured { VigilVpnService.isLockedDown() },
         deviceOwnerLocks = measured { VigilDeviceAdminReceiver.areTier2LocksInPlace(context) },
-        dnsAnswers = VigilVpnService.dnsHealth.answers(),
+        dnsAnswers = dnsAnswers,
     )
 
     override fun pause(secs: Long) = Thread.sleep(secs * 1_000L)

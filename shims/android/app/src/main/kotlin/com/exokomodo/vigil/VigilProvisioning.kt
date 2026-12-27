@@ -21,6 +21,8 @@ data class VigilProvisioningExtras(
     val releaseHolders: String = "",
     /** How many of them all have to sign a release. */
     val releaseThreshold: String = DEFAULT_RELEASE_THRESHOLD,
+    /** What the start screen calls the moderator. Empty if the code has no name. Nothing is decided by it. */
+    val moderatorName: String = "",
 ) {
     /** The keys to pin. Rust checks them. */
     val holderKeys: List<String>
@@ -56,6 +58,8 @@ object VigilProvisioning {
     const val EXTRA_RELEASE_HOLDERS = "vigil_release_holders"
     const val EXTRA_RELEASE_THRESHOLD = "vigil_release_threshold"
 
+    const val EXTRA_MODERATOR_NAME = "vigil_moderator_name"
+
     private const val PREFS_NAME = "vigil_bootstrap"
 
     /** Exact one-time ADB command for provisioning Device Owner on a fresh account-free device. */
@@ -90,6 +94,7 @@ object VigilProvisioning {
             releaseHolders = bundle.get(EXTRA_RELEASE_HOLDERS)?.toString().orEmpty(),
             releaseThreshold = bundle.get(EXTRA_RELEASE_THRESHOLD)?.toString()
                 ?: VigilProvisioningExtras.DEFAULT_RELEASE_THRESHOLD,
+            moderatorName = bundle.getString(EXTRA_MODERATOR_NAME)?.trim().orEmpty(),
         )
     }
 
@@ -137,6 +142,7 @@ object VigilProvisioning {
             .putString(EXTRA_EXPECTED_TIER, extras.expectedTier)
             .putString(EXTRA_RELEASE_HOLDERS, extras.releaseHolders)
             .putString(EXTRA_RELEASE_THRESHOLD, extras.releaseThreshold)
+            .putString(EXTRA_MODERATOR_NAME, extras.moderatorName)
             .commit()
         if (!saved) {
             VigilTelemetryBridge.emit(
@@ -206,6 +212,7 @@ object VigilProvisioning {
             releaseHolders = prefs.getString(EXTRA_RELEASE_HOLDERS, null).orEmpty(),
             releaseThreshold = prefs.getString(EXTRA_RELEASE_THRESHOLD, null)
                 ?: VigilProvisioningExtras.DEFAULT_RELEASE_THRESHOLD,
+            moderatorName = prefs.getString(EXTRA_MODERATOR_NAME, null).orEmpty(),
         )
     }
 

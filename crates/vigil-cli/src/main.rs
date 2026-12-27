@@ -376,6 +376,10 @@ enum Commands {
         #[arg(long, allow_hyphen_values = true)]
         moderator_pk: String,
 
+        /// What the phone calls the Moderator on its start screen. 1 to 100 characters on one line.
+        #[arg(long)]
+        moderator_name: Option<String>,
+
         /// Public keys (base64url, separated by commas) of the others who can release this phone together with
         /// the Moderator. Without any, the phone cannot be released until a second key holder is added.
         #[arg(long, default_value = "", allow_hyphen_values = true)]
@@ -611,6 +615,7 @@ fn run(cli: Cli) -> Result<(), String> {
             server_url,
             enrollment_token,
             moderator_pk,
+            moderator_name,
             release_holders,
             release_threshold,
             component,
@@ -624,6 +629,7 @@ fn run(cli: Cli) -> Result<(), String> {
             server_url: &server_url,
             enrollment_token: &enrollment_token,
             moderator_pk: &moderator_pk,
+            moderator_name: moderator_name.as_deref(),
             release_holders: &release_holders,
             release_threshold,
             component: &component,
@@ -1187,6 +1193,7 @@ struct AndroidQrArgs<'a> {
     server_url: &'a str,
     enrollment_token: &'a str,
     moderator_pk: &'a str,
+    moderator_name: Option<&'a str>,
     release_holders: &'a str,
     release_threshold: u32,
     component: &'a str,
@@ -1207,6 +1214,15 @@ fn cmd_android_qr(args: &AndroidQrArgs<'_>) -> Result<(), String> {
         args.release_threshold,
     )
     .map_err(|e| format!("invalid --release-holders or --release-threshold: {e}"))?;
+    let moderator_name = args.moderator_name.map(str::trim);
+    if moderator_name.is_some_and(|name| {
+        name.is_empty() || name.chars().count() > 100 || name.contains(char::is_control)
+    }) {
+        return Err(
+            "invalid --moderator-name: it must have 1 to 100 characters, all on one line"
+                .to_owned(),
+        );
+    }
     validate_https_url(args.apk_url).map_err(|e| format!("invalid --apk-url: {e}"))?;
     validate_apk_checksum(args.apk_checksum).map_err(|e| format!("invalid --apk-checksum: {e}"))?;
     validate_web_url(args.server_url).map_err(|e| format!("invalid --server-url: {e}"))?;
@@ -1255,16 +1271,20 @@ fn cmd_android_qr(args: &AndroidQrArgs<'_>) -> Result<(), String> {
         .iter()
         .map(ModeratorPublicKey::to_base64url)
         .collect();
+    let mut extras = serde_json::json!({
+        "vigil_server_url": args.server_url,
+        "vigil_enrollment_token": args.enrollment_token,
+        "vigil_moderator_pk_b64": moderator_pk.to_base64url(),
+        "vigil_release_holders": others.join(","),
+        "vigil_release_threshold": holders.threshold().to_string(),
+        "vigil_expected_tier": "TIER_2_HARDENED",
+    });
+    if let Some(name) = moderator_name {
+        extras["vigil_moderator_name"] = name.into();
+    }
     payload.insert(
         "android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE".to_owned(),
-        serde_json::json!({
-            "vigil_server_url": args.server_url,
-            "vigil_enrollment_token": args.enrollment_token,
-            "vigil_moderator_pk_b64": moderator_pk.to_base64url(),
-            "vigil_release_holders": others.join(","),
-            "vigil_release_threshold": holders.threshold().to_string(),
-            "vigil_expected_tier": "TIER_2_HARDENED",
-        }),
+        extras,
     );
     if let Some(warning) = release::enrollment_warning(&holders) {
         eprintln!("{warning}");

@@ -19,6 +19,7 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 import org.json.JSONObject
 
 /** The network that carries the tunnel, as it is now. */
@@ -41,9 +42,8 @@ internal class VigilDnsLimits(
 )
 
 /**
- * Whether the apps get answers, from what happened to their queries.
- *
- * Android does not let this app send a query into its own tunnel, so there is no probe as on Linux.
+ * Whether DNS queries get answers, from what happened to the last ones: those of the apps, and those that
+ * [VigilDnsForwarder.answers] makes when no app asked.
  */
 internal class VigilDnsHealth(private val monotonicMs: () -> Long) {
     private var answeredAt: Long? = null
@@ -58,7 +58,7 @@ internal class VigilDnsHealth(private val monotonicMs: () -> Long) {
         failuresInARow = 0
     }
 
-    /** An app got an answer. "This name is blocked" is one too. */
+    /** A query got an answer. "This name is blocked" is one too. */
     @Synchronized
     fun answered() {
         answeredAt = monotonicMs()
@@ -72,8 +72,8 @@ internal class VigilDnsHealth(private val monotonicMs: () -> Long) {
     }
 
     /**
-     * `false` if the last [FAILURES] queries or more got no answer, or if some did not and none did. `null` if no app
-     * asked lately, because nothing is known then.
+     * `false` if the last [FAILURES] queries or more got no answer, or if some did not and none did. `null` if there
+     * was no query lately, because nothing is known then.
      */
     @Synchronized
     fun answers(): Boolean? {
@@ -129,21 +129,46 @@ internal class VigilDnsForwarder(
             return
         }
         try {
-            workers.execute {
-                try {
-                    finish(lookUp(query, toSend), reply)
-                } catch (problem: NoAnswer) {
-                    if (problem.hasNetwork) health.failed()
-                    onNoAnswer(problem.reason)
-                } catch (problem: Exception) {
-                    // It would end the app, and the tunnel with it.
-                    health.failed()
-                    onNoAnswer(problem.javaClass.simpleName)
-                }
-            }
+            workers.execute { forward(query, toSend, counted = true, reply) }
         } catch (_: RejectedExecutionException) {
             health.failed()
             onNoAnswer("${limits.underWay} lookups were under way already")
+        }
+    }
+
+    /**
+     * Whether queries get answers. If no app asked lately, it asks for a name that cannot exist, and waits for that.
+     * It is `null` without a network or a policy. For a thread that may wait.
+     *
+     * Android does not let this app send a query into its own tunnel, so this one begins where the tunnel's reader
+     * hands over those of the apps. It goes the same way from there on, but no counter has it.
+     */
+    fun answers(): Boolean? {
+        health.answers()?.let { return it }
+        // Asked first, because [snapshot] reports it if there is none.
+        if (VigilRuntimeState.policy() == null) return null
+        val now = snapshot() ?: return null
+        val query = Random.nextBytes(2) + PROBE
+        val decision = decisions.dns(now, query, counted = false)
+        val toSend = decision?.packet("forward_packet_b64")
+        if (toSend != null) {
+            forward(query, toSend, counted = false) { true }
+        } else {
+            finish(decision?.packet("response_packet_b64")) { true }
+        }
+        return health.answers()
+    }
+
+    private fun forward(query: ByteArray, toSend: ByteArray, counted: Boolean, reply: (ByteArray) -> Boolean) {
+        try {
+            finish(lookUp(query, toSend, counted), reply)
+        } catch (problem: NoAnswer) {
+            if (problem.hasNetwork) health.failed()
+            onNoAnswer(problem.reason)
+        } catch (problem: Exception) {
+            // It would end the app, and the tunnel with it.
+            health.failed()
+            onNoAnswer(problem.javaClass.simpleName)
         }
     }
 
@@ -155,7 +180,8 @@ internal class VigilDnsForwarder(
     private class NoAnswer(val reason: String, val hasNetwork: Boolean = true) : Exception(reason)
 
     /** Ask one server after the other, each at most twice, until one answers or the time is up. */
-    private fun lookUp(query: ByteArray, toSend: ByteArray): ByteArray {
+    private fun lookUp(query: ByteArray, toSend: ByteArray, counted: Boolean): ByteArray {
+        val check = { packet: ByteArray -> check(query, packet, counted) }
         val end = Deadline(limits.deadlineMs)
         var tries = 0
         var lastProblem = "no server"
@@ -170,7 +196,7 @@ internal class VigilDnsForwarder(
             tries += 1
             val turn = Deadline(minOf(end.leftMs(), limits.perServerMs))
             try {
-                return askOverUdp(network, server, query, toSend, turn) ?: askOverTcp(network, server, query, toSend, end)
+                return askOverUdp(network, server, toSend, turn, check) ?: askOverTcp(network, server, toSend, end, check)
             } catch (problem: IOException) {
                 lastProblem = problem.javaClass.simpleName
             }
@@ -182,24 +208,24 @@ internal class VigilDnsForwarder(
     private fun askOverUdp(
         network: VigilNetworkPath,
         server: InetSocketAddress,
-        query: ByteArray,
         toSend: ByteArray,
         turn: Deadline,
+        check: (ByteArray) -> JSONObject,
     ): ByteArray? = DatagramSocket().use { socket ->
         network.bind(socket)
         // From here on, the system drops what comes from another address or port.
         socket.connect(server)
         socket.send(DatagramPacket(toSend, toSend.size))
-        receive(socket, query, turn)
+        receive(socket, turn, check)
     }
 
-    private fun receive(socket: DatagramSocket, query: ByteArray, turn: Deadline): ByteArray? {
+    private fun receive(socket: DatagramSocket, turn: Deadline, check: (ByteArray) -> JSONObject): ByteArray? {
         val buffer = ByteArray(MAX_ANSWER_BYTES + 1)
         while (true) {
             socket.soTimeout = turn.timeoutMs()
             val packet = DatagramPacket(buffer, buffer.size)
             socket.receive(packet)
-            val checked = check(query, buffer.copyOf(packet.length))
+            val checked = check(buffer.copyOf(packet.length))
             when (checked.optString("action")) {
                 "ignore" -> continue
                 "retry_tcp" -> return null
@@ -211,9 +237,9 @@ internal class VigilDnsForwarder(
     private fun askOverTcp(
         network: VigilNetworkPath,
         server: InetSocketAddress,
-        query: ByteArray,
         toSend: ByteArray,
         turn: Deadline,
+        check: (ByteArray) -> JSONObject,
     ): ByteArray = Socket().use { socket ->
         network.bind(socket)
         socket.connect(server, turn.timeoutMs())
@@ -232,12 +258,12 @@ internal class VigilDnsForwarder(
         }
         val length = read(2).let { ((it[0].toInt() and 0xFF) shl 8) or (it[1].toInt() and 0xFF) }
         if (length > MAX_ANSWER_BYTES) throw IOException("the answer is too long")
-        checkedAnswer(check(query, read(length)))
+        checkedAnswer(check(read(length)))
     }
 
     /** What Rust says about [packet], with the policy, the grants and the time as they are now. */
-    private fun check(query: ByteArray, packet: ByteArray): JSONObject =
-        snapshot()?.let { decisions.dnsAnswer(it, query, packet) } ?: throw NoAnswer("the answer could not be checked")
+    private fun check(query: ByteArray, packet: ByteArray, counted: Boolean): JSONObject =
+        snapshot()?.let { decisions.dnsAnswer(it, query, packet, counted) } ?: throw NoAnswer("the answer could not be checked")
 
     /** Only for these actions the packet of Rust is an answer. Anything else is dropped. */
     private fun checkedAnswer(checked: JSONObject): ByteArray =
@@ -269,5 +295,13 @@ internal class VigilDnsForwarder(
     private companion object {
         /** `MAX_DNS_MESSAGE_LEN` in `vigil-core`, which refuses a longer one. */
         const val MAX_ANSWER_BYTES = 4_096
+
+        /**
+         * A query for the IPv4 address of `probe.invalid`, after its ID. RFC 2606 keeps `.invalid` free, so no site
+         * is asked for, and the name does not tell the network about Vigil.
+         */
+        val PROBE: ByteArray = byteArrayOf(1, 0, 0, 1, 0, 0, 0, 0, 0, 0) +
+            listOf("probe", "invalid").flatMap { listOf(it.length.toByte()) + it.toByteArray().toList() } +
+            byteArrayOf(0, 0, 1, 0, 1)
     }
 }

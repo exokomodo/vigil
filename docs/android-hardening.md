@@ -60,11 +60,14 @@ vigilctl android-qr \
   --server-url "https://vigil.example.test" \
   --enrollment-token "${ENROLL_TOKEN}" \
   --moderator-pk "${MODERATOR_PK_B64}" \
+  --moderator-name "Sam" \
   --release-holders "${SECOND_PK_B64},${THIRD_PK_B64}" \
   --wifi-ssid "HomeWiFi" \
   --wifi-password "WiFiPassword" \
   --out android-provisioning.json
 ```
+
+`--moderator-name` is optional. The start screen of the app shows it, so that the user sees who the ally is.
 
 `--release-holders` names the others who can [release the phone](./architecture/trust-and-keys.md#who-can-release-a-device)
 together with the moderator. It takes two of all of them, or as many as `--release-threshold` says. Name two others, so that

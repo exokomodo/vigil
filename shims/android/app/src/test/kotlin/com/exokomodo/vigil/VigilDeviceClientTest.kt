@@ -118,6 +118,36 @@ class VigilDeviceClientTest {
         assertTrue(file.exists())
     }
 
+    // Last contact
+
+    @Test
+    fun `the last contact is the last answer that counted, also after a restart`() {
+        assertNull(client.lastContactUnixSecs())
+        enroll()
+        val contact = Kat.now
+        assertEquals(contact, client.lastContactUnixSecs())
+        restart()
+        assertEquals(contact, client.lastContactUnixSecs())
+        server.next += { VigilReply.NoAnswer("test") }
+        client.run()
+        server.next += { server.heartbeatAnswer(signedBy = TestKey()) }
+        client.run()
+        assertEquals(contact, client.lastContactUnixSecs())
+        facts.pass(60)
+        client.run()
+        assertEquals(facts.wall, client.lastContactUnixSecs())
+    }
+
+    @Test
+    fun `the time to measure the health does not count as the wait for the answer`() {
+        enroll()
+        facts.measuring = { facts.pass(5) }
+        client.run()
+        val sent = server.heartbeats.first().body
+        assertEquals(Kat.now + 905, sent.getLong("device_unix_ts"))
+        assertEquals(1_905L, sent.getLong("monotonic_uptime_sec"))
+    }
+
     // Policy
 
     @Test
