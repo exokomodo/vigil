@@ -16,7 +16,8 @@ use rusqlite::types::Value as Sql;
 use serde_json::Value;
 use tower::ServiceExt;
 use vigil_core::{
-    DeviceKeypair, ModeratorKeypair, SignedEnvelope, sign_device_request, verify_policy,
+    DeviceKeypair, ModeratorKeypair, SignedEnvelope, sign_device_request, verify_heartbeat_answer,
+    verify_policy,
 };
 use vigil_server::clock::{ManualServerClock, ServerClock as _};
 use vigil_server::keys::{KeyError, KeySource, open_database, replace_lost_keys};
@@ -180,6 +181,16 @@ async fn every_row_is_kept_and_the_device_stays_connected() {
         answer["latest_policy_version"],
         upgraded.number("/policy/version")
     );
+    // The 0.2.0 daemon ignores the signature of the whole answer. A newer one finds it valid.
+    let (_, keypair) = open_database(&upgraded.db, &upgraded.keys(), clock.now_unix_ts())
+        .expect("the server's key");
+    let read = verify_heartbeat_answer(
+        keypair.public_key(),
+        device_id,
+        next("body").as_bytes(),
+        answer.to_string().as_bytes(),
+    );
+    assert!(read.expect("signed answer").answers_request);
     let (last_seq, heartbeats, gaps): (i64, i64, i64) = conn
         .query_row(
             "SELECT (SELECT last_heartbeat_seq FROM devices WHERE id = ?1),

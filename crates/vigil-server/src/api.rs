@@ -19,8 +19,8 @@ use vigil_core::{
     ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia, ReportedAnalysisState,
     SignedEnvelope, StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
     compute_response_code, contains_binary_data, derive_offline_secret, device_short_id,
-    render_mobileconfig, sign_server_time, starter_profile_catalog, verify_device_request,
-    verify_grant, verify_policy,
+    render_mobileconfig, sign_heartbeat_answer, sign_server_time, starter_profile_catalog,
+    verify_device_request, verify_grant, verify_policy,
 };
 
 use crate::AppState;
@@ -2513,7 +2513,7 @@ async fn device_heartbeat(
         latest_policy_version,
     );
 
-    Ok(Json(HeartbeatResponse {
+    let mut answer = HeartbeatResponse {
         server_unix_ts: now,
         latest_policy_version,
         pending_grant_ids,
@@ -2525,7 +2525,11 @@ async fn device_heartbeat(
         reads_category_reports: true,
         reads_limit_reports: true,
         next_heartbeat_sec,
-    }))
+        answer_sig_ed25519: None,
+    };
+    sign_heartbeat_answer(&state.server_keypair, &device.id, &body, &mut answer)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(answer))
 }
 
 /// Record that a released device made a signed request, and build the response. Only enrolling again
