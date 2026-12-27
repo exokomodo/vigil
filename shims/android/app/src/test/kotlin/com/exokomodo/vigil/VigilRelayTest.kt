@@ -4,11 +4,13 @@ package com.exokomodo.vigil
 
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
@@ -19,6 +21,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -30,8 +33,8 @@ private const val SYN = 0x02
 private const val RST = 0x04
 private const val ACK = 0x10
 
-/** TCP connections, from an app through Rust to a server on this computer and back. Rust is the real library. */
-class VigilTcpRelayTest {
+/** TCP connections and UDP, from an app through Rust to a server on this computer and back. Rust is the real library. */
+class VigilRelayTest {
     /** The address of this computer in its network. The relay connects to no loopback address. */
     private val here: InetAddress = DatagramSocket().use {
         // This sends nothing.
@@ -41,14 +44,15 @@ class VigilTcpRelayTest {
     private val ally = TestAlly()
     private val problems = CopyOnWriteArrayList<String>()
     private val begun = CopyOnWriteArrayList<String>()
+    private val findings = CopyOnWriteArrayList<String>()
     private val trouble = CopyOnWriteArrayList<String>()
     private val toApp = LinkedBlockingQueue<ByteArray>()
     private val open = mutableListOf<Closeable>()
     private var beginGrantUse: (String) -> Boolean = { false }
-    private lateinit var relay: VigilTcpRelay
+    private lateinit var relay: VigilRelay
 
     /** What an app does with one connection. The way to the relay loses nothing, so this never sends twice. */
-    private inner class App(private val port: Int) {
+    private inner class App(private val port: Int, private val to: InetAddress = here) {
         private var sequence = 1_000
         private var next = 0
         val received = ByteArrayOutputStream()
@@ -62,7 +66,7 @@ class VigilTcpRelayTest {
         }
 
         fun send(flags: Int, data: ByteArray = ByteArray(0)) {
-            relay.packetFromApp(segment(port, flags, sequence, next, data))
+            relay.packetFromApp(segment(to, port, flags, sequence, next, data))
             sequence += data.size
         }
 
@@ -93,11 +97,18 @@ class VigilTcpRelayTest {
         }
     }
 
-    private fun segment(port: Int, flags: Int, sequence: Int, acknowledged: Int, data: ByteArray): ByteArray {
+    private fun segment(
+        to: InetAddress,
+        port: Int,
+        flags: Int,
+        sequence: Int,
+        acknowledged: Int,
+        data: ByteArray,
+    ): ByteArray {
         val source = byteArrayOf(198.toByte(), 18, 0, 2)
         val packet = ByteBuffer.allocate(40 + data.size)
         packet.put(0x45).put(0).putShort(packet.capacity().toShort()).putInt(0).put(64).put(6).putShort(0)
-        packet.put(source).put(here.address)
+        packet.put(source).put(to.address)
         packet.putShort(40_000.toShort()).putShort(port.toShort()).putInt(sequence).putInt(acknowledged)
         packet.put(0x50).put(flags.toByte()).putShort(-1).putInt(0).put(data)
         packet.putShort(10, checksum(packet.array(), 0, 20, 0))
@@ -141,17 +152,18 @@ class VigilTcpRelayTest {
         val policy = ally.policy(1, deny = "denied.test")
         VigilRuntimeState.enforce(VigilRuntimeState.verify(pins, policy, Kat.now), null)
         VigilLiveCounters.handOver { }
-        relay = VigilTcpRelay(
+        relay = VigilRelay(
             decisions = VigilDecisions(
                 beginGrantUse = { id -> beginGrantUse(id).also { begun += id } },
                 onError = { _, message -> problems += message },
-                onFinding = {},
+                onFinding = { findings += it.kind },
             ),
             snapshot = VigilRuntimeState::snapshot,
             toApps = { packet, length -> toApp += packet.copyOf(length) },
             onError = { trouble += it },
             onLimit = { trouble += it },
             mtu = MTU,
+            tunnelAddresses = listOf("198.18.0.1", "fd00:7669:6769:6c::1"),
         )
         VigilRuntimeState.onChange = relay::recheck
         open += relay
@@ -211,6 +223,56 @@ class VigilTcpRelayTest {
         app.until { app.reset }
         assertBlocked(1)
         assertEquals(0, app.received.size())
+    }
+
+    /** The packet in which an app sends [data] over UDP. */
+    private fun datagram(port: Int, data: ByteArray): ByteArray {
+        val answered = VigilIpPacket(
+            version = 4,
+            srcIpBytes = here.address,
+            dstIpBytes = byteArrayOf(198.toByte(), 18, 0, 2),
+            dstIp = "198.18.0.2",
+            srcPort = port,
+            dstPort = 40_000,
+            isUdp = true,
+            payload = ByteArray(0),
+        )
+        return buildUdpReply(answered, data)!!
+    }
+
+    @Test
+    fun aDatagramReachesTheServerAndItsAnswerTheApp() {
+        val server = DatagramSocket(0, here).also { open += it }
+        server.soTimeout = TimeUnit.SECONDS.toMillis(SOON_SECS).toInt()
+        relay.packetFromApp(datagram(server.localPort, "ping".toByteArray()))
+        val received = DatagramPacket(ByteArray(100), 100)
+        server.receive(received)
+        assertEquals("ping", received.data.decodeToString(0, received.length))
+        server.send(DatagramPacket("pong".toByteArray(), 4, received.socketAddress))
+        val answer = parseIpTransport(toApp.poll(SOON_SECS, TimeUnit.SECONDS)!!)!!
+        assertEquals("pong", answer.payload.decodeToString())
+        assertEquals(server.localPort to 40_000, answer.srcPort to answer.dstPort)
+        assertEquals(1L, relay.status().openUdp)
+        assertBlocked(0)
+
+        // Without a policy, the flow ends.
+        VigilRuntimeState.clear()
+        VigilRuntimeState.useGrants(emptyList())
+        Thread.sleep(500)
+        relay.packetFromApp(datagram(server.localPort, "ping".toByteArray()))
+        server.soTimeout = 300
+        assertThrows(SocketTimeoutException::class.java) { server.receive(received) }
+    }
+
+    @Test
+    fun androidsOwnDnsOverTlsIsNoFindingAndThatOfAnAppIs() {
+        App(853, InetAddress.getByName("198.18.0.1")).run { until { reset } }
+        App(853).run { until { reset } }
+        assertBlocked(1)
+        // DNS over QUIC.
+        relay.packetFromApp(datagram(853, "x".toByteArray()))
+        assertBlocked(1)
+        assertEquals(listOf("BYPASS_DNS_ATTEMPT", "BYPASS_DNS_ATTEMPT"), findings)
     }
 
     @Test
@@ -274,7 +336,7 @@ class VigilTcpRelayTest {
         assertEquals(null, limits.errorsSince(before))
         val restarted = before.copy(open = 0, restarts = 2)
         assertEquals(null, restarted.limitsSince(before))
-        assertEquals("the TCP relay restarted after errors inside: 1", restarted.errorsSince(before))
+        assertEquals("the relay restarted after errors inside: 1", restarted.errorsSince(before))
     }
 
     @Test

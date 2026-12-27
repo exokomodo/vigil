@@ -9,7 +9,7 @@ guide describes more than this page, this page reflects what the code does today
 | Linux | Working client: DNS proxy, `nftables`, heartbeats |
 | macOS | Network extension shims, posture checks and profile generators. No complete client |
 | Windows | Rule compiler and policy templates. No native enforcement backend |
-| Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats, time in apps, policy sync, grants, answers to allowed DNS queries, and TCP connections of the apps after a decision. No UDP other than DNS. Tried in an emulator, never on a phone |
+| Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats, time in apps, policy sync, grants, answers to allowed DNS queries, and TCP connections and other UDP of the apps after a decision. Tried in an emulator, except for that UDP, and never on a phone |
 | iOS and iPadOS | Screen Time and packet tunnel shims, plus MDM on the server. No enrollment, heartbeat or policy sync |
 | Browser extension | Working URL and search filter, configured by managed browser policy |
 
@@ -22,7 +22,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Linux | Workspace, release binaries, Debian, Arch Linux and Fedora packages | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the packages in containers: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser, SELinux |
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
-| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups and TCP connections to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server | Release build, lint, any device or emulator, the Keystore, alarms, Device Owner, the VPN service, Android's own events about apps |
+| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server | Release build, lint, any device or emulator, the Keystore, alarms, Device Owner, the VPN service, Android's own events about apps |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
 | Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium and Firefox | The extension installed from a package, or running in another browser |
 
@@ -114,7 +114,7 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_check_apps` | Say which of those apps to suspend, which to open again, and what to report |
 | `vigil_ffi_verify_grant` | Check a signed grant, its device, its time and its use |
 | `vigil_ffi_begin_grant_use` | Begin the use of a grant |
-| `vigil_ffi_relay_start`, `vigil_ffi_relay_stop` | Start and end a [TCP relay](#carrying-tcp-connections) |
+| `vigil_ffi_relay_start`, `vigil_ffi_relay_stop` | Start and end a [relay](#carrying-connections) |
 | `vigil_ffi_relay_packet_from_app`, `vigil_ffi_relay_next_packet` | Hand over a packet of an app, and wait for one for the apps. These two take bytes and not JSON |
 | `vigil_ffi_relay_next_question` | Wait for a connection that needs a decision |
 | `vigil_ffi_relay_decide` | Decide on it like `vigil_ffi_evaluate_sni`, by the address and the name that the relay read, and tell the relay |
@@ -168,10 +168,10 @@ monotonic clock, and do not notice that the wall clock was changed.
 
 Fetching over the network, storing, and the time between two heartbeats are left to the client.
 
-### Carrying TCP connections
+### Carrying connections
 
 A VPN tunnel gets the packets of every app. What is allowed has to reach the internet from there. `crates/vigil-relay`
-does that for TCP. The Android app uses it. It is Rust without `unsafe` and without anything of Android, so the Apple
+does that for TCP and UDP. The Android app uses it. It is Rust without `unsafe` and without anything of Android, so the Apple
 tunnel could use it as well, but does not yet.
 
 The relay ends each connection of an app itself, with [`smoltcp`](https://github.com/smoltcp-rs/smoltcp), and opens its
@@ -205,7 +205,30 @@ app sees a connection that ends, and may not try the site's other addresses. So 
 if the network has no way to it, such as a public IPv6 address when the phone has only a local one. It does not notice IPv6
 that is broken further away.
 
-UDP, and with it QUIC, is not carried. Nor are fragments of IP packets and IPv6 packets with extension headers.
+**UDP** goes through the same relay, and `vigil_ffi_relay_decide` decides on it too. What one address and port of an app sends to one
+address and port outside is a flow, and it is decided on as a whole. No datagram leaves before a yes.
+
+| Flow | What happens |
+| --- | --- |
+| Starts as a QUIC connection does, on any port | The relay waits for the whole greeting, which can take more than one datagram, and asks with the site name in it. One that is not whole within 10 seconds is dropped. With `block_quic_for_monitored`, the policy blocks it |
+| To port 443, but without a QUIC greeting that can be read | The relay asks, so that the caller can report what the policy says about it, and drops it whatever the answer is. Otherwise a blocked connection could go on in a new flow without a name |
+| Anything else, such as calls and games | The relay asks with the address and the port |
+| To port 53, to the phone itself, multicast and so on | Dropped, as for TCP |
+
+- **Limits.** 512 flows. Up to 16 datagrams and 16 KiB of each wait for its decision, so 8 MiB at most. What is over a limit is dropped.
+  A flow ends after 2 minutes without data. An answer that is longer than the MTU of the tunnel is dropped.
+- **Decided on again** like TCP connections. A refused flow is remembered until the app has sent nothing for 30 seconds, and can
+  be allowed when it is decided on again.
+- **Nobody else gets in.** All flows from one port of an app share a socket, so that a server for calls can tell the app the address
+  where others reach it. Only an allowed destination may send anything back through it.
+- UDP has no reset, so the app does not learn that something was dropped.
+- The name is read once for each flow. An app that starts a second QUIC connection in the same flow is not asked about again.
+
+**The tunnel's own addresses** are given to the relay when it starts. It refuses connections to them, on every port and without a question.
+Android tries DNS over TLS at the address of its DNS server by itself, which is no way around the filter and is not reported. DNS over TLS to any other address is
+blocked and reported.
+
+Fragments of IP packets and IPv6 packets with extension headers are not carried.
 
 ## Policy sections by client
 
@@ -849,7 +872,7 @@ cargo build --release -p vigil-daemon
   and restrictions on safe boot, debugging, private DNS, VPN settings, clock changes, and additional users and profiles.
   `VigilDeviceOwnerLocks.kt` sets those that are missing and reads each one back.
 - `VigilVpnService.kt` reads packets and asks Rust about DNS and connections. `VigilDnsForwarder.kt` gets the answers to allowed DNS queries.
-  `VigilTcpRelay.kt` hands TCP packets to [the relay](#carrying-tcp-connections) and has each connection decided on.
+  `VigilRelay.kt` hands TCP packets, and UDP other than DNS, to [the relay](#carrying-connections) and has each connection decided on.
 - `VigilAccessibilityGuard.kt` watches for visits to sensitive settings screens. It does not read
   on-screen content (#57).
 - `VigilProvisioning.kt` saves the settings from a provisioning QR code made by `vigilctl android-qr`.
@@ -1066,10 +1089,10 @@ still checks each query and each answer, and the block for the apps stays. The l
 - The pinned moderator key and server settings cannot be changed. A second attempt is refused and reported.
 - Device Owner locks are applied only when a moderator key is pinned. Without one the app applies none and reports
   it. Only QR provisioning delivers a key, so a device set up with `adb` alone gets no locks.
-- **Only TCP and DNS get out.** Other UDP is dropped (#269). Browsers and most apps use TCP instead of QUIC then. To be expected, but not
-  tried: voice and video calls fail or are worse, many online games do not work, nor do VPN apps that use UDP, and the phone cannot set its
-  clock from the internet (NTP). Finding devices at home, such as a TV to cast to, does not work either.
-- A new policy, a grant and a use that begins make the app [decide on open connections again](#carrying-tcp-connections). The end of a
+- **UDP other than DNS was tried only in the unit tests**, not in an emulator or on a phone (#269). So nobody knows yet how well calls, games
+  and QUIC work. Large datagrams that Android splits into fragments are dropped. Finding devices at home, such as a TV to cast to, does not work,
+  because multicast is dropped.
+- A new policy, a grant and a use that begins make the app [decide on open connections again](#carrying-connections). The end of a
   grant and a clock that was changed count for them within a minute. Without a policy, all of them end.
 - **When the network changes**, a connection ends when Android takes its old network away, and apps have to connect again. In the
   emulator, switching Wi-Fi off reset the open connections after about 2 seconds, and new ones went over mobile data. When Wi-Fi came back, an open
@@ -1091,10 +1114,9 @@ still checks each query and each answer, and the block for the apps stays. The l
   kind, and the next heartbeat says how many. A new entry more severe than `WARN` is on disk before the call returns. Milder entries, and the count of a
   repeat within the same second, are written asynchronously. What Rust flags with a decision, such as names that are blocked because a list is missing, goes out at once the first
   time. What follows is counted, and one report a minute says how often. What was counted since the last one is lost if Android ends the app.
-- Some reports are false alarms. The VPN service reports each IPv6 packet as one that it cannot parse, and Android's own attempts at DNS
-  over TLS count as attempts to get around the filter.
+- Some reports are false alarms. The VPN service reports each IPv6 packet as one that it cannot parse.
 - **The user is told when the filter is not running**, on the start screen and in a notification that stays until it runs. That is so when
-  there is no tunnel, no policy, or the TCP relay did not start. It appears after 5 seconds, so that a normal start shows nothing. After 3
+  there is no tunnel, no policy, or the relay did not start. It appears after 5 seconds, so that a normal start shows nothing. After 3
   minutes it says to restart the phone, and then to tell the ally. The start screen has a button to try again, and lists what does not work with Vigil yet.
   Vigil allows itself to show notifications as Device Owner, and the user cannot take that back. The notification can show on the lock screen, so it names no
   app or website. The ally's reports are the same as without it.

@@ -309,9 +309,14 @@ object VigilNative {
     fun beginGrantUse(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_begin_grant_use(it) }
 
-    /** Start a TCP relay for a tunnel with this [mtu], and get its number. Throws [VigilRefusal], as all of these do. */
-    internal fun startRelay(mtu: Int): Long =
-        dataOf(invokeJson(JSONObject().put("mtu", mtu).toString()) { lib.vigil_ffi_relay_start(it) }).getLong("relay")
+    /**
+     * Start a relay for a tunnel with this [mtu], and get its number. [tunnelAddresses] exist only in the tunnel, such as
+     * that of its DNS server. Throws [VigilRefusal], as all of these do.
+     */
+    internal fun startRelay(mtu: Int, tunnelAddresses: List<String>): Long {
+        val req = JSONObject().put("mtu", mtu).put("tunnel_addresses", JSONArray(tunnelAddresses))
+        return dataOf(invokeJson(req.toString()) { lib.vigil_ffi_relay_start(it) }).getLong("relay")
+    }
 
     /** Wait for a connection that needs a decision, and get its number, or `null` if there was none in time. */
     internal fun nextRelayQuestion(relay: Long, timeoutMs: Int): Long? {
@@ -360,6 +365,7 @@ object VigilNative {
         val data = dataOf(invokeJson(ofRelay(relay)) { lib.vigil_ffi_relay_status(it) })
         return VigilRelayStatus(
             open = data.getLong("open"),
+            openUdp = data.getLong("open_udp"),
             overLimit = data.getLong("over_limit"),
             undecided = data.getLong("undecided"),
             restarts = data.getLong("restarts"),

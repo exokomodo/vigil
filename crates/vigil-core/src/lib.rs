@@ -203,8 +203,8 @@ pub use protocol::{
 };
 pub use quic::{
     QUIC_VERSION_1, QUIC_VERSION_2, QuicInitialHeader, QuicInspectResult,
-    build_test_quic_initial_packet, inspect_quic_initial, is_quic_initial_packet,
-    parse_quic_initial_header,
+    build_test_quic_initial_packet, build_test_quic_initial_part, inspect_quic_initial,
+    is_quic_initial_packet, parse_quic_initial_header,
 };
 pub use release::{
     CosignedEnvelope, CosignedKind, KEY_HOLDERS_DOMAIN_PREFIX, KeyHolderChange, KeySignature,
@@ -223,7 +223,9 @@ pub use sni::{
     extract_handshake_sni, wrap_tls_records,
 };
 pub use starter_sites::is_starter_site;
-pub use tcp_relay::{FirstStep, Greeting, MAX_GREETING_BYTES, first_step, read_greeting};
+pub use tcp_relay::{
+    FirstStep, Greeting, MAX_GREETING_BYTES, first_step, read_greeting, read_quic_greeting,
+};
 pub use unlisted_sites::{
     CATEGORY_KNOWN_SITE, CATEGORY_PAGE_PART, CATEGORY_PAGE_STEP, CATEGORY_SYSTEM, MAX_HELPER_HOSTS,
     MAX_LEARNING_SECS, MAX_UNLISTED_SITES_POLICY_BYTES, PageHost, UnlistedSites,

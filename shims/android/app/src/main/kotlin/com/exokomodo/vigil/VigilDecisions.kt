@@ -11,7 +11,7 @@ internal enum class VigilFfiOperation(val label: String) {
     DNS_QUERY("a DNS query"),
     DNS_ANSWER("a DNS answer"),
     CONNECTION("a connection"),
-    TCP_RELAY("TCP connections"),
+    RELAY("connections"),
     CLOCK("a packet"),
 }
 
@@ -87,7 +87,7 @@ internal class VigilDecisions(
         }
 
     /**
-     * The decision on a [connection] of a TCP [relay], which Rust has told the relay already. `null` when it was
+     * The decision on a [connection] of a [relay], which Rust has told the relay already. `null` when it was
      * refused because of an error, or when it ended meanwhile.
      */
     fun relayed(now: VigilRuntimeState.Snapshot, relay: Long, connection: Long): JSONObject? {

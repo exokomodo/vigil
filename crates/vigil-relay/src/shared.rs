@@ -6,28 +6,40 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Packets that may wait in each direction. TCP sends again what does not fit.
+/// Packets that may wait in each direction. TCP sends again what does not fit, and UDP may lose it.
 pub const MAX_WAITING_PACKETS: usize = 1_024;
 
-/// A connection that needs a decision.
+/// What carries a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    Tcp,
+    Udp,
+    /// UDP that starts as a QUIC connection does.
+    Quic,
+}
+
+/// A TCP connection or a UDP flow that needs a decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
     /// Names the connection in [`crate::Relay::answer`]. Not used again.
     pub connection: usize,
     /// Where the app wants to connect to.
     pub destination: SocketAddr,
-    /// The site name in the TLS greeting. Only connections to port 443 can have one.
+    pub transport: Transport,
+    /// The site name in the TLS greeting. Only TCP connections to port 443 and QUIC can have one.
     pub site_name: Option<String>,
 }
 
 /// Counts since the start. They hold no names and no addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Status {
-    /// Connections that are there now.
+    /// TCP connections that are there now.
     pub open: usize,
-    /// Connections refused because there were too many.
+    /// UDP flows that are there now, those that were refused lately included.
+    pub open_udp: usize,
+    /// TCP connections refused, and datagrams dropped, because there were too many connections or flows.
     pub over_limit: u64,
-    /// Connections ended because no decision came in time.
+    /// Connections and flows ended because no decision came in time.
     pub undecided: u64,
     /// How often an error made the relay end all connections and start afresh.
     pub restarts: u64,
@@ -50,6 +62,7 @@ struct Desk {
 #[derive(Default)]
 pub struct Counters {
     pub open: AtomicUsize,
+    pub open_udp: AtomicUsize,
     pub over_limit: AtomicU64,
     pub undecided: AtomicU64,
     pub restarts: AtomicU64,
@@ -212,6 +225,7 @@ impl Shared {
         let count = &self.counters;
         Status {
             open: count.open.load(Ordering::Relaxed),
+            open_udp: count.open_udp.load(Ordering::Relaxed),
             over_limit: count.over_limit.load(Ordering::Relaxed),
             undecided: count.undecided.load(Ordering::Relaxed),
             restarts: count.restarts.load(Ordering::Relaxed),

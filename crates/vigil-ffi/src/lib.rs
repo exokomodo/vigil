@@ -241,6 +241,9 @@ struct EvaluateSniRequest {
     dst_port: u16,
     #[serde(default)]
     is_udp: bool,
+    /// Whether a relay saw a QUIC connection start. Never taken from a caller, who gives the datagram instead.
+    #[serde(skip)]
+    is_quic: bool,
     #[serde(default)]
     domain_categories: Vec<String>,
     /// Optional compiled binary `lists.blk` artifact encoded as standard base64.
@@ -951,7 +954,7 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
         .as_deref()
         .map(vigil_core::normalize_domain)
         .filter(|s| !s.is_empty());
-    let mut is_quic_initial = false;
+    let mut is_quic_initial = req.is_quic;
 
     if let Some(ref b64) = req.payload_b64
         && !b64.trim().is_empty()
