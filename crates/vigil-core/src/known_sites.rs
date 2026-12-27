@@ -870,7 +870,7 @@ mod tests {
     #[test]
     fn a_host_chosen_by_hand_is_never_a_known_site() {
         let (list, summary) = compile();
-        let page = |name| helper_page(&section(), name, Some(&list));
+        let page = |name| helper_page(Some(&section()), name, Some(&list));
         assert_eq!(page("accounts.google.com"), PageHost::Step);
         assert_eq!(page("fonts.gstatic.com"), PageHost::Part);
         for (category, host) in helpers() {

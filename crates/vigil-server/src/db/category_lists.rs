@@ -113,7 +113,8 @@ impl WriteTransaction<'_> {
                    SELECT lower(trim(named.value))
                    FROM policies p, json_each(json_array(
                        json_extract(p.payload_jcs, '$.categories.list_bundle_sha256'),
-                       json_extract(p.payload_jcs, '$.unlisted_sites.list_sha256')
+                       json_extract(p.payload_jcs, '$.unlisted_sites.list_sha256'),
+                       json_extract(p.payload_jcs, '$.safesearch.known_sites_sha256')
                    )) named
                    WHERE p.user_id = ?1
                      AND named.value IS NOT NULL

@@ -670,6 +670,12 @@ because a policy for all devices with a higher version also replaces the ones fo
 did not report using that latest policy, those that keep it because the new version is not higher, and those that take
 policies from another moderator's key. It shows what a stored policy says, so it counts as a view of the record. The console names the server as the source; `vigilctl compare-policies` does the same without it.
 
+#### The list of known sites comes first
+
+`POST /api/v1/mod/policies` answers 409 if a policy names a list of known sites that nobody uploaded for this user. The
+name is in `unlisted_sites.list_sha256`, or in `safesearch.known_sites_sha256` for
+[hiding pictures](./protocol.md#hiding-pictures-on-unknown-sites). Upload the list first, as the console does.
+
 #### Rules that block unlisted sites
 
 `POST /api/v1/mod/policies` answers 409, and names the devices, if a policy with
@@ -677,9 +683,6 @@ policies from another moderator's key. It shows what a stored policy says, so it
 refuse the policy and keep the older one. Released devices, closed setups and devices that take another moderator's key do
 not count. A policy for a user without devices is stored, because a device that cannot enforce it is
 [refused when it enrolls](#enrollments-that-cannot-finish).
-
-It also answers 409 if nobody uploaded the list that `list_sha256` names for this user. Upload the list first, as the
-console does.
 
 A device is known to enforce the section if it said so when it enrolled, or if it enrolled as `linux` and an accepted
 heartbeat came from a release after 0.2.0. Both are what the device says about itself. A build between releases has the

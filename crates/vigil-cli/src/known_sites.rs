@@ -11,7 +11,7 @@ use serde::Serialize;
 use vigil_core::{
     BlocklistRef, CATEGORY_KNOWN_SITE, KnownSiteRole, KnownSiteSource, KnownSiteSources,
     KnownSiteText, KnownSitesSummary, ListSources, NEVER_KNOWN_CATEGORIES, PolicyBundle,
-    UnlistedSitesMode,
+    UnlistedSites, UnlistedSitesMode,
 };
 
 use crate::fetch_lists::{download, download_all, note_path, read, to_json, write};
@@ -147,8 +147,8 @@ fn explain(contents: &KnownSitesSummary) -> String {
     text
 }
 
-/// What the ally should know before signing rules that block every site that nobody listed. `list_path` is the compiled
-/// list of known sites, if they have it at hand.
+/// What the ally should know before signing rules that block every site that nobody listed, or hide pictures there.
+/// `list_path` is the compiled list of known sites, if they have it at hand.
 pub fn warnings(policy: &PolicyBundle, list_path: Option<&Path>) -> Result<Vec<String>, String> {
     let bytes = list_path
         .map(|path| fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display())))
@@ -158,15 +158,71 @@ pub fn warnings(policy: &PolicyBundle, list_path: Option<&Path>) -> Result<Vec<S
         .map(BlocklistRef::parse)
         .transpose()
         .map_err(|e| format!("invalid list of known sites: {e}"))?;
-    let Some(section) = &policy.unlisted_sites else {
-        return Ok(list
-            .map(|_| {
-                "the policy has no unlisted_sites, so no device uses the list of known sites"
-                    .to_owned()
+    let mut warnings = Vec::new();
+    if let Some(section) = &policy.unlisted_sites {
+        warnings.extend(unlisted_warnings(policy, section));
+    }
+    if policy.safesearch.hide_unknown_site_images {
+        warnings.extend(picture_warnings(policy));
+    }
+    warnings.extend(match (policy.known_sites_list(), &list) {
+        (None, Some(_)) => Some(
+            "the policy names no list of known sites, in unlisted_sites or for hiding pictures, so no device uses the \
+             one given"
+                .to_owned(),
+        ),
+        (Some(_), None) => Some(
+            "nobody checked that the policy names your list of known sites. Pass the list with --known-sites"
+                .to_owned(),
+        ),
+        (Some(digest), Some(list)) if list.verify_expected_sha256(digest).is_err() => {
+            Some(format!(
+                "the policy names another list of known sites than the one given, whose payload_sha256 is {}. A device \
+                 without the list that the policy names keeps its old policy",
+                list.payload_sha256_hex()
+            ))
+        }
+        (Some(_), Some(list)) if !list.categories().contains(&CATEGORY_KNOWN_SITE) => {
+            let opens_known = policy
+                .unlisted_sites
+                .as_ref()
+                .is_some_and(|section| section.mode == UnlistedSitesMode::KnownSites);
+            let consequence = if opens_known {
+                "only approved ones will open"
+            } else {
+                "only approved ones will have pictures"
+            };
+            (opens_known || policy.safesearch.hide_unknown_site_images).then(|| {
+                format!(
+                    "the list has no known sites, so {consequence}. Make one with compile-known-sites"
+                )
             })
-            .into_iter()
-            .collect());
+        }
+        (None, None) | (Some(_), Some(_)) => None,
+    });
+    Ok(warnings)
+}
+
+/// What hiding pictures on unknown sites means for the person.
+fn picture_warnings(policy: &PolicyBundle) -> Vec<String> {
+    let sites = if policy.known_sites_list().is_some() {
+        "that is neither on the list of known sites nor approved. Many good sites are not on it, above all small and \
+         local ones, so pictures will be missing in many places"
+    } else {
+        "that is not approved, because it names no list of known sites. That is nearly the whole web. Make a list with \
+         compile-known-sites and set safesearch.known_sites_sha256"
     };
+    vec![
+        format!(
+            "this policy hides pictures on every site {sites}. Text and links stay. Tell the person whose devices these \
+             are before you sign it"
+        ),
+        "no Vigil client follows safesearch.hide_unknown_site_images yet, so signing it hides nothing today".to_owned(),
+    ]
+}
+
+/// What blocking every site that nobody listed means.
+fn unlisted_warnings(policy: &PolicyBundle, section: &UnlistedSites) -> Vec<String> {
     let mut warnings = vec![
         "this policy blocks every site that is neither known nor approved. Only the Linux daemon can do that, with \
          Vigil's browser extension for pages. The server refuses the policy if another device would get it"
@@ -190,26 +246,7 @@ pub fn warnings(policy: &PolicyBundle, list_path: Option<&Path>) -> Result<Vec<S
             learning_secs.div_ceil(3_600)
         )
     });
-    warnings.extend(match list {
-        None => Some(
-            "nobody checked that unlisted_sites.list_sha256 is the digest of your list. Pass the list with \
-             --known-sites"
-                .to_owned(),
-        ),
-        Some(list) if list.verify_expected_sha256(&section.list_sha256).is_err() => Some(format!(
-            "unlisted_sites names another list than the one given, whose payload_sha256 is {}. A device without the \
-             list that the policy names keeps its old policy",
-            list.payload_sha256_hex()
-        )),
-        Some(list)
-            if section.mode == UnlistedSitesMode::KnownSites
-                && !list.categories().contains(&CATEGORY_KNOWN_SITE) =>
-        {
-            Some("the list has no known sites, so only approved ones will open. Make one with compile-known-sites".to_owned())
-        }
-        Some(_) => None,
-    });
-    Ok(warnings)
+    warnings
 }
 
 /// The text of the file of popular sites, and its month.

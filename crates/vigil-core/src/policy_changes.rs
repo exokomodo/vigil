@@ -111,6 +111,7 @@ pub fn policy_changes(
     changes.keywords(keywords, &new.keywords);
     changes.local_ai(local_ai, &new.local_ai);
     changes.unlisted_sites(old, new);
+    changes.hidden_pictures(old, new);
     changes.interrupts(interrupts.as_ref(), new.interrupts.as_ref());
     changes.0.sort_by_key(|change| change.effect);
     Ok(changes.0)
@@ -330,6 +331,8 @@ impl Changes {
             duckduckgo,
             block_image_search,
             block_video_search,
+            hide_unknown_site_images: _,
+            known_sites_sha256: _,
         } = old;
         for (what, old, new) in [
             ("SafeSearch on Google", *google, new.google),
@@ -837,6 +840,56 @@ impl Changes {
             |start| start_text(*start, new.not_before),
         );
         self.helper_hosts([old, new], [was, is]);
+    }
+
+    /// Compare where pictures are hidden. The list that the policy names for it can be the one of `unlisted_sites`.
+    fn hidden_pictures(&mut self, old: &PolicyBundle, new: &PolicyBundle) {
+        let hides = |policy: &PolicyBundle| policy.safesearch.hide_unknown_site_images;
+        let sites = |policy: &PolicyBundle| {
+            if policy.known_sites_list().is_some() {
+                "neither known nor approved"
+            } else {
+                "not approved, because the rules name no list of known sites"
+            }
+        };
+        match (hides(old), hides(new)) {
+            (false, false) => return,
+            (false, true) => {
+                return self.add(
+                    ChangeEffect::Tightens,
+                    format!("Hides pictures on every site that is {}", sites(new)),
+                );
+            }
+            (true, false) => {
+                return self.add(
+                    ChangeEffect::Loosens,
+                    "No longer hides pictures on sites that are neither known nor approved"
+                        .to_owned(),
+                );
+            }
+            (true, true) => {}
+        }
+        match (old.known_sites_list(), new.known_sites_list()) {
+            (Some(_), None) => self.add(
+                ChangeEffect::Tightens,
+                "Names no list of known sites anymore, so pictures are hidden on every site that is not approved"
+                    .to_owned(),
+            ),
+            (None, Some(_)) => self.add(
+                ChangeEffect::Loosens,
+                "Names a list of known sites, so pictures are no longer hidden on the sites on it".to_owned(),
+            ),
+            // The comparison of `unlisted_sites` says so already if both have that section.
+            (Some(was), Some(is))
+                if was != is && (old.unlisted_sites.is_none() || new.unlisted_sites.is_none()) =>
+            {
+                self.unclear(
+                    "Uses another list of known sites for hiding pictures. The entries of the two lists were not compared"
+                        .to_owned(),
+                );
+            }
+            _ => {}
+        }
     }
 
     /// Compare the prompts on a blocked page. Without the section the defaults apply, so they are compared too.
@@ -1957,6 +2010,63 @@ mod tests {
             assert_eq!(back.len(), 1, "{text}: {back:?}");
             assert_eq!(back[0].0, effect.opposite(), "{text}: {back:?}");
         }
+    }
+
+    fn hiding_policy(list: Option<&str>) -> PolicyBundle {
+        let mut policy = policy();
+        policy.safesearch.hide_unknown_site_images = true;
+        policy.safesearch.known_sites_sha256 = list.map(|digit| digit.repeat(64));
+        policy
+    }
+
+    #[test]
+    fn hiding_pictures_has_an_effect_and_so_does_its_list() {
+        let cases = [
+            (
+                policy(),
+                hiding_policy(Some("a")),
+                Tightens,
+                "Hides pictures on every site that is neither known nor approved",
+            ),
+            (
+                policy(),
+                hiding_policy(None),
+                Tightens,
+                "Hides pictures on every site that is not approved, because the rules name no list of known sites",
+            ),
+            (
+                hiding_policy(None),
+                hiding_policy(Some("a")),
+                Loosens,
+                "Names a list of known sites, so pictures are no longer hidden on the sites on it",
+            ),
+            (
+                hiding_policy(Some("a")),
+                hiding_policy(Some("b")),
+                Unclear,
+                "Uses another list of known sites for hiding pictures. The entries of the two lists were not compared",
+            ),
+        ];
+        for (old, new, effect, text) in cases {
+            assert_eq!(changes(&old, &new), [(effect, text.to_owned())]);
+            let back = changes(&new, &old);
+            assert_eq!(back.len(), 1, "{text}: {back:?}");
+            assert_eq!(back[0].0, effect.opposite(), "{text}: {back:?}");
+        }
+        // With `unlisted_sites`, its list is the one that counts, and a change of it is named once.
+        let mut old = listed_policy();
+        old.safesearch.hide_unknown_site_images = true;
+        let mut new = old.clone();
+        section(&mut new).list_sha256 = "b".repeat(64);
+        assert_eq!(changes(&old, &new).len(), 1);
+        new.unlisted_sites = None;
+        new.safesearch.known_sites_sha256 = Some("a".repeat(64));
+        let found = changes(&old, &new);
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0].1.starts_with("No longer blocks sites"),
+            "{found:?}"
+        );
     }
 
     #[test]

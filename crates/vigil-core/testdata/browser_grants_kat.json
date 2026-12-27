@@ -73,6 +73,21 @@
         "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"local_ai\":{\"enabled\":true},\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{},\"user_id\":\"usr_01TEST\"}",
         "signature_ed25519": "-WhljhnqK2w0Gzo5i4zS6YX0kmW3_MjdL0b6gEvYVU8aJ8OR7ET2eAkoMW_kUsRwf4nrrZrQtoPLyfK11TYnAA"
       },
+      "pictures hidden on unknown sites": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"hide_unknown_site_images\":true,\"known_sites_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "kB3dTgBH0qvNcmqMdctTeFNe2UU2dIVwZdu8PD1HplC8vqgiRRaeu6JXu0PpIw4jxV4WEBTmdukAnDrlKI_wDg"
+      },
+      "pictures hidden on unknown sites, with a list that nobody can have": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"hide_unknown_site_images\":true,\"known_sites_sha256\":\"no digest\"},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "nCnuCJ-e3KAGqSAiUgQaEOECNaHcLEnloWhLu76L274kS1uUZ0ZNm7WyzL1Zi-Uk-rvHeJu5cYLoieC_AS7zAA"
+      },
+      "pictures hidden on unknown sites, without a list": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"hide_unknown_site_images\":true,\"known_sites_sha256\":null},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "TSvhY8uT5BWEZd9ehsWtNgkQaSq_P86zIbkME-EFKPchax88figBRjj7t1iPjSrkF5KBPLfrUSuKN0PsxwSWBw"
+      },
       "prompts of which one is from a later version": {
         "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
         "payload_jcs": "{\"expires_at\":1797537300,\"interrupts\":{\"steps\":[\"pause\",\"breathe\",\"delay\"]},\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{},\"user_id\":\"usr_01TEST\"}",
@@ -110,6 +125,11 @@
         "payload_jcs": "{\"expires_at\":1797537300,\"interrupts\":{\"steps\":[\"delay\",\"breathe\",\"pause\"]},\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{},\"user_id\":\"usr_01TEST\"}",
         "signature_ed25519": "ipq1R4YyzqMRk5lPDt-4SLwsXI8VZn5qTCy8yLE1HGVADKMvcJks4fadmN9jnAZFkuO1DIozv0nxBebsoeQ5DQ"
       },
+      "a list for pictures that is a number": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"hide_unknown_site_images\":true,\"known_sites_sha256\":1},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "-ll0pWHyHY8e0cajyKny9TKDMnBU1gZiKHYwgzCYHd99F5Bhye4wdHW2Lyys3pN2zSEVr9T88vqRx-R6K49ECA"
+      },
       "a prompt that is not text": {
         "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
         "payload_jcs": "{\"expires_at\":1797537300,\"interrupts\":{\"steps\":[\"pause\",1]},\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{},\"user_id\":\"usr_01TEST\"}",
@@ -119,6 +139,11 @@
         "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
         "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":null,\"user_id\":\"usr_01TEST\"}",
         "signature_ed25519": "Qf7o-Dlq3127CGq2HhXj7NmzAOf8ZioBYdGLAPHzAv-VSODr9w8ShxtynJI0GwJ-5j3BX6N3tSkdaLbOl1YMCw"
+      },
+      "a switch for pictures that is text": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"hide_unknown_site_images\":\"yes\"},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "h3Ss622yKlXX6GJKS7XuxkV13xjPA9HMpQ8VUZNPHB1bRKKuDH1k7H5LSf6HGVcu6SaS8GSBHCGevCRmJUktCA"
       },
       "a switch that is null": {
         "moderator_key_id": "modkey_ELpoLIrRNROXHotW",

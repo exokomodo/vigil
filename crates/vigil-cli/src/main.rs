@@ -223,7 +223,7 @@ enum Commands {
         #[arg(long)]
         category_list: Option<PathBuf>,
 
-        /// The compiled list that `unlisted_sites` names. A warning says if it is another one, or holds no known sites.
+        /// The compiled list of known sites that the policy names, in `unlisted_sites` or for hiding pictures. A warning says if it is another one, or holds no known sites.
         #[arg(long)]
         known_sites: Option<PathBuf>,
 
@@ -336,8 +336,8 @@ enum Commands {
     /// Download the recommended lists of sites, check them and compile them into one `lists.blk`.
     FetchLists(fetch_lists::FetchLists),
 
-    /// Compile the list of known sites, for rules that block every site that nobody listed. Its digest goes into
-    /// `unlisted_sites.list_sha256`.
+    /// Compile the list of known sites, for rules that block every site that nobody listed, or hide pictures there. Its
+    /// digest goes into `unlisted_sites.list_sha256`, or into `safesearch.known_sites_sha256` for pictures only.
     CompileKnownSites(known_sites::CompileKnownSites),
 
     /// Verify a compiled `lists.blk` artifact's magic, SHA-256 payload digest, and optional lookup.
