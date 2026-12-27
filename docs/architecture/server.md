@@ -453,7 +453,8 @@ hosting domains in `data/shared-domains.toml`. That list is not complete, so the
 `include_subdomains` is a 400. The server takes only an app that the latest policy of that device blocks, limits, puts
 under a curfew or warns about, and any other is a 422, because an approval would change nothing. The scope is
 `app:<ID>`. `apps_to_ask_for` in the summary has these apps for each enrolled device, with what the rules do about each:
-`blocked` for `apps.deny`, `limited` for a strict limit or a curfew, and `warned` for a soft limit. `apps` is `null` if
+`blocked` for `apps.deny`, `limited` for a strict limit or a curfew, and `warned` for a soft limit. `closes_denied` says
+whether that policy has [`apps.close_denied`](./protocol.md#closing-denied-apps). `apps` is `null` if
 there is no policy or the server cannot read it. `apps_to_ask_for` in `crates/vigil-core/src/app_requests.rs` decides.
 
 - **A grant names one app, never a category.** For a rule about a category, the list has the apps of that category in

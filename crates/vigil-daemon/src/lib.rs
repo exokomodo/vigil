@@ -42,6 +42,7 @@ pub mod browsers;
 pub mod category_list;
 #[cfg(unix)]
 pub mod closer_link;
+pub mod denied_apps;
 #[cfg(target_os = "linux")]
 pub mod desktop_front;
 pub mod dns_proxy;

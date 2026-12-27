@@ -17,20 +17,36 @@ export function whyNoApps(known) {
         return null;
     return "Vigil knows of no app that your rules limit on this device. If they limit a kind of app, such as browsers, an app of that kind is listed once this device has reported time in it.";
 }
-function limitText(summary, known, device) {
+/** Whether a computer last reported that it can close apps, or null if that is unknown for the rules in force. */
+function closesApps(summary, known, device) {
     const report = summary.limit_enforcement?.find(({ device_id }) => device_id === device.id)?.report;
-    const isCurrent = report && report.policy_version === known.policy_version;
-    if (isCurrent && report.problem !== undefined) {
+    if (!report || report.policy_version !== known.policy_version)
+        return null;
+    if (report.problem !== undefined)
+        return false;
+    return device.deadman_state === "missing" ? null : true;
+}
+function limitText(summary, known, device) {
+    const closes = closesApps(summary, known, device);
+    if (closes === false) {
         return `Your rules limit this app. This device last reported that it only measures the time and does not reliably close apps. ${MAY_OPEN}`;
     }
-    if (isCurrent && device.deadman_state !== "missing") {
+    if (closes) {
         return "Your rules limit this app, and this device reported that it can close an app that is opened past its limit or in blocked hours.";
     }
     return `Your rules limit this app. It is unknown whether this device enforces that. ${MAY_OPEN}`;
 }
 function blockText(summary, known, device) {
     if (device.platform === "linux") {
-        return "Your rules block this app, but Vigil does not close an app on Linux for that yet. It opens without an approval too.";
+        if (!known.closes_denied) {
+            return "Your rules block this app, but they do not say that a computer closes it. It opens without an approval too.";
+        }
+        const closes = closesApps(summary, known, device);
+        if (closes === false) {
+            return `Your rules block this app. This device last reported that it does not reliably close apps. ${MAY_OPEN}`;
+        }
+        if (closes)
+            return "Your rules block this app, and this device reported that it can close it.";
     }
     const report = summary.app_blocks?.find(({ device_id }) => device_id === device.id)?.report;
     const isCurrent = report && report.policy_version === known.policy_version && device.deadman_state !== "missing";

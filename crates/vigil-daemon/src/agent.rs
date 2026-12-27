@@ -23,22 +23,23 @@ use vigil_core::usage::{MAX_USAGE_AGE_DAYS, local_day};
 use vigil_core::usage_collect::{categorize_app, identify_app};
 use vigil_core::{
     Anchored, AnswerRecord, AnswerTaken, AppCategory, AppId, AppLimit, AppTimeLeft, AppsConfig,
-    BrowserProblem, CategoryReport, Challenge, ClockHealth, CloserAnswer, ContentAnalysisState,
-    CryptoError, Decision, DecisionReason, DeviceClock, DeviceKeypair, EnrollmentAnswer,
-    EnrollmentError, EnrollmentRequest, GrantRefusal, GrantScope, GrantUse, GrantUses, HealthFlags,
-    HeartbeatPayload, HeartbeatResponse, JournalRecord, LimitKind, LimitProblemReason,
-    ModeratorPublicKey, OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle,
-    PolicyEvaluator, PolicyTarget, PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders,
-    ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent,
-    TelemetrySeverity, UnlockGrant, UsageAggregator, UsageReport, UseReports,
-    VerifiedHeartbeatAnswer, VerifiedPolicy, check_device_grant, check_release_holders,
-    device_short_id, heartbeat_may_be_recorded, records_use, sign_device_request, sign_heartbeat,
-    verify_heartbeat_answer, verify_policy, verify_policy_with_unlisted_sites,
+    BrowserProblem, CategoryReport, Challenge, ClockHealth, CloseOrder, CloserAnswer,
+    ContentAnalysisState, CryptoError, DENIED_APPS_RULE, Decision, DecisionReason, DeviceClock,
+    DeviceKeypair, EnrollmentAnswer, EnrollmentError, EnrollmentRequest, GrantRefusal, GrantScope,
+    GrantUse, GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse, JournalRecord,
+    LimitKind, LimitProblemReason, ModeratorPublicKey, OfflineAction, OfflineError, OfflineSecret,
+    OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget, PolicyVersionGuard,
+    ProtectionTier, ReleaseKeyHolders, ServerPublicKey, SignedEnvelope, TamperEventKind,
+    TelemetryCounters, TelemetryEvent, TelemetrySeverity, UnlockGrant, UsageAggregator,
+    UsageReport, UseReports, VerifiedHeartbeatAnswer, VerifiedPolicy, check_device_grant,
+    check_release_holders, closes_denied_app, device_short_id, heartbeat_may_be_recorded,
+    records_use, sign_device_request, sign_heartbeat, verify_heartbeat_answer, verify_policy,
+    verify_policy_with_unlisted_sites,
 };
 
 use crate::ally_requests::AllyRequests;
 use crate::app_closing::{AppClosing, CloseJob, Denied, Look, Outcome, Verdict, is_about_opening};
-use crate::app_limits::{AppLimitTracker, Moment, is_only_by_name, unnamed_browser};
+use crate::app_limits::{AppLimitTracker, Moment, stays_open, unnamed_browser};
 use crate::app_sessions;
 use crate::browser_link::{BrowserGrant, BrowserState};
 use crate::browsers::{
@@ -46,6 +47,7 @@ use crate::browsers::{
     wait_for_second_failure,
 };
 use crate::category_list::{ListFiles, digests_of};
+use crate::denied_apps::DeniedApps;
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
 use crate::extension_watch::{ExtensionFindings, ExtensionLook, ExtensionWatch};
 use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, NftablesConfig};
@@ -435,6 +437,10 @@ pub struct DaemonAgent {
     look: Option<Look>,
     /// Whether the server's last answer said that it reads reports about that.
     server_reads_limits: bool,
+    /// What became of the denied apps that were open.
+    denied_apps: DeniedApps,
+    /// Whether the server's last answer said that it reads reports about them.
+    server_reads_denied_apps: bool,
     /// What happened that the server has not acknowledged, signed and chained. `None` without a state
     /// directory, or if the journal there could not be opened.
     journal: Option<Journal>,
@@ -567,6 +573,7 @@ impl DaemonAgent {
         agent.extension_reported.pictures = state.unknown_sites_reported;
         agent.categories_reported = state.categories_reported;
         agent.limit_watch = state.limit_watch;
+        agent.denied_apps = state.denied_apps;
         agent.limit_watch.start(agent.usage_sampled_at);
         agent.closing = AppClosing::with_notices(state.notices);
         agent.ally_requests = state.ally_requests;
@@ -855,6 +862,8 @@ impl DaemonAgent {
             warnings: Warnings::default(),
             look: None,
             server_reads_limits: false,
+            denied_apps: DeniedApps::default(),
+            server_reads_denied_apps: false,
             journal: None,
             answer_record: AnswerRecord::default(),
         }
@@ -1107,6 +1116,7 @@ impl DaemonAgent {
             .categories_reported
             .clone_from(&self.categories_reported);
         state.limit_watch.clone_from(&self.limit_watch);
+        state.denied_apps.clone_from(&self.denied_apps);
         state.notices.clone_from(self.closing.notices());
         state.ally_requests.clone_from(&self.ally_requests);
         state.warned.clone_from(self.warnings.given());
@@ -1306,7 +1316,11 @@ impl DaemonAgent {
                 self.app_limits.closed(&job.app);
                 self.usage_unsaved = true;
                 self.tell_closed(job, uptime);
-                if is_enforced {
+                self.count_closed(&job.app);
+                // Another denied app may still be open.
+                if is_enforced
+                    && (job.limit_id != DENIED_APPS_RULE || self.denied_apps.none_is_open())
+                {
                     self.limit_watch.note_enforced(&job.limit_id);
                 }
                 true
@@ -1314,9 +1328,57 @@ impl DaemonAgent {
             Outcome::Changed => true,
             Outcome::Failed(problem) => {
                 self.limit_watch.note_failed(&job.limit_id, problem);
+                self.count_not_closed(&job.app, Some(&job.order), problem);
                 false
             }
         }
+    }
+
+    /// Whether the policy says to close `app` because it denies it by name.
+    fn closes_by_name(&self, app: &AppId) -> bool {
+        let policy = self.active_policy.as_ref();
+        policy.is_some_and(|policy| closes_denied_app(&policy.apps, app.as_str()))
+    }
+
+    /// Count that `app` was closed, if the policy denies it by name. It does not matter which rule closed it.
+    fn count_closed(&mut self, app: &AppId) {
+        if self.closes_by_name(app) {
+            self.denied_apps.note_closed(app);
+            self.usage_unsaved = true;
+        }
+    }
+
+    /// Count that the process of `order`, which is `app`, was not closed, if the policy denies it by name.
+    fn count_not_closed(
+        &mut self,
+        app: &AppId,
+        order: Option<&CloseOrder>,
+        problem: LimitProblemReason,
+    ) {
+        if self.closes_by_name(app) {
+            self.denied_apps.note_not_closed(app, order, problem);
+            self.usage_unsaved = true;
+        }
+    }
+
+    /// Queue what the ally has to know about denied apps that were open. Returns whether that queued an event.
+    ///
+    /// The reports wait until the server says that it reads them.
+    fn report_denied_apps(&mut self) -> bool {
+        if !self.server_reads_denied_apps || self.released || self.unenrolled {
+            return false;
+        }
+        let reports = self.denied_apps.take_reports();
+        for (severity, report) in &reports {
+            self.pending_events.push(TelemetryEvent {
+                event_id: format!("evt_{}", Uuid::new_v4().simple()),
+                ts: self.clock.high_water_unix_ts(),
+                severity: *severity,
+                kind: report.kind(),
+                metadata: serde_json::json!(report),
+            });
+        }
+        !reports.is_empty()
     }
 
     /// Tell whoever used the app of `job` that it was closed at `uptime`, on the clock of [`Look`].
@@ -1365,7 +1427,7 @@ impl DaemonAgent {
             tracing::error!(error = %err, "could not apply the policy that waited for its lists");
         }
         let list_reported = self.recheck_lists();
-        let reported = self.report_categories() | self.report_limits();
+        let reported = self.report_categories() | self.report_limits() | self.report_denied_apps();
         if self.collect_telemetry() || self.usage_unsaved || list_reported || reported {
             self.usage_unsaved = !self.save_at(self.usage_sampled_at);
         }
@@ -1643,6 +1705,12 @@ impl DaemonAgent {
         }
         let at = self.moment_of_look(Some(sample.utc_offset_min), monotonic_secs, wall_unix_ts);
         let (evaluator, single_use) = self.app_evaluators();
+        self.denied_apps.follow(
+            local_day(at.clock.trusted_now(), sample.utc_offset_min),
+            evaluator.policy().policy_version,
+            self.server_reads_denied_apps,
+            at.clock.trusted_now(),
+        );
         let in_front = sample.app.as_ref().filter(|_| !sample.idle).zip(front);
         let is_certain = in_front.is_some() || (sample.app.is_none() && !sample.idle);
         if is_certain
@@ -1651,6 +1719,7 @@ impl DaemonAgent {
                 .take_closed_window(in_front.map(|(app, (front, _))| (front, app)))
         {
             self.app_limits.closed(&job.app);
+            self.count_closed(&job.app);
             if let Some(uptime) = self.closing.looked_at() {
                 self.tell_closed(&job, uptime);
             }
@@ -1670,6 +1739,7 @@ impl DaemonAgent {
         self.note_denials(&evaluator, &single_use, at);
 
         let mut ran_on = Vec::new();
+        let mut denied_ran_on = None;
         for denied in &denied {
             let of_app = in_front.filter(|(app, _)| **app == denied.app);
             let (app, decision) = (&denied.app, &denied.decision);
@@ -1689,13 +1759,18 @@ impl DaemonAgent {
                     verdict = self.verdict(front, app, &decision, &id);
                     limit_id = id;
                 }
-                self.note_verdict(verdict, app, &limit_id, at);
+                self.note_verdict(verdict, (front.0, app), &limit_id, at);
             }
             let stays = matches!(verdict, Verdict::RanBefore | Verdict::FirstInFront);
             if stays && !denied.has_opened {
                 ran_on.push(limit_id);
+                if closes_denied_app(&evaluator.policy().apps, app.as_str()) {
+                    let order = of_app.and_then(|(_, (front, _))| front.order.as_ref());
+                    denied_ran_on = Some((app, order));
+                }
             }
         }
+        self.usage_unsaved |= self.denied_apps.note_ran_on(denied_ran_on);
         self.limit_watch
             .note_denied(ran_on.iter().map(String::as_str));
         self.follow_notices(&evaluator, &single_use, in_front, !sample.idle, at);
@@ -1709,8 +1784,9 @@ impl DaemonAgent {
         let Some((app, front)) = in_front else {
             return;
         };
-        let mut by_rule = denied.iter().filter(|d| !is_only_by_name(&d.decision));
-        let is_denied = by_rule.any(|denied| denied.app == *app);
+        let is_denied = denied.iter().any(|denied| {
+            denied.app == *app && !stays_open(&evaluator, app.as_str(), &denied.decision)
+        });
         if is_denied {
             // Judged above.
         } else if self.closing.opened_denied(front.0) {
@@ -1735,9 +1811,10 @@ impl DaemonAgent {
         }
         if let Some((app, (front, by_name))) = in_front {
             let category = categorize_app(app).0.as_str();
-            let is_covered = evaluator
-                .strict_rule_for(app.as_str(), &[category])
-                .is_some();
+            let is_covered = self.closes_by_name(app)
+                || evaluator
+                    .strict_rule_for(app.as_str(), &[category])
+                    .is_some();
             self.closing.remember(front, app, by_name, is_covered);
         }
         let apps = self.closing.notices().apps();
@@ -1789,8 +1866,12 @@ impl DaemonAgent {
         let today = local_day(trusted_now, offset);
         let same_day = today == local_day(wall_unix_ts, offset);
         let mut policy = policy.clone();
-        // Nothing closes an app for that, so it ends no time.
-        policy.apps.deny.clear();
+        // A name for which nothing closes the app ends no time.
+        let apps = policy.apps.clone();
+        policy
+            .apps
+            .deny
+            .retain(|name| closes_denied_app(&apps, name));
         let evaluator = PolicyEvaluator::new(policy).with_grants(self.active_grants.clone());
         let uses = self.dns_proxy.grant_ledger().uses().borrow().clone();
 
@@ -1890,7 +1971,7 @@ impl DaemonAgent {
         match self.denied_when_opened(evaluator, single_use, app, at) {
             Some((decision, limit_id)) => {
                 let verdict = self.verdict(front, app, &decision, &limit_id);
-                self.note_verdict(verdict, app, &limit_id, at);
+                self.note_verdict(verdict, (front.0, app), &limit_id, at);
             }
             None => self.closing.let_go(app),
         }
@@ -1939,23 +2020,24 @@ impl DaemonAgent {
     }
 
     /// Note what already speaks against closing `app`, or against that it helps.
-    fn note_verdict(&mut self, verdict: Verdict, app: &AppId, limit_id: &str, at: Moment) {
-        match verdict {
-            Verdict::Refused => {
-                self.limit_watch
-                    .note_failed(limit_id, LimitProblemReason::Refused);
-            }
-            Verdict::FirstInFront => {
-                self.limit_watch
-                    .note_failed(limit_id, LimitProblemReason::StillRunning);
-            }
-            Verdict::CloseAgain => {
-                self.limit_watch
-                    .note_failed(limit_id, LimitProblemReason::StillRunning);
-                self.app_limits
-                    .went_past(app, &[categorize_app(app).0.as_str()], at);
-            }
-            Verdict::RanBefore | Verdict::HasNotice | Verdict::Close | Verdict::Wait => {}
+    fn note_verdict(
+        &mut self,
+        verdict: Verdict,
+        (front, app): (&FrontProcess, &AppId),
+        limit_id: &str,
+        at: Moment,
+    ) {
+        let problem = match verdict {
+            Verdict::Refused => LimitProblemReason::Refused,
+            Verdict::FirstInFront | Verdict::CloseAgain => LimitProblemReason::StillRunning,
+            Verdict::RanBefore | Verdict::HasNotice | Verdict::Close | Verdict::Wait => return,
+        };
+        self.limit_watch.note_failed(limit_id, problem);
+        if verdict != Verdict::CloseAgain {
+            self.count_not_closed(app, front.order.as_ref(), problem);
+        } else if limit_id != DENIED_APPS_RULE {
+            self.app_limits
+                .went_past(app, &[categorize_app(app).0.as_str()], at);
         }
     }
 
@@ -2579,6 +2661,7 @@ impl DaemonAgent {
         self.server_reads_versions = Some(answer.reads_browser_versions);
         self.server_reads_categories = answer.reads_category_reports;
         self.server_reads_limits = answer.reads_limit_reports;
+        self.server_reads_denied_apps = answer.reads_denied_app_reports;
         // The version in the answer also confirms that the usage in the heartbeat was stored. Without
         // it, the usage is sent again.
         self.server_usage_version = answer.usage_schema_version.unwrap_or(0);
@@ -3184,16 +3267,20 @@ fn foreground_read(sample: Option<&ForegroundSample>, look: Option<&Look>) -> Fo
     }
 }
 
-/// The ID of the limit or curfew because of which `decision` denies `app`, if it is one.
+/// The ID of the rule because of which `decision` denies `app`, if it is one that closes apps: a limit, a curfew, or
+/// [`DENIED_APPS_RULE`].
 fn rule_that_denied(
     evaluator: &PolicyEvaluator,
     app: &AppId,
     decision: &Decision,
 ) -> Option<String> {
+    let by_name =
+        || closes_denied_app(&evaluator.policy().apps, app.as_str()).then_some(DENIED_APPS_RULE);
     let id = match decision {
-        Decision::Deny(DecisionReason::ClockTamperFailClosed) => {
-            evaluator.strict_rule_for(app.as_str(), &[categorize_app(app).0.as_str()])
-        }
+        Decision::Deny(DecisionReason::ExplicitDeny) => by_name(),
+        Decision::Deny(DecisionReason::ClockTamperFailClosed) => evaluator
+            .strict_rule_for(app.as_str(), &[categorize_app(app).0.as_str()])
+            .or_else(by_name),
         _ => limit_that_denied(decision),
     };
     id.map(str::to_owned)

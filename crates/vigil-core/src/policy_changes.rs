@@ -162,8 +162,8 @@ fn is_unset(value: &Value) -> bool {
     }
 }
 
-/// Said with every change to `apps.close_denied`. Take the brackets out when a client starts to follow it.
-const CLOSING: &str = "denied apps on computers (no Vigil client does that yet)";
+/// Said with every change to `apps.close_denied`. Change the brackets when another client starts to follow it.
+const CLOSING: &str = "denied apps on computers (only the Linux client does that)";
 
 /// Said with every change to `interrupts`, so that nobody expects an effect elsewhere. Change the brackets when another
 /// client or page starts to follow the section.
@@ -1874,7 +1874,7 @@ mod tests {
         old.apps.deny = vec!["steam".to_owned(), " supertux".to_owned()];
         let mut new = old.clone();
         new.apps.close_denied = true;
-        let ending = "denied apps on computers (no Vigil client does that yet), also those that run already. \
+        let ending = "denied apps on computers (only the Linux client does that), also those that run already. \
                       Denied there: \"steam\", \"supertux\"";
         assert_eq!(
             changes(&old, &new),

@@ -69,7 +69,7 @@ test("a device without an app to ask for says why, and unknown is not none", () 
 
 function note(platform, restrictions, reports = {}, state = "healthy") {
   const device = { id: "dev_1", platform, deadman_state: state };
-  const known = { device_id: "dev_1", policy_version: 2, apps: [{ app: "a", restrictions }] };
+  const known = { device_id: "dev_1", policy_version: 2, apps: [{ app: "a", restrictions }], closes_denied: reports.closes };
   const status = (report) => (report === undefined ? [] : [{ device_id: "dev_1", reported_at: 1, report }]);
   const summary = {
     user_id: "usr_1",
@@ -108,6 +108,12 @@ test("the note says that a device blocks an app only while its report says so", 
   assert.match(note("android", ["blocked"], { blocks }, "missing"), /unknown/);
   assert.match(note("android", ["blocked"]), /unknown/);
   assert.match(note("macos", ["blocked"]), /unknown/);
-  assert.match(note("linux", ["blocked"]), /does not close an app on Linux/);
+  assert.match(note("linux", ["blocked"], { limits: { policy_version: 2 } }), /do not say that a computer closes it/);
+  const closes = true;
+  const limits = { policy_version: 2 };
+  assert.match(note("linux", ["blocked"], { closes }), /unknown whether this device does/);
+  assert.match(note("linux", ["blocked"], { closes, limits }), /reported that it can close it/);
+  assert.match(note("linux", ["blocked"], { closes, limits }, "missing"), /unknown whether this device does/);
+  assert.match(note("linux", ["blocked"], { closes, limits: { ...limits, problem: "refused" } }), /not reliably close/);
   assert.match(note("ios", ["blocked"]), /blocks no apps on an iPhone/);
 });
