@@ -1,39 +1,87 @@
 //! Which grants for one use the server still hears about, so that an ally can see whether they were used.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use vigil_core::{GrantUses, MAX_ONE_USE_GRANTS, UnlockGrant, records_use};
 
-/// The grants for one use that this device has applied, by ID, with the time at which each expires.
+/// The grants for one use that this device has applied.
 ///
 /// A grant stays until the server has heard about it after it expired. Only then is it certain that it was not used.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct UseReports(BTreeMap<String, u64>);
+pub struct UseReports {
+    /// By ID.
+    grants: BTreeMap<String, ReportedGrant>,
+    /// A grant that began before this may have been used without a record. 0 if there is none.
+    unsure_until: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct ReportedGrant {
+    expires_at: u64,
+    /// Whether it may have been used without a record. Then it is never reported as not used.
+    unsure: bool,
+}
 
 impl UseReports {
-    /// Report on those of `grants` that are for one use, unless they expired before `now`. Returns whether any is new.
-    pub fn add(&mut self, grants: &[UnlockGrant], now: u64) -> bool {
-        let before = self.0.len();
-        for grant in grants {
-            if records_use(grant) && grant.expires_at >= now {
-                self.0.insert(grant.grant_id.clone(), grant.expires_at);
-            }
+    /// For a device whose saved state is from before it kept what is uncertain. `last_active` is the latest time that it
+    /// knew. That daemon may have let a grant be used without a record.
+    #[must_use]
+    pub const fn after_upgrade(last_active: u64) -> Self {
+        Self {
+            grants: BTreeMap::new(),
+            unsure_until: last_active,
         }
-        self.0.len() != before
     }
 
-    /// When the use of each grant ends, or `None` if it has not begun. If there are more than the server reads, those
-    /// that expire first are sent first.
+    /// Report on those of `grants` that are for one use, unless they expired before `now`. Returns whether that changed
+    /// anything.
+    pub fn add(&mut self, grants: &[UnlockGrant], now: u64) -> bool {
+        let before = self.grants.len();
+        // The others stay until the server has heard of them, and it never hears that one of these was not used.
+        self.grants
+            .retain(|_, grant| !grant.unsure || grant.expires_at >= now);
+        let mut changed = self.grants.len() != before;
+        for grant in grants {
+            if records_use(grant) && grant.expires_at >= now {
+                self.grants
+                    .entry(grant.grant_id.clone())
+                    .or_insert_with(|| {
+                        changed = true;
+                        ReportedGrant {
+                            expires_at: grant.expires_at,
+                            unsure: grant.not_before <= self.unsure_until,
+                        }
+                    });
+            }
+        }
+        changed
+    }
+
+    /// The uses of the grants with these IDs have begun and could not be saved.
+    pub fn doubt(&mut self, ids: &BTreeSet<String>) {
+        for id in ids {
+            if let Some(grant) = self.grants.get_mut(id) {
+                grant.unsure = true;
+            }
+        }
+    }
+
+    /// When the use of each grant ends, or `None` if it has not begun. A grant of which that is not certain is left out.
+    /// If there are more than the server reads, those that expire first are sent first.
     #[must_use]
     pub fn to_send(&self, uses: &GrantUses) -> Option<BTreeMap<String, Option<u64>>> {
-        let mut grants: Vec<_> = self.0.iter().map(|(id, end)| (end, id)).collect();
-        grants.sort_unstable();
+        let mut grants: Vec<_> = self
+            .grants
+            .iter()
+            .map(|(id, grant)| (grant, id, uses.ends_at(id)))
+            .filter(|(grant, _, ends_at)| ends_at.is_some() || !grant.unsure)
+            .collect();
+        grants.sort_unstable_by_key(|(grant, id, _)| (grant.expires_at, *id));
         let report: BTreeMap<_, _> = grants
             .into_iter()
             .take(MAX_ONE_USE_GRANTS)
-            .map(|(_, id)| (id.clone(), uses.ends_at(id)))
+            .map(|(_, id, ends_at)| (id.clone(), ends_at))
             .collect();
         (!report.is_empty()).then_some(report)
     }
@@ -41,8 +89,8 @@ impl UseReports {
     /// The server has stored `sent`. Forget the grants in it that had expired by then. `until` is the earlier of the
     /// device's time when it made the report and the server's time when it stored it.
     pub fn acknowledge(&mut self, sent: &BTreeMap<String, Option<u64>>, until: u64) {
-        self.0
-            .retain(|id, expires_at| *expires_at >= until || !sent.contains_key(id));
+        self.grants
+            .retain(|id, grant| grant.expires_at >= until || !sent.contains_key(id));
     }
 }
 
@@ -99,6 +147,27 @@ mod tests {
         assert_eq!(reports.to_send(&uses), Some(sent.clone()));
         reports.acknowledge(&sent, NOW + 61);
         assert_eq!(reports.to_send(&uses), None);
+    }
+
+    #[test]
+    fn a_grant_that_may_have_been_used_is_never_reported_as_not_used() {
+        let mut uses = GrantUses::default();
+        let mut reports = UseReports::after_upgrade(NOW);
+        let old = grant("old", NOW + 60);
+        let later = UnlockGrant {
+            not_before: NOW + 1,
+            ..grant("later", NOW + 60)
+        };
+        reports.add(&[old.clone(), later], NOW);
+        let only_later = BTreeMap::from([("later".to_owned(), None)]);
+        assert_eq!(reports.to_send(&uses), Some(only_later));
+        reports.doubt(&BTreeSet::from(["later".to_owned(), "unknown".to_owned()]));
+        assert_eq!(reports.to_send(&uses), None);
+        uses.begin(&old, NOW);
+        let only_old = BTreeMap::from([("old".to_owned(), Some(NOW + 60))]);
+        assert_eq!(reports.to_send(&uses), Some(only_old));
+        assert!(reports.add(&[], NOW + 61));
+        assert_eq!(reports, UseReports::after_upgrade(NOW));
     }
 
     #[test]

@@ -154,9 +154,10 @@ pub struct DaemonState {
     /// Uses of single-use grants. Files from before they were recorded do not have it.
     #[serde(default)]
     pub grant_uses: GrantUses,
-    /// The grants for one use that the server still hears about. Files from before that was reported do not have it.
+    /// The grants for one use that the server still hears about. [`StateStore::load`] always returns some, also from
+    /// files from before it was kept. Some of those have a `use_reports`, which does not say what is uncertain.
     #[serde(default)]
-    pub use_reports: UseReports,
+    pub grant_reports: Option<UseReports>,
     /// Hashes of the releases and key holder changes that were refused, so that each is reported once.
     #[serde(default)]
     pub refused_releases: BTreeSet<String>,
@@ -227,7 +228,7 @@ impl DaemonState {
             unreadable_grants: BTreeSet::new(),
             refused_policy: None,
             grant_uses: GrantUses::default(),
-            use_reports: UseReports::default(),
+            grant_reports: Some(UseReports::default()),
             refused_releases: BTreeSet::new(),
             last_heartbeat_ack_at: None,
             app_limits: AppLimitTracker::default(),
@@ -543,7 +544,11 @@ pub fn read_saved(dir: &Path) -> Result<Option<DaemonState>, StateError> {
             found: format,
         });
     }
-    let state: DaemonState = serde_json::from_slice(&raw).map_err(invalid)?;
+    let mut state: DaemonState = serde_json::from_slice(&raw).map_err(invalid)?;
+    let last_active = state.clock_high_water;
+    state
+        .grant_reports
+        .get_or_insert_with(|| UseReports::after_upgrade(last_active));
     match (format, &state.release_holders) {
         (FORMAT, Some(_)) | (FORMAT_WITH_ONE_KEY, None) => Ok(Some(state)),
         (FORMAT | FORMAT_WITH_ONE_KEY, _) => {

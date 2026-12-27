@@ -543,7 +543,9 @@ An older server refuses a heartbeat with this field. A device therefore sends it
 
 The Linux daemon names a grant from the heartbeat after the one with which it fetched it, until the server has acknowledged a
 report made after the grant expired. It keeps that list across restarts. Uses that the browser extension began count too, once
-the extension has told the daemon. [The server page](./server.md#approvals-for-one-use) says who sees what.
+the extension has told the daemon. A grant that may have been used without a record is left out until its use is known. That
+is so if the use could not be saved, and for a grant from before an upgrade from a version that did not keep this. [The server
+page](./server.md#approvals-for-one-use) says who sees what.
 
 ### Other users and profiles
 
