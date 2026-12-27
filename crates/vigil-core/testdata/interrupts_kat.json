@@ -1,0 +1,53 @@
+{
+  "accepted": {
+    "no section": { "section": null, "prompts": ["pause", "delay", "ally_prompt", "block"], "window_minutes": 30, "delay_seconds": 60 },
+    "nothing set": { "section": {}, "prompts": ["pause", "delay", "ally_prompt", "block"], "window_minutes": 30, "delay_seconds": 60 },
+    "everything set, and a field from a later version": {
+      "section": { "steps": ["pause", "pause", "delay", "ally_prompt"], "window_minutes": 45, "delay_seconds": 90, "later": true },
+      "prompts": ["pause", "pause", "delay", "ally_prompt"], "window_minutes": 45, "delay_seconds": 90
+    },
+    "the least of everything": {
+      "section": { "steps": ["pause"], "window_minutes": 5, "delay_seconds": 10 },
+      "prompts": ["pause", "pause", "pause", "pause"], "window_minutes": 5, "delay_seconds": 10
+    },
+    "the most of everything": {
+      "section": { "steps": ["block", "block", "block", "block"], "window_minutes": 1440, "delay_seconds": 300 },
+      "prompts": ["block", "block", "block", "block"], "window_minutes": 1440, "delay_seconds": 300
+    },
+    "the last prompt stays": {
+      "section": { "steps": ["delay", "ally_prompt"] },
+      "prompts": ["delay", "ally_prompt", "ally_prompt", "ally_prompt"], "window_minutes": 30, "delay_seconds": 60
+    },
+    "an unknown prompt, and nothing gentler after it": {
+      "section": { "steps": ["pause", "breathe", "delay", "ally_prompt"] },
+      "prompts": ["pause", "block", "block", "block"], "window_minutes": 30, "delay_seconds": 60
+    },
+    "an unknown prompt first": {
+      "section": { "steps": ["breathe", "pause"] },
+      "prompts": ["block", "block", "block", "block"], "window_minutes": 30, "delay_seconds": 60
+    },
+    "names that are only like a prompt": {
+      "section": { "steps": ["Pause", "", "constructor", "0"] },
+      "prompts": ["block", "block", "block", "block"], "window_minutes": 30, "delay_seconds": 60
+    }
+  },
+  "refused": {
+    "a list": ["pause"],
+    "text": "pause",
+    "no prompt": { "steps": [] },
+    "too many prompts": { "steps": ["pause", "pause", "pause", "pause", "pause"] },
+    "too many prompts, all unknown": { "steps": ["a", "b", "c", "d", "e"] },
+    "prompts that are null": { "steps": null },
+    "a prompt that is a number": { "steps": ["pause", 1] },
+    "a gentler prompt after a firmer one": { "steps": ["pause", "block", "ally_prompt"] },
+    "a gentler prompt after a firmer one, with an unknown one between": { "steps": ["delay", "breathe", "pause"] },
+    "too short a window": { "window_minutes": 4 },
+    "too long a window": { "window_minutes": 1441 },
+    "a window that is no whole number": { "window_minutes": 30.5 },
+    "a window that is null": { "window_minutes": null },
+    "too short a wait": { "delay_seconds": 9 },
+    "too long a wait": { "delay_seconds": 301 },
+    "a wait below zero": { "delay_seconds": -60 },
+    "a wait that is text": { "delay_seconds": "60" }
+  }
+}

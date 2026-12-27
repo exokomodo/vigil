@@ -4,6 +4,7 @@
 // neither make nor change one. They can still hold one back: a signature does not say that a time is recent. These
 // are `verify_grant` and `verify_policy_with_unlisted_sites` in crates/vigil-core/src/crypto.rs and `verify_server_time` in protocol.rs. Both sides are tested with
 // crates/vigil-core/testdata/browser_grants_kat.json and unlisted_sites_kat.json.
+import { readInterrupts } from "./interrupts.js";
 const GRANT_DOMAIN_PREFIX = "exokomodo-vigil:grant:v1\n";
 const POLICY_DOMAIN_PREFIX = "exokomodo-vigil:policy:v1\n";
 /** For a policy with `unlisted_sites`, so that a client from before that section refuses it. */
@@ -17,8 +18,6 @@ const MAX_DRIFT_SECS = 300;
 const MAX_LEARNING_SECS = 14 * 86_400;
 const MAX_HELPER_HOSTS = 500;
 const MAX_POLICY_BYTES = 400_000;
-/** The prompts of `interrupts` in crates/vigil-core/src/interrupts.rs, from gentle to firm. */
-const PROMPTS = ["pause", "delay", "ally_prompt", "block"];
 const SCOPES_WITH_VALUE = new Set(["allow_domain", "allow_app"]);
 const SCOPES_WITHOUT_VALUE = new Set([
     "captive_portal_bypass",
@@ -150,24 +149,6 @@ function isUnlistedSites(section, notBefore, policyBytes) {
     const hosts = lists.flat();
     return areHosts && new Set(hosts).size === hosts.length;
 }
-function isWithin(value, least, most) {
-    return isCount(value) && value >= least && value <= most;
-}
-/**
- * `check_interrupts` in crates/vigil-core/src/interrupts.rs: whether a device accepts this `section` of a policy. Nothing
- * here follows the section yet. A prompt from a later version is no reason to refuse the policy.
- */
-function isInterrupts(section) {
-    if (!isObject(section))
-        return false;
-    const { steps = PROMPTS, window_minutes = 30, delay_seconds = 60 } = section;
-    if (!isTextList(steps) || !isWithin(steps.length, 1, 4))
-        return false;
-    const known = steps.map((step) => PROMPTS.indexOf(step)).filter((firmness) => firmness >= 0);
-    return (known.every((firmness, index) => firmness >= (known[index - 1] ?? 0)) &&
-        isWithin(window_minutes, 5, 1_440) &&
-        isWithin(delay_seconds, 10, 300));
-}
 /** `null` is a section too, which no device accepts. */
 function hasUnlistedSites(policy) {
     return isObject(policy) && "unlisted_sites" in policy;
@@ -181,8 +162,8 @@ function parsePolicy(policy, deviceId) {
     if (block_unlisted_sites && !isUnlistedSites(policy.unlisted_sites, policy.not_before, policyBytes)) {
         return null;
     }
-    // `null` is no section here, as in Rust.
-    if ((policy.interrupts ?? null) !== null && !isInterrupts(policy.interrupts)) {
+    const interrupts = readInterrupts(policy.interrupts);
+    if (!interrupts) {
         return null;
     }
     const { user_id, policy_version, safesearch = {}, local_ai = {} } = policy;
@@ -201,7 +182,15 @@ function parsePolicy(policy, deviceId) {
     if (!isTextList(excluded_sites)) {
         return null;
     }
-    return { user_id, policy_version, block_image_search, block_video_search, block_unlisted_sites, excluded_sites };
+    return {
+        user_id,
+        policy_version,
+        block_image_search,
+        block_video_search,
+        block_unlisted_sites,
+        excluded_sites,
+        interrupts,
+    };
 }
 /**
  * What the envelope holds, or `null` unless the ally with the key `allyPublicKey` signed it as what `prefixFor` says

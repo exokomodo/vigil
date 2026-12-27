@@ -222,6 +222,8 @@ reimplements `RegistrableDomain::from_host` in `crates/vigil-core/src/content.rs
 has the rules of `crates/vigil-core/src/grant_use.rs` and the names of `PageHost` in `unlisted_sites.rs` there.
 `browser-ext/src/page-exclusions.ts` reimplements `crates/vigil-core/src/page_exclusions.rs`, both are tested with
 `page_exclusions_kat.json` there, and `browser-ext/src/private-sites.ts` is a copy of `data/page-exclusions.toml`.
+`browser-ext/src/interrupts.ts` reads the prompts of a policy like `Interrupts` and `check_interrupts` in
+`crates/vigil-core/src/interrupts.rs`, and both are tested with `interrupts_kat.json` there.
 Change each pair together.
 
 ### Verification before claiming done

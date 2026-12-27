@@ -3,37 +3,46 @@
 // What `blocked.html` says when somebody searched for something that people get help for. It should read like a friend
 // who steps in: no blame, no counting, and never the words of the search.
 import { helpFor } from "./help.js";
+import { promptIn } from "./interrupts.js";
 const WORDS = {
-    1: {
+    pause: {
         title: "Let's take a second.",
         text: [
             "This search stays closed in this browser. Nothing bad has happened, and Vigil has not told anybody.",
             "What would help right now?",
         ],
-        messageFirst: false,
     },
-    2: {
-        title: "Still a rough moment?",
+    delay: {
+        title: "A rough moment?",
         text: [
-            "Get up, drink some water, look out of a window. There is no hurry.",
-            "This search stays closed, and Vigil has not told anybody.",
+            "Get up, drink some water, look out of a window. This page waits here with you.",
+            "This search stays closed after the wait too, and Vigil has not told anybody.",
         ],
-        messageFirst: false,
     },
-    3: {
+    ally_prompt: {
         title: "You don't have to do this alone.",
         text: [
             "Would you like to write to somebody you trust? A few words are enough.",
             "This search stays closed, and Vigil has not told anybody.",
         ],
-        messageFirst: true,
+    },
+    block: {
+        title: "This stays closed.",
+        text: [
+            "That is what you wanted Vigil for, and you can leave this page now. Vigil has not told anybody.",
+            "If it is hard right now, you don't have to be alone with it.",
+        ],
     },
 };
-/** The words for a block with this reason and detail, or null if it is about something else. */
-export function kindWords(reason, detail, moment) {
-    if (helpFor(reason, detail).length === 0) {
+/** The words for the block page at `address`, or null if the block is about something else. */
+export function kindWords(address) {
+    if (helpFor(address.get("reason"), address.get("detail")).length === 0) {
         return null;
     }
-    // From the address of the block page, which can hold anything.
-    return WORDS[moment === "2" ? 2 : moment === "3" ? 3 : 1];
+    const { prompt, waitSecs } = promptIn(address);
+    return { ...WORDS[prompt], messageFirst: prompt === "ally_prompt", waitSecs: prompt === "delay" ? waitSecs : null };
+}
+/** `secs` as the time that is left, such as 1:05. */
+export function timeLeft(secs) {
+    return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
 }

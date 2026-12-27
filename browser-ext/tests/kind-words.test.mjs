@@ -9,21 +9,26 @@ import * as distWords from "../dist/kind-words.js";
 import * as distMoments from "../dist/moments.js";
 import * as tsMoments from "../src/moments.ts";
 
-const { kindWords } = distWords;
+const { kindWords, timeLeft } = distWords;
+const PROMPTS = ["pause", "delay", "ally_prompt", "block"];
 const DENY = "search_query_keyword_deny";
 const EXPLICIT = "cc0-explicit-terms-v1:q:porn";
 
-test("a blocked search that people get help for has kind words, which change with the moment", () => {
+const wordsFor = (prompt, { reason = DENY, detail = EXPLICIT, ...more } = {}) =>
+  kindWords(new URLSearchParams({ reason, detail, prompt, ...more }));
+
+test("a blocked search that people get help for has kind words, and others for each prompt", () => {
   for (const detail of [EXPLICIT, "cc0-gambling-terms-v1:form:free bet"]) {
-    const titles = ["1", "2", "3"].map((moment) => kindWords(DENY, detail, moment).title);
-    assert.equal(new Set(titles).size, 3);
+    const titles = PROMPTS.map((prompt) => wordsFor(prompt, { detail }).title);
+    assert.equal(new Set(titles).size, 4);
   }
-  assert.equal(kindWords(DENY, EXPLICIT, "3").messageFirst, true);
+  assert.deepEqual(PROMPTS.map((prompt) => wordsFor(prompt).messageFirst), [false, false, true, false]);
+  assert.deepEqual(PROMPTS.map((prompt) => wordsFor(prompt, { wait: "90" }).waitSecs), [null, 90, null, null]);
 });
 
-test("a moment that somebody made up gets the first words", () => {
-  const first = kindWords(DENY, EXPLICIT, "1");
-  for (const moment of [null, "", "0", "4", "constructor", "3 "]) assert.equal(kindWords(DENY, EXPLICIT, moment), first);
+test("a prompt that somebody made up gets the first words", () => {
+  for (const prompt of ["", "4", "constructor", "pause "]) assert.deepEqual(wordsFor(prompt), wordsFor("pause"));
+  assert.deepEqual(kindWords(new URLSearchParams({ reason: DENY, detail: EXPLICIT })), wordsFor("pause"));
 });
 
 test("any other block has no such words", () => {
@@ -31,18 +36,27 @@ test("any other block has no such words", () => {
     ["domain_deny", EXPLICIT],
     [DENY, "custom:q:forbidden words"],
     [DENY, "cc0-bypass-terms-v1:q:free web proxy"],
-    [DENY, null],
-    [null, null],
+    [DENY, ""],
   ]) {
-    assert.equal(kindWords(reason, detail, "3"), null);
+    assert.equal(wordsFor("block", { reason, detail }), null);
   }
+  assert.equal(kindWords(new URLSearchParams("prompt=block")), null);
 });
 
 test("the words blame nobody and do not name the search", () => {
-  for (const moment of ["1", "2", "3"]) {
-    const { title, text } = kindWords(DENY, EXPLICIT, moment);
-    assert.doesNotMatch([title, ...text].join(" "), /\b(?:violat|attempt|caught|again|block|porn|gambl|bet\b|time)/i);
+  for (const prompt of PROMPTS) {
+    const { title, text } = wordsFor(prompt);
+    assert.doesNotMatch(
+      [title, ...text].join(" "),
+      /\b(?:violat|attempt|caught|again|still a|block|porn|gambl|bet\b|time|first|second time|third)/i,
+    );
+    assert.match([title, ...text].join(" "), /stays closed/);
+    assert.match(text.join(" "), /Vigil has not told anybody/);
   }
+});
+
+test("the time that is left is easy to read", () => {
+  assert.deepEqual([300, 65, 60, 9, 0].map(timeLeft), ["5:00", "1:05", "1:00", "0:09", "0:00"]);
 });
 
 test("a sandboxed frame may load every script of the block page", () => {
@@ -72,35 +86,42 @@ for (const [label, { Moments }] of [
       load: load ?? (async () => state.stored),
       save: save ?? (async (times) => void (state.stored = times)),
     });
-    state.after = (ms) => {
+    state.after = (ms, quietMinutes = 30) => {
       t.mock.timers.setTime(Date.now() + ms);
-      return state.moments.count();
+      return state.moments.count(quietMinutes);
     };
     return state;
   }
 
   test(`[${label}] the words get firmer within 30 minutes, and start over after 30 quiet ones`, async (t) => {
     const { after } = start(t);
-    assert.deepEqual([await after(0), await after(MINUTE), await after(29 * MINUTE), await after(MINUTE)], [1, 2, 3, 3]);
+    assert.deepEqual([await after(0), await after(MINUTE), await after(29 * MINUTE), await after(MINUTE)], [1, 2, 3, 4]);
+    assert.equal(await after(MINUTE), 4);
     assert.equal(await after(30 * MINUTE), 1);
+  });
+
+  test(`[${label}] the ally can set how long it has to be quiet`, async (t) => {
+    const { after } = start(t);
+    assert.deepEqual([await after(0, 5), await after(4 * MINUTE, 5), await after(5 * MINUTE, 5)], [1, 2, 1]);
+    assert.deepEqual([await after(1_439 * MINUTE, 1_440), await after(1_440 * MINUTE, 1_440)], [2, 1]);
   });
 
   test(`[${label}] a tab, its document and its frames count once`, async (t) => {
     const { moments, after } = start(t);
-    assert.deepEqual(await Promise.all([moments.count(), moments.count(), moments.count()]), [1, 1, 1]);
+    assert.deepEqual(await Promise.all([moments.count(30), moments.count(30), moments.count(30)]), [1, 1, 1]);
     for (let reload = 0; reload < 20; reload++) assert.equal(await after(5_000), 1);
     assert.equal(await after(MINUTE), 2);
   });
 
-  test(`[${label}] only times are stored, at most three, and they are deleted`, async (t) => {
+  test(`[${label}] only the last time is stored, once for each of up to four, and it is deleted`, async (t) => {
     const state = start(t);
     for (let search = 0; search < 5; search++) await state.after(MINUTE);
-    assert.equal(state.stored.length, 3);
-    assert.ok(state.stored.every(Number.isFinite));
-    await state.moments.forget();
-    assert.equal(state.stored.length, 3);
+    assert.equal(state.stored.length, 4);
+    assert.ok(state.stored.every((time) => time === Date.now()), "no earlier time is kept");
+    await state.moments.forget(30);
+    assert.equal(state.stored.length, 4);
     t.mock.timers.setTime(Date.now() + 30 * MINUTE);
-    await state.moments.forget();
+    await state.moments.forget(30);
     assert.deepEqual(state.stored, []);
   });
 

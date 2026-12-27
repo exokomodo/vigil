@@ -11,6 +11,7 @@ import { collectSafeModeSelectors, evaluateUrl, findDeniedTerm, parseUrlComponen
 import { helpFor } from "./help.js";
 import { areImageResults, areVideoResults } from "./media-results.js";
 import { hidesPictures, isSearchEngine, judgeMediaSearch } from "./media-search.js";
+import { DEFAULT_INTERRUPTS } from "./interrupts.js";
 import { Moments } from "./moments.js";
 import { pageAddress } from "./page-address.js";
 import { judgePage } from "./page-exclusions.js";
@@ -119,13 +120,22 @@ const moments = new Moments({
     load: async () => (await chrome.storage.local.get(MOMENTS_KEY))[MOMENTS_KEY],
     save: (times) => chrome.storage.local.set({ [MOMENTS_KEY]: times }),
 });
-/** `page` with which moment it is, if the search in `detail` is one that people get help for. */
-async function withMoment(page, reason, detail) {
+/** The prompts of the block page: those that the ally signed, or the ones that everybody else has. */
+async function interrupts() {
+    // What was stored is enough. A search was judged before this, and that waits for the daemon.
+    return (await linkFor(await policy)?.signedRules(false))?.interrupts ?? DEFAULT_INTERRUPTS;
+}
+/** `page` with the prompt that is next, if the search in `detail` is one that people get help for. */
+async function withPrompt(page, reason, detail) {
     if (helpFor(reason, detail).length === 0) {
         return page;
     }
     const url = new URL(page);
-    url.searchParams.set("moment", String(await moments.count()));
+    const { prompts, window_minutes, delay_seconds } = await interrupts();
+    const prompt = prompts[(await moments.count(window_minutes)) - 1] ?? "block";
+    url.searchParams.set("prompt", prompt);
+    if (prompt === "delay")
+        url.searchParams.set("wait", String(delay_seconds));
     return url.toString();
 }
 const STEP_TABS_KEY = "vigil_step_tabs";
@@ -197,7 +207,7 @@ async function blockedUrlFor(shown, wait, tabId) {
     if (blocked.reason === "domain_deny" && isSearchEngine(decision.host)) {
         page.searchParams.set("engines", usableEngines((engine) => evaluateUrl(engine, current).allowed));
     }
-    return withMoment(page.toString(), blocked.reason, blocked.detail);
+    return withPrompt(page.toString(), blocked.reason, blocked.detail);
 }
 /**
  * The page to show in place of the one at `url`, in which somebody searches for `searches`, or null when that is
@@ -217,7 +227,7 @@ async function blockedUrlForSearch(url, searches) {
 }
 function blockPageForSearch(host, denied) {
     const [reason, detail] = ["search_query_keyword_deny", `${denied.list}:form:${denied.term}`];
-    return withMoment(blockPage(host, reason, detail), reason, detail);
+    return withPrompt(blockPage(host, reason, detail), reason, detail);
 }
 /**
  * Whether searches are judged on the page at `url` before somebody sends them: on the search engines that Vigil knows,
@@ -573,7 +583,7 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
     if (name !== USAGE_ALARM)
         return;
     recordUsage();
-    void moments.forget();
+    void interrupts().then(({ window_minutes }) => moments.forget(window_minutes));
     void link?.saveTime();
     // The daemon may have started since.
     connectDaemon();

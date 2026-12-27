@@ -66,6 +66,9 @@
     .kind h1 { font-size: 1.6rem; }
     .kind #kind-text p { font-size: 1.05rem; }
     .kind button { min-height: 2.75rem; }
+    #blocked-wait p { color: var(--text); font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+    /* Not hidden, or a screen reader might miss what it says later. */
+    #blocked-wait p:empty { margin: 0; }
     label { display: block; margin-bottom: 0.4rem; }
     textarea {
       display: block;
@@ -87,6 +90,11 @@
   <main>
     <h1 id="blocked-title">Page Blocked by Vigil</h1>
     <div id="kind-text"></div>
+    <!-- A screen reader reads the time that is left when asked, and the end of the wait by itself. -->
+    <div id="blocked-wait" hidden>
+      <p id="wait-left" role="timer"></p>
+      <p id="wait-status" role="status"></p>
+    </div>
     <p id="blocked-intro">The Vigil extension in this browser did not open this page. It took no screenshot, and kept and sent nothing of what is on the page.</p>
     <details id="blocked-details" open>
       <summary>Details</summary>

@@ -125,8 +125,9 @@ without checking the bounds, and its comparison only says that it does not know 
 ### Prompts on a blocked page
 
 `interrupts` is an optional section that says how a blocked page gets firmer when somebody comes back to it within a
-short while (#56). **No client follows it yet**, so signing it changes nothing on a device: the block page of the browser
-extension has [steps of its own](./platforms.md#browser-extension). `vigilctl sign-policy` and the comparison of two
+short while (#56). **Only the browser extension follows it**, where it is
+[connected to Vigil on Linux](./platforms.md#browser-extension), and only on the block page for searches on the explicit
+and gambling lists. Every other client and block page ignores it. `vigilctl sign-policy` and the comparison of two
 policies say so too. A prompt adds to blocking and never replaces it, so nothing in the section opens a page.
 
 | Field | Content | Without it |
@@ -137,10 +138,11 @@ policies say so too. A prompt adds to blocking and never replaces it, so nothing
 
 The prompts, from gentle to firm, are `pause`, `delay`, `ally_prompt` and `block`. A policy without the section means the
 values on the right. The section is left out of the payload when it is not set, so a policy without it keeps its bytes,
-hash and signature. `null` counts as not set. `crates/vigil-core/src/interrupts.rs` holds all of this.
+hash and signature. `null` counts as not set. `crates/vigil-core/src/interrupts.rs` holds all of this, and
+`browser-ext/src/interrupts.ts` reads it in the same way.
 
-- **Bounds.** `check_interrupts` holds them. They are part of verifying the policy, so a device refuses a policy outside
-  them, and the browser extension checks the same. They must never get stricter, so that a signed policy stays valid. A
+- **Bounds.** `check_interrupts` holds them. They are part of verifying the policy, so a device and the browser
+  extension refuse a policy outside them. They must never get stricter, so that a signed policy stays valid. A
   later version that widens them needs another way to keep older devices from refusing the policy.
 - **A prompt from a later version.** A device counts a name that it does not know as `block`, and does not refuse the
   policy for it, wherever the name stands. Every prompt after it is `block` too, so that the page never gets gentler. The

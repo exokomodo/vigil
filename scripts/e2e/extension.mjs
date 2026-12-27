@@ -20,6 +20,8 @@ const { Browser } = await import(`./extension.${DRIVER}.mjs`);
 const REQUESTS = join(WORK, "requests");
 
 const DEVICE = "dev_e2e";
+/** Every search that people get help for has the short wait, however many there were before it. */
+const SIGNED_PROMPTS = { delay_seconds: 10, steps: ["delay"] };
 const [ally, timekeeper, stranger] = [newSigner(), newSigner(), newSigner()];
 
 /** Stands in for `vigil-browser-helper` and the daemon behind it: sends one message, and writes down what the
@@ -42,7 +44,7 @@ async function writeHelper() {
     grant("ended.denied.test", { expires_at: now - 1 }),
     grant("once.denied.test", { single_use: true }),
   ];
-  const policy = ally.signRules({ block_video_search: true });
+  const policy = ally.signRules({ block_video_search: true, interrupts: SIGNED_PROMPTS });
   const text = JSON.stringify({ time: timekeeper.signTime(DEVICE, now), grants, policy, reads_front: true });
   const json = Buffer.from(text);
   const length = Buffer.alloc(4);
@@ -311,11 +313,15 @@ const CHECKS = {
     const address = new URL(await tab.eval("location.href"));
     const isBefore = `!!(document.getElementById("blocked-message").compareDocumentPosition(
       document.getElementById("go-back")) & Node.DOCUMENT_POSITION_FOLLOWING)`;
-    for (const [moment, messageFirst] of [["1", false], ["2", false], ["3", true]]) {
-      address.searchParams.set("moment", moment);
+    for (const [prompt, messageFirst] of [["pause", false], ["delay", false], ["ally_prompt", true], ["block", false]]) {
+      address.searchParams.set("prompt", prompt);
       const page = await browser.open(address.href);
       await until("the kind words", async () => (await page.eval("document.body.className")) === "kind");
-      assert.equal(await page.eval(isBefore), messageFirst, `moment ${moment}`);
+      assert.equal(await page.eval(isBefore), messageFirst, prompt);
+      assert.equal(await page.eval(visible("#wait-left")), prompt === "delay", prompt);
+      for (const element of ["#go-back", "#copy-message", "#blocked-help a"]) {
+        assert.equal(await page.eval(visible(element)), true, prompt);
+      }
     }
 
     const other = await browser.open("http://search.test/find?q=forbidden+words");
@@ -323,6 +329,18 @@ const CHECKS = {
     await until("the rule", async () => /forbidden words/.test(await other.eval(text("#blocked-detail"))));
     assert.equal(await other.eval(text("h1")), "Page Blocked by Vigil");
     assert.equal(await other.eval(visible("#blocked-message")), false);
+  },
+
+  async "the block page waits as long as the ally signed, and opens nothing after it"(browser) {
+    const text = (selector) => `document.querySelector("${selector}").textContent`;
+    const tab = await browser.open("http://search.test/find?q=free+bet");
+    await tab.assertBlocked("search_query_keyword_deny");
+    await until("the wait", async () => /^Left to wait: 0:\d\d$/.test(await tab.eval(text("#wait-left"))));
+    assert.equal(await tab.eval("new URLSearchParams(location.search).get('wait')"), "10");
+    assert.equal(await tab.eval(text("#wait-status")), "");
+    await until("the end of the wait", async () => /is over/.test(await tab.eval(text("#wait-status"))));
+    assert.equal(await tab.eval("document.getElementById('wait-left').checkVisibility()"), false);
+    await tab.assertBlocked("search_query_keyword_deny");
   },
 
   async "Go Back leads out of the block page, to the page before the search"(browser) {

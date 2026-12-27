@@ -1,7 +1,9 @@
 //! Which prompts a blocked page goes through when somebody comes back to it within a short while: the optional section
 //! `interrupts` of a policy.
 //!
-//! A prompt adds to blocking and never replaces it, so nothing in the section opens a page. No client follows it yet.
+//! A prompt adds to blocking and never replaces it, so nothing in the section opens a page. Only the browser
+//! extension follows it, for searches on the explicit and gambling lists. `browser-ext/src/interrupts.ts` reads the
+//! section in the same way, and both are tested with `testdata/interrupts_kat.json`.
 
 use serde::{Deserialize, Serialize};
 
@@ -291,6 +293,29 @@ mod tests {
         // An unknown name hides no mistake in the order of the known ones.
         let order = section(&["delay", "breathe", "pause"]);
         assert_eq!(judge(&order), [Err(InterruptsError::StepOrder); 2]);
+    }
+
+    // `browser-ext/tests/interrupts.test.mjs` judges the same examples.
+    #[test]
+    fn the_shared_examples_are_read_as_written() {
+        let examples: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/interrupts_kat.json")).expect("json");
+        let read = |section: &serde_json::Value| {
+            let section = serde_json::from_value::<Option<Interrupts>>(section.clone()).ok()?;
+            let section = section.unwrap_or_default();
+            check_interrupts(&section).is_ok().then_some(section)
+        };
+        let cases = |kind: &str| examples[kind].as_object().expect("cases").clone();
+        for (name, example) in cases("accepted") {
+            let section = read(&example["section"]).expect(&name);
+            let prompts = section.prompts().map(InterruptPrompt::as_str);
+            assert_eq!(example["prompts"], json!(prompts), "{name}");
+            assert_eq!(example["window_minutes"], section.window_minutes, "{name}");
+            assert_eq!(example["delay_seconds"], section.delay_seconds, "{name}");
+        }
+        for (name, section) in cases("refused") {
+            assert_eq!(read(&section), None, "{name}");
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 import { enginesIn } from "./engines.js";
 import { helpFor } from "./help.js";
-import { kindWords, type KindWords } from "./kind-words.js";
+import { kindWords, timeLeft, type KindWords } from "./kind-words.js";
 import { describeReason } from "./reason.js";
 
 declare const chrome: { runtime?: { sendMessage(message: { type: string }): Promise<unknown> } };
@@ -63,7 +63,7 @@ showList(
   engineListEl,
   enginesIn(params.get("engines")).map((engine) => [linkTo(engine)]),
 );
-const words = kindWords(params.get("reason"), params.get("detail"), params.get("moment"));
+const words = kindWords(params);
 if (words) {
   showKindly(words);
 }
@@ -86,7 +86,7 @@ async function goBack(): Promise<void> {
 }
 
 /** Puts `words` first, then what can help, and the rule that matched last. */
-function showKindly({ title, text, messageFirst }: KindWords): void {
+function showKindly({ title, text, messageFirst, waitSecs }: KindWords): void {
   const part = (id: string): HTMLElement[] => {
     const element = document.getElementById(id);
     return element ? [element] : [];
@@ -116,7 +116,31 @@ function showKindly({ title, text, messageFirst }: KindWords): void {
       ...part("blocked-details"),
     );
   for (const section of message) section.hidden = false;
+  if (waitSecs !== null) startWait(waitSecs);
   document.getElementById("copy-message")?.addEventListener("click", () => void copyMessage());
+}
+
+/** Shows how much of `secs` is left. Everything on the page works meanwhile, and nothing opens afterwards. */
+function startWait(secs: number): void {
+  const section = document.getElementById("blocked-wait");
+  const left = document.getElementById("wait-left");
+  const status = document.getElementById("wait-status");
+  if (!section || !left || !status) {
+    return;
+  }
+  // The clock of the computer may be changed meanwhile, and this one not.
+  const end = performance.now() + secs * 1_000;
+  const show = (): void => {
+    const rest = Math.ceil((end - performance.now()) / 1_000);
+    left.textContent = `Left to wait: ${timeLeft(Math.max(rest, 0))}`;
+    if (rest > 0) return;
+    clearInterval(timer);
+    left.hidden = true;
+    status.textContent = "The wait is over. This search stays closed. What would help now?";
+  };
+  const timer = setInterval(show, 1_000);
+  show();
+  section.hidden = false;
 }
 
 /** Puts the message on the clipboard, and nowhere else. */
