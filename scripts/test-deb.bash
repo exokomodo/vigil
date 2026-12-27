@@ -17,8 +17,15 @@ fail() {
 
 # --- On this machine: build the system, start it, and wait for its verdict ---
 
+# Takes the helper out of the files of a package.
+remove_helper() {
+  local units="$1/usr/lib/systemd/system"
+  rm "$1/usr/libexec/vigil-closer" "${units}/vigil-closer.socket" "${units}/vigil-closer@.service"
+  sed -i '/vigil-closer/d; /^Wants=network-online.target$/i After=network-online.target' "${units}/vigil-daemon.service"
+}
+
 outside() {
-  local work root next later version suite status=0 options=() units
+  local work root next later version suite status=0 options=()
   for tool in debootstrap systemd-nspawn dpkg-deb; do
     command -v "${tool}" >/dev/null || fail "this test needs ${tool}"
   done
@@ -56,9 +63,7 @@ outside() {
   done
 
   # And without the helper that ends programs, it stands in for the versions from before there was one.
-  units="${next}/usr/lib/systemd/system"
-  rm "${next}/usr/libexec/vigil-closer" "${units}/vigil-closer.socket" "${units}/vigil-closer@.service"
-  sed -i '/vigil-closer/d; /^Wants=network-online.target$/i After=network-online.target' "${units}/vigil-daemon.service"
+  remove_helper "${next}"
   sed -i "s/^Version: .*/Version: ${version}~before/" "${next}/DEBIAN/control"
   dpkg-deb --root-owner-group -Znone --build "${next}" "${root}/test/before.deb" >/dev/null
 
@@ -91,7 +96,7 @@ EOF
   grep -qx 'All package checks passed.' "${root}/test/log" || fail "the test did not finish"
 }
 
-# --- In the container ---
+# --- In the container. test-arch.bash replaces what is only true of a .deb ---
 
 unit=vigil-daemon.service
 state=/var/lib/vigil/state.json
@@ -126,6 +131,10 @@ wait_for() {
 
 # Runs apt-get, shows what it printed, and keeps it for `said`.
 packages() { apt-get -qq -o Dpkg::Use-Pty=0 --yes "$@" 2>&1 | sed '/^(Reading database/d' | tee /test/output; }
+verify_files() { dpkg --verify vigil-daemon; }
+installed_version() { dpkg-query --show --showformat '${Version}' vigil-daemon; }
+licences=/usr/share/doc/vigil-daemon
+can_purge=yes
 said() { grep -qF -- "$1" /test/output || fail "the package did not say: $1"; }
 
 property() { systemctl show --property "$1" --value "${unit}"; }
@@ -205,7 +214,7 @@ inside() {
   ok "the daemon is neither enabled nor started"
   systemd-analyze verify "${unit}" vigil-closer.socket /usr/lib/systemd/system/vigil-closer@.service
   socket_is_gone || fail "the socket of the helper is there without the daemon"
-  dpkg --verify vigil-daemon
+  verify_files
   ok "systemd accepts the unit, and the files are as packaged"
   local gnome=/usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com
   all_filled "${gnome}"/{metadata.json,extension.js,front.js,icon.js,picture.js,switch.js,prefs.js,unknown.svg} ||
@@ -227,7 +236,7 @@ inside() {
   [[ $(XDG_RUNTIME_DIR='' "${xfce}/screen-time.sh" 2>/dev/null) == "<img>${xfce}/unknown.svg</img>"*"Screen time today: unknown"*"</tool>" ]] ||
     fail "the command for the Xfce panel printed no question mark"
   ok "the command for the Xfce panel is there"
-  grep -q 'disclaims copyright' /usr/share/doc/vigil-daemon/THIRD-PARTY-LICENSES.txt ||
+  grep -q 'disclaims copyright' "${licences}/THIRD-PARTY-LICENSES.txt" ||
     fail "the licence texts of the dependencies are missing, or SQLite's is"
   ok "the licence texts of the dependencies are there"
 
@@ -508,7 +517,7 @@ inside() {
   unlink "${below%/*}"
   mkdir "${below%/*}"
   cp /usr/share/vigil-daemon/firefox-policies.json "${linked}"
-  [[ $(dpkg-query --show --showformat '${Version}' vigil-daemon) == *+next ]] || fail "it was not upgraded"
+  [[ $(installed_version) == *+next ]] || fail "it was not upgraded"
   running || fail "the daemon does not run after the upgrade"
   [[ $(property MainPID) != "${pid}" ]] || fail "the old daemon still runs"
   # systemd calls a simple service started before the new process has loaded the binary.
@@ -553,13 +562,15 @@ inside() {
   ! event CLEAN_UNENROLL || fail "the server took the removal for a release"
   ok "the server did not record a release"
 
-  step "Purge without a release"
-  before=$(sha256sum "${state}" "${settings}")
-  packages purge vigil-daemon
-  said "never released"
-  [[ $(sha256sum "${state}" "${settings}") == "${before}" && -s ${firefox} ]] && all_filled "${flatpak_firefox}" "${firefox_based[@]}" || fail "purging deleted the device"
-  rules || fail "the firewall rules were removed"
-  ok "the device, the settings and the firewall rules stay"
+  if [[ -n ${can_purge} ]]; then
+    step "Purge without a release"
+    before=$(sha256sum "${state}" "${settings}")
+    packages purge vigil-daemon
+    said "never released"
+    [[ $(sha256sum "${state}" "${settings}") == "${before}" && -s ${firefox} ]] && all_filled "${flatpak_firefox}" "${firefox_based[@]}" || fail "purging deleted the device"
+    rules || fail "the firewall rules were removed"
+    ok "the device, the settings and the firewall rules stay"
+  fi
 
   step "Install again"
   seq=$(devices '.[0].last_heartbeat_seq')
@@ -588,7 +599,7 @@ inside() {
   packages install --reinstall /test/next2.deb
   said "not enrolled"
   said "/etc/systemd/system/${unit} overrides"
-  none_exists "${firefox}" "${flatpak_firefox}" "${firefox_based[@]}" || fail "installing over a released device brought policies back"
+  none_exists "${firefox}" "${chromium[@]}" "${flatpak_firefox}" "${firefox_based[@]}" || fail "installing over a released device brought policies back"
   unlink "/etc/systemd/system/${unit}"
   systemctl daemon-reload
   sleep 3
@@ -604,7 +615,9 @@ inside() {
   printf '\nAll package checks passed.\n'
 }
 
-if [[ ${1:-} == --inside ]]; then
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+  return # to test-arch.bash
+elif [[ ${1:-} == --inside ]]; then
   inside
 elif [[ $# -eq 2 && -f $1 && -x $2/vigil-server ]]; then
   outside "$@"

@@ -78,6 +78,34 @@ packaged unit and start the old binary, along with `/usr/local/bin/vigil-daemon`
 `sudo systemctl daemon-reload`, `sudo systemctl reenable vigil-daemon.service` and
 `sudo systemctl restart vigil-daemon.service`. The device and `/etc/vigil/daemon.env` carry over.
 
+### With the Arch Linux package
+
+There is no download, and the package is not in the AUR. Build it on a computer that runs Arch Linux, with Rust,
+Node.js and `base-devel`:
+
+```sh
+make build/arch
+sudo pacman -U target/arch/vigil-daemon-<version>-1-x86_64.pkg.tar.zst
+sudoedit /etc/vigil/daemon.env
+sudo systemctl enable --now vigil-daemon.service
+```
+
+It installs the same files as [the Debian package](#with-the-debian-package) and keeps the same promises: it neither
+enrolls nor starts anything by itself, an upgrade restarts the daemon, and removing it does not release the device.
+Install `polkit` too, if it is missing, or the rule that keeps ordinary users from stopping the service does nothing.
+These points differ:
+
+- **Policies of the Chromium browsers on an upgrade.** `pacman` does not ask. It replaces a file that nobody changed. A
+  changed one stays, and the new one is put beside it as `vigil.json.pacnew`. Chromium reads every file in that
+  directory, and takes a setting that both have from the `.pacnew` file. So merge the two and delete the second. A
+  policy that you deleted comes back, except after a release.
+- **Removing.** There is no `purge`. As long as the device is not released, `sudo pacman -R vigil-daemon` keeps it, its
+  settings and all browser policies. After a release, or before anything was enrolled, it does what `apt purge` does. A
+  changed policy of a Chromium browser then stays as `vigil.json.pacsave`, which Chromium still reads. Settings that you
+  filled in before any enrollment stay as `/etc/vigil/daemon.env.pacsave`, which can hold an enrollment token. Delete
+  both when you do not need them.
+- **Licences** are in `/usr/share/licenses/vigil-daemon`.
+
 ### By hand
 
 The unit expects the program at `/usr/local/bin/vigil-daemon`, and the helper that can end programs at
@@ -296,7 +324,7 @@ vigil-daemon print-templates --kind firefox | sudo tee "$file"
 
 **Add-ons that set a proxy.** In Firefox and the browsers built on it, add-ons cannot set a proxy from Firefox 153 on. So proxy and VPN add-ons stop working, and so does any other that requires the permission `proxy`. The browser turns off those that are installed. All others stay as they are, and so do themes, dictionaries and language packs. After a release, such an add-on may have to be installed again. Earlier versions, such as Firefox ESR 140, do not know the setting. If an administrator adds an entry under `ExtensionSettings` for one add-on, it replaces the entry for all, so it needs `"blocked_permissions": ["proxy"]` too. Without that, Vigil reports the settings as changed.
 
-**Files from an earlier version.** Print the files again after an update of `vigil-daemon`, because a later version can have more settings. Until then the user and the ally are told that settings are missing. Keep the browsers up to date as well: a version of Firefox, or of a browser built on it, that does not know all of the settings is reported as too old. The Debian package replaces files that nobody changed for the Chromium browsers. For the Firefox browsers it replaces a file that is exactly what an earlier version of Vigil wrote. It leaves any other one, such as one with `--search-engine`, and says so. Merge the new settings into it, as [the table of the package](#with-the-debian-package) says.
+**Files from an earlier version.** Print the files again after an update of `vigil-daemon`, because a later version can have more settings. Until then the user and the ally are told that settings are missing. Keep the browsers up to date as well: a version of Firefox, or of a browser built on it, that does not know all of the settings is reported as too old. The packages replace files that nobody changed for the Chromium browsers. For the Firefox browsers they replace a file that is exactly what an earlier version of Vigil wrote. They leave any other one, such as one with `--search-engine`, and say so. Merge the new settings into it, as [the table of the Debian package](#with-the-debian-package) says.
 
 Tor Browser and Mullvad Browser ignore managed policies, and Yandex Browser ignores the one that turns DNS-over-HTTPS off. [platforms.md](./architecture/platforms.md#managed-policies-on-linux) lists what was tried with each browser. `vigil-daemon` reports a known browser without these settings to the user and the ally, who both see it in the console.
 
@@ -345,7 +373,7 @@ From then on the Moderator is told when one of these browsers [runs without the 
 - **Flatpak browsers** do not see the helper and the daemon's socket, so the extension cannot connect in them. The extension's own settings also need another place there. **Snap** packages were not tried.
 - **Browsers that share a file** need the same extension ID, because the file holds one. An extension that is loaded from the same directory has the same ID in each of them. If the IDs differ, writing the file for one browser disconnects the others.
 - **To take one browser out,** remove the browser and leave a file that another installed browser shares. For the Firefox browsers that is both files. Whale also uses the helper file in `/etc/opt/chrome` when its own is gone. Nothing removes a file for one browser only: [a release](#7-after-a-release) removes all of them.
-- **The Debian package** neither writes nor removes these files, because they need the enrolled device and the ID.
+- **The packages** neither write nor remove these files, because they need the enrolled device and the ID.
 
 ### Today's Screen Time
 
@@ -395,7 +423,7 @@ To hide the ring, click it, choose **Settings**, and turn off **Show today's scr
 
 Nobody has seen the ring on a real GNOME desktop yet. It was tried in GNOME Shell 48 in a container.
 
-**In KDE Plasma 6** the ring is a widget, which the Debian package brings. Right-click the panel, choose **Add Widgets…** or **Add or Manage Widgets…**, whichever it shows, and drag **Vigil Screen Time** to the panel. If it is not in the list, sign out and in. It behaves like the ring in GNOME: the numbers when the pointer is on it, the chart after a click, and the question mark with "unknown" and the reason if there are no numbers. Removing it from the panel changes nothing about filtering or reporting.
+**In KDE Plasma 6** the ring is a widget, which the packages bring. Right-click the panel, choose **Add Widgets…** or **Add or Manage Widgets…**, whichever it shows, and drag **Vigil Screen Time** to the panel. If it is not in the list, sign out and in. It behaves like the ring in GNOME: the numbers when the pointer is on it, the chart after a click, and the question mark with "unknown" and the reason if there are no numbers. Removing it from the panel changes nothing about filtering or reporting.
 
 Without the package, copy the widget from the source code. Two of its files are links, which `-L` follows:
 
@@ -406,7 +434,7 @@ cp -rL crates/vigil-daemon/desktop/plasma ~/.local/share/plasma/plasmoids/com.ex
 
 Nobody has seen the widget on a real Plasma desktop yet. It was tried in Plasma 6.3 on X11 in a container.
 
-**In Cinnamon 6.4 or later** the ring is an applet, which the Debian package brings. Right-click the panel, choose **Applets**, select **Vigil Screen Time** and click **Add**. It behaves like the ring in GNOME. Removing it from the panel changes nothing about filtering or reporting. In the Wayland session of Cinnamon the daemon cannot see which app is in front, so most of the time is unknown there.
+**In Cinnamon 6.4 or later** the ring is an applet, which the packages bring. Right-click the panel, choose **Applets**, select **Vigil Screen Time** and click **Add**. It behaves like the ring in GNOME. Removing it from the panel changes nothing about filtering or reporting. In the Wayland session of Cinnamon the daemon cannot see which app is in front, so most of the time is unknown there.
 
 Without the package, copy the applet from the source code. Three of its files are links, which `-L` follows:
 
@@ -439,7 +467,7 @@ On Wayland the daemon cannot see which app is in front. On Hyprland, sway, KDE P
    Exec=vigil-daemon report-foreground
    ```
 
-   GNOME also needs an extension. The Debian package brings it. Without the package, copy `crates/vigil-daemon/desktop/gnome` from the source code to `~/.local/share/gnome-shell/extensions/vigil-foreground@exokomodo.com`. Sign out and in, then run `gnome-extensions enable vigil-foreground@exokomodo.com`.
+   GNOME also needs an extension. The packages bring it. Without a package, copy `crates/vigil-daemon/desktop/gnome` from the source code to `~/.local/share/gnome-shell/extensions/vigil-foreground@exokomodo.com`. Sign out and in, then run `gnome-extensions enable vigil-foreground@exokomodo.com`.
 3. Sign in again. After a few minutes `vigil-daemon usage-today` shows the time, and app limits are measured.
 
 On KDE Plasma the program loads a small script into the window manager, KWin. There is nothing to turn on. Nobody has tried the script or the GNOME extension on a real desktop yet, so check step 3 with care. The script ran against stand-ins only, and the extension also in GNOME Shell 48 in a container.
@@ -516,7 +544,7 @@ Execute every check below from the **non-`sudo` daily user** account:
 | Files of the browser extension | Removed for every browser. The extension itself stays, so remove it in the browser |
 | `/etc/polkit-1/rules.d/50-vigil-lockdown.rules` | Removed, also one that an earlier version installed |
 | The socket of `vigil-closer` | Stopped with the daemon |
-| The service, the programs, `/etc/vigil/daemon.env`, a copied category list, and the packaged Polkit rule | They stay, and the output says how to remove them. `sudo apt purge vigil-daemon` removes all of them but the list |
+| The service, the programs, `/etc/vigil/daemon.env`, a copied category list, and the packaged Polkit rule | They stay, and the output says how to remove them. `sudo apt purge vigil-daemon` removes all of them but the list. On Arch Linux, `sudo pacman -R vigil-daemon` does that |
 | The `_vigil` account, empty directories, `nftables.service`, and the group changes of [section 1](#1-threat-posture--account-separation-mandatory-for-tier-2) | They stay. Vigil does not mention them |
 
 What users set up in their own accounts stays too: the ring in the desktop bar, the start of `report-foreground`, and the GNOME extension that is turned on. They do nothing without the daemon.
@@ -532,4 +560,4 @@ The record is in `/var/log/vigil-releases.jsonl`, which only `root` can read: th
 
 **Installed by hand with an older version?** Print the unit [again](#3-install-the-systemd-unit-and-polkit-lockdown) and run `sudo systemctl daemon-reload`, or run the second command above yourself after the release. A device that was released before this version has no signed release to check, so its settings have to be changed back by hand.
 
-**To enroll the computer again**, purge the package and install it again, or repeat sections 2 to 4 by hand. Otherwise the browser policies stay away.
+**To enroll the computer again**, purge the package (on Arch Linux, remove it) and install it again, or repeat sections 2 to 4 by hand. Otherwise the browser policies stay away.
