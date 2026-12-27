@@ -1,0 +1,159 @@
+# Names that go into the list of known sites by hand, and names that stay out of it.
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# These names win over the downloaded sources, and a list for a category such as adult sites wins over both.
+#
+# Add a host only after looking at it, and say above it what it is for. A page part has nothing to look at: no pages to
+# read, no pictures that people upload, and no search. If it has, it is a site, and an ally can approve it. The hosts
+# below answered their address without a path with an error, a line of text or a redirect on 2026-12-27.
+
+schema_version = 1
+license = "CC0-1.0"
+
+# Hosts that only deliver parts of other pages. They never open as a page.
+page_parts = [
+    # Google: typefaces, and the styles that name them
+    "fonts.googleapis.com",
+    "fonts.gstatic.com",
+    # Google: copies of common scripts
+    "ajax.googleapis.com",
+    # Google: scripts and icons of its own services, and of reCAPTCHA
+    "ssl.gstatic.com",
+    "www.gstatic.com",
+    # Google: reCAPTCHA, the check that a visitor is a person, where google.com is not reachable
+    "www.recaptcha.net",
+    # Google: icons and scripts of maps
+    "maps.gstatic.com",
+    # Cloudflare: Turnstile, the check that a visitor is a person. Its one page describes the check
+    "challenges.cloudflare.com",
+    # hCaptcha: the same kind of check
+    "js.hcaptcha.com",
+    "newassets.hcaptcha.com",
+    # jQuery and Microsoft: copies of common scripts
+    "ajax.aspnetcdn.com",
+    "code.jquery.com",
+    # Font Awesome: icons
+    "ka-f.fontawesome.com",
+    "kit.fontawesome.com",
+    "use.fontawesome.com",
+    # Adobe: typefaces
+    "p.typekit.net",
+    "use.typekit.net",
+    # Microsoft: scripts and pictures of the sign-in page
+    "aadcdn.msauth.net",
+    "aadcdn.msftauth.net",
+    "logincdn.msauth.net",
+    # Microsoft: scripts of Office on the web
+    "res.cdn.office.net",
+    # GitHub: scripts and styles
+    "github.githubassets.com",
+    # Slack: scripts and styles
+    "a.slack-edge.com",
+    # Stripe: the form for a card on the page of a shop
+    "js.stripe.com",
+    "m.stripe.network",
+    # Braintree: the same
+    "js.braintreegateway.com",
+    # PayPal: scripts and buttons
+    "www.paypalobjects.com",
+]
+
+# Hosts for sign-in and payment. They open as a page only as a step of another site.
+page_steps = [
+    # Apple: sign-in
+    "appleid.apple.com",
+    "idmsa.apple.com",
+    # Google: sign-in
+    "accounts.google.com",
+    # Microsoft: sign-in for work and school, and for personal accounts
+    "login.live.com",
+    "login.microsoftonline.com",
+    # Yahoo: sign-in
+    "login.yahoo.com",
+    # Login.gov and ID.me: sign-in to US public services
+    "api.id.me",
+    "secure.login.gov",
+    # Stripe: payment, and the way back from the bank
+    "checkout.stripe.com",
+    "hooks.stripe.com",
+]
+
+# What programs connect to by themselves. They never open as a page.
+system = [
+    # Whether there is a connection, or a sign-in page of a public network: Chrome, Firefox, Arch Linux, GNOME, Ubuntu
+    "connectivity-check.ubuntu.com",
+    "connectivitycheck.gstatic.com",
+    "detectportal.firefox.com",
+    "nmcheck.gnome.org",
+    "ping.archlinux.org",
+    # Firefox: updates, settings and notifications
+    "aus5.mozilla.org",
+    "firefox.settings.services.mozilla.com",
+    "push.services.mozilla.com",
+    "updates.push.services.mozilla.com",
+    # Chrome: updates, and warnings about dangerous sites
+    "safebrowsing.googleapis.com",
+    "update.googleapis.com",
+]
+
+# Sites that show other sites, or copies of them. Each stands for everything below it, and `.*` at the end for any
+# ending. None is a known site, and a site that has one of them below it counts only by its exact names. An ally can
+# still approve one.
+show_other_sites = [
+    # Translators
+    "itranslate.com",
+    "papago.naver.com",
+    "papago.naver.net",
+    "translate.baidu.com",
+    "translate.bing.com",
+    "translate.goog",
+    "translate.google.*",
+    "translate.yandex.*",
+    "translatetheweb.com",
+    "fanyi.baidu.com",
+    "fanyi.youdao.com",
+    # Archives of the web
+    "archive-it.org",
+    "archive.fo",
+    "archive.is",
+    "archive.li",
+    "archive.md",
+    "archive.ph",
+    "archive.today",
+    "archive.vn",
+    "arquivo.pt",
+    "conifer.rhizome.org",
+    "ghostarchive.org",
+    "megalodon.jp",
+    "perma.cc",
+    "timetravel.mementoweb.org",
+    "vefsafn.is",
+    "web-beta.archive.org",
+    "web.archive.org",
+    "wayback.archive.org",
+    "webarchive.loc.gov",
+    "webarchive.nationalarchives.gov.uk",
+    "webarchive.org.uk",
+    "webcitation.org",
+    "webrecorder.net",
+    # Caches, and copies for phones or for reading
+    "12ft.io",
+    "ampproject.org",
+    "cachedview.com",
+    "cachedview.nl",
+    "jina.ai",
+    "outline.com",
+    "printfriendly.com",
+    "removepaywall.com",
+    "removepaywalls.com",
+    "smry.ai",
+    "txtify.it",
+    "webcache.googleusercontent.com",
+    # Pictures of other sites, and browsers that run somewhere else
+    "browserling.com",
+    "browserstack.com",
+    "hyperbeam.com",
+    "lambdatest.com",
+    "screenshotmachine.com",
+    "urlscan.io",
+]

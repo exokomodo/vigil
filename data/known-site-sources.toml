@@ -1,0 +1,64 @@
+# Where `vigilctl compile-known-sites` gets the list of known sites from.
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# This file says where the sources are and how to check them. They keep their own licences, are downloaded by whoever
+# runs the command, and are never copied into this directory. A `credit` is owed: the command prints it and keeps it in
+# the note beside the list.
+
+schema_version = 1
+license = "CC0-1.0"
+
+# A site counts if it is among this many of the most popular ones and other sites link to it, too.
+most_popular = 100000
+
+# Fewest known sites in a complete list. With the sources of December 2026 there are about 52,700.
+min_sites = 30000
+
+# Not downloaded: the file is compressed, and `vigilctl` cannot unpack it. `{month}` stands for one like 202611.
+[[sources]]
+id = "chrome-ux-report"
+role = "popular"
+homepage = "https://developer.chrome.com/docs/crux/methodology"
+url = "https://raw.githubusercontent.com/zakird/crux-top-lists/main/data/global/{month}.csv.gz"
+licence = "CC-BY-4.0"
+credit = "Chrome UX Report by Google, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), shortened and combined with other lists"
+note = "The file is a second-hand copy from https://github.com/zakird/crux-top-lists, which states no licence of its own"
+max_download_mb = 64
+min_entries = 900000
+must_have = ["www.google.com", "www.youtube.com", "en.wikipedia.org"]
+
+[[sources]]
+id = "majestic-million"
+role = "linked"
+homepage = "https://majestic.com/reports/majestic-million"
+url = "https://downloads.majestic.com/majestic_million.csv"
+licence = "CC-BY-3.0"
+credit = "Majestic Million by Majestic, CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/), shortened and combined with other lists"
+max_download_mb = 128
+min_entries = 900000
+must_have = ["google.com", "wikipedia.org", "youtube.com"]
+
+# The file also has e-mail addresses. Only the names of the sites are read, and nothing else is kept.
+[[sources]]
+id = "dotgov"
+role = "public_bodies"
+homepage = "https://github.com/cisagov/dotgov-data"
+url = "https://raw.githubusercontent.com/cisagov/dotgov-data/main/current-full.csv"
+licence = "CC0-1.0"
+credit = "Domains under .gov by CISA, CC0 1.0"
+max_download_mb = 16
+min_entries = 10000
+must_have = ["cdc.gov", "irs.gov", "usa.gov"]
+
+# No sites come from here. It says under which names anybody can register one, such as `co.uk`, so that a site never
+# stands for its neighbours.
+[[sources]]
+id = "public-suffix-list"
+role = "suffixes"
+homepage = "https://publicsuffix.org"
+url = "https://publicsuffix.org/list/public_suffix_list.dat"
+licence = "MPL-2.0"
+credit = "Public Suffix List by Mozilla and contributors, MPL 2.0"
+max_download_mb = 4
+min_entries = 9000
+must_have = ["co.uk", "com.au", "github.io"]

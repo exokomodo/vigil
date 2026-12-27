@@ -45,6 +45,14 @@ pub fn is_shared_domain(name: &str) -> bool {
         })
 }
 
+/// Whether `name` is below a hosting domain, so that it may be the site of anybody.
+pub(crate) fn is_below_shared_domain(name: &str) -> bool {
+    SHARED_DOMAINS.iter().any(|shared| {
+        name.strip_suffix(shared.as_str())
+            .is_some_and(|rest| rest.ends_with('.'))
+    })
+}
+
 /// The domain pattern for exactly the host that was named.
 ///
 /// # Errors

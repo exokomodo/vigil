@@ -12,7 +12,9 @@ This directory contains ExoKomodo-authored non-code data artifacts for Vigil:
 - `cross-check-rules.toml` — Versioned rules that compare a device's signals and record disagreements as findings. The server loads another file with `--cross-check-rules`.
 - `shared-domains.toml` — Hosting domains under which anybody can have a site. A request for everything under one is refused.
 - `starter-sites.toml` — What stays open when a policy blocks every site that nobody listed: time, certificate checks and system updates. No client enforces such a policy yet.
-- `list-sources.toml` — Where `vigilctl fetch-lists` downloads lists of sites, how it checks them, and places to get help that no list may block. The lists themselves are not here, except the next five.
+- `list-sources.toml` — Where `vigilctl fetch-lists` downloads lists of sites, how it checks them, and places to get help that no list may block. The lists themselves are not here, except the five of Vigil's own below.
+- `known-site-sources.toml` — Where `vigilctl compile-known-sites` gets the list of known sites from, the licence and credit of each source, and how it is checked. The sources themselves are not here.
+- `known-site-names.toml` — Hosts that deliver parts of pages, do sign-in or payment, or serve programs, chosen by hand, and sites that show other sites and so are never known sites. The file says what belongs in it.
 - `search-engines.txt` — Search engines for the category `search-engines`, which `vigilctl fetch-lists` downloads like the other lists.
 - `ai-companions.txt`, `ai-assistants.txt` — AI tools for the categories `ai-companions` and `ai-assistants`, downloaded in the same way. The first is blocked in every starter profile. Each file says what decides where a tool belongs, and when somebody last looked. Look again every three months.
 - `dating.txt` — Well-known dating and hook-up sites that the other list for the category `dating` lacks. `vigilctl fetch-lists` puts both together.

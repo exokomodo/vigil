@@ -16,7 +16,7 @@ const BUNDLED_LIST_SOURCES_TOML: &str = include_str!("../../../data/list-sources
 const MAX_VERSION_CHARS: usize = 64;
 
 /// Lines per thousand that may be unreadable before a list is refused.
-const MAX_UNREADABLE_PER_THOUSAND: usize = 10;
+pub(crate) const MAX_UNREADABLE_PER_THOUSAND: usize = 10;
 
 /// The places to get help that Vigil knows.
 static HELP_SITES: LazyLock<Vec<String>> = LazyLock::new(|| {
@@ -241,7 +241,8 @@ impl ListSources {
         Ok((all.build()?, summaries))
     }
 
-    fn read(
+    /// The rules of one downloaded list, if it passes the checks.
+    pub(crate) fn read(
         &self,
         source: &ListSource,
         text: &str,

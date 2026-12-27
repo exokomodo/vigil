@@ -3,6 +3,7 @@
 mod block_choices;
 mod fetch_lists;
 mod key_command;
+mod known_sites;
 mod policy_changes;
 mod prove_key;
 mod release;
@@ -319,6 +320,9 @@ enum Commands {
     /// Download the recommended lists of sites, check them and compile them into one `lists.blk`.
     FetchLists(fetch_lists::FetchLists),
 
+    /// Compile the list of known sites, for rules that block every site that nobody listed. No policy can use it yet.
+    CompileKnownSites(known_sites::CompileKnownSites),
+
     /// Verify a compiled `lists.blk` artifact's magic, SHA-256 payload digest, and optional lookup.
     VerifyLists {
         /// Path to the compiled `lists.blk` file.
@@ -581,6 +585,7 @@ fn run(cli: Cli) -> Result<(), String> {
             out,
         } => cmd_compile_lists(&inputs, &category, &out),
         Commands::FetchLists(args) => fetch_lists::run(&args, unix_now_secs()),
+        Commands::CompileKnownSites(args) => known_sites::run(&args, unix_now_secs()),
         Commands::VerifyLists {
             file,
             expected_sha256,

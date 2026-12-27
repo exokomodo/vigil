@@ -28,6 +28,7 @@ pub mod jcs;
 pub mod journal;
 pub mod key_check;
 pub mod key_text;
+pub mod known_sites;
 pub mod limit_reports;
 pub mod list_sources;
 pub mod log_chain;
@@ -145,6 +146,10 @@ pub use key_check::{
 pub use key_text::{
     KeyTextError, MODERATOR_KEY_TEXT_PREFIX, moderator_key_json, moderator_key_text,
     parse_moderator_key,
+};
+pub use known_sites::{
+    KnownSiteRole, KnownSiteSource, KnownSiteSourceSummary, KnownSiteSources, KnownSiteText,
+    KnownSitesError, KnownSitesSummary, NEVER_KNOWN_CATEGORIES,
 };
 pub use limit_reports::{AppLimitReport, LimitProblemReason};
 pub use list_sources::{

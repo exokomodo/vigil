@@ -202,7 +202,9 @@ fn wanted_categories(
     )
 }
 
-fn download_all<'a>(chosen: &[&'a ListSource]) -> Result<Vec<(&'a ListSource, String)>, String> {
+pub fn download_all<'a>(
+    chosen: &[&'a ListSource],
+) -> Result<Vec<(&'a ListSource, String)>, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -211,7 +213,7 @@ fn download_all<'a>(chosen: &[&'a ListSource]) -> Result<Vec<(&'a ListSource, St
         let mut downloads = Vec::new();
         for source in chosen {
             eprintln!("downloading {} from {}", source.id, source.homepage);
-            let text = download(source)
+            let text = download(&source.url, MAX_DOWNLOAD_BYTES)
                 .await
                 .map_err(|e| format!("cannot download the list {}: {e}", source.id))?;
             downloads.push((*source, text));
@@ -220,9 +222,10 @@ fn download_all<'a>(chosen: &[&'a ListSource]) -> Result<Vec<(&'a ListSource, St
     })
 }
 
-async fn download(source: &ListSource) -> Result<String, String> {
-    validate_web_url(&source.url).map_err(|e| e.to_string())?;
-    let url = Url::parse(&source.url).map_err(|e| e.to_string())?;
+/// Download a text of at most `max_bytes`.
+pub async fn download(url: &str, max_bytes: usize) -> Result<String, String> {
+    validate_web_url(url).map_err(|e| e.to_string())?;
+    let url = Url::parse(url).map_err(|e| e.to_string())?;
     let is_local = matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"));
     let explain = |e: reqwest::Error| {
         // The outer error says only that the request failed.
@@ -242,15 +245,15 @@ async fn download(source: &ListSource) -> Result<String, String> {
         .map_err(explain)?;
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(explain)? {
-        if body.len() + chunk.len() > MAX_DOWNLOAD_BYTES {
-            return Err(format!("it is larger than {MAX_DOWNLOAD_BYTES} bytes"));
+        if body.len() + chunk.len() > max_bytes {
+            return Err(format!("it is larger than {max_bytes} bytes"));
         }
         body.extend_from_slice(&chunk);
     }
     String::from_utf8(body).map_err(|_| "it is not text".to_owned())
 }
 
-fn note_path(out: &Path) -> PathBuf {
+pub fn note_path(out: &Path) -> PathBuf {
     let mut name = out.as_os_str().to_owned();
     name.push(".sources.json");
     PathBuf::from(name)
@@ -260,15 +263,15 @@ fn join(names: &BTreeSet<String>) -> String {
     Vec::from_iter(names.iter().map(String::as_str)).join(", ")
 }
 
-fn read(path: &Path) -> Result<String, String> {
+pub fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))
 }
 
-fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes).map_err(|e| format!("failed to write {}: {e}", path.display()))
 }
 
-fn to_json(value: &impl Serialize) -> Result<String, String> {
+pub fn to_json(value: &impl Serialize) -> Result<String, String> {
     serde_json::to_string_pretty(value)
         .map(|json| format!("{json}\n"))
         .map_err(|e| format!("failed to serialize: {e}"))
