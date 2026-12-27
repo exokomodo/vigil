@@ -381,6 +381,13 @@ column weekly_digests.last_attempt_at INTEGER clear
 column weekly_digests.state TEXT clear
 column weekly_digests.user_id TEXT clear
 column weekly_digests.week_end_day INTEGER clear
+column weekly_reviews.days_with_usage INTEGER private
+column weekly_reviews.moderator_id TEXT clear
+column weekly_reviews.note TEXT private
+column weekly_reviews.reminded_at INTEGER clear
+column weekly_reviews.reviewed_at INTEGER clear
+column weekly_reviews.user_id TEXT clear
+column weekly_reviews.week_end_day INTEGER clear
 field AccessRequestApiResponse.id: String
 field AccessRequestRecord.device_id: String
 field AccessRequestRecord.grant_id: Option<String>
@@ -867,6 +874,7 @@ field ModeratorRecord.organization_id: String
 field ModeratorRecord.password_hash: String
 field ModeratorRecord.signing_key_id: String
 field ModeratorRecord.signing_pk_b64: String
+field ModeratorReview.moderator: String
 field ModeratorViews.display_name: String
 field OfflineCodeReq.action: String
 field OfflineCodeReq.challenge: String
@@ -885,6 +893,7 @@ field Outbox.dropped: BTreeMap<String, DroppedEvents>
 field Outcome::Compared.not_compared: Vec<String>
 field Own.display_name: Option<String>
 field Own.id: String
+field OwnReview.note: Option<String>
 field ParsedUrl.host: String
 field ParsedUrl.normalized_path: String
 field ParsedUrl.query_params: Vec<(String, String)>
@@ -994,6 +1003,8 @@ field SessionReport.session: String
 field SetupClosure.closed_by: String
 field SetupClosure.closed_by_name: String
 field SharedDomains.domains: Vec<String>
+field SignReviewReq.note: Option<String>
+field SignReviewReq.to: String
 field SignalConfig.api_url: String
 field SignalConfig.bearer_token: Option<String>
 field SignalConfig.recipients: Vec<String>
@@ -1164,6 +1175,9 @@ field VerifySummary.user_id: String
 field VersionComparison.device_ids: Vec<String>
 field WebsiteSession.denied_by: Option<String>
 field WebsiteSession.overridden: BTreeSet<String>
+field WeeklyReview.from: String
+field WeeklyReview.reviewed_on: Option<String>
+field WeeklyReview.to: String
 field WeeklyTimeUse.from: String
 field WeeklyTimeUse.outliers: Vec<String>
 field WeeklyTimeUse.to: String

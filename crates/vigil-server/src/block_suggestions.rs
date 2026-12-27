@@ -40,7 +40,7 @@ pub const MAX_NOTE_CHARS: usize = 500;
 const LIST_LIMIT: usize = 25;
 
 /// Largest body (16 KiB).
-const BODY_LIMIT: usize = 16 * 1024;
+pub(crate) const BODY_LIMIT: usize = 16 * 1024;
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -85,7 +85,7 @@ enum AnswerSuggestionReq {
 
 /// The parsed body. The error does not repeat it, because it is what a person wrote. Call it after
 /// authentication, so that a stranger learns nothing about the body.
-fn read<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+pub(crate) fn read<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
     match body {
         Ok(Json(parsed)) => Ok(parsed),
         Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(
@@ -98,7 +98,7 @@ fn read<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
 }
 
 /// The trimmed text, or `None` if it is empty.
-fn short_text(field: &str, text: &str) -> Result<Option<String>, ApiError> {
+pub(crate) fn short_text(field: &str, text: &str) -> Result<Option<String>, ApiError> {
     let text = text.trim();
     if text.chars().count() > MAX_NOTE_CHARS {
         return Err(ApiError::BadRequest(format!(

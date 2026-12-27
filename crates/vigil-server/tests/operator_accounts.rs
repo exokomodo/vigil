@@ -259,6 +259,7 @@ fn body_for(route: &str) -> Value {
             "target_domain": "example.org", "duration_sec": 900, "justification": "work"
         }),
         "block-suggestions" => json!({ "kind": "domain", "value": "example.org" }),
+        "weekly-reviews" => json!({ "to": "2026-01-04", "note": "hello" }),
         _ => json!({}),
     }
 }

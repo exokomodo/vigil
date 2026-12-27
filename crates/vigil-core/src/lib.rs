@@ -145,8 +145,8 @@ pub use key_check::{
     KeyCheckError, KeyCheckState,
 };
 pub use key_text::{
-    KeyTextError, MODERATOR_KEY_TEXT_PREFIX, moderator_key_json, moderator_key_text,
-    parse_moderator_key,
+    KeyTextError, MODERATOR_KEY_TEXT_PREFIX, contains_signing_key, moderator_key_json,
+    moderator_key_text, parse_moderator_key,
 };
 pub use known_sites::{
     KnownSiteRole, KnownSiteSource, KnownSiteSourceSummary, KnownSiteSources, KnownSiteText,

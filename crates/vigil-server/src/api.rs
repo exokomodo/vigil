@@ -237,6 +237,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/record-views.js", get(web::record_views_js))
         .route("/assets/device-enroller.js", get(web::device_enroller_js))
         .route("/assets/time-use.js", get(web::time_use_js))
+        .route("/assets/weekly-reviews.js", get(web::weekly_reviews_js))
         .route("/assets/ask-access.js", get(web::ask_access_js))
         .route("/assets/add-device.js", get(web::add_device_js))
         .route("/assets/release-keys.js", get(web::release_keys_js))
@@ -434,6 +435,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::readiness::routes())
         .merge(crate::request_page::routes())
         .merge(crate::user_moderators::routes())
+        .merge(crate::weekly_reviews::routes())
         .layer(axum::middleware::map_response(web::with_security_headers))
         .with_state(state)
 }

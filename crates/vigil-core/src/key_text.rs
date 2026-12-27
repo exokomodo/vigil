@@ -133,6 +133,36 @@ pub fn parse_moderator_key(text: &str) -> Result<ModeratorKeypair, KeyTextError>
     }
 }
 
+/// Whether a text that a person wrote seems to have a moderator signing key in it, whole or in part: a key as
+/// one line, a key file, or the bare secret of either. It looks for the form only, so a mistyped key counts.
+#[must_use]
+pub fn contains_signing_key(text: &str) -> bool {
+    let mut joined = Zeroizing::new(String::with_capacity(text.len()));
+    joined.extend(
+        text.chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .map(|c| c.to_ascii_lowercase()),
+    );
+    joined.contains("vigil_mod_")
+        || joined.contains("secret_key_b64")
+        || joined.contains("privatekey") && text.contains("-----")
+        || text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+            .any(is_bare_secret)
+}
+
+/// Whether `word` has the length and the letters of a seed in base64url, or of the part of a key after its
+/// prefix with a right checksum.
+fn is_bare_secret(word: &str) -> bool {
+    let has = |test: fn(&u8) -> bool| word.as_bytes().iter().any(test);
+    let is_seed = word.len() == SEED_LEN.div_ceil(3) * 4 - 1
+        && has(u8::is_ascii_uppercase)
+        && has(u8::is_ascii_lowercase);
+    is_seed
+        || word.len() >= BODY_CHARS
+            && parse_text(&Zeroizing::new([MODERATOR_KEY_TEXT_PREFIX, word].concat())).is_ok()
+}
+
 fn parse_json(text: &str) -> Result<ModeratorKeypair, KeyTextError> {
     let file: ModeratorKeyFile =
         serde_json::from_str(text).map_err(|e| KeyTextError::InvalidJson {
@@ -292,6 +322,45 @@ mod tests {
             assert_eq!(parsed.secret_bytes(), keypair.secret_bytes());
             assert_eq!(parsed.public_key().to_base64url(), vector.public_key_b64);
             assert_eq!(parsed.key_id(), vector.key_id);
+        }
+    }
+
+    #[test]
+    fn a_signing_key_is_found_in_a_text() {
+        let keypair = ModeratorKeypair::generate();
+        let line = moderator_key_text(&keypair);
+        let body = &line[MODERATOR_KEY_TEXT_PREFIX.len()..];
+        let file = moderator_key_json(&keypair).expect("json");
+        let seed = keypair.secret_base64url();
+        let spaced: String = line.chars().flat_map(|c| [c, ' ']).collect();
+        for text in [
+            line.as_str(),
+            &line[..30],
+            &line.to_ascii_uppercase(),
+            &spaced,
+            body,
+            &file,
+            &seed,
+            &format!("{seed}="),
+        ] {
+            assert!(contains_signing_key(text), "alone");
+            assert!(
+                contains_signing_key(&format!("Keep this: {text}, please.")),
+                "in a sentence"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ordinary_text_has_no_signing_key() {
+        for text in [
+            "",
+            "We talked on Sunday. Sam said the week was hard, and asked for a private key ring.",
+            "Read https://example.com/a-long-title-with-many-words-and-hyphens-in-it before Friday",
+            "a-title-of-forty-three-letters-and-hyphens-",
+            "Vigil showed 3h 20m of video; look at vigil_model again",
+        ] {
+            assert!(!contains_signing_key(text), "{text}");
         }
     }
 

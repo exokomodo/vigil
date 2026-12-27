@@ -514,12 +514,20 @@ async fn text_that_a_person_writes_is_refused_when_it_holds_an_image() {
         assert!(!holds_piece_of(&answer, &picture));
     }
 
-    let request = Request::post(format!("/api/v1/mod/users/{SAM}/check-ins"))
-        .header(header::AUTHORIZATION, format!("Bearer {}", h.session))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "note": base64 }).to_string()))
-        .expect("request");
-    assert_eq!(h.send(request).await.0, StatusCode::BAD_REQUEST);
+    for (route, body) in [
+        ("check-ins", json!({ "note": base64 })),
+        (
+            "weekly-reviews",
+            json!({ "to": "2026-01-04", "note": base64 }),
+        ),
+    ] {
+        let request = Request::post(format!("/api/v1/mod/users/{SAM}/{route}"))
+            .header(header::AUTHORIZATION, format!("Bearer {}", h.session))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        assert_eq!(h.send(request).await.0, StatusCode::BAD_REQUEST, "{route}");
+    }
     h.assert_nothing_holds(&picture);
 }
 

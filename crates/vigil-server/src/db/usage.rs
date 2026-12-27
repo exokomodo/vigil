@@ -801,7 +801,7 @@ fn parse_day(conn: &Connection, date: &str) -> Result<i64, DbError> {
     .ok_or(DbError::InvalidUsagePeriod)
 }
 
-fn format_day(conn: &Connection, day: i64) -> Result<String, DbError> {
+pub(super) fn format_day(conn: &Connection, day: i64) -> Result<String, DbError> {
     let date = conn.query_row("SELECT date(?1 * 86400, 'unixepoch')", params![day], |r| {
         r.get(0)
     })?;
@@ -814,7 +814,7 @@ fn current_day(conn: &Connection, user_id: &str, now: u64) -> Result<i64, DbErro
 }
 
 /// The UTC offset of the user's latest usage, or 0 if there is none.
-fn utc_offset(conn: &Connection, user_id: &str) -> Result<i32, DbError> {
+pub(super) fn utc_offset(conn: &Connection, user_id: &str) -> Result<i32, DbError> {
     let offset: Option<i32> = conn
         .query_row(
             "SELECT u.utc_offset_min FROM (
@@ -830,7 +830,7 @@ fn utc_offset(conn: &Connection, user_id: &str) -> Result<i32, DbError> {
 }
 
 /// When `day` begins on a calendar with the UTC offset `utc_offset_min`.
-fn day_start(day: i64, utc_offset_min: i32) -> u64 {
+pub(super) fn day_start(day: i64, utc_offset_min: i32) -> u64 {
     u64::try_from(day * 86_400 - i64::from(utc_offset_min) * 60).unwrap_or(0)
 }
 

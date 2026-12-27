@@ -60,6 +60,7 @@ const PAUSES_JS: &str = include_str!("../../../web/dist/pauses.js");
 const DEVICE_ENROLLER_JS: &str = include_str!("../../../web/dist/device-enroller.js");
 const RECORD_VIEWS_JS: &str = include_str!("../../../web/dist/record-views.js");
 const TIME_USE_JS: &str = include_str!("../../../web/dist/time-use.js");
+const WEEKLY_REVIEWS_JS: &str = include_str!("../../../web/dist/weekly-reviews.js");
 const SESSION_FORMS_JS: &str = include_str!("../../../web/dist/session-forms.js");
 const STYLES_CSS: &str = include_str!("../../../web/dist/styles.css");
 
@@ -246,6 +247,11 @@ pub async fn release_text_js() -> Response {
 /// Serve the module that shows a user what each version of their rules changed.
 pub async fn rule_changes_js() -> Response {
     script(RULE_CHANGES_JS)
+}
+
+/// Serve the module of the weekly review.
+pub async fn weekly_reviews_js() -> Response {
+    script(WEEKLY_REVIEWS_JS)
 }
 
 /// Serve the module that checks a pasted grant and writes the command that signs one.

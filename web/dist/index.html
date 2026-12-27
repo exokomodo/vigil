@@ -487,6 +487,27 @@
       </div>
 
       <div class="card">
+        <h2>Weekly Review</h2>
+        <p class="muted">Look at the last full week, Monday to Sunday, of the user selected under Daily Ally Check-In, and then say that you did. They see that you reviewed it and on which day, or that you missed it. Opening this page is not a review. Every ally reviews for themselves.</p>
+        <p id="mod-review-ask" tabindex="-1">Select a protected user to review their week.</p>
+        <div class="table-box">
+          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
+          <div class="table-scroll" role="region" aria-label="Time use in the last full week of the selected user by day">
+            <table id="mod-review-time-use-table" class="data-table"></table>
+          </div>
+        </div>
+        <div id="mod-review-time-use-notes"></div>
+        <form id="mod-review-form" method="post" class="form-stack" hidden>
+          <label>Private note, if you want one
+            <textarea id="mod-review-note" name="review_note" rows="3" maxlength="500" autocomplete="off" aria-describedby="mod-review-note-help"></textarea>
+          </label>
+          <p id="mod-review-note-help" class="muted">Vigil shows it to nobody but you, and does not tell the person that there is one. It is not encrypted yet, so whoever runs this server could read it. It cannot be changed later. Never write a key or a password here.</p>
+          <button id="mod-review-submit" type="submit" class="btn btn-primary" disabled>I Reviewed This Week</button>
+        </form>
+        <div id="mod-review-list"></div>
+      </div>
+
+      <div class="card">
         <h2>Silent Periods</h2>
         <p class="muted">Every time a device was not heard from when a heartbeat was due. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
         <div id="mod-gaps-list"><p class="muted">Sign in to view silent periods.</p></div>
@@ -689,6 +710,12 @@
         <h2>Who Opened Your Record</h2>
         <p class="muted">The days on which your allies opened your record in Vigil. An ally who never looks cannot help you much, so talk to them if nobody does. Days are counted in UTC. Alerts that were sent to them are not counted, and neither are visits from before the server recorded them.</p>
         <div id="user-moderator-views"><p class="muted">Sign in above to see who opened your record.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Who Reviewed Your Week</h2>
+        <p class="muted">Once a week is over, each ally who may act for you is asked to look at it and say that they did. They have one week for that. If somebody misses weeks, ask them how they are. A review means that they said so. It does not say that the week went well. A week is not listed if no review was expected, or if this server was off all that time.</p>
+        <div id="user-reviews-list"><p class="muted">Sign in above to see who reviewed your week.</p></div>
       </div>
 
       <div class="card">

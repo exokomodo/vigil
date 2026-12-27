@@ -237,6 +237,9 @@ pub(crate) fn sweep_overdue_after_secs(interval: Duration) -> u64 {
 ///
 /// The time since the last sweep of an earlier server on this database is recorded before this returns, so
 /// call it before accepting heartbeats.
+///
+/// It notes which weekly reviews are expected with
+/// [`Database::expect_weekly_reviews`](crate::db::Database::expect_weekly_reviews) as well.
 #[must_use]
 pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> JoinHandle<()> {
     let now = state.clock.now_unix_ts();
@@ -295,6 +298,9 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
             }
             if let Err(err) = send_weekly_digests(&state).await {
                 tracing::error!(error = %err, "weekly digests could not be scheduled");
+            }
+            if let Err(err) = state.db.expect_weekly_reviews(state.clock.now_unix_ts()) {
+                tracing::error!(error = %err, "weekly reviews could not be scheduled");
             }
             if let Err(err) = prune_usage(&state) {
                 tracing::error!(error = %err, "deleting old usage failed");
