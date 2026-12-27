@@ -299,6 +299,9 @@ game=$!
 in_front "${game}"
 wait_for "the app closes when it is opened again" 90 is_closed "${game}"
 is_running "${editor}" || fail "another app was closed too"
+# The helper writes the order down only after it has seen that the app is gone.
+is_logged() { grep '"close"' orders.log; }
+wait_for "the helper wrote the order down" 10 is_logged
 [[ $(grep -c '"close"' orders.log) == 1 ]] || fail "there was not exactly one order: $(cat orders.log)"
 wait_for "the device still says that it enforces the limit" 5 enforced
 ! grep -E 'quiet-(game|editor)' daemon.log || fail "the log names an app"
