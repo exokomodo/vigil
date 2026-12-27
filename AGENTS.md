@@ -91,6 +91,7 @@ these matter day to day.
 | `make test/unit/licenses` | The script that collects licence texts. Needs Node.js |
 | `make test/e2e/linux` | The server, daemon and `vigilctl` with real `nftables` rules, in namespaces that leave your machine alone. Needs Linux with `nft`, `ip`, `jq` and Node.js. Not part of `make test` |
 | `make test/e2e/browser-ext` | The extension in a real Chromium and a real Firefox with managed settings, in a namespace that leaves your browsers' settings alone. Needs Linux, both browsers and Node.js; add `/chromium` or `/firefox` for one of them. Not part of `make test` |
+| `make test/e2e/android` | The Android app in an emulator, as Device Owner, with the real server and `vigilctl`. Needs Linux with KVM, what `make build/shims/android` needs, and the emulator with its Android 14 image. Not part of `make test` |
 | `make build/licenses` | The licence texts of the compiled-in packages, in `target/`. Run it after a dependency change: [`CONTRIBUTING.md`](CONTRIBUTING.md#licences-of-dependencies) |
 | `make build/deb` | The Debian package of the daemon and `vigilctl`, in `target/deb/`. Needs Node.js |
 | `make test/deb` | Builds that package, then installs, upgrades and removes it in a container. Needs root (`SUDO=sudo`), `debootstrap` and `systemd-nspawn`. Not part of `make test` |
@@ -146,6 +147,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | Spelling & Markdown | `check/spelling` and `check/markdown` |
 | Swift Package Build | `build/shims/apple`, `build/shims/apple/ios` and `test/unit/shims/apple`, on macOS |
 | Android Shim Build | Checks the Gradle wrapper jar against Gradle's published checksums, then `build/shims/android` and `test/unit/shims/android` |
+| Android Emulator | `test/e2e/android` |
 | Release Build | The release binaries for macOS, Linux and Windows, and the licence texts of their dependencies |
 | Debian Package | `test/deb` and `test/deb/server` |
 | Arch Linux Package | `test/arch` |
@@ -158,7 +160,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 - **Only CI covers** the Windows build and tests, CodeQL, the check that generated files are committed, and, unless
   you are on a Mac, anything Swift. `make check` prints a skip message for the Swift package off macOS. That is not
   a pass. It never compiles the Kotlin, for which you need `make build/shims/android` or CI.
-- **Nothing runs** the shims. CI proves that they build, and tests a few Swift helpers and the Android client without Android.
+- **Nothing runs** the Apple shims. CI proves that they build, and tests a few Swift helpers. It runs the Android app in an emulator, but not on a phone.
   [`platforms.md`](docs/architecture/platforms.md#what-ci-covers) lists the gaps for each platform.
 - **Jobs are filtered by path.** `.github/path-filters.yml` lists what each job in `ci.yml` reads. When a job
   starts reading a new path, for example through `include_str!`, add the path there. Otherwise a pull request that

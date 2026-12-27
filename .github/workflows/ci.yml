@@ -37,6 +37,7 @@ jobs:
       web: ${{ steps.filter.outputs.web }}
       apple: ${{ steps.filter.outputs.apple }}
       android: ${{ steps.filter.outputs.android }}
+      android_emulator: ${{ steps.filter.outputs.android_emulator }}
       text: ${{ steps.filter.outputs.text }}
 
     steps:
@@ -298,6 +299,57 @@ jobs:
       - name: Test Android shim
         if: ${{ !cancelled() }}
         run: make test/unit/shims/android
+
+  android-emulator:
+    name: Android Emulator
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.android_emulator != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # As in the job above, and the emulator with the Android that scripts/e2e/android.bash starts.
+      - name: Install Android SDK packages
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-35" "build-tools;34.0.0" "ndk;$ANDROID_NDK" \
+            emulator platform-tools "system-images;android-34;aosp_atd;x86_64"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK" >> "$GITHUB_ENV"
+        env:
+          ANDROID_NDK: 28.2.13676358
+
+      - name: Let the emulator use KVM
+        run: sudo chmod 666 /dev/kvm
+
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          target: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          rustflags: ""
+
+      - name: Run the app in an emulator
+        run: make test/e2e/android VIGIL_E2E_LOGS="$RUNNER_TEMP/logs"
+
+      # All keys and names in them were made in this run.
+      - name: Keep the logs of a failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-emulator-logs
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
+          retention-days: 7
 
   debian-package:
     name: Debian Package

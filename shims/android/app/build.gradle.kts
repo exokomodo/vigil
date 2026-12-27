@@ -22,6 +22,8 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        // For `make test/e2e/android` only. It hands over the settings, and scripts/e2e/android.bash checks the rest.
+        testInstrumentationRunner = "com.exokomodo.vigil.e2e.HandOver"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
