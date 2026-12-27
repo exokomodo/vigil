@@ -349,6 +349,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     const unchecked = extension(null, { Chromium: "extension_not_checked" });
     assert.match(unchecked, /Unknown now: whether Chromium has Vigil's extension/);
     assert.doesNotMatch(unchecked, /No longer a problem/);
+    assert.match(html({ Zen: "version_too_old" }, true), /too old to know all of Vigil's settings\. Update the browser, or install a newer version\./);
     assert.match(html({ Edge: "extension_missing" }, true), /ran without a connection from Vigil's extension\. Check that the extension/);
 
     const odd = html({ "<img src=x>": "<b>", toString: "constructor" }, true);

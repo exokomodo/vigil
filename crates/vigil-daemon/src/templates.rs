@@ -129,6 +129,10 @@ impl ChromiumBrowser {
 /// locked off, no add-ons that can set a proxy, and no private windows.
 pub const FIREFOX_POLICY_TEMPLATE: &str = include_str!("../templates/firefox-policies.json");
 
+/// The first version of Firefox that knows every setting in [`FIREFOX_POLICY_TEMPLATE`]. For the browsers built on
+/// it, the version of Firefox that they are built on counts.
+pub const OLDEST_FIREFOX: u32 = 153;
+
 /// What [`FIREFOX_POLICY_TEMPLATE`] was before, oldest first. Such a file is still Vigil's own. The Debian package
 /// replaces it on an upgrade, by what is in the directory.
 const EARLIER_FIREFOX_POLICIES: [&str; 4] = [
@@ -347,8 +351,10 @@ mod tests {
             now.concat(),
             known,
             "copy the old firefox-policies.json to templates/earlier/ and add it to EARLIER_FIREFOX_POLICIES, \
-             or upgrades leave it in place; then change this hash"
+             or upgrades leave it in place; look up since which version Firefox knows each setting that is new, and \
+             raise OLDEST_FIREFOX if it is later; then change this hash"
         );
+        assert_eq!(OLDEST_FIREFOX, 153, "the version that goes with this hash");
         assert!(!EARLIER_FIREFOX_POLICIES.contains(&FIREFOX_POLICY_TEMPLATE));
 
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/templates/earlier");

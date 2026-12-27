@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -17,7 +17,7 @@ use vigil_core::{
 use crate::extension_setup::FIREFOX_EXTENSION_ID;
 use crate::extension_watch::ExtensionStates;
 use crate::templates::{
-    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FIREFOX_POLICY_TEMPLATE, FLATPAK_BROWSERS,
+    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FIREFOX_POLICY_TEMPLATE, FLATPAK_BROWSERS, OLDEST_FIREFOX,
 };
 
 /// Where programs are, under the root of the file system.
@@ -28,6 +28,15 @@ const SNAP_DIRS: [&str; 2] = ["snap/bin", "var/lib/snapd/snap/bin"];
 
 /// Where Flatpak keeps the packages installed for everyone.
 const FLATPAK_DIR: &str = "var/lib/flatpak/app";
+
+/// Where packages put a browser built on Firefox, in a directory with the name of its program.
+const INSTALL_DIRS: [&str; 5] = ["usr/lib", "usr/lib64", "usr/share", "usr/local/lib", "opt"];
+
+/// The file beside the program of such a browser that names the version of Firefox it is built on.
+const VERSION_FILE: &str = "platform.ini";
+
+/// A script that starts a browser is not longer than this.
+const SCRIPT_BYTES: u64 = 64 * 1024;
 
 /// A browser that is looked for.
 struct KnownBrowser {
@@ -199,23 +208,26 @@ pub fn survey_browsers(root: &Path) -> BrowserSurvey {
 
 /// `None` if the browser is not installed, and otherwise whether it is covered.
 fn inspect(root: &Path, browser: &KnownBrowser) -> Option<Result<(), BrowserProblem>> {
-    let any = |dirs: &[&str], names: &[&str]| -> io::Result<bool> {
+    let find = |dirs: &[&str], names: &[&str]| -> io::Result<Vec<PathBuf>> {
+        let mut found = Vec::new();
         for dir in dirs {
             for name in names {
-                if exists(&root.join(dir).join(name))? {
-                    return Ok(true);
+                let path = root.join(dir).join(name);
+                if exists(&path)? {
+                    found.push(path);
                 }
             }
         }
-        Ok(false)
+        Ok(found)
     };
-    let (Ok(program), Ok(snap), Ok(flatpak)) = (
-        any(&PROGRAM_DIRS, browser.programs),
-        any(&SNAP_DIRS, browser.programs),
-        any(&[FLATPAK_DIR], browser.flatpaks),
+    let (Ok(programs), Ok(snaps), Ok(flatpaks)) = (
+        find(&PROGRAM_DIRS, browser.programs),
+        find(&SNAP_DIRS, browser.programs),
+        find(&[FLATPAK_DIR], browser.flatpaks),
     ) else {
         return Some(Err(BrowserProblem::Unknown));
     };
+    let [program, snap, flatpak] = [&programs, &snaps, &flatpaks].map(|found| !found.is_empty());
     if !(program || snap || flatpak) {
         return None;
     }
@@ -227,7 +239,98 @@ fn inspect(root: &Path, browser: &KnownBrowser) -> Option<Result<(), BrowserProb
         .then(|| check_flatpak(root, browser.flatpaks))
         .flatten();
     let of_package = (snap || flatpak).then_some(BrowserProblem::UnverifiedPackage);
-    Some(of_program.or(of_flatpak).or(of_package).map_or(Ok(()), Err))
+    let has_version = FIREFOX_BROWSERS.iter().any(|b| b.kind == settings);
+    let of_version = has_version
+        .then(|| check_versions(root, browser.programs, &programs))
+        .flatten();
+    // The program can be a script that starts a Snap package, so an unknown version comes last.
+    let too_old = of_version.filter(|problem| *problem == BrowserProblem::VersionTooOld);
+    let problem = of_program.or(of_flatpak).or(too_old).or(of_package);
+    Some(problem.or(of_version).map_or(Ok(()), Err))
+}
+
+/// Compare the versions of Firefox that `programs` are built on with the oldest one that knows the template. An old
+/// one counts even if another cannot be read.
+fn check_versions(root: &Path, names: &[&str], programs: &[PathBuf]) -> Option<BrowserProblem> {
+    let mut problem = None;
+    for program in programs {
+        match firefox_version(root, names, program) {
+            Ok(Some(version)) if version < OLDEST_FIREFOX => {
+                return Some(BrowserProblem::VersionTooOld);
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => problem = Some(BrowserProblem::Unknown),
+            Err(err) => {
+                tracing::debug!(program = %program.display(), error = %err, "could not read a version");
+                problem = Some(BrowserProblem::Unknown);
+            }
+        }
+    }
+    problem
+}
+
+/// The version of Firefox that `program` is built on. It is a link to the browser, or a script that names it or
+/// builds its path. The browser is not started. `None` if no version was found.
+fn firefox_version(root: &Path, names: &[&str], program: &Path) -> io::Result<Option<u32>> {
+    let mut target = program.to_owned();
+    // As many links as Linux follows. An absolute one starts at `root`.
+    for _ in 0..40 {
+        let Ok(link) = fs::read_link(&target) else {
+            break;
+        };
+        target = match link.strip_prefix("/") {
+            Ok(link) => root.join(link),
+            Err(_) => target.with_file_name("").join(link),
+        };
+    }
+    if let Some(version) = version_beside(&target)? {
+        return Ok(Some(version));
+    }
+    let mut start = Vec::new();
+    fs::File::open(&target)?
+        .take(SCRIPT_BYTES)
+        .read_to_end(&mut start)?;
+    if start.starts_with(b"#!") {
+        let script = String::from_utf8_lossy(&start);
+        let words = script.split(|c: char| c.is_whitespace() || "\"'`;=()".contains(c));
+        let in_script = words.filter_map(|word| word.strip_prefix('/'));
+        if let Some(version) = oldest_beside(in_script.map(|path| root.join(path)))? {
+            return Ok(Some(version));
+        }
+    }
+    let usual = INSTALL_DIRS.iter().flat_map(|dir| {
+        let in_dir = move |name| root.join(dir).join(name).join(name);
+        names.iter().map(in_dir)
+    });
+    oldest_beside(usual)
+}
+
+/// The oldest version beside one of `programs`, or `None` if none has a version.
+fn oldest_beside(programs: impl Iterator<Item = PathBuf>) -> io::Result<Option<u32>> {
+    let mut oldest: Option<u32> = None;
+    for program in programs {
+        if let Some(version) = version_beside(&program)? {
+            oldest = Some(oldest.map_or(version, |oldest| oldest.min(version)));
+        }
+    }
+    Ok(oldest)
+}
+
+/// The version in the [`VERSION_FILE`] beside `program`, or `None` if there is no such file.
+fn version_beside(program: &Path) -> io::Result<Option<u32>> {
+    let text = match fs::read_to_string(program.with_file_name(VERSION_FILE)) {
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(None);
+        }
+        text => text?,
+    };
+    let version = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Milestone="))
+        .and_then(|version| version.split('.').next()?.parse().ok());
+    version
+        .map(Some)
+        .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "it names no version"))
 }
 
 /// Compare the policies that only a Flatpak package reads with the templates. Nobody saw the whole of Vigil's
@@ -370,6 +473,27 @@ pub fn wait_for_second_failure(
     *failed_before = failed;
 }
 
+/// Say nothing about versions that a server would not understand. `server_reads` is what its last answer said, or
+/// `None` before the first one since the start. Until then, what was `reported` last stands. A server that does not
+/// read versions is told that the browser is not known to be covered.
+pub fn hold_back_versions(
+    survey: &mut BrowserSurvey,
+    reported: &BTreeMap<String, BrowserProblem>,
+    server_reads: Option<bool>,
+) {
+    if server_reads == Some(true) {
+        return;
+    }
+    for (name, problem) in survey {
+        if *problem == Some(BrowserProblem::VersionTooOld) {
+            *problem = match server_reads {
+                None => reported.get(*name).copied(),
+                Some(_) => Some(BrowserProblem::Unknown),
+            };
+        }
+    }
+}
+
 /// Make a browser without the extension a problem in `survey`, unless there is another one.
 pub fn add_missing_extensions(survey: &mut BrowserSurvey, extension: &ExtensionStates) {
     for (name, problem) in survey {
@@ -447,7 +571,7 @@ pub fn browser_report(
 mod tests {
     use super::*;
     use BrowserProblem::{
-        NotSupported, SettingsChanged, SettingsMissing, Unknown, UnverifiedPackage,
+        NotSupported, SettingsChanged, SettingsMissing, Unknown, UnverifiedPackage, VersionTooOld,
     };
 
     struct Device(tempfile::TempDir);
@@ -465,6 +589,25 @@ mod tests {
 
         fn install(&self, program: &str) {
             self.write(&format!("usr/bin/{program}"), "");
+            self.write_version(&format!("usr/lib/{program}"), &OLDEST_FIREFOX.to_string());
+        }
+
+        fn write_version(&self, dir: &str, version: &str) {
+            let text = format!("[Build]\nBuildID=1\nMilestone={version}\n");
+            self.write(&format!("{dir}/{VERSION_FILE}"), &text);
+        }
+
+        #[cfg(unix)]
+        fn link(&self, target: &str, link: &str) {
+            let link = self.0.path().join(link);
+            fs::create_dir_all(link.parent().expect("parent")).expect("mkdir");
+            std::os::unix::fs::symlink(target, link).expect("link");
+        }
+
+        fn cover_firefox(&self) {
+            for browser in &FIREFOX_BROWSERS {
+                self.write(browser.path, FIREFOX_POLICY_TEMPLATE);
+            }
         }
 
         fn survey(&self) -> BrowserSurvey {
@@ -638,6 +781,131 @@ mod tests {
         }
         device.write(path, "{");
         assert_eq!(device.problem("Firefox"), Some(Unknown));
+    }
+
+    /// How the packages of the distributions and of the makers start each browser, looked up in December 2026.
+    #[cfg(unix)]
+    #[test]
+    fn the_version_is_found_in_the_usual_packages() {
+        type Setup = fn(&Device) -> &'static str;
+        let packages: [(&str, &str, Setup); 10] = [
+            ("Firefox", "Debian", |device| {
+                device.link("../lib/firefox-esr/firefox-esr", "usr/bin/firefox-esr");
+                device.write("usr/bin/firefox", "#!/bin/sh\nexec firefox-esr \"$@\"\n");
+                "usr/lib/firefox-esr"
+            }),
+            ("Firefox", "Mozilla's repository", |device| {
+                device.link("../lib/firefox/firefox", "usr/bin/firefox");
+                "usr/lib/firefox"
+            }),
+            ("Firefox", "Mozilla's archive", |device| {
+                device.link("/opt/firefox/firefox", "usr/local/bin/firefox");
+                "opt/firefox"
+            }),
+            ("Firefox", "Arch", |device| {
+                let script = "#!/bin/sh\nexec /usr/lib/firefox/firefox \"$@\"\n";
+                device.write("usr/bin/firefox", script);
+                "usr/lib/firefox"
+            }),
+            ("Firefox", "Fedora", |device| {
+                let script = "#!/usr/bin/bash\nMOZ_LIB_DIR=\"/usr/lib64\"\nexec $MOZ_LIB_DIR/firefox/firefox\n";
+                device.write("usr/bin/firefox", script);
+                "usr/lib64/firefox"
+            }),
+            ("Firefox", "openSUSE", |device| {
+                device.link("../lib64/firefox/firefox.sh", "usr/bin/firefox");
+                "usr/lib64/firefox"
+            }),
+            ("LibreWolf", "its repository", |device| {
+                device.link("../share/librewolf/librewolf", "usr/bin/librewolf");
+                "usr/share/librewolf"
+            }),
+            ("Zen", "AUR", |device| {
+                let script = "#!/bin/bash\n\nexec /opt/zen-browser-bin/zen-bin \"$@\"\n";
+                device.write("usr/bin/zen-browser", script);
+                "opt/zen-browser-bin"
+            }),
+            ("Waterfox", "AUR", |device| {
+                device.link("/opt/waterfox/waterfox", "usr/bin/waterfox");
+                "opt/waterfox"
+            }),
+            ("Floorp", "AUR", |device| {
+                let script = "#!/usr/bin/env sh\nexec /opt/floorp/floorp \"$@\"\n";
+                device.write("usr/bin/floorp", script);
+                "opt/floorp"
+            }),
+        ];
+        for (name, package, setup) in packages {
+            let device = Device::new();
+            device.cover_firefox();
+            let dir = setup(&device);
+            assert_eq!(device.problem(name), Some(Unknown), "{package}");
+            for (version, expected) in [
+                (format!("{OLDEST_FIREFOX}.0.1"), None),
+                (format!("{}.0a1", OLDEST_FIREFOX + 1), None),
+                (format!("{}.9.0", OLDEST_FIREFOX - 1), Some(VersionTooOld)),
+                ("new".to_owned(), Some(Unknown)),
+            ] {
+                device.write_version(dir, &version);
+                assert_eq!(device.problem(name), expected, "{package} {version}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_old_version_counts_beside_a_new_or_unknown_one_and_after_the_settings() {
+        let old = (OLDEST_FIREFOX - 1).to_string();
+        let device = Device::new();
+        device.install("firefox");
+        device.install("firefox-esr");
+        device.write_version("usr/lib/firefox-esr", &old);
+        assert_eq!(device.problem("Firefox"), Some(SettingsMissing));
+        device.write(FIREFOX_BROWSERS[0].path, r#"{ "policies": {} }"#);
+        assert_eq!(device.problem("Firefox"), Some(SettingsChanged));
+        device.cover_firefox();
+        assert_eq!(device.problem("Firefox"), Some(VersionTooOld));
+
+        // A launcher whose browser is somewhere else.
+        let device = Device::new();
+        device.cover_firefox();
+        device.write(
+            "usr/local/bin/firefox",
+            "#!/bin/sh\nexec /srv/old/firefox\n",
+        );
+        device.write_version("srv/old", &old);
+        assert_eq!(device.problem("Firefox"), Some(VersionTooOld));
+        device.write("usr/bin/firefox-esr", "");
+        assert_eq!(device.problem("Firefox"), Some(VersionTooOld));
+        device.write_version("srv/old", &OLDEST_FIREFOX.to_string());
+        assert_eq!(device.problem("Firefox"), Some(Unknown));
+    }
+
+    #[test]
+    fn a_launcher_of_a_package_says_more_than_a_version_that_is_not_there() {
+        let device = Device::new();
+        device.cover_firefox();
+        device.write("usr/bin/firefox", "#!/bin/sh\nexec /snap/bin/firefox\n");
+        assert_eq!(device.problem("Firefox"), Some(Unknown));
+        device.write("snap/bin/firefox", "");
+        assert_eq!(device.problem("Firefox"), Some(UnverifiedPackage));
+    }
+
+    #[test]
+    fn a_version_is_only_for_a_server_that_reads_it() {
+        let nothing = BTreeMap::new();
+        let before = BTreeMap::from([("Firefox".to_owned(), VersionTooOld)]);
+        for (reported, server_reads, expected) in [
+            (&nothing, Some(true), Some(VersionTooOld)),
+            (&nothing, Some(false), Some(Unknown)),
+            (&before, Some(false), Some(Unknown)),
+            (&nothing, None, None),
+            (&before, None, Some(VersionTooOld)),
+        ] {
+            let mut survey = BrowserSurvey::from([("Firefox", Some(VersionTooOld)), ("Zen", None)]);
+            hold_back_versions(&mut survey, reported, server_reads);
+            assert_eq!(survey["Firefox"], expected, "{server_reads:?}");
+            assert_eq!(survey["Zen"], None);
+        }
     }
 
     #[test]

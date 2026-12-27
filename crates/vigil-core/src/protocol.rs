@@ -360,6 +360,9 @@ pub struct HeartbeatResponse {
     /// Whether the server also knows what such a report says about the Vigil extension.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_extension_reports: bool,
+    /// Whether the server also knows that a browser can be too old.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_browser_versions: bool,
     /// The same for `CATEGORY_NOT_BLOCKED` and `CATEGORIES_CHECKED`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_category_reports: bool,
@@ -846,6 +849,19 @@ mod tests {
         answer.reads_limit_reports = true;
         let sent = serde_json::to_string(&answer).expect("json");
         assert!(sent.contains(r#""reads_limit_reports":true"#));
+        serde_json::from_str::<OldHeartbeatResponse>(&sent).expect("an old device reads it");
+    }
+
+    #[test]
+    fn an_answer_says_that_browser_versions_are_read_only_if_the_server_reads_them() {
+        const OLDER: &str = r#"{"server_unix_ts":1,"latest_policy_version":2,"pending_grant_ids":[],"server_time_sig_ed25519":"sig","reads_browser_reports":true,"reads_extension_reports":true}"#;
+        let mut answer: HeartbeatResponse = serde_json::from_str(OLDER).expect("older answer");
+        assert!(!answer.reads_browser_versions);
+        assert_eq!(serde_json::to_string(&answer).expect("json"), OLDER);
+
+        answer.reads_browser_versions = true;
+        let sent = serde_json::to_string(&answer).expect("json");
+        assert!(sent.contains(r#""reads_browser_versions":true"#));
         serde_json::from_str::<OldHeartbeatResponse>(&sent).expect("an old device reads it");
     }
 
