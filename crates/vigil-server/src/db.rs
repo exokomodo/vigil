@@ -90,6 +90,10 @@ pub enum DbError {
     #[error("{0}")]
     AssignmentRefused(#[from] AssignmentRefusal),
 
+    /// The moderator who issues or issued a credential has no role that may act for the user.
+    #[error("the moderator does not have a role that may act for this user")]
+    IssuerMayNotAct,
+
     /// The dates of a usage query are not a period.
     #[error("from and to must be dates as YYYY-MM-DD, with from not after to")]
     InvalidUsagePeriod,
@@ -1994,7 +1998,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::IssuerMayNotAct`] unless the moderator has an acting role for the user, or
+    /// [`DbError::Sqlite`] on failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn create_user_login_code(
         &self,
@@ -2004,8 +2009,12 @@ impl Database {
         created_at: u64,
         expires_at: u64,
     ) -> Result<(), DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        conn.execute(
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        if !holds_acting_role(&tx, moderator_id, user_id)? {
+            return Err(DbError::IssuerMayNotAct);
+        }
+        tx.execute(
             "INSERT INTO user_login_codes (code_hash, user_id, moderator_id, created_at, expires_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -2016,6 +2025,7 @@ impl Database {
                 to_i64(expires_at)
             ],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -3341,7 +3351,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::IssuerMayNotAct`], pinning nothing, if the secret is not bound yet and the moderator who
+    /// issued it has no acting role for the device's user. Returns [`DbError::Sqlite`] on failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn pin_mdm_signing_certificate(
         &self,
@@ -3349,17 +3360,21 @@ impl Database {
         certificate_sha256: &str,
         now_ts: u64,
     ) -> Result<String, DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        conn.execute(
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        ensure_mdm_secret_usable(&tx, secret_hash)?;
+        tx.execute(
             "INSERT INTO mdm_signing_certificates (secret_hash, certificate_sha256, pinned_at)
              VALUES (?1, ?2, ?3) ON CONFLICT(secret_hash) DO NOTHING",
             params![secret_hash, certificate_sha256, to_i64(now_ts)],
         )?;
-        Ok(conn.query_row(
+        let pinned = tx.query_row(
             "SELECT certificate_sha256 FROM mdm_signing_certificates WHERE secret_hash = ?1",
             params![secret_hash],
             |r| r.get(0),
-        )?)
+        )?;
+        tx.commit()?;
+        Ok(pinned)
     }
 
     /// Record an Apple MDM `Authenticate` check-in: bind `secret` to `udid` and insert or refresh the
@@ -3370,7 +3385,8 @@ impl Database {
     /// # Errors
     ///
     /// Returns [`DbError::Conflict`], changing nothing, if the secret is revoked or bound to another UDID, or
-    /// if the UDID is enrolled for another device. Returns [`DbError::Sqlite`] on persistence failure.
+    /// if the UDID is enrolled for another device. Returns [`DbError::IssuerMayNotAct`], changing nothing, if the
+    /// secret is not bound yet and the moderator who issued it has no acting role for the device's user. Returns [`DbError::Sqlite`] on persistence failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn authenticate_mdm_enrollment(
         &self,
@@ -3381,6 +3397,7 @@ impl Database {
     ) -> Result<MdmEnrollmentRecord, DbError> {
         let mut conn = self.conn.lock().expect("db lock");
         let tx = conn.transaction()?;
+        ensure_mdm_secret_usable(&tx, &secret.secret_hash)?;
         let bound = tx.execute(
             "UPDATE mdm_enrollment_secrets SET udid = ?2, bound_at = COALESCE(bound_at, ?3)
              WHERE secret_hash = ?1 AND revoked_at IS NULL AND (udid IS NULL OR udid = ?2)",
@@ -4856,6 +4873,26 @@ fn holds_acting_role(
     Ok(list_assignments(conn, user_id)?
         .iter()
         .any(|a| a.moderator_id == moderator_id && is_acting_role(&a.role)))
+}
+
+/// Require that the moderator who issued an MDM enrollment secret may still act for the device's user, unless
+/// the secret is bound. A device that is enrolled keeps its management when that moderator's role changes.
+fn ensure_mdm_secret_usable(conn: &Connection, secret_hash: &str) -> Result<(), DbError> {
+    let unbound: Option<(String, String)> = conn
+        .query_row(
+            "SELECT s.moderator_id, d.user_id
+             FROM mdm_enrollment_secrets s JOIN devices d ON d.id = s.device_id
+             WHERE s.secret_hash = ?1 AND s.udid IS NULL",
+            [secret_hash],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match unbound {
+        Some((moderator_id, user_id)) if !holds_acting_role(conn, &moderator_id, &user_id)? => {
+            Err(DbError::IssuerMayNotAct)
+        }
+        _ => Ok(()),
+    }
 }
 
 fn set_deadman_state(

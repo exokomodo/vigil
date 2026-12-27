@@ -675,6 +675,7 @@ a `viewer`, or have no assignment:
 | Unused enrollment token | Refused with 409. The token is not used up |
 | Unused login code | Cancelled. It gets a 401, like an expired one |
 | User session that a login code from them opened | Ended. The user signs in again with a code from a moderator who may act |
+| Unused Apple MDM profile | [Refused with 403](#apple-mdm). The secret is not used up. A device that enrolled with it earlier stays enrolled |
 | Signature on a release or a change of the key holders | [It does not count](./trust-and-keys.md#signing-a-release). A request that is open stays open, and an approved one that now lacks a signature is not relayed |
 | MDM command not delivered yet | Marked `cancelled` when the device next connects, with an `MDM_COMMAND_NOT_DELIVERED` audit entry. The commands behind it are delivered |
 | Unexpired grant | Not relayed, and neither counted as a travel window nor as the cause of a gap. [A device that already holds it is not affected](./trust-and-keys.md#grants-from-a-former-moderator) |
@@ -1387,6 +1388,9 @@ The server keeps only a hash. Check-in and connect requests need both values, an
 
 - The first `Authenticate` binds the secret to the UDID it names. Every other message needs a bound
   secret and the same UDID.
+- That first `Authenticate` needs the moderator who generated the profile to have an acting role for the device's user.
+  Otherwise it is refused with reason `issuer_role_ended`, and binds and pins nothing. The role is checked in the
+  transactions that pin the certificate and bind the secret. A bound secret keeps working whatever the role is.
 - A UDID enrolled for one device cannot be enrolled for another. To enroll the hardware again, generate
   the profile for the original device record.
 - A secret stops working at `CheckOut`, when the same UDID authenticates with a newer one, or, if it was
@@ -1599,7 +1603,7 @@ not yet recorded.
 | --- | --- |
 | Registering the first moderator without the bootstrap token | Server log |
 | An MDM request without a known enrollment secret | Server log |
-| An MDM request with a known secret that is not valid for it, or whose `Mdm-Signature` is missing, invalid or from another certificate, counted per device and reason | Audit log, as `MDM_REQUEST_REFUSED`. The entry with the number has it in `further_refusals` |
+| An MDM request with a known secret that is not valid for it or whose issuer may not act any more, or whose `Mdm-Signature` is missing, invalid or from another certificate, counted per device and reason | Audit log, as `MDM_REQUEST_REFUSED`. The entry with the number has it in `further_refusals` |
 | A signed request from a released device, counted per device. Only the first is recorded | Audit log, as `RELEASED_DEVICE_REFUSED`, with the number as above |
 | A signed request above [the device limit](#device-and-enrollment-limits), counted per device. Only the first is recorded | Audit log, as `DEVICE_REQUEST_LIMITED`, with the number as above |
 | A DNS query above [the limit](#query-limit). Only the first is recorded | Server log, without the address |

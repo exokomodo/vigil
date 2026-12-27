@@ -742,3 +742,98 @@ async fn a_check_in_opens_the_entry_of_a_closed_setup_again() {
     assert!(closed(ALEX_PHONE));
     assert!(!close(SAM_PHONE));
 }
+
+impl Harness {
+    fn change_role(&self, role: &str) {
+        self.state
+            .db
+            .assign_moderator("mod_ally", "usr_sam", role, T0)
+            .expect("role");
+    }
+}
+
+#[tokio::test]
+async fn an_unused_profile_needs_its_moderator_to_have_an_acting_role() {
+    let h = harness();
+    let sam = h.download_profile(SAM_PHONE).await;
+    let alex = h.download_profile(ALEX_PHONE).await;
+    h.change_role("viewer");
+
+    let other_phone = MdmSigner::new();
+    let refused = h
+        .checkin_signed(
+            &sam.checkin_url,
+            "Authenticate",
+            SAM_UDID,
+            Signing::By(&other_phone),
+        )
+        .await;
+    assert_eq!(refused, StatusCode::FORBIDDEN);
+    assert_eq!(
+        h.refusal_reasons(),
+        [r#"{"reason":"issuer_role_ended"}"#.to_owned()]
+    );
+    let log = h.state.db.list_audit_log(100).expect("audit");
+    assert!(log.iter().all(|e| !e.details_json.contains(sam.secret())));
+    let enrollment = h.state.db.get_mdm_enrollment(SAM_UDID).expect("query");
+    assert!(enrollment.is_none());
+    // The role is the one for the user of the device.
+    let status = h
+        .checkin(&alex.checkin_url, "Authenticate", ALEX_UDID)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The refused request bound the profile to no phone and to no certificate.
+    for role in ["primary", "backup", "quorum_cosigner"] {
+        h.change_role(role);
+        for message_type in ["Authenticate", "TokenUpdate"] {
+            let status = h.checkin(&sam.checkin_url, message_type, SAM_UDID).await;
+            assert_eq!(status, StatusCode::OK, "{role} {message_type}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_enrolled_device_stays_managed_when_the_role_of_its_moderator_changes() {
+    let h = harness();
+    let sam = h.enroll(SAM_PHONE, SAM_UDID).await;
+    h.change_role("viewer");
+    for message_type in ["Authenticate", "TokenUpdate"] {
+        let status = h.checkin(&sam.checkin_url, message_type, SAM_UDID).await;
+        assert_eq!(status, StatusCode::OK, "{message_type}");
+    }
+    let (status, _) = h.connect(&sam.connect_url, SAM_UDID).await;
+    assert_eq!(status, StatusCode::OK);
+    let status = h.checkin(&sam.checkin_url, "CheckOut", SAM_UDID).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(h.refusal_reasons(), Vec::<String>::new());
+}
+
+/// The role changes after the request was matched to its secret, or after the certificate was pinned.
+#[tokio::test]
+async fn a_role_change_during_an_enrollment_is_seen_by_each_step() {
+    let h = harness();
+    let db = &h.state.db;
+    let sam = h.download_profile(SAM_PHONE).await;
+    let secret = db
+        .find_mdm_enrollment_secret(sam.secret(), SAM_PHONE)
+        .expect("query")
+        .expect("secret");
+    let pin =
+        |certificate: &str| db.pin_mdm_signing_certificate(&secret.secret_hash, certificate, T0);
+    let bind = || db.authenticate_mdm_enrollment(&secret, SAM_UDID, "topic", T0);
+
+    h.change_role("viewer");
+    assert!(matches!(pin("early"), Err(DbError::IssuerMayNotAct)));
+    h.change_role("primary");
+    assert_eq!(pin("phone").expect("pinned"), "phone");
+    h.change_role("viewer");
+    assert!(matches!(bind(), Err(DbError::IssuerMayNotAct)));
+    assert!(db.get_mdm_enrollment(SAM_UDID).expect("query").is_none());
+
+    h.change_role("primary");
+    bind().expect("bound");
+    h.change_role("viewer");
+    assert_eq!(pin("phone").expect("still pinned"), "phone");
+    bind().expect("still bound");
+}

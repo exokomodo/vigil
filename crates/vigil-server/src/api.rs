@@ -171,6 +171,7 @@ impl From<DbError> for ApiError {
             DbError::NotFound(m) => Self::NotFound(m),
             DbError::Conflict(m) => Self::Conflict(m),
             DbError::InvalidUsagePeriod => Self::BadRequest(err.to_string()),
+            DbError::IssuerMayNotAct => Self::Forbidden(err.to_string()),
             DbError::AssignmentRefused(refusal) => match refusal {
                 AssignmentRefusal::PrimaryRole | AssignmentRefusal::GrantPrimary => {
                     Self::Forbidden(refusal.to_string())
