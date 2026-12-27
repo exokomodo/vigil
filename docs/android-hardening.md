@@ -85,7 +85,7 @@ phone.
    without their name. Without this access the console shows the time as unknown, and the moderator gets an alert, a more severe
    one if the access was there and was taken away.
 
-> **Do not set up a phone that you need.** Websites load, but the app does not forward calls, games and other UDP yet, nobody has tried it on a real phone, and only a factory reset removes the locks.
+> **Do not set up a phone that you need.** Websites load, but the app does not forward calls, games and other UDP yet, nobody has tried it on a real phone, and only a release by enough key holders or a factory reset removes the locks.
 
 ---
 
@@ -112,16 +112,20 @@ Once `VigilDeviceAdminReceiver.applyTier2HardeningLocks` runs with a pinned key,
 
 ---
 
-## 5. Offline Break-Glass & Clean Unenrollment Walkthrough
+## 5. End Vigil on the Phone
 
-**The Android app cannot release a device today.** It has no screen for offline codes, and no code that clears
-Device Owner or lifts the Tier 2 locks, whatever is signed. Once
-`applyTier2HardeningLocks` has run, only a factory reset removes the locks. Keep this in mind before you provision
-a phone.
+The locks come off when enough of the [key holders](./architecture/trust-and-keys.md#release) sign a release. With the QR code
+above that takes two people. Otherwise only a factory reset ends Vigil. The app has no screen for offline codes.
 
-The app does check a [release](./architecture/trust-and-keys.md#release) that enough key holders signed, and pins those holders
-from the QR code. Acting on it is the next step of #205. Name the holders now, so that the phone can be released once the app can do
-it. A phone that was set up without them needs a [change of the key
+1. The moderator signs the release with `vigilctl sign-release`, another key holder adds a signature with `vigilctl cosign`, and both send it
+   to the server. [`trust-and-keys.md`](./architecture/trust-and-keys.md#release) has the steps.
+2. The phone needs internet. It fetches the release with its next heartbeat, tells the server that it was released, and then
+   [takes everything back](./architecture/platforms.md#android): blocked apps open, the VPN and the locks end, and Vigil is no longer Device
+   Owner.
+3. Open **Vigil** in the app list. It says that Vigil has ended, and when the app can be removed. If it asks you to wait, leave it on the
+   phone until the server knows. Otherwise your ally is told that the phone went silent.
+
+A phone that was set up without other key holders needs a [change of the key
 holders](./architecture/trust-and-keys.md#a-device-with-one-key-holder) first, and then 14 days pass before a release counts.
 
 ---

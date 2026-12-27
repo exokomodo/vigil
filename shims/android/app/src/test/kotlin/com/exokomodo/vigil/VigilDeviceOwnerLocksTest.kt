@@ -56,6 +56,23 @@ class VigilDeviceOwnerLocksTest {
     }
 
     @Test
+    fun `after a release each lock is lifted, and none is set again`() {
+        assertTrue(setMissing())
+        setCalls.clear()
+        val locks = listOf("vpn", "no_add_user", "stuck").map { name ->
+            VigilLock(name, { name == "stuck" || name in inPlace }, { setCalls += name }, {
+                if (name == "vpn") throw SecurityException("no")
+                inPlace -= name
+            })
+        } + VigilLock("only_a_setting", { true }, { })
+        assertEquals(listOf("vpn", "stuck"), keeper.lift(locks))
+        assertFalse("no_add_user" in inPlace)
+        assertFalse(setMissing())
+        assertTrue(setCalls.isEmpty())
+        assertTrue(reports.isEmpty())
+    }
+
+    @Test
     fun `a lock that Android refuses is reported and does not stop the others`() {
         refused += "vpn"
         assertFalse(setMissing())

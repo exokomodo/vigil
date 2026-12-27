@@ -8,11 +8,13 @@ import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One lock that a Device Owner sets. Both functions may throw. */
+/** One lock that a Device Owner sets. All functions may throw. */
 internal class VigilLock(
     val name: String,
     val isInPlace: () -> Boolean,
     val set: () -> Unit,
+    /** Takes it off after a release. `null` for one that Android takes off itself, or that is only a setting. */
+    val lift: (() -> Unit)? = null,
 )
 
 /**
@@ -32,6 +34,9 @@ internal class VigilLockKeeper(
     /** Also here, so that a file that cannot be written does not lead to the same report each time. */
     private var known: Set<String>? = null
 
+    /** No lock is set any more, not even by a call that was waiting. */
+    private var lifted = false
+
     /**
      * Set each of [locks] that is missing. Returns whether all are in place.
      *
@@ -39,6 +44,7 @@ internal class VigilLockKeeper(
      */
     @Synchronized
     fun setMissing(locks: List<VigilLock>): Boolean {
+        if (lifted) return false
         val before = known ?: saved()
         val missing = locks.filterNot { runCatching(it.isInPlace).getOrDefault(false) }
         val removed = missing.map { it.name }.filter { it in before }
@@ -53,6 +59,22 @@ internal class VigilLockKeeper(
         reported = details
         remember(before, locks.map { it.name }.toSet() - failed.keys)
         return failed.isEmpty()
+    }
+
+    /**
+     * Take off [locks] for good, and return the names of those that Android still has. One that fails does not keep
+     * the others on. Only for a device that is released.
+     */
+    @Synchronized
+    fun lift(locks: List<VigilLock>): List<String> {
+        lifted = true
+        return locks.filter { lock ->
+            val lift = lock.lift ?: return@filter false
+            runCatching {
+                lift()
+                lock.isInPlace()
+            }.getOrDefault(true)
+        }.map { it.name }
     }
 
     /** Set [lock]. Returns `null` once it is in place. */

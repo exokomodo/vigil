@@ -209,6 +209,11 @@ object VigilProvisioning {
         )
     }
 
+    /** Delete the settings, for a phone on which Vigil has ended. */
+    internal fun forget(context: Context) {
+        context.deleteSharedPreferences(PREFS_NAME)
+    }
+
     /** The moderator key pinned at provisioning, or `null` when the device was never provisioned. */
     internal fun pinnedModeratorPk(context: Context): String? =
         prefs(context).getString(EXTRA_MODERATOR_PK_B64, null)

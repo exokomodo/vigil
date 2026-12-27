@@ -66,7 +66,8 @@ Swift.
 - **Release needs proof that Rust has checked.** Only `vigil_ffi_verify_release`, with the key holders that the device
   pinned, gives that. Never clear Device Owner, remove a shield or disable the VPN on
   the strength of a string or a flag passed in by other code. On Android only `VigilDeviceClient` asks for a release and changes the
-  pinned holders, and what it refuses is reported once. The same goes for weakening one: `applyShields` only
+  pinned holders, and what it refuses is reported once. Only it calls `VigilPhoneRelease`, whose `VigilAndroidRelease` is the one place that
+  takes locks off. The same goes for weakening one: `applyShields` only
   adds.
 - **Take no curfew times from a caller.** `VigilFamilyControlsBridge.swift` lists what must exist before a schedule
   can be registered.
@@ -109,7 +110,7 @@ make test/unit/shims/android   # needs JDK 17 and ANDROID_HOME
 
 - **Keep Android out of `VigilDeviceClient.kt`, `VigilAppBlocks.kt`, `VigilDecisions.kt`, `VigilDeviceOwnerLocks.kt`, `VigilDnsForwarder.kt`, `VigilFilterWatch.kt`, `VigilOtherProfiles.kt`, `VigilTcpRelay.kt`, `VigilUsage.kt` and `VigilIpPacket.kt`.** The client takes the key, the server, the clocks and the health through
   interfaces, so the unit tests run it on a computer against the real `vigil-ffi`. What only Android can answer goes in
-  `VigilHeartbeatReceiver.kt`, `VigilKeystoreKey.kt`, `VigilUsageAccess.kt`, `VigilAndroidApps.kt`, `VigilFilterNotice.kt` or one of the services, which no test covers.
+  `VigilHeartbeatReceiver.kt`, `VigilKeystoreKey.kt`, `VigilUsageAccess.kt`, `VigilAndroidApps.kt`, `VigilFilterNotice.kt`, `VigilAndroidRelease.kt` or one of the services, which no test covers.
 - **Change the stored state only through `change` in `VigilDeviceClient`.** The VPN service begins uses of grants while a
   heartbeat is under way, and `change` lets neither undo the other.
 - **Only `VigilStateStore` holds what the device pinned at enrollment.** A file that cannot be read is an error, never an

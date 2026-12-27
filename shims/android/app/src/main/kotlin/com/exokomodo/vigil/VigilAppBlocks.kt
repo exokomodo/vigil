@@ -47,9 +47,13 @@ internal class VigilAppBlocks(
 
     private var failureReported = false
 
+    /** The device is released, so nothing is suspended any more. */
+    private var ended = false
+
     /** Check now. Returns the seconds after which a grant that opens an app has ended, or `null` if there is none. */
     @Synchronized
     fun check(): Long? {
+        if (ended) return null
         try {
             val now = VigilRuntimeState.snapshot() ?: return null
             val again = checkBy(now)
@@ -62,6 +66,20 @@ internal class VigilAppBlocks(
             report(failure)
         }
         return null
+    }
+
+    /**
+     * Open every app that Vigil suspended, for good. Only for a device that is released. Throws if Android refuses.
+     *
+     * It is called for every suspended app, because this app can lift only what it did itself, and the file could be
+     * missing.
+     */
+    @Synchronized
+    fun openAll() {
+        ended = true
+        val ours = (state ?: saved())?.optJSONArray("ours")?.strings().orEmpty()
+        val names = ours.toSet() + phone.suspended()
+        if (names.isNotEmpty()) phone.setSuspended(names.toList(), false)
     }
 
     private fun checkBy(first: VigilRuntimeState.Snapshot): Long? {

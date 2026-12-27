@@ -11,6 +11,11 @@
     <string name="filter_not_set_up">Not set up. Vigil does not filter this phone.</string>
     <string name="filter_try_again">Try again</string>
     <string name="filter_limits">What does not work with Vigil yet, also while the filter runs:\n\n• Voice and video calls in apps may fail or be worse.\n• Many online games do not work.\n• Some VPN apps do not work.\n• The phone does not find other devices at home, such as a TV to cast to.</string>
+    <string name="ended_title">Vigil has ended</string>
+    <string name="ended">The people who hold the keys released this phone. The filter is off, and the apps that Vigil blocked open again. Vigil no longer locks any setting, and it no longer counts or reports anything.</string>
+    <string name="ended_remove">You can remove the app now.</string>
+    <string name="ended_unreported">Please keep the app for now. It still has to tell your Vigil server that it has ended, and tries again every 15 minutes. If you remove it before that, your ally is told that this phone went silent.</string>
+    <string name="ended_open_settings">Remove Vigil</string>
     <string name="usage_title">Time in apps</string>
     <string name="usage_on">On. Vigil measures your time in apps.</string>
     <string name="usage_off">Off. Vigil does not measure your time in apps, and your ally is told so.</string>

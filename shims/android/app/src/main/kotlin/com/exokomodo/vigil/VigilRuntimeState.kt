@@ -212,12 +212,18 @@ internal object VigilRuntimeState {
         )
     }
 
-    /** Only for tests: as after a restart of the app. */
+    /** Go by no policy and no grant any more, because the device is released and its filter has ended. */
     @Synchronized
-    internal fun clear() {
+    fun stopEnforcing() {
         enforced = null
         grants = emptyList()
         grantUses = null
+    }
+
+    /** Only for tests: as after a restart of the app. */
+    @Synchronized
+    internal fun clear() {
+        stopEnforcing()
         clock = null
     }
 }

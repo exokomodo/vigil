@@ -55,6 +55,7 @@ class VigilAppBlocksTest {
             VigilLists(folder.root, server, { it() }) { },
             VigilUsage(VigilStateStore(File(folder.root, "usage.json")), TestUsageSource(facts), events) { },
             blocks,
+            TestPhoneRelease(),
         ) { log += it }
     }
 

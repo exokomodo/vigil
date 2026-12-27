@@ -966,10 +966,25 @@ opens sites. Heartbeats, events and counters go on during it, and ways around th
 [release key holders](./trust-and-keys.md#who-can-release-a-device) and the threshold of the QR code. Rust checks them before the
 app stores anything or locks the phone. A second QR code with others is refused and reported. After each answer to a heartbeat the
 app tells the server what it pinned, and [asks for a release](./protocol.md#fetching-a-release) or a change of the key holders. Rust
-checks both, by trusted time and not by the clock of the phone. **A release that counts ends nothing yet.** That is the next step
-of #205. The console shows such a phone as not released. A phone that was enrolled before QR codes had key holders pinned the
+checks both, by trusted time and not by the clock of the phone. A phone that was enrolled before QR codes had key holders pinned the
 moderator alone and keeps that. The moderator can
 [add others](./trust-and-keys.md#a-device-with-one-key-holder).
+
+**The end after a release.** Only a release that Rust accepted ends Vigil on the phone. No offline code, pause, answer of the server or
+tap does. `VigilDeviceClient.kt` goes through these steps:
+
+1. It saves the release. From here on no lock is set and no event is added.
+2. It sends the events that wait and then `CLEAN_UNENROLL`, as the Linux daemon does. If the server does not take it, it tries three more
+   times, after 1, 2 and 4 seconds, and then goes on all the same.
+3. It opens the apps that it suspended, takes off the always-on VPN and the other locks, and gives up Device Owner last. If the VPN lock or
+   an app stays, the app remains Device Owner and tries again after a minute, because without Device Owner nobody could undo them.
+4. It ends the tunnel and forgets the policy.
+5. If the server has no report yet, it tries again every 15 minutes. Then it deletes its events, settings and key, and keeps only the proof
+   that Vigil has ended here.
+
+If the app is ended in between, it has Rust check the saved release again, by the time at which it was accepted, and goes on. The start
+screen then says that Vigil has ended, and that the app can be removed once the server knows. To use Vigil on this phone again, remove the
+app first and set the phone up anew.
 
 **Time in apps.** Before each heartbeat the app reads what Android recorded about activities and the screen, through
 `UsageStatsManager`. `crates/vigil-core/src/android_usage.rs` counts it into the same [hourly report](./protocol.md#usage) as on
@@ -1061,8 +1076,11 @@ still checks each query and each answer, and the block for the apps stays. The l
   - It is not shown if the phone has no network, if the DNS server does not answer, or if the relay ends connections after an error.
   - No text says whether emergency calls work in this state. Android's documentation does not say so, as far as we found, and nobody tried it on a phone.
 - The phone keeps no journal (#25). The time in apps that waits to be sent is in one file.
-- The app cannot release a device: nothing clears Device Owner or lifts its locks. It checks a release and
-  only notes in the system log that it counts.
+- **What stays after the end**: automatic network time stays on until somebody changes it, the permission to show notifications stays with the app
+  until it is removed, and settings that a lock had protected are as they were.
+- The server takes the final report only as long as the release is valid. If the phone is offline for longer, the console keeps showing it
+  as silent, and the start screen keeps asking to wait.
+- The end was tried in the emulator (Android 14) only, also with the app ended in the middle and with a server that did not take the report.
 
 **Build.** `make build/shims/android` builds `libvigil_ffi.so` for three ABIs and the debug app around it. See the
 [Android guide](../android-hardening.md).

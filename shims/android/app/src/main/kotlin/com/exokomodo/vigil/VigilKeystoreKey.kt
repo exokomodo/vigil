@@ -35,6 +35,10 @@ internal object VigilKeystoreKey : VigilDeviceKey {
         }
     }
 
+    /** Delete the key, for a phone on which Vigil has ended. */
+    @Synchronized
+    fun delete() = keyStore().deleteEntry(ALIAS)
+
     private fun create(): PublicKey =
         KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, PROVIDER).run {
             initialize(

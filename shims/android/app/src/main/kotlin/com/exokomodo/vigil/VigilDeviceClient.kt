@@ -11,6 +11,7 @@ package com.exokomodo.vigil
 import java.io.File
 import java.io.IOException
 import java.util.Base64
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -43,6 +44,20 @@ internal interface VigilDeviceKey {
     fun sign(message: ByteArray): ByteArray
 }
 
+/** What only Android can undo after a release. [VigilDeviceClient] calls it, and only for one that Rust accepted. */
+internal interface VigilPhoneRelease {
+    fun isDeviceOwner(): Boolean
+
+    /** End the always-on VPN, take off the locks, and give up Device Owner. Throws if the VPN lock stays. */
+    fun giveUpDeviceOwner()
+
+    /** End the tunnel. */
+    fun endVpn()
+
+    /** Delete everything that the app stored but its state. */
+    fun forget()
+}
+
 /** The facts that only Android knows. */
 internal interface VigilDeviceFacts {
     /** Seconds since boot, sleep included. */
@@ -53,6 +68,9 @@ internal interface VigilDeviceFacts {
     fun clientVersion(): String
     fun protectionTier(): String
     fun health(): VigilMeasuredHealth
+
+    /** Wait before another try. */
+    fun pause(secs: Long)
 }
 
 /**
@@ -103,6 +121,7 @@ internal class VigilDeviceClient(
     private val lists: VigilLists,
     private val usage: VigilUsage,
     private val appBlocks: VigilAppBlocks,
+    private val phone: VigilPhoneRelease,
     private val log: (String) -> Unit,
 ) {
     /**
@@ -142,6 +161,10 @@ internal class VigilDeviceClient(
     /** The last one of [reportProblem]. */
     private var reportedProblem: String? = null
 
+    /** Whether the state has a release that Rust accepted for the pinned key holders. Set under [stateLock]. */
+    @Volatile
+    private var released = false
+
     /** Whether it was reported that the stored policy is refused. */
     private var storedPolicyRefused = false
 
@@ -149,13 +172,16 @@ internal class VigilDeviceClient(
      * Enroll if that has not happened yet, then send a heartbeat.
      *
      * Returns the seconds until the next call, or `null` when there is nothing to do because the app
-     * was never provisioned.
+     * was never provisioned, or because Vigil has ended here and the server knows.
      */
     @Synchronized
     fun run(): Long? =
         try {
             if (saved == null && !start()) {
                 null
+            } else if (released) {
+                // The app was ended in between. What is left to end comes first, as on Linux.
+                finishRelease()
             } else {
                 takeArrivedList()
                 sendHeartbeats()
@@ -234,10 +260,40 @@ internal class VigilDeviceClient(
                     .toString(),
             )
         }
+        released = state.has("release") && savedReleaseCounts(state)
         hold(state)
         reportClock(reading)
         enforceStoredPolicy()
     }
+
+    /**
+     * Have Rust check the saved release again, at the time when it was accepted. Nothing goes by the file alone. If it
+     * does not count, the device goes on as before, and the server can offer the release again.
+     */
+    private fun savedReleaseCounts(state: JSONObject): Boolean =
+        try {
+            val saved = state.getJSONObject("release")
+            VigilNative.dataOf(
+                VigilNative.verifyRelease(cosigned(state, saved.get("envelope"), saved.getLong("accepted_at"))),
+            )
+            true
+        } catch (problem: Exception) {
+            val reason = (problem as? VigilRefusal)?.message ?: problem.javaClass.simpleName
+            report("POLICY_ROLLBACK_ATTEMPT", "HIGH_TAMPER", "The saved release does not count: $reason")
+            false
+        }
+
+    /** Whether a release that Rust accepted is on this device. For any thread. If it is not known, there is none. */
+    fun isReleased(): Boolean {
+        if (saved == null) enforceStored()
+        return released
+    }
+
+    /** Whether Vigil has ended on this device after a release. */
+    fun hasEnded(): Boolean = isReleased() && saved?.optBoolean("ended") == true
+
+    /** Whether the server knows that it has. */
+    fun isEndReported(): Boolean = hasEnded() && saved?.optBoolean("end_reported") == true
 
     /**
      * Begin the use of the single-use grant with this ID, because it would open what was just blocked. For the
@@ -324,10 +380,15 @@ internal class VigilDeviceClient(
     }
 
     /** Send heartbeats until nothing waits any more, but not for longer than a broadcast may run. */
-    private fun sendHeartbeats(): Long {
+    private fun sendHeartbeats(): Long? {
         val beganAt = facts.monotonicSecs()
         while (true) {
             val wait = sendHeartbeat()
+            if (released) {
+                // First, because a device whose release the server never heard of looks like one that went silent.
+                reportEnd()
+                return finishRelease()
+            }
             if (wait != null) return wait
             if (facts.monotonicSecs() - beganAt >= MAX_RUN_SECS) return SHORTEST_WAIT_SECS
         }
@@ -431,6 +492,7 @@ internal class VigilDeviceClient(
         // A wrong clock must not hold this back. It is the server's time, or later if that was not accepted, so
         // nothing that is over is taken.
         syncRelease(answered.getLong("high_water_unix_ts"))
+        if (released) return SHORTEST_WAIT_SECS
 
         val clockWasSettled = !reading.getBoolean("clock_verified") && answered.getBoolean("clock_verified")
         val more = if (acknowledged) clockWasSettled || policyChanged || !events.isEmpty() else batch.moreAfterRefusal
@@ -509,7 +571,7 @@ internal class VigilDeviceClient(
      * Tell the server which key holders this device pinned, and ask for a change of them or a release. Rust checks
      * both against the pinned ones. What it refuses is reported once, unless it is only early or late.
      *
-     * A release that counts ends nothing yet: the app cannot take its locks off (#205).
+     * A release that counts is saved with the time at which it did, before anything ends.
      */
     private fun syncRelease(trustedNow: Long) {
         val reported = reportedBefore("refused_releases")
@@ -522,7 +584,7 @@ internal class VigilDeviceClient(
                 break
             }
             val holders = checkCosigned("a change of the key holders", answer.opt("key_holder_change"), reported, refused) {
-                VigilNative.verifyKeyHolderChange(cosigned(it, trustedNow))
+                VigilNative.verifyKeyHolderChange(cosigned(state(), it, trustedNow))
             }?.getJSONObject("holders")
             if (holders != null) {
                 change { it.with("holders", holders) }
@@ -530,12 +592,122 @@ internal class VigilDeviceClient(
                 continue
             }
             val release = checkCosigned("a release", answer.opt("release"), reported, refused) {
-                VigilNative.verifyRelease(cosigned(it, trustedNow))
+                VigilNative.verifyRelease(cosigned(state(), it, trustedNow))
             }
-            if (release != null) log("enough key holders signed a release, and this version cannot end Vigil yet")
+            if (release != null) {
+                accept(release.getJSONObject("release"), answer.get("release"), trustedNow)
+                return
+            }
             break
         }
         if (refused != reported) change { it.with("refused_releases", JSONArray(refused)) }
+    }
+
+    /** Save a release that Rust accepted, with all that the final report needs. From here on, the end goes on. */
+    private fun accept(release: JSONObject, envelope: Any, trustedNow: Long) {
+        val proof = JSONObject()
+            .put("envelope", envelope)
+            .put("accepted_at", trustedNow)
+            .put("release_id", release.getString("release_id"))
+            // Made now, so that the server knows a repeat of the report.
+            .put("event_id", "evt_" + UUID.randomUUID().toString().replace("-", ""))
+        synchronized(stateLock) {
+            change { it.with("release", proof) }
+            released = true
+        }
+        log("enough key holders released this device")
+    }
+
+    /** Send the final report, and try again a few times, as the Linux daemon does. The end does not depend on it. */
+    private fun reportEnd() {
+        val beganAt = facts.monotonicSecs()
+        for (attempt in 0 until FINAL_REPORT_ATTEMPTS) {
+            if (attempt > 0) facts.pause(1L shl (attempt - 1))
+            if (sendFinalReport() || facts.monotonicSecs() - beganAt >= MAX_RUN_SECS) return
+        }
+    }
+
+    /**
+     * End what is left, then send the final report if the server does not have it. Each step can be repeated, so this
+     * goes on after a restart.
+     *
+     * Returns the seconds until the next call, or `null` once all is done.
+     */
+    private fun finishRelease(): Long? {
+        if (!state().optBoolean("ended") && !end()) return SHORTEST_WAIT_SECS
+        if (!state().optBoolean("end_reported") && !sendFinalReport()) return DEFAULT_INTERVAL_SECS
+        // Also after a restart, in case the app was ended during this. What stays is only the proof that Vigil has
+        // ended here, for the start screen.
+        change { state -> KEPT_AFTER_THE_END.fold(JSONObject()) { kept, name -> kept.putOpt(name, state.opt(name)) } }
+        phone.forget()
+        return null
+    }
+
+    /** Open the apps, end the VPN and the locks, and give up Device Owner last. Returns whether all of that is done. */
+    private fun end(): Boolean {
+        try {
+            // Without Device Owner none of these can be done, and all were done before it was given up.
+            if (phone.isDeviceOwner()) {
+                appBlocks.openAll()
+                phone.giveUpDeviceOwner()
+            }
+            phone.endVpn()
+            check(!phone.isDeviceOwner()) { "this app is still Device Owner" }
+        } catch (problem: Exception) {
+            log("Vigil has not ended yet: ${problem.javaClass.simpleName}: ${problem.message}")
+            return false
+        }
+        change {
+            // Without its policy, nothing blocks any more.
+            val next = it.with("ended", true)
+            next.remove("policy")
+            next
+        }
+        VigilRuntimeState.stopEnforcing()
+        log("Vigil has ended on this device")
+        return true
+    }
+
+    /**
+     * Send what still waits, and last that the device was released. Returns whether the server has it.
+     *
+     * The server takes nothing more after that, so it says "unenrolled" if only its answer was lost.
+     */
+    private fun sendFinalReport(): Boolean {
+        if (state().optBoolean("end_reported")) return true
+        try {
+            do {
+                val batch = events.nextBatch()
+                val isLast = batch.events.size < VigilEventQueue.MAX_BATCH
+                val sent = batch.events.map(::eventJson) + if (isLast) listOf(finalEvent()) else emptyList()
+                val body = JSONObject().put("events", JSONArray(sent)).toString().toByteArray()
+                val reply = post(EVENTS_PATH, body)
+                val hasReleased = reply.status == 403 && RELEASED_DEVICE_ANSWER in reply.body
+                if (reply.status !in 200..299 && !hasReleased) {
+                    throw VigilNotYet("the server answered with status ${reply.status}")
+                }
+                events.forget(batch)
+            } while (!isLast && !hasReleased)
+        } catch (problem: Exception) {
+            log("the server does not know of the release yet: ${problem.javaClass.simpleName}: ${problem.message}")
+            return false
+        }
+        change { it.with("end_reported", true) }
+        return true
+    }
+
+    /** The same as from the Linux daemon. */
+    private fun finalEvent(): JSONObject {
+        val release = state().getJSONObject("release")
+        return JSONObject()
+            .put("event_id", release.getString("event_id"))
+            .put("ts", release.getLong("accepted_at"))
+            .put("severity", "INFO")
+            .put("kind", "CLEAN_UNENROLL")
+            .put(
+                "metadata",
+                JSONObject().put("mechanism", "cosigned_release").put("release_id", release.getString("release_id")),
+            )
     }
 
     /** What Rust says about an [entry] of the server, or `null` if there is none or it does not count. */
@@ -556,30 +728,27 @@ internal class VigilDeviceClient(
         }
     }
 
-    private fun cosigned(entry: Any, trustedNow: Long): String =
+    /** What Rust checks an [entry] of the server against: what the device pinned, as it is in [state]. */
+    private fun cosigned(state: JSONObject, entry: Any, trustedNow: Long): String =
         JSONObject()
             .put("envelope", entry)
-            .put("holders", state().getJSONObject("holders"))
-            .put("device_id", state().getString("device_id"))
+            .put("holders", state.getJSONObject("holders"))
+            .put("device_id", state.getString("device_id"))
             .put("trusted_now", trustedNow)
             .toString()
 
     /** The answer of the server, or `null`. It is asked again after the next heartbeat. */
     private fun askForRelease(): JSONObject? {
-        val body = state().getJSONObject("holders").toString().toByteArray()
-        val reply = transport.send(
-            state().getString("server_url"),
-            RELEASE_PATH,
-            signedHeaders("POST", RELEASE_PATH, Base64.getEncoder().encodeToString(body), facts.wallUnixSecs()),
-            body,
-        )
-        val answer = (reply as? VigilReply.Answer)
-            ?.takeIf { it.status == 200 }
-            ?.let { runCatching { JSONObject(it.body) }.getOrNull() }
+        val reply = try {
+            post(RELEASE_PATH, state().getJSONObject("holders").toString().toByteArray())
+        } catch (failure: VigilNotYet) {
+            log("could not ask for a release: ${failure.message}")
+            return null
+        }
+        val answer = reply.takeIf { it.status == 200 }?.let { runCatching { JSONObject(it.body) }.getOrNull() }
         if (answer == null) {
-            val status = (reply as? VigilReply.Answer)?.status
             log(
-                if (status == 404 || status == 405) {
+                if (reply.status == 404 || reply.status == 405) {
                     "this server is too old to release the device; it has to be updated"
                 } else {
                     "could not ask for a release"
@@ -588,6 +757,19 @@ internal class VigilDeviceClient(
         }
         return answer
     }
+
+    /** Send a signed request and get the answer. Throws [VigilNotYet] if there is none. */
+    private fun post(path: String, body: ByteArray): VigilReply.Answer {
+        val headers = signedHeaders("POST", path, Base64.getEncoder().encodeToString(body), facts.wallUnixSecs())
+        return answerOf(transport.send(state().getString("server_url"), path, headers, body))
+    }
+
+    private fun answerOf(reply: VigilReply): VigilReply.Answer =
+        when (reply) {
+            is VigilReply.NotConnected -> throw VigilNotYet("no connection: ${reply.reason}")
+            is VigilReply.NoAnswer -> throw VigilNotYet("no answer: ${reply.reason}")
+            is VigilReply.Answer -> reply
+        }
 
     /** Ask the server for the policy that it says is newer. Returns whether another one is in force now. */
     private fun fetchPolicy(trustedNow: Long): Boolean {
@@ -718,11 +900,7 @@ internal class VigilDeviceClient(
         askedAt: Long,
         policy: VigilVerifiedPolicy?,
     ): JSONObject {
-        val answer = when (reply) {
-            is VigilReply.NotConnected -> throw VigilNotYet("no connection: ${reply.reason}")
-            is VigilReply.NoAnswer -> throw VigilNotYet("no answer: ${reply.reason}")
-            is VigilReply.Answer -> reply
-        }
+        val answer = answerOf(reply)
         if (answer.status != 200) {
             throw VigilNotYet("the server answered with status ${answer.status}")
         }
@@ -892,6 +1070,18 @@ internal class VigilDeviceClient(
         private const val POLICY_PATH = "/api/v1/policy/latest"
         private const val GRANTS_PATH = "/api/v1/grants/active"
         private const val RELEASE_PATH = "/api/v1/release/sync"
+        private const val EVENTS_PATH = "/api/v1/events"
+
+        /** No secret and nothing about the user. The first two are the times that every state has. */
+        private val KEPT_AFTER_THE_END = listOf(
+            "high_water_unix_ts", "confirmed_unix_ts", "device_id", "holders", "release", "ended", "end_reported",
+        )
+
+        /** The server's answer to a report from a device whose release it knows, as the Linux daemon reads it. */
+        private const val RELEASED_DEVICE_ANSWER = "device is unenrolled"
+
+        /** As on Linux. The waits between them are 1, 2 and 4 seconds. */
+        private const val FINAL_REPORT_ATTEMPTS = 4
 
         /** Most changes of the key holders taken over in one go, as on Linux. The rest follow with the next heartbeat. */
         private const val MAX_HOLDER_CHANGES = 4
