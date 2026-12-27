@@ -566,6 +566,7 @@ mod tests {
     fn policy() -> PolicyBundle {
         policy_with(AppsConfig {
             deny: vec![GAME.to_owned()],
+            close_denied: false,
             schedules: vec![curfew(&["category:gambling"], "00:00", "00:00")],
             limits: Vec::new(),
         })

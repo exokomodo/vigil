@@ -162,6 +162,9 @@ fn is_unset(value: &Value) -> bool {
     }
 }
 
+/// Said with every change to `apps.close_denied`. Take the brackets out when a client starts to follow it.
+const CLOSING: &str = "denied apps on computers (no Vigil client does that yet)";
+
 /// Said with every change to `interrupts`, so that nobody expects an effect elsewhere. Change the brackets when another
 /// client or page starts to follow the section.
 const PROMPTS: &str = "the prompts on a blocked page (only the browser extension follows them, for searches on the \
@@ -475,6 +478,7 @@ impl Changes {
     fn apps(&mut self, old: &AppsConfig, new: &AppsConfig) {
         let AppsConfig {
             deny,
+            close_denied,
             schedules,
             limits,
         } = old;
@@ -484,6 +488,22 @@ impl Changes {
             ChangeEffect::Tightens,
             ["Denies the app", "No longer denies the app"],
         );
+        if *close_denied != new.close_denied {
+            let (effect, verb, apps) = if new.close_denied {
+                (ChangeEffect::Tightens, "Closes", &new.deny)
+            } else {
+                (ChangeEffect::Loosens, "No longer closes", deny)
+            };
+            let apps = if apps.is_empty() {
+                "none".to_owned()
+            } else {
+                list(&trimmed(apps))
+            };
+            self.add(
+                effect,
+                format!("{verb} {CLOSING}, also those that run already. Denied there: {apps}"),
+            );
+        }
         self.app_names(old, new);
         let (pairs, removed, added) = pair_up(schedules, &new.schedules, |s| &s.id);
         for (old, new) in pairs {
@@ -1845,6 +1865,25 @@ mod tests {
             changes(&old, &new),
             [(Tightens, "Denies the app \"python3\"".to_owned())]
         );
+    }
+
+    #[test]
+    fn closing_denied_apps_has_an_effect_and_names_them() {
+        let mut old = policy();
+        old.apps.deny = vec!["steam".to_owned(), " supertux".to_owned()];
+        let mut new = old.clone();
+        new.apps.close_denied = true;
+        let ending = "denied apps on computers (no Vigil client does that yet), also those that run already. \
+                      Denied there: \"steam\", \"supertux\"";
+        assert_eq!(
+            changes(&old, &new),
+            [(Tightens, format!("Closes {ending}"))]
+        );
+        assert_eq!(
+            changes(&new, &old),
+            [(Loosens, format!("No longer closes {ending}"))]
+        );
+        assert_eq!(changes(&new, &new), []);
     }
 
     #[test]

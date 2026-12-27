@@ -40,6 +40,8 @@ export interface Rules {
   searchesOff: string[];
   /** Whether pictures are hidden on sites that are neither known nor approved. */
   hidesPictures: boolean;
+  /** The denied apps that a computer is to close, or `null` if it is to close none for that. */
+  closedApps: string[] | null;
   /** Digest of the list of known sites that a device needs, to block unlisted sites or to hide pictures. */
   knownSites: string | null;
   /** `null` if a site that nobody listed opens. */
@@ -171,6 +173,7 @@ export function readRules(text: string, nowSecs: number): Rules | { problem: str
   const safesearch = objectOf(policy.safesearch);
   const hidesPictures = safesearch.hide_unknown_site_images === true;
   const { known_sites_sha256: pictureList } = safesearch;
+  const apps = objectOf(policy.apps);
   const excluded = objectOf(policy.local_ai).excluded_sites;
   return {
     envelope,
@@ -187,6 +190,7 @@ export function readRules(text: string, nowSecs: number): Rules | { problem: str
     prompts: readPrompts(policy.interrupts),
     searchesOff: ["image", "video"].filter((kind) => safesearch[`block_${kind}_search`] === true),
     hidesPictures,
+    closedApps: apps.close_denied === true ? (Array.isArray(apps.deny) ? apps.deny.map(String) : []) : null,
     // The list of the section about unlisted sites counts for the pictures too.
     knownSites: unlisted?.list ?? (hidesPictures && typeof pictureList === "string" ? pictureList : null),
     unlisted,
@@ -271,6 +275,15 @@ function picturesLines(rules: Rules): string[] {
   ];
 }
 
+/** What closing denied apps means for the person. */
+function closingLines(apps: string[]): string[] {
+  if (apps.length === 0) return ["Meant to close denied apps on computers, but the rules deny no app."];
+  return [
+    `Meant to close these apps on computers, also if they run already: ${apps.join(", ")}. Work that is not saved can be lost, and a browser or a launcher closes with everything in it. Tell the person whose devices these are before you publish the rules.`,
+    "No Vigil client closes apps for this yet, so this changes nothing today.",
+  ];
+}
+
 /** What the moderator is about to publish, one sentence each. */
 export function summaryLines(rules: Rules, users: KnownUser[], devices: KnownDevice[]): string[] {
   const user = users.find(({ id }) => id === rules.userId)?.display_name ?? rules.userId;
@@ -289,6 +302,7 @@ export function summaryLines(rules: Rules, users: KnownUser[], devices: KnownDev
       ? "Image and video search stay on."
       : `Turned off: ${rules.searchesOff.join(" and ")} search, in browsers that have Vigil's extension connected.`,
     ...(rules.hidesPictures ? picturesLines(rules) : []),
+    ...(rules.closedApps === null ? [] : closingLines(rules.closedApps)),
     ...(rules.excludedSites.length === 0
       ? []
       : [

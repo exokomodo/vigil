@@ -234,6 +234,31 @@ async fn a_policy_with_unlisted_sites_is_compared_and_stored() {
 }
 
 #[tokio::test]
+async fn a_policy_that_closes_denied_apps_needs_names_of_single_programs() {
+    let h = harness().await;
+    let mut policy = starter(StarterProfileKind::Standard, 1);
+    policy.apps.close_denied = true;
+    for (name, expected) in [
+        ("python3", "many programs run under the name 'python3'"),
+        ("konsole", "Vigil never closes 'konsole'"),
+    ] {
+        policy.apps.deny = vec!["supertux".to_owned(), name.to_owned()];
+        let (status, body) = h.publish(&policy).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.to_string().contains(expected), "{expected}");
+    }
+    policy.apps.deny = vec!["supertux".to_owned()];
+    assert_eq!(h.publish(&policy).await.0, StatusCode::CREATED);
+
+    // Without the switch, every name is stored as before.
+    policy.policy_id = "pol_without_closing".to_owned();
+    policy.policy_version = 2;
+    policy.apps.close_denied = false;
+    policy.apps.deny = vec!["python3".to_owned()];
+    assert_eq!(h.publish(&policy).await.0, StatusCode::CREATED);
+}
+
+#[tokio::test]
 async fn a_policy_that_hides_pictures_needs_the_list_that_it_names() {
     let h = harness().await;
     let mut policy = starter(StarterProfileKind::Standard, 1);

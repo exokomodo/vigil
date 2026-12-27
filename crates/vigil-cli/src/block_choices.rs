@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use vigil_core::{
     BlockChoices, ListSources, PolicyBundle, block_app, block_app_category, check_policy_limits,
+    closed_with_contents,
 };
 
 use crate::fetch_lists::{describe_end, next_policy, read, to_json, write};
@@ -162,6 +163,31 @@ pub fn ask_first(policy: &PolicyBundle) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// What closing denied apps means for the person.
+pub fn close_warnings(policy: &PolicyBundle) -> Vec<String> {
+    let apps = &policy.apps;
+    if !apps.close_denied {
+        return Vec::new();
+    }
+    let mut warnings = vec![
+        "this policy is meant to close every app in apps.deny on computers, also one that runs already. Work that is \
+         not saved can be lost. Tell the person whose devices these are before you sign it"
+            .to_owned(),
+        "no Vigil client follows apps.close_denied yet, so signing it closes nothing today".to_owned(),
+    ];
+    let with_contents = closed_with_contents(apps);
+    if !with_contents.is_empty() {
+        warnings.push(format!(
+            "browsers and launchers close with everything that runs in them, such as every tab or game: {}",
+            with_contents.join(", ").escape_debug()
+        ));
+    }
+    if apps.deny.is_empty() {
+        warnings.push("apps.deny names no app, so apps.close_denied closes none".to_owned());
+    }
+    warnings
 }
 
 fn bundled_choices() -> Result<BlockChoices, String> {

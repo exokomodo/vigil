@@ -247,13 +247,19 @@ pub fn is_never_closed(process_name: &str) -> bool {
         VIGIL,
     ];
     name.is_empty()
-        || lists.into_iter().flatten().any(|&listed| {
-            is_name_of(&name, listed) || is_name_of(&name, &wrapped_by_nixos(listed))
-        })
+        || lists
+            .into_iter()
+            .flatten()
+            .any(|&listed| is_name_of(&name, listed))
+}
+
+/// Whether `name`, in lowercase, is `listed`, or what NixOS makes or Linux keeps of it.
+pub(crate) fn is_name_of(name: &str, listed: &str) -> bool {
+    is_kept_from(name, listed) || is_kept_from(name, &wrapped_by_nixos(listed))
 }
 
 /// Whether `name` is `listed`, or what Linux keeps of it.
-fn is_name_of(name: &str, listed: &str) -> bool {
+fn is_kept_from(name: &str, listed: &str) -> bool {
     name == listed || Some(name) == cut_by_linux(listed)
 }
 
