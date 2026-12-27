@@ -545,9 +545,14 @@ const USAGE_KEY = "vigil_usage";
 const USAGE_ALARM = "vigil:usage";
 /** Seconds without input after which the user counts as away. */
 const IDLE_SECS = 60;
+/** 20 days. In milliseconds it has to fit into 31 bits. */
+const NEVER_IDLE_SECS = 1_728_000;
+/** Whether the user was away when that was last looked at. */
+let isAway = false;
 /** What has the user's attention: the active tab of a focused window, unless the user is away. */
 async function currentSubject() {
-    if ((await chrome.idle.queryState(IDLE_SECS)) !== "active") {
+    isAway = (await chrome.idle.queryState(IDLE_SECS)) !== "active";
+    if (isAway) {
         return null;
     }
     const window = await chrome.windows.getLastFocused({ populate: true });
@@ -589,6 +594,13 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
     connectDaemon();
 });
 chrome.idle.onStateChanged.addListener(recordUsage);
+// Firefox goes on listening for a script that it stops, also after removeListener, and hears at once that the user is
+// away. That would start the script again after every stop until the user is back. The alarm finds that out too.
+chrome.runtime.onSuspend?.addListener(() => {
+    if (isAway)
+        chrome.idle.setDetectionInterval(NEVER_IDLE_SECS);
+});
+chrome.runtime.onSuspendCanceled?.addListener(() => chrome.idle.setDetectionInterval(IDLE_SECS));
 chrome.windows.onFocusChanged.addListener(recordUsage);
 chrome.tabs.onActivated.addListener(recordUsage);
 chrome.tabs.onUpdated.addListener((_tabId, change) => {

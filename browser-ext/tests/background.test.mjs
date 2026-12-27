@@ -58,6 +58,8 @@ async function startBackground({ unsupported = false, local = {}, session = {} }
     runtime: {
       getURL: (path) => `chrome-extension://vigil/${path}`,
       onMessage: event(),
+      onSuspend: event(),
+      onSuspendCanceled: event(),
       connectNative: (name) => {
         assert.equal(name, "org.exokomodo.vigil");
         const port = {
@@ -85,7 +87,11 @@ async function startBackground({ unsupported = false, local = {}, session = {} }
       },
     },
     alarms: { get: async () => undefined, create: () => {}, onAlarm: event() },
-    idle: { setDetectionInterval: () => {}, queryState: async () => browserState.idle, onStateChanged: event() },
+    idle: {
+      setDetectionInterval: (seconds) => (browserState.idleSecs = seconds),
+      queryState: async () => browserState.idle,
+      onStateChanged: event(),
+    },
     windows: { getLastFocused: async () => structuredClone(browserState.window), onFocusChanged: event() },
     tabs: {
       onActivated: event(),
@@ -2067,4 +2073,20 @@ test("the hosts of pages are neither stored nor logged", async (t) => {
   assert.deepEqual(asked(browser), ["unlisted.test", "login.test"]);
   assert.doesNotMatch(JSON.stringify([browser.local, browser.session]), /unlisted\.test|login\.test/);
   assert.equal(logged.reduce((count, { mock }) => count + mock.callCount(), 0), 0);
+});
+
+test("while the user is away, the idle state does not start a script that was stopped", async () => {
+  const { chrome, browserState } = await startBackground();
+  await settled();
+  chrome.runtime.onSuspend.fire();
+  assert.equal(browserState.idleSecs, 60, "the user is there");
+
+  browserState.idle = "idle";
+  chrome.idle.onStateChanged.fire("idle");
+  await settled();
+  assert.equal(browserState.idleSecs, 60, "the script runs");
+  chrome.runtime.onSuspend.fire();
+  assert.ok(browserState.idleSecs > 1_000_000);
+  chrome.runtime.onSuspendCanceled.fire();
+  assert.equal(browserState.idleSecs, 60, "the script goes on");
 });

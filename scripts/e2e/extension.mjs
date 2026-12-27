@@ -16,7 +16,7 @@ import { grantText, newSigner } from "../../browser-ext/tests/signing.mjs";
 import { until } from "./extension.shared.mjs";
 
 const { DRIVER, WORK } = process.env;
-const { Browser } = await import(`./extension.${DRIVER}.mjs`);
+const { Browser, OWN_CHECKS = {} } = await import(`./extension.${DRIVER}.mjs`);
 const REQUESTS = join(WORK, "requests");
 
 const DEVICE = "dev_e2e";
@@ -497,7 +497,6 @@ const CHECKS = {
       async () => (await browser.open("http://denied.test/")).assertBlocked("domain_deny"),
       async () => (await browser.open("http://fine.test/")).assertShown("http://fine.test/"),
     ]) {
-      await until("the background script runs", () => browser.backgroundRuns());
       await browser.stopBackground();
       await check();
       assert.ok(await browser.backgroundRuns(), "the page started the background script again");
@@ -715,7 +714,7 @@ async function run(checks, helper, settings = SETTINGS) {
 }
 
 try {
-  await run(CHECKS, await writeHelper());
+  await run({ ...CHECKS, ...OWN_CHECKS }, await writeHelper());
   const listed = await writeListedHelper();
   await run(LISTED_CHECKS, listed);
   await run(SILENT_CHECKS, { ...listed, path: "/bin/false" }, { ...SETTINGS, block_unlisted_sites: true });

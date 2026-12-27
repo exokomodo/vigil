@@ -1511,8 +1511,9 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   takes more than 500,000 bytes in the message, and logs that. The extension then keeps the rules it had.
 - `usage.ts` adds up the time that the active tab of a focused window had the user, per registrable domain and
   local hour, in the record shape of `crates/vigil-core/src/usage.rs`. `background.ts` takes a checkpoint when the
-  tab, the window focus or the idle state changes, and once a minute. A longer gap between checkpoints counts for
-  nothing, so a closed browser or a sleeping computer adds no time. Banking, health and password manager sites are
+  tab, the window focus or the idle state changes, and once a minute. While Firefox has the background script stopped and
+  the user is away, only that minute, the tab or the focus tells that the user is back. A longer gap between
+  checkpoints counts for nothing, so a closed browser or a sleeping computer adds no time. Banking, health and password manager sites are
   kept by category only, and so are all `help_sites`. Those with a country ending such as `.org.uk` count as browser
   time without a site, like every site with one. The records stay in local storage.
 
