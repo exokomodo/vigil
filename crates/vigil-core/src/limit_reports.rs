@@ -1,5 +1,5 @@
 //! What a device reports about whether it enforces the strict limits and curfews of its policy, or only measures them,
-//! and about the denied apps that somebody opened.
+//! and about the denied apps that were open.
 
 use serde::{Deserialize, Serialize};
 

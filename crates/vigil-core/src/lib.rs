@@ -107,7 +107,8 @@ pub use browsers::{BrowserProblem, BrowserReport, BrowserResolution, ExtensionSt
 pub use categories::{CategoryListState, CategoryReport};
 pub use clock::{ClockGuard, ClockHealth, ClockTamperReason, DEFAULT_MAX_WALL_DRIFT_SECS};
 pub use close_denied::{
-    CloseDeniedError, check_close_denied, closed_with_contents, is_shared_name,
+    CloseDeniedError, check_close_denied, closed_with_contents, closes_any_denied_app,
+    closes_denied_app, is_shared_name,
 };
 pub use close_order::{
     CLOSER_VERSION, CloseOrder, CloserAnswer, CloserMessage, CloserRefusal, CloserRequest,

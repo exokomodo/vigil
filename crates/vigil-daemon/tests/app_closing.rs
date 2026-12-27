@@ -11,10 +11,11 @@ use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::Once;
 
-use common::{T0, UPTIME, World};
+use common::{Link, T0, UPTIME, World};
+use serde_json::Value;
 use vigil_core::{
-    AppId, AppLimit, AppSchedule, CloseOrder, CloserAnswer, CloserRefusal, GrantScope, LimitMode,
-    LimitProblemReason, StarterProfileKind, Weekday, build_starter_policy, sign_grant,
+    AppId, AppLimit, AppSchedule, AppsConfig, CloseOrder, CloserAnswer, CloserRefusal, GrantScope,
+    LimitMode, LimitProblemReason, StarterProfileKind, Weekday, build_starter_policy, sign_grant,
 };
 use vigil_daemon::DaemonAgent;
 use vigil_daemon::app_closing::{CloseJob, Look, TIME_TO_CLOSE};
@@ -171,10 +172,20 @@ impl Device {
         curfews: Vec<AppSchedule>,
         deny: Vec<String>,
     ) -> Self {
+        let apps = AppsConfig {
+            deny,
+            limits,
+            schedules: curfews,
+            ..AppsConfig::default()
+        };
+        Self::with_apps(apps).await
+    }
+
+    async fn with_apps(apps: AppsConfig) -> Self {
         log_every_test();
         let world = World::new().await;
         let state = tempfile::tempdir().expect("tempdir");
-        let agent = enroll(&world, state.path(), limits, curfews, deny).await;
+        let agent = enroll(&world, state.path(), apps).await;
         let mut device = Self {
             world,
             agent,
@@ -376,6 +387,36 @@ impl Device {
         Some((report.limit_id, report.problem))
     }
 
+    /// Severity, times closed, times not closed and the problem of each report about the denied game that the server has.
+    async fn told(&mut self) -> Vec<(String, u64, u64, Option<String>)> {
+        self.beat().await;
+        let events = self
+            .world
+            .state
+            .db
+            .list_tamper_events_for_user("usr_sam", 100);
+        let mut events = events.expect("events");
+        events.reverse();
+        let told = events
+            .into_iter()
+            .filter(|e| e.kind.starts_with("DENIED_APP_"));
+        let told = told.map(|event| {
+            let report: Value = serde_json::from_str(&event.metadata_json).expect("metadata");
+            assert_eq!(report["app"], GAME, "no other app is named");
+            assert_eq!(report["policy_version"], 1);
+            let problem = report["problem"].as_str().map(str::to_owned);
+            assert_eq!(event.kind == "DENIED_APP_NOT_CLOSED", problem.is_some());
+            let times = |key: &str| report[key].as_u64().expect("a count");
+            (
+                event.severity,
+                times("times_closed"),
+                times("times_not_closed"),
+                problem,
+            )
+        });
+        told.collect()
+    }
+
     /// The names of the usage events and the seconds in the game that the server has.
     async fn usage(&mut self) -> (Vec<String>, u64) {
         self.beat().await;
@@ -392,19 +433,11 @@ impl Device {
     }
 }
 
-async fn enroll(
-    world: &World,
-    dir: &Path,
-    limits: Vec<AppLimit>,
-    curfews: Vec<AppSchedule>,
-    deny: Vec<String>,
-) -> DaemonAgent {
+async fn enroll(world: &World, dir: &Path, apps: AppsConfig) -> DaemonAgent {
     let kind = StarterProfileKind::Standard;
     let mut policy = build_starter_policy(kind, "pol", "usr_sam", None, T0, 10);
     policy.policy_version = 1;
-    policy.apps.schedules = curfews;
-    policy.apps.limits = limits;
-    policy.apps.deny = deny;
+    policy.apps = apps;
     world.store_policy(&policy, &world.moderator);
     world.enroll(dir).await
 }
@@ -1444,4 +1477,174 @@ async fn the_user_hears_that_an_app_was_closed_which_was_opened_while_denied() {
     assert_eq!(device.news(), []);
     device.close(&mut game);
     assert_eq!(device.news(), [Heard::Closed]);
+}
+
+/// A device with notices whose policy closes the apps in `deny`, and has no other rule about apps.
+async fn closing_denied(deny: &[&str]) -> Device {
+    let apps = AppsConfig {
+        deny: deny.iter().map(|name| (*name).to_owned()).collect(),
+        close_denied: true,
+        ..AppsConfig::default()
+    };
+    let mut device = Device::with_apps(apps).await;
+    device.agent.give_notices();
+    device.look(None);
+    device
+}
+
+fn problem_with_denied_apps(problem: LimitProblemReason) -> Shown {
+    (Some("apps.deny".to_owned()), Some(problem))
+}
+
+#[tokio::test]
+async fn a_denied_app_closes_each_time_it_is_opened_and_the_ally_hears_of_it_once() {
+    let mut device = closing_denied(&[GAME]).await;
+    for _ in 0..3 {
+        let mut game = Program::start(GAME, device.now + 1);
+        device.look(Some(&game));
+        assert_eq!(device.notices(), NO_NOTICE, "it was denied when it opened");
+        device.close(&mut game);
+        let warned = ("WARN".to_owned(), 1, 0, None);
+        assert_eq!(device.told().await, [warned]);
+        device.look(None);
+    }
+    assert_eq!(device.shown().await, Some((None, None)), "enforced");
+    let (events, _) = device.usage().await;
+    assert_eq!(events, [""; 0], "no limit was reached");
+
+    // The rest is told together, later.
+    while device.now < 3_700 {
+        device.look(None);
+    }
+    let counted = ("INFO".to_owned(), 3, 0, None);
+    assert_eq!(device.told().await[1..], [counted]);
+}
+
+#[tokio::test]
+async fn a_denied_app_that_runs_already_gets_one_notice() {
+    let mut game = Program::start(GAME, 5);
+    let mut device = closing_denied(&[GAME]).await;
+    device.look(Some(&game));
+    assert_eq!(device.notices(), [60]);
+    assert!(!device.has_job());
+    // Another window does not help it.
+    device.looks(3, None);
+    assert!(!device.has_job());
+    device.look(None);
+    device.close(&mut game);
+    assert_eq!(device.told().await, [("WARN".to_owned(), 1, 0, None)]);
+}
+
+#[tokio::test]
+async fn a_denied_app_that_could_not_be_closed_is_louder_and_no_other_app_hides_it() {
+    let mut device = closing_denied(&[GAME, "editor2"]).await;
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    for _ in 0..2 {
+        let job = device.job_after_asking().expect("an order");
+        assert!(!device.answer(&job, CloserAnswer::StillRunning));
+        device.look(Some(&game));
+    }
+    let failed = || {
+        (
+            "HIGH_TAMPER".to_owned(),
+            0,
+            1,
+            Some("still_running".to_owned()),
+        )
+    };
+    let expected = Some(problem_with_denied_apps(LimitProblemReason::StillRunning));
+    assert_eq!(device.shown().await, expected);
+    assert_eq!(device.told().await, [failed()], "one process counts once");
+
+    let mut other = Program::start("editor2", device.now + 1);
+    device.look(Some(&other));
+    device.close(&mut other);
+    assert_eq!(device.shown().await, expected, "the game is still open");
+
+    device.look(Some(&game));
+    device.close(&mut game);
+    device.look(None);
+    assert_eq!(device.shown().await, Some((None, None)));
+}
+
+#[tokio::test]
+async fn a_denied_app_that_nothing_closes_is_reported() {
+    let game = Program::start(GAME, 5);
+    let apps = AppsConfig {
+        deny: vec![GAME.to_owned()],
+        close_denied: true,
+        ..AppsConfig::default()
+    };
+    // Nobody set up a way to show notices.
+    let mut device = Device::with_apps(apps).await;
+    device.looks(3, Some(&game));
+    assert!(!device.has_job());
+    let failed = (
+        "HIGH_TAMPER".to_owned(),
+        0,
+        1,
+        Some("still_running".to_owned()),
+    );
+    assert_eq!(device.told().await, [failed]);
+    let expected = problem_with_denied_apps(LimitProblemReason::StillRunning);
+    assert_eq!(device.shown().await, Some(expected));
+}
+
+#[tokio::test]
+async fn a_name_that_must_not_be_closed_is_not_closed_and_the_others_are() {
+    let mut device = closing_denied(&[GAME, "python3", "bash"]).await;
+    let refused = Some(problem_with_denied_apps(LimitProblemReason::Refused));
+    assert_eq!(device.shown().await, refused, "before anybody opens one");
+    for name in ["python3", "bash"] {
+        let program = Program::start(name, device.now + 1);
+        for _ in 0..6 {
+            device.look(Some(&program));
+            assert_eq!(device.notices(), NO_NOTICE);
+            assert!(!device.has_job());
+        }
+    }
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    device.close(&mut game);
+    device.look(None);
+    assert_eq!(device.shown().await, refused, "never enforced as a whole");
+    assert_eq!(device.told().await, [("WARN".to_owned(), 1, 0, None)]);
+}
+
+#[tokio::test]
+async fn a_grant_opens_a_denied_app_and_it_closes_again_afterwards() {
+    let mut device = closing_denied(&[GAME]).await;
+    let mut game = Program::start(GAME, device.now + 1);
+    let until = device.now + 120;
+    device.allow_game(until).await;
+    while device.now + 15 < until {
+        device.look(Some(&game));
+        assert_eq!(device.notices(), NO_NOTICE);
+        assert!(!device.has_job());
+    }
+    while device.notices().is_empty() {
+        assert!(device.now < until + 60, "no notice");
+        device.look(Some(&game));
+    }
+    device.looks(4, Some(&game));
+    device.close(&mut game);
+    assert_eq!(device.told().await, [("WARN".to_owned(), 1, 0, None)]);
+}
+
+#[tokio::test]
+async fn what_happened_to_a_denied_app_waits_for_a_newer_server_and_survives_a_restart() {
+    let mut device = closing_denied(&[GAME]).await;
+    device.world.set_link(Link::HidesDeniedApps).await;
+    device.beat().await;
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    device.close(&mut game);
+    device.look(None);
+    assert_eq!(device.told().await, [], "an older server would not know it");
+    device.restart().await;
+    device.world.set_link(Link::Up).await;
+    device.beat().await;
+    device.look(None);
+    assert_eq!(device.told().await, [("WARN".to_owned(), 1, 0, None)]);
 }

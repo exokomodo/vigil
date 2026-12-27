@@ -150,8 +150,8 @@ policy without checking them, does not ask for the list, and may delete the list
 ### Closing denied apps
 
 `apps.close_denied` is optional and `false` by default. `true` says that a computer closes the apps in `apps.deny`, also
-those that run already (#529). Without it, `apps.deny` alone closes nothing on a computer. **No client follows it yet**,
-so signing it changes nothing on a device. `vigilctl sign-policy` and the console say so.
+those that run already (#529). Without it, `apps.deny` alone closes nothing on a computer. Only [the Linux daemon](./platforms.md#denied-apps-on-linux)
+follows it. `vigilctl sign-policy` and the console say so.
 
 It is left out of the payload when it is off, so a policy without it keeps its bytes, hash and signature, and it stays
 under the `v1` prefix. A policy signed before the field closes nothing for `apps.deny`, also after an update.
@@ -165,7 +165,8 @@ to do:
 | An interpreter, shell, runtime or sandbox, such as `python3`, `java`, `node` or `electron`, with or without a version | Many programs run under it, and all of them would close |
 | A program that [Vigil never closes](./platforms.md#closing-apps-on-linux) | A person could lose their session or could not use the computer |
 
-- Without the field, every name in `apps.deny` is accepted, as before. A device does not refuse a signed policy for this.
+- Without the field, every name in `apps.deny` is accepted, as before. A device does not refuse a signed policy
+  for this. It never closes such an app, closes the others, and reports the list as `refused`.
 - For a browser or a launcher, `vigilctl sign-policy` warns that everything in it closes too. The console says that for
   every such policy.
 - The comparison of two policies names the switch and the denied apps, and calls turning it on tighter.
@@ -174,7 +175,7 @@ to do:
 A client older than the field accepts the policy and ignores the field. It goes on doing with `apps.deny` what it did
 before, so apps stay open there.
 
-**Upgrade order:** the server first, then the clients that will follow the field, then `vigilctl`. A `vigilctl` from
+**Upgrade order:** the server first, then the clients that follow the field, then `vigilctl`. A `vigilctl` from
 before the field warns that it does not know it, and signs the policy without it. An older server stores the policy
 without checking the names.
 
@@ -659,10 +660,10 @@ A report that does not fit its kind counts as unreadable. The server says that i
 `reads_limit_reports` in every heartbeat response. A client must send none before that, for the reason given under
 [Browsers](#browsers).
 
-### Denied apps that were opened
+### What became of a denied app
 
-A device that [closes denied apps](#closing-denied-apps) can say which one was opened and what it did about it. **No client
-sends this yet** (#529). The metadata is a `DeniedAppReport` (`crates/vigil-core/src/limit_reports.rs`):
+A device that [closes denied apps](#closing-denied-apps) says which one was open and what it did about it. Only [the Linux
+daemon](./platforms.md#denied-apps-on-linux) does. The metadata is a `DeniedAppReport` (`crates/vigil-core/src/limit_reports.rs`):
 
 | Field | Values |
 | --- | --- |
@@ -677,6 +678,9 @@ sends this yet** (#529). The metadata is a `DeniedAppReport` (`crates/vigil-core
 | `DENIED_APP_OPENED` | `WARN` | The device closed the app for the first time on this day |
 | `DENIED_APP_OPENED` | `INFO` | New counts for the same app and day. They reach only channels set to that level |
 | `DENIED_APP_NOT_CLOSED` | `HIGH_TAMPER` | The device could not close the app, for the first time on this day |
+
+In spite of its name, `DENIED_APP_OPENED` does not say that somebody opened the app after the rules arrived. It may have run
+already, and the metadata does not say which it was.
 
 The counts are totals, so the latest report for an app and a day has all of them. The alert names no app. The console does.
 

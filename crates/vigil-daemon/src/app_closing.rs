@@ -1,4 +1,5 @@
-//! Which process may be closed because a limit or a curfew denies its app, and what became of the orders.
+//! Which process may be closed because a limit, a curfew or the list of denied apps denies its app, and what became of
+//! the orders.
 //!
 //! A process that started when its app was denied already is closed at once. One that ran before gets a notice first
 //! ([`crate::notices`]), because closing it could lose work. If nobody set up a way to show notices, it goes on, and is
@@ -16,8 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use vigil_core::{
-    AppCategory, AppId, AppLimit, AppsConfig, CloseOrder, CloserAnswer, Decision, DecisionReason,
-    LimitKind, LimitMode, LimitProblemReason, categorize_app,
+    AppCategory, AppId, AppLimit, AppsConfig, CloseOrder, CloserAnswer, DENIED_APPS_RULE, Decision,
+    DecisionReason, LimitKind, LimitMode, LimitProblemReason, categorize_app, check_close_denied,
+    closes_any_denied_app, closes_denied_app,
 };
 
 use crate::held_process::FrontProcess;
@@ -55,7 +57,7 @@ pub struct Look {
     pub front: Option<FrontProcess>,
 }
 
-/// A process to close, and for which limit or curfew.
+/// A process to close, and for which rule.
 #[derive(Debug, Clone)]
 pub struct CloseJob {
     process: FrontProcess,
@@ -63,7 +65,7 @@ pub struct CloseJob {
     pub order: CloseOrder,
     /// Its app.
     pub app: AppId,
-    /// The ID of the limit or curfew, as the ally wrote it.
+    /// The ID of the limit or curfew, as the ally wrote it, or [`DENIED_APPS_RULE`].
     pub limit_id: String,
     /// Whether only the window belongs to the app. The process stays then.
     pub only_window: bool,
@@ -249,7 +251,9 @@ impl AppClosing {
         };
         let limits = apps.limits.iter().flat_map(|limit| &limit.apps);
         let curfews = apps.schedules.iter().flat_map(|curfew| &curfew.apps);
-        let targets = limits.chain(curfews).map(|app| app.trim().to_owned());
+        let by_name = apps.deny.iter().filter(|app| closes_denied_app(apps, app));
+        let targets = limits.chain(curfews).chain(by_name);
+        let targets = targets.map(|app| app.trim().to_owned());
         self.named.extend(targets);
         self.named.extend(granted.map(|app| app.trim().to_owned()));
         let before = std::mem::take(&mut self.denied_since);
@@ -621,15 +625,17 @@ fn rules_with(apps: &AppsConfig, is_meant: impl Fn(&str) -> bool) -> impl Iterat
         .map(|(id, _)| id.as_str())
 }
 
-/// The IDs of the strict limits and curfews that name a program which Vigil never closes.
+/// The IDs of the strict limits and curfews that name a program which Vigil never closes. [`DENIED_APPS_RULE`] is one of
+/// them if the policy says to close a denied app that must not be closed.
 pub fn rules_for_never_closed(apps: &AppsConfig) -> impl Iterator<Item = &str> {
-    rules_with(apps, vigil_core::is_never_closed)
+    let by_name = check_close_denied(apps).err().map(|_| DENIED_APPS_RULE);
+    rules_with(apps, vigil_core::is_never_closed).chain(by_name)
 }
 
 /// Whether this device can do everything that the strict rules in `apps` ask for.
 ///
-/// A budget, blocked hours and a curfew also apply to an app that runs already, which is closed only if the device
-/// `gives_notice`. Nothing closes a website. And a program belongs to no category that the device knows, except for
+/// A budget, blocked hours, a curfew and the list of denied apps also apply to an app that runs already, which is closed
+/// only if the device `gives_notice`. Nothing closes a website. And a program belongs to no category that the device knows, except for
 /// browsers.
 #[must_use]
 pub fn can_enforce_all(apps: &AppsConfig, gives_notice: bool) -> bool {
@@ -639,7 +645,9 @@ pub fn can_enforce_all(apps: &AppsConfig, gives_notice: bool) -> bool {
         app.strip_prefix(CATEGORY).is_some_and(|c| c != browsers)
             || vigil_core::is_never_closed(app)
     };
-    (gives_notice || apps.schedules.is_empty())
+    let closes_running = !apps.schedules.is_empty() || closes_any_denied_app(apps);
+    (gives_notice || !closes_running)
+        && check_close_denied(apps).is_ok()
         && strict.all(|limit| {
             let runs_out =
                 limit.daily_budget_minutes.is_some() || !limit.blocked_schedules.is_empty();

@@ -232,14 +232,14 @@ test("rules that hide pictures say so, and need the list of known sites that the
   assert.equal(both.knownSites, UNLISTED.list_sha256);
 });
 
-test("rules that close denied apps name them, and say that nothing closes them yet", () => {
+test("rules that close denied apps name them, and say which devices close them", () => {
   const text = (apps) => summaryLines(rules({ apps }), USERS, DEVICES).join("\n");
   assert.doesNotMatch(text({ deny: ["steam"] }), /close/);
   assert.doesNotMatch(text({ deny: ["steam"], close_denied: "yes" }), /close/);
   const closing = text({ deny: ["steam", "supertux"], close_denied: true });
   assert.match(closing, /also if they run already: steam, supertux\./);
   assert.match(closing, /closes with everything in it/);
-  assert.match(closing, /No Vigil client closes apps for this yet/);
+  assert.match(closing, /Only the Linux client closes apps for this so far/);
   assert.match(text({ close_denied: true }), /deny no app/);
 });
 

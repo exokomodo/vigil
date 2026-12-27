@@ -148,7 +148,7 @@ mod shown {
         let (title, text, secs, urgency) = match news {
             News::Closing { app, secs_left } => (
                 format!("{} closes in {secs_left} seconds", app.as_str()),
-                "One of your limits applies to it now. Save your work.",
+                "One of your rules applies to it now. Save your work.",
                 *secs_left,
                 CRITICAL,
             ),
@@ -158,13 +158,13 @@ mod shown {
                     secs_left.div_ceil(60),
                     app.as_str()
                 ),
-                "One of your limits applies to it after that, and it will close.",
+                "One of your rules applies to it after that, and it will close.",
                 MESSAGE_SECS,
                 CRITICAL,
             ),
             News::Closed { app } => (
                 format!("{} was closed", app.as_str()),
-                "One of your limits applies to it now. You can ask for more time in the Vigil console, under Ask for \
+                "One of your rules applies to it now. You can ask for more time in the Vigil console, under Ask for \
                  Time in an App.",
                 MESSAGE_SECS,
                 NORMAL,

@@ -17,6 +17,8 @@ pub struct DeviceApps {
     pub policy_version: Option<u64>,
     /// The apps, or null if there is no such policy or the server cannot read it.
     pub apps: Option<Vec<RestrictedApp>>,
+    /// Whether that policy says that a computer closes the apps that it blocks by name.
+    pub closes_denied: bool,
 }
 
 /// An app that a policy blocks or limits.
@@ -41,6 +43,9 @@ impl Database {
         let bundle = policy
             .as_ref()
             .and_then(|policy| serde_json::from_str::<PolicyBundle>(&policy.payload_jcs).ok());
+        let closes_denied = bundle
+            .as_ref()
+            .is_some_and(|bundle| bundle.apps.close_denied);
         let apps = bundle
             .map(|bundle| {
                 let used = self.apps_used(&device.id)?;
@@ -56,6 +61,7 @@ impl Database {
             device_id: device.id.clone(),
             policy_version: policy.map(|policy| policy.version),
             apps,
+            closes_denied,
         })
     }
 

@@ -507,6 +507,7 @@ async fn a_user_asks_for_an_app_that_the_rules_name_or_that_is_in_a_limited_cate
         1,
         &json!({
             "deny": [GAME],
+            "close_denied": true,
             "limits": [{ "id": "web", "apps": ["category:browsers"], "daily_budget_minutes": 30 }],
         }),
     );
@@ -519,7 +520,7 @@ async fn a_user_asks_for_an_app_that_the_rules_name_or_that_is_in_a_limited_cate
     ];
     assert_eq!(
         h.apps_in_summary(SAM).await,
-        json!([{ "device_id": SAM_LAPTOP, "policy_version": 1, "apps": apps }])
+        json!([{ "device_id": SAM_LAPTOP, "policy_version": 1, "apps": apps, "closes_denied": true }])
     );
     for app in [GAME, BROWSER] {
         let (status, created) = h.post_as_sam(&ask_app(app)).await;
@@ -547,7 +548,7 @@ async fn an_app_that_no_rule_is_about_cannot_be_asked_for() {
     let h = harness();
     assert_eq!(
         h.apps_in_summary(SAM).await,
-        json!([{ "device_id": SAM_LAPTOP, "policy_version": null, "apps": null }])
+        json!([{ "device_id": SAM_LAPTOP, "policy_version": null, "apps": null, "closes_denied": false }])
     );
     let refused = async |app: &str| {
         let (status, _) = h.post_as_sam(&ask_app(app)).await;
@@ -576,7 +577,7 @@ async fn an_app_that_no_rule_is_about_cannot_be_asked_for() {
     refused(GAME).await;
     assert_eq!(
         h.apps_in_summary(SAM).await,
-        json!([{ "device_id": SAM_LAPTOP, "policy_version": 3, "apps": null }])
+        json!([{ "device_id": SAM_LAPTOP, "policy_version": 3, "apps": null, "closes_denied": false }])
     );
     h.assert_nothing_happened();
 }

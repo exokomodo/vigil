@@ -79,7 +79,7 @@ pub fn follow(
                 let decision =
                     tracker.launch(evaluator, || single_use_grant(&app), &app, &categories, at);
                 if decision.is_denied() {
-                    tracker.launch_denied(&decision, &app, &categories, at);
+                    tracker.launch_denied(evaluator, &decision, &app, &categories, at);
                 }
                 tracker.add_time(&app, elapsed_secs, at);
                 if decision.is_denied() {

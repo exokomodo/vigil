@@ -605,6 +605,8 @@ field DashboardResp.moderator_id: String
 field DayCounters.apps: BTreeMap<String, AppDay>
 field DayCounters.reported: BTreeSet<String>
 field DayCounters.websites: BTreeMap<String, BTreeMap<AppCategory, u64>>
+field DeniedApps.apps: BTreeMap<String, OfApp>
+field DeniedApps.ran_on: Option<(AppId, Process)>
 field DeviceApps.device_id: String
 field DeviceEnroller.device_id: String
 field DeviceHeaders.device_id: String
@@ -949,6 +951,7 @@ field NotedName.allow: String
 field NotedName.name: String
 field Notice.id: String
 field Notices.seen: Vec<Seen>
+field OfApp.open: Option<Process>
 field OfflineCodeReq.action: String
 field OfflineCodeReq.challenge: String
 field OfflineCodeResp.action: String
