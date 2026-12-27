@@ -12,11 +12,32 @@ use vigil_core::{GrantScope, UnlockGrant, records_use};
 use crate::AppState;
 use crate::api::{ApiError, authenticate_moderator, record_view};
 use crate::db::{
-    AccessRequestRecord, ApprovedRequest, OwnRequest, RecordKind, StoredApproval, is_acting_role,
+    AccessRequestRecord, ApprovedRequest, OwnRequest, RecordKind, ReportedUse, StoredApproval,
+    is_acting_role,
 };
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/api/v1/mod/requests/{id}", get(mod_get_request))
+}
+
+/// What is known about the use of an approval for one use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum UseState {
+    /// The device said so, either while the approval still ran or after it ended.
+    NotBegun,
+    Begun,
+}
+
+impl UseState {
+    /// `None` if nobody can tell, because the device has not reported on the approval since it ended.
+    fn of(reported: ReportedUse, expires_at: u64, now: u64) -> Option<Self> {
+        if reported.ends_day.is_some() {
+            Some(Self::Begun)
+        } else {
+            (now <= expires_at || reported.reported_at > expires_at).then_some(Self::NotBegun)
+        }
+    }
 }
 
 /// What an approval allowed, which can be less than the request asked for, and whether the device has it.
@@ -27,8 +48,12 @@ struct GrantedAccess {
     not_before: u64,
     expires_at: u64,
     /// Whether it ends after [one use](records_use), which can be before `expires_at`. `None` if this server cannot
-    /// read the signed grant. No device reports when a use begins.
+    /// read the signed grant.
     one_use: Option<bool>,
+    /// `None` is unknown, or an approval that is not for one use.
+    use_state: Option<UseState>,
+    /// Start of the UTC day on which the use ends. Moderators get no time, only this.
+    use_ends_day: Option<u64>,
     /// When the device first fetched the grant. `None` means that this server has not seen it happen.
     fetched_at: Option<u64>,
     /// When the device reported that it does not apply the grant. An older one can refuse a grant without
@@ -36,9 +61,12 @@ struct GrantedAccess {
     refused_at: Option<u64>,
 }
 
-impl From<StoredApproval> for GrantedAccess {
-    fn from(stored: StoredApproval) -> Self {
+impl GrantedAccess {
+    fn new(stored: &StoredApproval, now: u64) -> Self {
+        let reported = stored.reported_use;
         Self {
+            use_state: reported.and_then(|r| UseState::of(r, stored.expires_at, now)),
+            use_ends_day: reported.and_then(|r| r.ends_day),
             scope: serde_json::from_str(&stored.scope_json).ok(),
             not_before: stored.not_before,
             expires_at: stored.expires_at,
@@ -58,11 +86,11 @@ pub(crate) struct RunningApproval {
     granted: GrantedAccess,
 }
 
-impl From<ApprovedRequest> for RunningApproval {
-    fn from(approved: ApprovedRequest) -> Self {
+impl RunningApproval {
+    pub(crate) fn new(approved: ApprovedRequest, now: u64) -> Self {
         Self {
             request: approved.request,
-            granted: approved.granted.into(),
+            granted: GrantedAccess::new(&approved.granted, now),
         }
     }
 }
@@ -73,13 +101,16 @@ pub(crate) struct OwnRequestItem {
     #[serde(flatten)]
     request: AccessRequestRecord,
     granted: Option<GrantedAccess>,
+    /// When the use of an approval for one use ends, until a day after that. Only the user gets the time.
+    use_ends_at: Option<u64>,
 }
 
-impl From<OwnRequest> for OwnRequestItem {
-    fn from(own: OwnRequest) -> Self {
+impl OwnRequestItem {
+    pub(crate) fn new(own: OwnRequest, now: u64) -> Self {
         Self {
             request: own.request,
-            granted: own.granted.map(Into::into),
+            granted: own.granted.as_ref().map(|g| GrantedAccess::new(g, now)),
+            use_ends_at: own.granted.and_then(|g| g.reported_use?.ends_at),
         }
     }
 }
@@ -116,6 +147,7 @@ async fn mod_get_request(
         Some(&found.request.user_id),
         RecordKind::Requests,
     )?;
+    let now = state.clock.now_unix_ts();
     Ok(Json(RequestPageResp {
         request: found.request,
         user_name: found.user_name,
@@ -123,7 +155,7 @@ async fn mod_get_request(
         device_last_seen: found.device_last_seen,
         moderator_id: moderator.id,
         may_answer: is_acting_role(&found.role),
-        granted: found.granted.map(Into::into),
+        granted: found.granted.map(|g| GrantedAccess::new(&g, now)),
     }))
 }
 
@@ -132,15 +164,34 @@ mod tests {
     use super::*;
 
     fn one_use(payload_jcs: String) -> Option<bool> {
-        GrantedAccess::from(StoredApproval {
+        let stored = StoredApproval {
             scope_json: String::new(),
             payload_jcs,
             not_before: 1,
             expires_at: 2,
             fetched_at: None,
             refused_at: None,
-        })
-        .one_use
+            reported_use: None,
+        };
+        GrantedAccess::new(&stored, 1).one_use
+    }
+
+    #[test]
+    fn not_used_is_said_only_while_that_can_still_be_true_or_after_the_end() {
+        let report = |reported_at, ends_day| ReportedUse {
+            reported_at,
+            ends_at: None,
+            ends_day,
+        };
+        for (reported, now, expected) in [
+            (report(90, None), 100, Some(UseState::NotBegun)),
+            (report(90, None), 101, None),
+            (report(100, None), 200, None),
+            (report(101, None), 200, Some(UseState::NotBegun)),
+            (report(90, Some(0)), 200, Some(UseState::Begun)),
+        ] {
+            assert_eq!(UseState::of(reported, 100, now), expected, "{reported:?}");
+        }
     }
 
     #[test]

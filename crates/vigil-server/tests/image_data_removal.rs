@@ -199,6 +199,7 @@ fn payload(seq: u64, events: Vec<TelemetryEvent>) -> HeartbeatPayload {
         counters_since_last: TelemetryCounters::default(),
         events,
         usage: None,
+        one_use_grants: None,
     }
 }
 

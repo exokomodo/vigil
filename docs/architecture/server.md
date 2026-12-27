@@ -40,6 +40,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `access_requests.rs` | [Requests for an exception](#asking-for-access), from a device or its user |
 | `request_page.rs`, `db/assigned_request.rs` | One request, for [the page that an alert links to](#the-page-for-one-request) |
 | `closed_setups.rs`, `db/closed_setups.rs` | [Closing a setup that never finished](#closing-a-setup-that-never-finished), and opening it again |
+| `db/grant_uses.rs` | [Whether an approval for one use was used](#approvals-for-one-use) |
 | `db/grant_pickups.rs` | [Whether a device has a grant](#whether-the-device-has-the-grant), and when to ask it for the next heartbeat soon |
 | `public_address.rs` | The address that links in alerts start with |
 | `block_suggestions.rs`, `db/block_suggestions.rs` | [What a user asks to have blocked](#suggesting-what-to-block), and the answer |
@@ -109,6 +110,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `unlock_grants` | Signed grants |
 | `access_requests` | Exceptions requested for a device, by the device or by its user, and their outcome |
 | `grant_pickups` | When a device first [fetched a grant or refused it](#whether-the-device-has-the-grant). No row means that neither was seen |
+| `grant_uses` | What a device last said about [the use of an approval for one use](#approvals-for-one-use). No row means unknown |
 | `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON |
 | `tamper_events` | Events reported by devices or created by the server |
 | `device_contacts` | When something first arrived from each device. [A setup can be closed](#closing-a-setup-that-never-finished) only without a row |
@@ -525,7 +527,24 @@ running approvals and the user's own requests say so beside the end time. `one_u
 or an app, because one use of anything else lasts until the grant ends. The server reads it from the signed payload each
 time, and it is `null`, shown as unknown, if that cannot be read.
 
-No device reports when a use begins, so nothing says whether it did. The form in which a moderator pastes a grant tells them
+The console also says whether it was used, from what the device [reports](./protocol.md#uses-of-grants) with its
+heartbeats. No client sends that yet, so today it is always unknown.
+
+| Shown | When |
+| --- | --- |
+| Not used yet | The device named the approval as not used, and it still runs |
+| Not used | The device said so in a heartbeat after the approval ended |
+| Used | The device reported the use. That is never taken back, and a later report can only make its end earlier |
+| Unknown | Anything else, such as an older device, or one that has not reported since the approval ended |
+
+- **The user sees when the use ends or ended** (`use_ends_at` in their summary), and that their allies do not see it.
+- **Allies get only the day on which it ends** (`use_ends_day`), as a UTC day. No answer to a moderator has the time. One who
+  looks often can still tell roughly when the state changed.
+- **A day after the use ended, the server forgets the time** and keeps the day.
+- There is no alert, no audit entry and no event, because those are kept for good and have an exact time.
+- A report counts only from the device that the approval is for.
+
+The form in which a moderator pastes a grant tells them
 that it is for one use, and what that means, before they send it.
 
 #### Console errors

@@ -1966,6 +1966,7 @@ impl DaemonAgent {
             counters_since_last: self.pending_events.counters_to_send(),
             events: batch.events.clone(),
             usage: usage.clone(),
+            one_use_grants: None,
         };
 
         let answer = match self.post_heartbeat(payload, wall_unix_ts).await {

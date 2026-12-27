@@ -1,19 +1,42 @@
 // Says whether a device has the grant that approved a request. The server knows only what the device did with its own
 // signed requests, so a missing record is shown as "not yet" or as unknown, and never as done.
 import { escapeHtml, localTime, scopeWordsHtml, timeHtml } from "./readable.js";
+import { dayText } from "./record-views.js";
 /** The scope as the functions that put it into words take it. */
 export function scopeCode({ type, value }) {
     return value === undefined ? type : `${type}:${value}`;
 }
 // `SINGLE_USE_SECS` in crates/vigil-core/src/grant_use.rs is the hour.
 export const ONE_USE = "It begins the first time it is needed and lasts an hour at most.";
-/** Says that an approval is for one use, or "" if it is not. No device reports a use, so this does not say if it began. */
-export function oneUseText({ one_use, expires_at }, nowSecs) {
-    if (one_use === false)
+function useText({ use_state, use_ends_day, refused_at }, over, nowSecs, own) {
+    // The device does not apply a refused approval, and the line about the refusal says that.
+    if (typeof refused_at === "number")
         return "";
-    if (one_use !== true)
+    if (use_state === "not_begun")
+        return `${over ? "It was not used" : "Not used yet"}, as far as Vigil knows.`;
+    if (use_state !== "begun")
+        return "It is unknown whether it was used.";
+    if (own && typeof own.endsAt === "number") {
+        return own.endsAt > nowSecs
+            ? `It is in use and ends on ${localTime(own.endsAt)}.`
+            : `It was used, and that ended on ${localTime(own.endsAt)}.`;
+    }
+    if (typeof use_ends_day !== "number")
+        return "It was used. The day is unknown.";
+    return `It was used. The hour ends or ended on ${dayText(use_ends_day)} (UTC).`;
+}
+/** Says that an approval is for one use and what is known about that use, or "" if it is not for one. */
+export function oneUseText(granted, nowSecs, own) {
+    if (granted.one_use === false)
+        return "";
+    if (granted.one_use !== true)
         return "It is unknown whether this is for one use.";
-    return expires_at <= nowSecs ? "It was for one use." : `For one use. ${ONE_USE}`;
+    const over = granted.expires_at <= nowSecs;
+    const running = granted.use_state === "begun" ? "For one use." : `For one use. ${ONE_USE}`;
+    const parts = [over ? "It was for one use." : running, useText(granted, over, nowSecs, own)];
+    if (own)
+        parts.push("Your allies see whether it was used and on which day, not the time.");
+    return parts.filter(Boolean).join(" ");
 }
 const TONES = {
     refused: "badge-bad",

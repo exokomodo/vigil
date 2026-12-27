@@ -568,6 +568,7 @@ impl Device {
             },
             events,
             usage: None,
+            one_use_grants: None,
         };
         let body = serde_json::to_vec(&sign_heartbeat(payload, &self.keypair)?)?;
         Ok(self.signed(Method::POST, HEARTBEAT_PATH, body))

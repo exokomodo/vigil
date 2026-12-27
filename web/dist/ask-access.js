@@ -67,7 +67,7 @@ function approvalHtml(request, devices, nowSecs) {
     const { label, tone, text } = pickup(request.granted, device?.last_heartbeat_at, nowSecs, "user");
     const { expires_at } = request.granted;
     const until = expires_at <= nowSecs ? "This approval ended" : "Approved until";
-    return `${differenceHtml(request, request.granted)}<p><span class="badge ${tone}">${label}</span> ${until} ${timeHtml(expires_at)}. ${escapeHtml([oneUseText(request.granted, nowSecs), text].filter(Boolean).join(" "))}</p>`;
+    return `${differenceHtml(request, request.granted)}<p><span class="badge ${tone}">${label}</span> ${until} ${timeHtml(expires_at)}. ${escapeHtml([oneUseText(request.granted, nowSecs, { endsAt: request.use_ends_at }), text].filter(Boolean).join(" "))}</p>`;
 }
 export function requestsHtml(requests, devices, nowSecs) {
     if (requests.length === 0)

@@ -29,6 +29,7 @@ const REQUEST = {
   created_at: 1_797_600_000,
   resolved_at: null,
   granted: null,
+  use_ends_at: null,
 };
 const NOW = 1_797_600_120;
 
@@ -161,6 +162,7 @@ test("an approval says whether the device has it, in words for the user", () => 
   assert.match(show({ fetched_at: NOW - 5, refused_at: NOW }), /badge-bad">Refused by your device<[^]*Tell your ally/);
   assert.match(show({ one_use: true }), /Approved until <time[^]*For one use\. It begins/);
   assert.match(show({ one_use: null }), /unknown whether this is for one use/);
+  assert.match(show({ one_use: true, use_state: "begun", use_ends_day: 0 }, [LAPTOP], { use_ends_at: NOW + 60 }), /It is in use and ends on[^]*Your allies see/);
   assert.doesNotMatch(show({}), /one use/);
   assert.match(show(null), /unknown how long this holds and whether your device has it/);
   for (const html of [show({}), show({ fetched_at: undefined }), show({ expires_at: NOW }), show(null)]) {

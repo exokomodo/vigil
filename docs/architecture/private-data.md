@@ -42,6 +42,7 @@ depend on a private column is something that #38 would have to undo.
 | What an access request is for, and why | `access_requests` | Device, length, state and times |
 | A suggestion of what to block, its note and the answer | `block_suggestions` | State and times |
 | The site or app of a grant, and the reason | `unlock_grants` | The kind of grant and its times, because a pause must stay visible |
+| When an approval for one use was used | `grant_uses` | The ID of the grant, and when the device last reported on it |
 | Sites, apps, categories, limits and curfews in a policy | `policies` | Version, validity, heartbeat interval, grace and the digest of the block list |
 | The reason for a release | `quorum_requests`, `quorum_approvals` | Everything else, because the server counts signatures |
 | Findings that need usage | `cross_check_findings` | Findings from the home DNS gateway |

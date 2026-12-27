@@ -620,6 +620,7 @@ async fn live_doh_dot_wireguard_and_gateway_witness_end_to_end() {
             counters_since_last: TelemetryCounters::default(),
             events: Vec::new(),
             usage: None,
+            one_use_grants: None,
         },
         &dev_kp,
     )

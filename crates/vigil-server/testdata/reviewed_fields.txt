@@ -156,6 +156,10 @@ column gateway_witness.last_dns_query_at INTEGER clear
 column grant_pickups.fetched_at INTEGER clear
 column grant_pickups.grant_id TEXT clear
 column grant_pickups.refused_at INTEGER clear
+column grant_uses.ends_at INTEGER private
+column grant_uses.ends_day INTEGER private
+column grant_uses.grant_id TEXT clear
+column grant_uses.reported_at INTEGER clear
 column heartbeat_schedules.device_id TEXT clear
 column heartbeat_schedules.interval_sec INTEGER clear
 column heartbeats.active_policy_version INTEGER clear
@@ -676,6 +680,7 @@ field Header.acked_hash: String
 field HeartbeatPayload.active_policy_sha256: String
 field HeartbeatPayload.client_version: String
 field HeartbeatPayload.device_id: String
+field HeartbeatPayload.one_use_grants: Option<BTreeMap<String, Option<u64>>>
 field HeartbeatPayload.os_version: String
 field HeartbeatPayload.platform: String
 field HeartbeatResponse.answer_sig_ed25519: Option<String>

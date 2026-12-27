@@ -195,12 +195,13 @@ pub use profiles::{
 pub use protocol::{
     ANSWER_SIGNATURE_FIELD, DEVICE_REQUEST_DOMAIN_PREFIX, DeviceKeypair, DevicePublicKey,
     HEARTBEAT_ANSWER_DOMAIN_PREFIX, HEARTBEAT_DOMAIN_PREFIX, HealthFlags, HealthState,
-    HeartbeatPayload, HeartbeatResponse, MIN_ASKED_HEARTBEAT_SECS, SERVER_TIME_DOMAIN_PREFIX,
-    ServerKeypair, ServerPublicKey, SignedHeartbeat, TelemetryCounters, TelemetryEvent,
-    VerifiedHeartbeatAnswer, attach_heartbeat_signature, device_request_signing_message,
-    heartbeat_may_be_recorded, heartbeat_signing_message, next_heartbeat_wait, sign_device_request,
-    sign_heartbeat, sign_heartbeat_answer, sign_server_time, verify_device_request,
-    verify_heartbeat, verify_heartbeat_answer, verify_heartbeat_json, verify_server_time,
+    HeartbeatPayload, HeartbeatResponse, MAX_ONE_USE_GRANTS, MIN_ASKED_HEARTBEAT_SECS,
+    SERVER_TIME_DOMAIN_PREFIX, ServerKeypair, ServerPublicKey, SignedHeartbeat, TelemetryCounters,
+    TelemetryEvent, VerifiedHeartbeatAnswer, attach_heartbeat_signature,
+    device_request_signing_message, heartbeat_may_be_recorded, heartbeat_signing_message,
+    next_heartbeat_wait, sign_device_request, sign_heartbeat, sign_heartbeat_answer,
+    sign_server_time, verify_device_request, verify_heartbeat, verify_heartbeat_answer,
+    verify_heartbeat_json, verify_server_time,
 };
 pub use quic::{
     QUIC_VERSION_1, QUIC_VERSION_2, QuicInitialHeader, QuicInspectResult,

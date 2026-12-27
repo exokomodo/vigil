@@ -40,6 +40,8 @@ export interface OwnRequest {
 // The server adds the grant in the summary, and not in its answer to a new request.
 export interface AnsweredRequest extends OwnRequest {
   granted: GrantedAccess | null;
+  // When the use of an approval for one use ends. A day after that, the server knows only the day.
+  use_ends_at: number | null;
 }
 
 export interface OwnSummary {
@@ -141,7 +143,7 @@ function approvalHtml(request: AnsweredRequest, devices: OwnDevice[], nowSecs: n
   const { label, tone, text } = pickup(request.granted, device?.last_heartbeat_at, nowSecs, "user");
   const { expires_at } = request.granted;
   const until = expires_at <= nowSecs ? "This approval ended" : "Approved until";
-  return `${differenceHtml(request, request.granted)}<p><span class="badge ${tone}">${label}</span> ${until} ${timeHtml(expires_at)}. ${escapeHtml([oneUseText(request.granted, nowSecs), text].filter(Boolean).join(" "))}</p>`;
+  return `${differenceHtml(request, request.granted)}<p><span class="badge ${tone}">${label}</span> ${until} ${timeHtml(expires_at)}. ${escapeHtml([oneUseText(request.granted, nowSecs, { endsAt: request.use_ends_at }), text].filter(Boolean).join(" "))}</p>`;
 }
 
 export function requestsHtml(requests: AnsweredRequest[], devices: OwnDevice[], nowSecs: number): string {
