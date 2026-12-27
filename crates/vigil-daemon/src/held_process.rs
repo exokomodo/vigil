@@ -12,6 +12,8 @@ use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 use vigil_core::{CloseOrder, ObservedProcess};
 
+use crate::usage::FrontWindow;
+
 /// A process that the kernel holds. It needs no rights over the process.
 #[derive(Debug)]
 pub struct HeldProcess(OwnedFd);
@@ -120,6 +122,8 @@ pub struct FrontProcess {
     /// Whether Vigil's own reader of the foreground may have been started by it. A desktop starts that, so ending this
     /// process could end the whole session.
     pub is_above_reader: bool,
+    /// Where its window is.
+    pub window: Option<FrontWindow>,
 }
 
 impl FrontProcess {
@@ -142,6 +146,7 @@ impl FrontProcess {
             name: String::from_utf8_lossy(&name).into_owned(),
             order: observed.map(|observed| CloseOrder::new(pid, &observed)),
             is_above_reader: false,
+            window: None,
         };
         // Asked last: if it ended, what was read can belong to another process.
         (!process.has_ended()).then_some(process)

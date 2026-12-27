@@ -1,18 +1,25 @@
 // Stands for the parts of a computer that linux.bash does not have: a Wayland session that says what is in front, and
 // systemd with the helper that ends programs.
 //
-//   node session.mjs report <socket of the daemon> <file with the number of the process in front, or empty>
+//   node session.mjs report <socket of the daemon> <file with the number of the process in front, or empty> <log> <file>
+//     The log gets the number of each process whose window the daemon wants to close. If the last file exists, the
+//     program does as it is asked and ends.
 //   node session.mjs helper <socket> <log>
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 
-const [mode, socket, file] = process.argv.slice(2);
+const [mode, socket, file, asked, obeys] = process.argv.slice(2);
 
 function report() {
   const pid = Number(readFileSync(file, "utf8"));
   const front = pid > 0 ? { window: { pid, class: null } } : "nothing";
   const daemon = connect(socket);
   daemon.on("error", () => {}); // It is restarted while this runs.
+  daemon.on("data", (answer) => {
+    if (String(answer) !== "close") throw new Error("another answer");
+    appendFileSync(asked, `${pid}\n`);
+    if (existsSync(obeys)) process.kill(pid, "SIGTERM");
+  });
   daemon.end(JSON.stringify({ session: "1", front }));
 }
 

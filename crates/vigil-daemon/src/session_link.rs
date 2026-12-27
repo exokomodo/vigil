@@ -5,21 +5,26 @@
 //! connects here once for each answer. The daemon takes it only
 //! from the account and session that are active at `seat0`, and looks up the name of the process itself. Without a recent answer,
 //! the foreground is unknown.
+//!
+//! The daemon can answer that the window which was just reported shall be asked to close. This program then does what a
+//! click on the close button does. It chooses no window itself, and whatever becomes of it, the daemon goes on alone.
 
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 
 use crate::browser_link::serve_each;
 use crate::desktop_front::{Desktop, DesktopWatch};
 use crate::usage::{
-    SESSION_REPORT_INTERVAL, SessionFront, SessionReport, SessionReports, parse_properties, run,
+    CLOSE_WINDOW, SESSION_REPORT_INTERVAL, SessionFront, SessionReport, SessionReports,
+    parse_properties, run,
 };
 use crate::wayland::{Compositor, IdleWatch};
 
@@ -31,15 +36,18 @@ const MAX_REPORT_BYTES: u64 = 1024;
 
 /// Keep the latest report of every session in `reports`. Runs until its task is aborted.
 pub async fn receive_sessions(listener: UnixListener, reports: SessionReports) {
-    serve_each(listener, |stream, peer| {
+    serve_each(listener, |mut stream, peer| {
         let reports = reports.clone();
         async move {
             let mut json = Vec::new();
-            let mut stream = stream.take(MAX_REPORT_BYTES);
-            tokio::time::timeout(PATIENCE, stream.read_to_end(&mut json)).await??;
+            let mut message = (&mut stream).take(MAX_REPORT_BYTES);
+            tokio::time::timeout(PATIENCE, message.read_to_end(&mut json)).await??;
             let report: SessionReport = serde_json::from_slice(&json)?;
             let reader = peer.pid().and_then(|pid| u32::try_from(pid).ok());
-            reports.note(peer.uid(), reader, report, Instant::now());
+            if reports.note(peer.uid(), reader, report, Instant::now()) {
+                let answer = stream.write_all(CLOSE_WINDOW.as_bytes());
+                tokio::time::timeout(PATIENCE, answer).await??;
+            }
             Ok(())
         }
     })
@@ -100,17 +108,22 @@ fn ask_compositor(
     watch: &IdleWatch,
 ) -> io::Result<()> {
     while let Some(idle) = watch.is_idle() {
-        let (front, failed) = match compositor.focused() {
-            _ if idle => (SessionFront::Idle, Ok(())),
-            Ok(None) => (SessionFront::Nothing, Ok(())),
+        let (front, handle, failed) = match compositor.focused() {
+            _ if idle => (SessionFront::Idle, None, Ok(())),
+            Ok(None) => (SessionFront::Nothing, None, Ok(())),
             Ok(Some(window)) => {
                 let (pid, class) = (window.pid, window.class);
-                (SessionFront::Window { pid, class }, Ok(()))
+                (SessionFront::Window { pid, class }, window.handle, Ok(()))
             }
             // Said, so that the window from before does not count any longer.
-            Err(err) => (SessionFront::Unknown, Err(err)),
+            Err(err) => (SessionFront::Unknown, None, Err(err)),
         };
-        link.tell(front, failed);
+        if link.tell(front, failed)
+            && let Some(handle) = handle
+            && let Err(err) = compositor.ask_to_close(&handle)
+        {
+            tracing::warn!(error = %err, "the window in front was not asked to close");
+        }
         thread::sleep(SESSION_REPORT_INTERVAL);
     }
     Err(session_ended())
@@ -124,14 +137,15 @@ fn hear_desktop(
     idle: Option<&IdleWatch>,
 ) -> io::Result<()> {
     loop {
-        let front = watch.hear()?;
+        let heard = watch.hear()?;
         let idle = match idle.map(IdleWatch::is_idle) {
             Some(None) => return Err(session_ended()),
             Some(Some(idle)) => idle,
             None => false,
         };
-        if let Some(front) = front {
-            link.tell(unless_idle(front, idle), Ok(()));
+        if let Some((front, call)) = heard {
+            let close = link.tell(unless_idle(front, idle), Ok(()));
+            watch.answer(&call, close)?;
         }
     }
 }
@@ -158,22 +172,31 @@ struct DaemonLink<'a> {
 }
 
 impl DaemonLink<'_> {
-    /// Tell the daemon that `front` is in front. `known` is an error if that could not be read.
-    fn tell(&mut self, front: SessionFront, known: io::Result<()>) {
-        let told = self.send(front).and(known);
+    /// Tell the daemon that `front` is in front. `known` is an error if that could not be read. Returns whether that
+    /// window shall be asked to close.
+    fn tell(&mut self, front: SessionFront, known: io::Result<()>) -> bool {
+        let told = self.send(front).and_then(|close| known.map(|()| close));
         // Once, and not every few seconds.
         if let (Err(err), false) = (&told, self.failing) {
             tracing::warn!(error = %err, "the daemon does not learn what is in front");
         }
         self.failing = told.is_err();
+        told.unwrap_or(false)
     }
 
-    fn send(&self, front: SessionFront) -> io::Result<()> {
+    fn send(&self, front: SessionFront) -> io::Result<bool> {
         let session = self.session.clone();
         let report = SessionReport { session, front };
         let mut stream = std::os::unix::net::UnixStream::connect(self.socket)?;
         stream.set_write_timeout(Some(PATIENCE))?;
-        stream.write_all(&serde_json::to_vec(&report)?)
+        stream.set_read_timeout(Some(PATIENCE))?;
+        stream.write_all(&serde_json::to_vec(&report)?)?;
+        // The report has arrived. An older daemon hangs up now, and that is no failure.
+        let mut answer = Vec::new();
+        let heard = stream
+            .shutdown(Shutdown::Write)
+            .and_then(|()| stream.take(MAX_REPORT_BYTES).read_to_end(&mut answer));
+        Ok(heard.is_ok() && answer == CLOSE_WINDOW.as_bytes())
     }
 }
 
@@ -217,6 +240,8 @@ fn only_wayland(sessions: Vec<(String, BTreeMap<String, String>)>) -> Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::held_process::FrontProcess;
+    use crate::usage::FrontWindow;
 
     #[tokio::test]
     async fn a_report_counts_for_the_account_that_sent_it() {
@@ -270,6 +295,66 @@ mod tests {
         assert_eq!(reports.latest(account, "3", Instant::now()), Some(front));
         assert_eq!(reports.latest(account + 1, "3", Instant::now()), None);
         receiving.abort();
+    }
+
+    #[tokio::test]
+    async fn the_answer_to_a_report_can_be_to_close_its_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("foreground.sock");
+        let listener = crate::browser_link::listen(&path).expect("listen");
+        let reports = SessionReports::default();
+        let receiving = tokio::spawn(receive_sessions(listener, reports.clone()));
+        let account = std::fs::metadata(dir.path()).expect("own file").uid();
+        let pid = std::process::id();
+        let tell = || {
+            let socket = path.clone();
+            let tell = move || {
+                let mut link = DaemonLink {
+                    socket: &socket,
+                    session: "3".to_owned(),
+                    failing: false,
+                };
+                let close = link.tell(SessionFront::Window { pid, class: None }, Ok(()));
+                (close, link.failing)
+            };
+            tokio::task::spawn_blocking(tell)
+        };
+        assert_eq!(tell().await.expect("told"), (false, false));
+        let mut process = FrontProcess::open(pid).expect("it runs");
+        process.window = Some(FrontWindow::Session {
+            account,
+            session: "3".to_owned(),
+            class: None,
+        });
+        let until = Instant::now() + Duration::from_mins(1);
+        assert!(reports.ask_to_close(&process, pid, until));
+        assert_eq!(tell().await.expect("told"), (true, false));
+        assert_eq!(tell().await.expect("told"), (false, false));
+        receiving.abort();
+    }
+
+    #[test]
+    fn a_daemon_that_does_not_answer_was_told_all_the_same() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("foreground.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).expect("listen");
+        let older = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a report");
+            let mut json = Vec::new();
+            stream.read_to_end(&mut json).expect("whole");
+            json
+        });
+        let mut link = DaemonLink {
+            socket: &path,
+            session: "3".to_owned(),
+            failing: false,
+        };
+        assert!(!link.tell(SessionFront::Nothing, Ok(())));
+        assert!(!link.failing);
+        let report = older.join().expect("thread");
+        assert_eq!(report, br#"{"session":"3","front":"nothing"}"#);
+        assert!(!link.tell(SessionFront::Nothing, Ok(())));
+        assert!(link.failing, "nobody listens any more");
     }
 
     #[test]
