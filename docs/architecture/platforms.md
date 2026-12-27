@@ -518,6 +518,32 @@ heartbeats name the version and the digest of the policy in force, as for every 
 The proxy sees names and not pages. A host that only delivers parts of other sites gets its answer, so a browser without
 the connected extension can open it as a page.
 
+#### The list of known sites
+
+`vigilctl compile-known-sites` makes the list on the moderator's machine (`known_sites.rs` in `vigil-cli` and in
+`vigil-core`). No policy can name one yet. Each source and its licence is in `data/known-site-sources.toml`:
+
+| Source | Use | Licence |
+| --- | --- | --- |
+| Chrome UX Report | The 100,000 most popular sites, if Majestic has them too | CC BY 4.0. The file is a second-hand copy, and [its repository](https://github.com/zakird/crux-top-lists) states no licence of its own |
+| Majestic Million | Sites that others link to | CC BY 3.0 |
+| `.gov` domains | US public bodies | CC0 1.0 |
+| Public Suffix List | Names under which anybody can register one. No site comes from it | MPL 2.0 |
+
+- **The Chrome file is fetched by hand**, because it is compressed. The command says where it is and how to unpack it, reads
+  the month from its name, and downloads the rest. Vigil neither copies the sources into this repository nor publishes
+  them. The command prints the credit that they ask for, and keeps it in the note beside the list, with the month of each.
+- **A site counts with everything below it.** It counts only by its exact names if something below it must stay out.
+- **What stays out:** sites in a list for adult content, explicit video, gambling, proxies or VPNs; names below one where
+  anybody can have a site; and translators, web archives and the like, which show other sites.
+- **Parts, steps and system names** are chosen by hand, in `data/known-site-names.toml`. There are few so far.
+- **If a source is missing, too short or cannot be read**, the command stops and writes nothing.
+
+**The list is not clean.** It holds popular sites that nobody looked at, and some adult and gambling sites can be on it,
+because the lists that take them out do not know every one. So keep those categories blocked too. Many good sites are not on
+it, above all small and local ones and those in other languages than English. A person will ask their ally for these, most
+often in the first weeks. How often has not been measured.
+
 #### Unlisted sites in the browser
 
 With such a policy, the extension asks the daemon about the host of every page before it shows it:

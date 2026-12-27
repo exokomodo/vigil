@@ -1436,6 +1436,114 @@ fn cli_fetch_lists_compiles_a_checked_list_and_prepares_the_policy() {
 }
 
 #[test]
+fn cli_compile_known_sites_makes_a_list_and_says_what_to_expect() {
+    use std::fmt::Write as _;
+
+    let dir = unique_temp_dir("known-sites");
+    let path = |name: &str| dir.join(name).to_str().expect("path utf8").to_owned();
+    let write_sources = |linked: &str, limit: u32| {
+        let suffixes =
+            "// ===BEGIN ICANN DOMAINS===\ntest\n// ===BEGIN PRIVATE DOMAINS===\nhosting.test\n";
+        let mut text =
+            "schema_version = 1\nlicense = \"CC0-1.0\"\nmost_popular = 1000\nmin_sites = 2\n"
+                .to_owned();
+        for (role, url) in [
+            ("popular", "https://popular.test/{month}.csv.gz"),
+            ("linked", linked),
+            (
+                "public_bodies",
+                &serve_text("Domain name,Type\ntown.gov,City\n"),
+            ),
+            ("suffixes", &serve_text(suffixes)),
+        ] {
+            write!(
+                text,
+                "[[sources]]\nid = \"{role}\"\nrole = \"{role}\"\nurl = \"{url}\"\n\
+                 homepage = \"https://l.test\"\nlicence = \"MIT\"\ncredit = \"The {role} people\"\n\
+                 note = \"A copy\"\nmax_download_mb = {limit}\nmin_entries = 1\nmust_have = []\n"
+            )
+            .expect("text");
+        }
+        fs::write(path("sources.toml"), text).expect("write");
+    };
+    let categories = format!(
+        "schema_version = 1\nlicense = \"CC0-1.0\"\n[[sources]]\nid = \"bad\"\n\
+         categories = [\"adult\", \"anonymizer\", \"explicit-video\", \"gambling\", \"proxy-bypass\"]\n\
+         url = \"{}\"\nhomepage = \"https://l.test\"\nlicence = \"MIT\"\nmin_entries = 1\n\
+         must_have = [\"bets.test\"]\n",
+        serve_text("bets.test\n")
+    );
+    fs::write(path("categories.toml"), categories).expect("write");
+    let popular = "origin,rank\nhttps://www.shop.test,1000\nhttps://bets.test,1000\n";
+    fs::write(path("202611.csv"), popular).expect("write");
+    let linked = "GlobalRank,TldRank,Domain,TLD\n1,1,shop.test,test\n2,2,bets.test,test\n";
+    write_sources(&serve_text(linked), 1);
+
+    let (sources, categories) = (path("sources.toml"), path("categories.toml"));
+    let list = path("known.blk");
+    let base = [
+        "compile-known-sites",
+        "--sources",
+        &sources,
+        "--category-sources",
+        &categories,
+        "--out",
+        &list,
+    ];
+    let with = |name: &str| {
+        let file = path(name);
+        let args = base.iter().map(|arg| (*arg).to_owned());
+        Vec::from_iter(args.chain(["--popular".to_owned(), file]))
+    };
+    let refused = |args: &[String], expected: &str| {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        assert_refused(&args, expected);
+    };
+
+    let good = with("202611.csv");
+    let (stdout, stderr) = run_shown(&Vec::from_iter(good.iter().map(String::as_str)));
+    let summary: Value = serde_json::from_str(&stdout).expect("summary");
+    assert_eq!(summary["known_sites"], 2);
+    assert_eq!(summary["left_out_by_category"], 1);
+    assert_eq!(summary["sources"][0]["month"], "2026-11");
+    let note = fs::read(path("known.blk.sources.json")).expect("note");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&note).expect("note"),
+        summary
+    );
+    for expected in [
+        "Some adult and gambling sites can be on it",
+        "Expect more requests",
+        "The popular people, as of 2026-11. A copy",
+        "The linked people, as of 20",
+        "Left out: the sites of bad",
+    ] {
+        assert!(stderr.contains(expected), "{expected}: {stderr}");
+    }
+
+    // Whatever is missing or wrong leaves the old list alone.
+    let before = fs::read(&list).expect("list");
+    let base = base.map(str::to_owned);
+    refused(&base, "https://popular.test/{month}.csv.gz");
+    refused(&base, "gunzip");
+    refused(&with("202610.csv"), "failed to read");
+    fs::write(path("current.csv"), popular).expect("write");
+    refused(&with("current.csv"), "does not say what month");
+    fs::write(path("999901.csv"), popular).expect("write");
+    refused(&with("999901.csv"), "a month that has not come yet");
+    fs::write(path("202609.csv"), [0x1f, 0x8b, 8, 0]).expect("write");
+    refused(&with("202609.csv"), "still compressed");
+    fs::write(path("202608.csv"), "origin,rank\n").expect("write");
+    refused(&with("202608.csv"), "should have at least 1");
+    write_sources("http://lists.example.test/list", 1);
+    refused(&good, "cannot download the source linked");
+    write_sources(&serve_text(linked), 0);
+    refused(&good, "is larger than 0 bytes");
+    assert_eq!(fs::read(&list).expect("list"), before);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_sign_policy_warns_about_denied_categories_that_nothing_blocks() {
     let dir = unique_temp_dir("category-warning");
     let path = |name: &str| dir.join(name).to_str().expect("path utf8").to_owned();
