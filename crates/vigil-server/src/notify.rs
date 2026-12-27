@@ -2098,14 +2098,14 @@ mod tests {
 
     #[test]
     fn webhook_hmac_signature_signs_and_verifies() {
-        let secret = b"super-secret-webhook-key";
+        let [secret, wrong_secret] = [(); 2].map(|()| Uuid::new_v4().into_bytes());
         let payload = br#"{"kind":"CRITICAL_DEADMAN"}"#;
-        let sig = compute_webhook_signature(secret, payload);
+        let sig = compute_webhook_signature(&secret, payload);
         assert!(sig.starts_with("sha256="));
         assert_eq!(sig.len(), 7 + 64);
-        assert!(verify_webhook_signature(secret, payload, &sig));
-        assert!(!verify_webhook_signature(b"wrong-key", payload, &sig));
-        assert!(!verify_webhook_signature(secret, b"{}", &sig));
+        assert!(verify_webhook_signature(&secret, payload, &sig));
+        assert!(!verify_webhook_signature(&wrong_secret, payload, &sig));
+        assert!(!verify_webhook_signature(&secret, b"{}", &sig));
     }
 
     #[test]

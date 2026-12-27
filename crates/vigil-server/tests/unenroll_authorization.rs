@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use reqwest::Client;
+use uuid::Uuid;
 use vigil_core::{
     DeviceKeypair, GrantScope, HealthFlags, HeartbeatPayload, ModeratorKeypair, OfflineSecret,
     ProtectionTier, ServerKeypair, TamperEventKind, TelemetryCounters, TelemetryEvent,
@@ -42,8 +43,17 @@ async fn harness() -> Harness {
     dispatcher.add_notifier(TelemetrySeverity::Info, notifier.clone());
     let keypair = DeviceKeypair::generate();
 
-    db.create_moderator("mod_1", "ally@example.org", "Ally", "pw", "pk", "kid", T0)
-        .expect("moderator");
+    let password = Uuid::new_v4().simple().to_string();
+    db.create_moderator(
+        "mod_1",
+        "ally@example.org",
+        "Ally",
+        &password,
+        "pk",
+        "kid",
+        T0,
+    )
+    .expect("moderator");
     db.create_user("usr_1", "Sam", None, T0).expect("user");
     db.assign_moderator("mod_1", "usr_1", "primary", T0)
         .expect("assign");

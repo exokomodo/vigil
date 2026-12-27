@@ -19,6 +19,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use reqwest::Client;
 use tokio::net::{TcpListener, UdpSocket};
+use uuid::Uuid;
 use vigil_core::{
     AntiBypassConfig, AppsConfig, CLASS_IN, CategoriesConfig, DnsHeader, DnsMessage, DnsRecord,
     DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig, LocalAiConfig, ModeratorKeypair,
@@ -161,7 +162,7 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
     dispatcher.add_notifier(TelemetrySeverity::Info, memory_notifier.clone());
 
     // Also attach a live signed HMAC webhook receiver and ntfy receiver to verify real HTTP delivery.
-    let webhook_secret = b"phase1-webhook-secret";
+    let webhook_secret = Uuid::new_v4().simple().to_string();
     let received_webhooks = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
     let received_ntfy = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
 
@@ -217,7 +218,7 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
         Arc::new(
             WebhookNotifier::new(
                 &format!("{sink_url}/webhook"),
-                webhook_secret.to_vec(),
+                webhook_secret.clone().into_bytes(),
                 Arc::clone(&policy),
             )
             .expect("webhook"),
@@ -440,7 +441,7 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
         assert!(!wh.is_empty(), "expected signed webhook deliveries");
         for (sig, payload) in wh.iter() {
             assert!(
-                verify_webhook_signature(webhook_secret, payload, sig),
+                verify_webhook_signature(webhook_secret.as_bytes(), payload, sig),
                 "webhook HMAC signature must verify"
             );
         }
@@ -605,7 +606,7 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
             "mod_second",
             "second@vigil.test",
             "Second",
-            &uuid::Uuid::new_v4().to_string(),
+            &Uuid::new_v4().to_string(),
             &second_kp.public_key().to_base64url(),
             second_kp.key_id(),
             t_dead,
