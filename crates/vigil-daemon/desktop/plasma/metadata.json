@@ -1,0 +1,12 @@
+{
+  "KPackageStructure": "Plasma/Applet",
+  "KPlugin": {
+    "Id": "com.exokomodo.vigil.screentime",
+    "Name": "Vigil Screen Time",
+    "Description": "Shows today's screen time by category. Removing it changes nothing about filtering or reporting.",
+    "Icon": "chronometer",
+    "Category": "System Information",
+    "Website": "https://github.com/exokomodo/vigil"
+  },
+  "X-Plasma-API-Minimum-Version": "6.0"
+}

@@ -390,7 +390,18 @@ To hide the ring, click it, choose **Settings**, and turn off **Show today's scr
 
 Nobody has seen the ring on a real GNOME desktop yet. It was tried in GNOME Shell 48 in a container.
 
-**On KDE Plasma, Xfce and Cinnamon** Vigil brings no ring yet.
+**In KDE Plasma 6** the ring is a widget, which the Debian package brings. Right-click the panel, choose **Add Widgets…** or **Add or Manage Widgets…**, whichever it shows, and drag **Vigil Screen Time** to the panel. If it is not in the list, sign out and in. It behaves like the ring in GNOME: the numbers when the pointer is on it, the chart after a click, and the question mark with "unknown" and the reason if there are no numbers. Removing it from the panel changes nothing about filtering or reporting.
+
+Without the package, copy the widget from the source code. Two of its files are links, which `-L` follows:
+
+```bash
+mkdir -p ~/.local/share/plasma/plasmoids
+cp -rL crates/vigil-daemon/desktop/plasma ~/.local/share/plasma/plasmoids/com.exokomodo.vigil.screentime
+```
+
+Nobody has seen the widget on a real Plasma desktop yet. It was tried in Plasma 6.3 on X11 in a container.
+
+**On Xfce and Cinnamon** Vigil brings no ring.
 
 ### Screen Time in a Wayland Session
 

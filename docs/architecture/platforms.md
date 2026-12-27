@@ -249,7 +249,12 @@ Fetching over the network, storing, and the time between two heartbeats are left
   the ring with the question mark takes the place of the old one, and the text says "unknown". The user can turn the ring
   off in the settings of the extension. The reports of the foreground go on then, and also if the ring cannot be loaded.
   It is not shown on the lock screen. It was seen in GNOME Shell 48 in a container only, with a stand-in for
-  `vigil-daemon` that printed pictures of the real one. KDE Plasma has no such ring yet (#363).
+  `vigil-daemon` that printed pictures of the real one.
+- **The ring for KDE Plasma 6** is a widget that the user adds to a panel (`desktop/plasma`). It runs the same commands at
+  the same times, ends them after 10 seconds with `timeout`, and shows "unknown" in the same cases. It runs them with the
+  `executable` engine, which is part of `plasma-workspace`. The widget shares no code with the KWin script that reports
+  the foreground, so removing or breaking it changes nothing there. It was seen in Plasma 6.3 on X11 in a container only,
+  with the same stand-in for `vigil-daemon`.
 
 **App limits.** Each sample also drives the app sessions (`app_sessions.rs`) that `app_limits.rs` holds against
 `apps.limits` and the curfews. Limits are measured and reported, not enforced.

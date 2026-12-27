@@ -86,7 +86,7 @@ these matter day to day.
 | `make test/integration` | The `tests/` directories of the crates |
 | `make test/unit/browser-ext` | The extension's filter tests |
 | `make test/unit/web` | The console's unit tests |
-| `make test/unit/desktop` | The KWin script and the GNOME Shell extension, against stand-ins for both desktops. Needs Node.js |
+| `make test/unit/desktop` | The KWin script, the GNOME Shell extension and the logic of the Plasma widget, against stand-ins for both desktops. Needs Node.js |
 | `make test/unit/licenses` | The script that collects licence texts. Needs Node.js |
 | `make test/e2e/linux` | The server, daemon and `vigilctl` with real `nftables` rules, in namespaces that leave your machine alone. Needs Linux with `nft`, `ip`, `jq` and Node.js. Not part of `make test` |
 | `make test/e2e/browser-ext` | The extension in a real Chromium and a real Firefox with managed settings, in a namespace that leaves your browsers' settings alone. Needs Linux, both browsers and Node.js; add `/chromium` or `/firefox` for one of them. Not part of `make test` |
