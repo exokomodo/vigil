@@ -137,6 +137,8 @@ pub struct ListSourceSummary {
     pub licence: String,
     /// When the maintainers last changed the list, in their words, or `None` if it does not say.
     pub last_modified: Option<String>,
+    /// [`Self::last_modified`] as a Unix time, or `None` if it is missing or written in an unknown way.
+    pub modified_at: Option<u64>,
     /// Entries taken over.
     pub entries: usize,
     /// Lines that name no site and were left out.
@@ -227,29 +229,36 @@ impl ListSources {
         &self,
         downloads: &[(&ListSource, String)],
     ) -> Result<(Vec<u8>, Vec<ListSourceSummary>), ListSourceError> {
-        let mut all = BlocklistBuilder::new();
+        let mut compiler = self.compiler();
         let mut summaries = Vec::new();
         for (source, text) in downloads {
-            let (rules, summary) = self.read(source, text)?;
-            for category in &source.categories {
-                for rule in &rules {
-                    all.add_rule(rule, category)?;
-                }
-            }
-            summaries.push(summary);
+            summaries.push(compiler.add(source, text)?);
         }
-        Ok((all.build()?, summaries))
+        Ok((compiler.finish()?, summaries))
     }
 
-    /// The rules of one downloaded list, if it passes the checks.
+    /// Start a list that is compiled from one download after the other, so that they need not all be in memory.
+    #[must_use]
+    pub fn compiler(&self) -> ListCompiler<'_> {
+        ListCompiler {
+            sources: self,
+            list: BlocklistBuilder::new(),
+        }
+    }
+
+    /// The rules of one downloaded list under its categories, if it passes the checks.
     pub(crate) fn read(
         &self,
         source: &ListSource,
         text: &str,
-    ) -> Result<(Vec<String>, ListSourceSummary), ListSourceError> {
+    ) -> Result<(BlocklistBuilder, ListSourceSummary), ListSourceError> {
         let id = || source.id.clone();
-        let mut alone = BlocklistBuilder::new();
-        let mut rules = Vec::new();
+        let mut rules = BlocklistBuilder::new();
+        let mut categories = 0;
+        for category in &source.categories {
+            categories |= rules.category_bit(category)?;
+        }
+        let mut entries = 0;
         let mut unreadable = 0;
         let mut help_sites_kept_open = Vec::new();
         for line in text.lines() {
@@ -264,27 +273,27 @@ impl ListSources {
             let name = rule.strip_prefix("*.").unwrap_or(&rule);
             if is_help_site(name) || is_one_of(name, &self.help_sites) {
                 help_sites_kept_open.push(name.to_owned());
-            } else if alone.add_rule(&rule, "any").is_ok() {
-                rules.push(rule);
+            } else if rules.add_rule_in(&rule, categories).is_ok() {
+                entries += 1;
             } else {
                 unreadable += 1;
             }
         }
-        if unreadable * 1000 > (rules.len() + unreadable) * MAX_UNREADABLE_PER_THOUSAND {
+        if unreadable * 1000 > (entries + unreadable) * MAX_UNREADABLE_PER_THOUSAND {
             return Err(ListSourceError::Unreadable {
                 id: id(),
                 unreadable,
             });
         }
-        if rules.len() < source.min_entries {
+        if entries < source.min_entries {
             return Err(ListSourceError::TooShort {
                 id: id(),
-                entries: rules.len(),
+                entries,
                 min_entries: source.min_entries,
             });
         }
 
-        let compiled = alone.build()?;
+        let compiled = rules.build()?;
         let list = BlocklistRef::parse(&compiled)?;
         let blocks = |site: &&String| list.lookup_mask(site) != 0;
         if let Some(site) = source.must_have.iter().find(|site| !blocks(site)) {
@@ -306,17 +315,52 @@ impl ListSources {
             });
         }
 
+        let last_modified = last_modified(text);
         let summary = ListSourceSummary {
             id: id(),
             categories: source.categories.clone(),
             homepage: source.homepage.clone(),
             licence: source.licence.clone(),
-            last_modified: last_modified(text),
-            entries: rules.len(),
+            modified_at: last_modified.as_deref().and_then(unix_time),
+            last_modified,
+            entries,
             unreadable_lines: unreadable,
             help_sites_kept_open,
         };
         Ok((rules, summary))
+    }
+}
+
+/// Makes one list from several downloads. See [`ListSources::compiler`].
+#[derive(Debug)]
+pub struct ListCompiler<'a> {
+    sources: &'a ListSources,
+    list: BlocklistBuilder,
+}
+
+impl ListCompiler<'_> {
+    /// Check a downloaded list and add it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ListSourceError`] if the list fails a check. Nothing of it is added then, and the others stay.
+    pub fn add(
+        &mut self,
+        source: &ListSource,
+        text: &str,
+    ) -> Result<ListSourceSummary, ListSourceError> {
+        let (rules, summary) = self.sources.read(source, text)?;
+        self.list.append(&rules)?;
+        Ok(summary)
+    }
+
+    /// Compile what was added.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ListSourceError::Blocklist`] if the list is too large for its format.
+    pub fn finish(self) -> Result<Vec<u8>, ListSourceError> {
+        Ok(self.list.build()?)
     }
 }
 
@@ -363,6 +407,59 @@ fn last_modified(text: &str) -> Option<String> {
         .take(MAX_VERSION_CHARS)
         .collect();
     (!shown.is_empty()).then_some(shown)
+}
+
+/// The Unix time of `2026-12-27T18:08:11+0000` or `27 Dec 2026 15:20 UTC`, as the recommended lists write it.
+fn unix_time(text: &str) -> Option<u64> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let number = |text: &str| -> Option<u64> {
+        let is_number = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        is_number.then(|| text.parse().ok())?
+    };
+    let (year, month, day, time) = if let Some(text) = text.strip_suffix(" UTC") {
+        let mut parts = text.splitn(4, ' ');
+        let day = number(parts.next()?)?;
+        let name = parts.next()?;
+        let month = MONTHS.iter().position(|month| *month == name)? as u64 + 1;
+        (number(parts.next()?)?, month, day, parts.next()?)
+    } else {
+        let (date, time) = text.split_once('T')?;
+        let mut parts = date.splitn(3, '-').map(number);
+        let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+        let time = ["+0000", "+00:00", "Z"]
+            .iter()
+            .find_map(|zone| time.strip_suffix(zone))?;
+        (year, month, day, time)
+    };
+    let mut parts = time.splitn(3, ':').map(number);
+    let (hour, minute) = (parts.next()??, parts.next()??);
+    let second = parts.next().unwrap_or(Some(0))?;
+
+    let is_leap = |year: u64| {
+        year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+    };
+    let days_in = |month: u64| match month {
+        2 => 28 + u64::from(is_leap(year)),
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    let is_real = (1970..=9999).contains(&year)
+        && (1..=12).contains(&month)
+        && (1..=days_in(month)).contains(&day)
+        && hour < 24
+        && minute < 60
+        && second < 60;
+    is_real.then(|| {
+        let days = (1970..year)
+            .map(|year| 365 + u64::from(is_leap(year)))
+            .sum::<u64>()
+            + (1..month).map(days_in).sum::<u64>()
+            + day
+            - 1;
+        ((days * 24 + hour) * 60 + minute) * 60 + second
+    })
 }
 
 #[cfg(test)]
@@ -750,6 +847,60 @@ mod tests {
         assert_eq!(
             summaries[0].last_modified.as_deref(),
             Some("25 Dec 2026[31m")
+        );
+    }
+
+    #[test]
+    fn a_refused_list_leaves_nothing_behind_and_the_others_stay() {
+        let sources = sources(true);
+        let source = &sources.sources[0];
+        let mut compiler = sources.compiler();
+        compiler.add(source, "bet.test\nother.test").expect("add");
+        for refused in ["bet.test", "bet.test\nx.test\nnews.test", "x.test\ny.test"] {
+            compiler.add(source, refused).expect_err("refuse");
+        }
+        let bytes = compiler.finish().expect("finish");
+        let list = BlocklistRef::parse(&bytes).expect("parse");
+        assert_eq!(list.entry_count(), 2);
+        assert_eq!(list.lookup_mask("x.test"), 0);
+    }
+
+    #[test]
+    fn the_age_of_a_list_is_read_or_unknown_and_never_guessed() {
+        for (text, expected) in [
+            ("2026-12-27T18:08:11+0000", 1_798_394_891),
+            ("27 Dec 2026 15:20 UTC", 1_798_384_800),
+            ("2024-02-29T00:00:00Z", 1_709_164_800),
+            ("1 Jan 1970 00:00 UTC", 0),
+        ] {
+            assert_eq!(unix_time(text), Some(expected), "{text}");
+        }
+        for text in [
+            "",
+            "today",
+            "27 Dec 2026",
+            "27 Dec 2026 15:20",
+            "27 Dec 2026 15:20 CET",
+            "27 Dez 2026 15:20 UTC",
+            "2026-12-27",
+            "2026-12-27T18:08:11",
+            "2026-12-27T18:08:11+0100",
+            "2026-02-29T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-12-00T00:00:00Z",
+            "2026-12-27T24:00:00Z",
+            "2026-12-27T18:60:00Z",
+            "+2026-12-27T18:08:11Z",
+            "99999999999999999999-12-27T18:08:11Z",
+        ] {
+            assert_eq!(unix_time(text), None, "{text}");
+        }
+        let (_, summaries) =
+            compile("# Last modified: 27 Dec 2026 15:20 UTC\nbet.test\na.test").expect("compile");
+        assert_eq!(summaries[0].modified_at, Some(1_798_384_800));
+        assert_eq!(
+            compile("bet.test\na.test").expect("compile").1[0].modified_at,
+            None
         );
     }
 
