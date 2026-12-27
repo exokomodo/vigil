@@ -10,6 +10,7 @@ use std::io;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::Once;
+use std::time::Duration;
 
 use common::{Link, T0, UPTIME, World};
 use serde_json::Value;
@@ -54,6 +55,11 @@ struct Program {
 impl Program {
     fn start(name: &'static str, started: u64) -> Self {
         let child = Command::new("sleep").arg("600").spawn().expect("sleep");
+        // `spawn` can return a moment before the kernel gives the process its new name.
+        let comm = format!("/proc/{}/comm", child.id());
+        while std::fs::read_to_string(&comm).expect("name") != "sleep\n" {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         Self {
             child,
             name,

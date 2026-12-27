@@ -658,11 +658,12 @@ pub fn can_enforce_all(apps: &AppsConfig, gives_notice: bool) -> bool {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use std::process::{Child, Command};
+    use std::process::Child;
 
     use vigil_core::{AppSchedule, CloserRefusal, Weekday};
 
     use super::*;
+    use crate::held_process::start_sleep;
 
     const GAME: &str = "game";
     const BROWSERS: AppCategory = AppCategory::Browsers;
@@ -673,7 +674,7 @@ mod tests {
 
     impl Program {
         fn start() -> Self {
-            Self(Command::new("sleep").arg("60").spawn().expect("sleep"))
+            Self(start_sleep())
         }
 
         /// As it would be if it had started at `start_time`.
