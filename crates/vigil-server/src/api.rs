@@ -14,13 +14,14 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
-    BlockChoice, BlockChoices, Challenge, DevicePublicKey, GrantScope, HeartbeatResponse,
-    ListSources, MAX_HEARTBEAT_GRACE_SECS, MIN_ASKED_HEARTBEAT_SECS, MobileConfigOptions,
-    ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia, ReportedAnalysisState,
-    SignedEnvelope, StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
-    compute_response_code, contains_binary_data, derive_offline_secret, device_short_id,
-    render_mobileconfig, sign_heartbeat_answer, sign_server_time, starter_profile_catalog,
-    verify_device_request, verify_grant, verify_policy_with_unlisted_sites,
+    AllyRequest, AskedAt, BlockChoice, BlockChoices, Challenge, DevicePublicKey, GrantScope,
+    HeartbeatResponse, ListSources, MAX_HEARTBEAT_GRACE_SECS, MIN_ASKED_HEARTBEAT_SECS,
+    MobileConfigOptions, ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia,
+    ReportedAnalysisState, SignedEnvelope, StarterProfileMetadata, TamperEventKind, TelemetryEvent,
+    TelemetrySeverity, compute_response_code, contains_binary_data, derive_offline_secret,
+    device_short_id, render_mobileconfig, sign_heartbeat_answer, sign_server_time,
+    starter_profile_catalog, verify_device_request, verify_grant,
+    verify_policy_with_unlisted_sites,
 };
 
 use crate::AppState;
@@ -1278,6 +1279,9 @@ struct CreateCheckInReq {
     #[serde(default = "default_check_in_mood")]
     mood: String,
     note: String,
+    /// Set by a device for an [`AllyRequest`]. The mood and the note are fixed then.
+    #[serde(default)]
+    asked: Option<AskedAt>,
 }
 
 fn default_check_in_mood() -> String {
@@ -1356,6 +1360,7 @@ async fn mod_create_check_in(
         mood,
         note,
         created_at: state.clock.now_unix_ts(),
+        asked_at: None,
     };
     state.db.insert_check_in(&record)?;
     state.db.append_audit_log(
@@ -2304,18 +2309,49 @@ async fn user_create_check_in(
         .db
         .get_user(&user_id)?
         .ok_or_else(|| ApiError::NotFound(format!("user {user_id} not found")))?;
-    let (mood, note) = validate_check_in_input(&req.mood, &req.note)?;
     let now = state.clock.now_unix_ts();
-    let record = CheckInRecord {
+    let asked = req.asked.clone();
+    let (mood, note) = validate_check_in_input(&req.mood, &req.note)?;
+    let mut record = CheckInRecord {
         id: format!("chk_{}", Uuid::new_v4().simple()),
         user_id: user.id.clone(),
         author_role: "user".to_owned(),
         author_id: user.id.clone(),
         mood: mood.clone(),
-        note: note.clone(),
+        note,
         created_at: now,
+        asked_at: None,
     };
-    state.db.insert_check_in(&record)?;
+    if let Some(asked) = asked {
+        let request = AllyRequest {
+            mood: req.mood,
+            note: req.note,
+            asked,
+        };
+        if actor.actor_type != "device" || !request.is_valid() {
+            return Err(ApiError::BadRequest(
+                "a request to get in touch comes from a device, and has a fixed text and an ID"
+                    .to_owned(),
+            ));
+        }
+        // With the device in it, no device can find out or take the ID of another one's.
+        let own =
+            crate::db::sha256_hex(format!("{}\n{}", actor.actor_id, request.asked.id).as_bytes());
+        record.id = format!("chk_{}", &own[..32]);
+        // A clock that is ahead does not put it into the future.
+        let asked_at = request.asked.at.min(now);
+        record.asked_at = Some(asked_at);
+        let arrived_at = state
+            .db
+            .insert_asked_check_in(&record, &actor.actor_id, asked_at)?;
+        if let Some(arrived_at) = arrived_at {
+            // The answer to it was lost. The ally knows already.
+            record.created_at = arrived_at;
+            return Ok((StatusCode::OK, Json(record)));
+        }
+    } else {
+        state.db.insert_check_in(&record)?;
+    }
     state.db.append_audit_log(
         actor.actor_type,
         &actor.actor_id,
@@ -2339,6 +2375,7 @@ async fn user_create_check_in(
                     now,
                     &AlertDetails::CheckIn {
                         check_in_id: record.id.clone(),
+                        asked_and_received: record.asked_at.map(|asked_at| (asked_at, now)),
                     },
                 ),
             )
@@ -2695,6 +2732,7 @@ async fn device_heartbeat(
         reads_category_reports: true,
         reads_limit_reports: true,
         reads_grant_uses: true,
+        reads_ally_requests: true,
         next_heartbeat_sec,
         answer_sig_ed25519: None,
     };

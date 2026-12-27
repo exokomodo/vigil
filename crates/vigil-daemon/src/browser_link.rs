@@ -4,13 +4,14 @@
 //! ways, so the daemon speaks the browsers' own format for this: each message is JSON after its length, in four
 //! bytes of the machine's byte order. The extension checks every signature itself, because
 //! somebody can take the place of the daemon or of the helper. A signature does not say that a time is recent.
-//! The extension says three things. One is that the use of a single-use grant has begun. Somebody else who says so only
+//! The extension says four things. One is that the use of a single-use grant has begun. Somebody else who says so only
 //! ends that grant sooner. Another is whether the user looks at the browser, and what the page is for, such as
 //! video. `usage_today`, the usage report and the limits that include websites use that. It does not say which page.
 //! The third is the host of a page that somebody opens, and only under a policy that blocks unlisted sites. The daemon
 //! answers with [`PageHost`](vigil_core::PageHost), and does not count, log or send the host. It keeps the host only in
 //! a learning week, on this device and for its user, if it would be blocked afterwards
 //! ([`learning_week`](crate::learning_week)).
+//! It can also ask that the ally gets in touch ([`ally_requests`](crate::ally_requests)).
 //! Nothing here is secret from the people who use the computer: any local account can connect.
 
 use std::time::Instant;
@@ -75,9 +76,16 @@ pub struct BrowserState {
     /// The policy in force, for the settings that only a browser can apply. `None` without one, or if it does not
     /// fit in a message.
     policy: Option<SignedEnvelope>,
+    /// Whether this device can ask the ally to get in touch.
+    asks_ally: bool,
 }
 
 impl BrowserState {
+    /// Take over whether this device can ask the ally to get in touch. Returns whether that changed.
+    pub(crate) fn set_asks_ally(&mut self, asks_ally: bool) -> bool {
+        std::mem::replace(&mut self.asks_ally, asks_ally) != asks_ally
+    }
+
     /// Take over the time in `answer`, whose signature was checked and whose time the clock accepted.
     pub(crate) fn set_time(&mut self, answer: &HeartbeatResponse) {
         self.time = Some(SignedTime {
@@ -141,6 +149,8 @@ impl BrowserState {
             reads_front: bool,
             /// That this daemon answers what a host is. An older one ends the connection over it.
             answers_hosts: bool,
+            /// That this device can ask the ally to get in touch. An older daemon ends the connection over it.
+            asks_ally: bool,
         }
         let time = self.time.as_ref().map(|time| BrowserTime {
             server_unix_ts: time.server_unix_ts,
@@ -164,6 +174,7 @@ impl BrowserState {
                 uses,
                 reads_front: true,
                 answers_hosts: true,
+                asks_ally: self.asks_ally,
             },
         )?;
         Ok(with_length(message))
@@ -196,6 +207,7 @@ mod socket {
     use vigil_core::{AppCategory, PageHost};
 
     use super::{BrowserState, with_length};
+    use crate::ally_requests::{AllyAnswer, AllyCall, AllyQuestion, call};
     use crate::dns_proxy::DnsProxy;
     use crate::extension_watch::{BrowserLink, BrowserLinks};
 
@@ -229,19 +241,25 @@ mod socket {
     }
 
     /// Send `state` and the uses of its grants to everybody who connects, now and whenever they change, and tell
-    /// `proxy` which uses begin. `links` has the open connections. Runs until its task is aborted, which ends the connections too.
+    /// `proxy` which uses begin. `links` has the open connections, and `calls` takes what is asked of the ally. Runs until
+    /// its task is aborted, which ends the connections too.
     pub async fn serve(
         listener: UnixListener,
         state: watch::Receiver<BrowserState>,
         proxy: Arc<DnsProxy>,
         links: BrowserLinks,
+        calls: mpsc::Sender<AllyCall>,
     ) {
         serve_each(listener, |stream, peer| {
             let state = state.clone();
             let proxy = Arc::clone(&proxy);
             let pid = peer.pid().and_then(|pid| u32::try_from(pid).ok());
             let link = links.open(Path::new("/proc"), pid);
-            async move { attend(stream, state, &proxy, &link).await }
+            let caller = Caller {
+                account: peer.uid(),
+                calls: calls.clone(),
+            };
+            async move { attend(stream, state, &proxy, &link, &caller).await }
         })
         .await;
     }
@@ -292,17 +310,24 @@ mod socket {
         }
     }
 
+    /// The account at the other end, and where its questions for the ally go.
+    struct Caller {
+        account: u32,
+        calls: mpsc::Sender<AllyCall>,
+    }
+
     async fn attend(
         stream: UnixStream,
         state: watch::Receiver<BrowserState>,
         proxy: &DnsProxy,
         link: &BrowserLink,
+        caller: &Caller,
     ) -> io::Result<()> {
         let (requests, messages) = stream.into_split();
         let (answer, answers) = mpsc::channel(MAX_WAITING_ANSWERS);
         tokio::select! {
             ended = send_messages(messages, state, answers, proxy) => ended,
-            ended = take_requests(requests, answer, proxy, link) => ended,
+            ended = take_requests(requests, answer, proxy, link, caller) => ended,
         }
     }
 
@@ -358,6 +383,16 @@ mod socket {
             /// The host of a page that somebody opens. It is answered and then forgotten, except in a learning week.
             host: String,
         },
+        Ally {
+            /// Whether to ask the ally to get in touch, or only what became of that.
+            ally: AllyQuestion,
+        },
+    }
+
+    /// What became of the request to the ally.
+    #[derive(Serialize)]
+    struct AllyMessage {
+        ally: AllyAnswer,
     }
 
     /// What a page at `host` may do. This is not signed, so the extension may only block because of it.
@@ -368,13 +403,11 @@ mod socket {
         page: Option<PageHost>,
     }
 
-    impl HostAnswer<'_> {
-        /// The message with its length before it.
-        fn to_message(&self) -> serde_json::Result<Vec<u8>> {
-            let mut message = vec![0; 4];
-            serde_json::to_writer(&mut message, self)?;
-            Ok(with_length(message))
-        }
+    /// `answer` as a message with its length before it.
+    fn to_message(answer: &impl Serialize) -> serde_json::Result<Vec<u8>> {
+        let mut message = vec![0; 4];
+        serde_json::to_writer(&mut message, answer)?;
+        Ok(with_length(message))
     }
 
     /// Runs until the browser hangs up, or sends something else.
@@ -383,6 +416,7 @@ mod socket {
         answers: mpsc::Sender<Vec<u8>>,
         proxy: &DnsProxy,
         link: &BrowserLink,
+        caller: &Caller,
     ) -> io::Result<()> {
         loop {
             let mut length = [0; 4];
@@ -405,10 +439,22 @@ mod socket {
                 }
                 BrowserRequest::Host { host } => {
                     let page = proxy.page_host(&host);
-                    let answer = HostAnswer { host: &host, page }.to_message()?;
+                    let answer = to_message(&HostAnswer { host: &host, page })?;
                     if answers.send(answer).await.is_err() {
                         return Ok(());
                     }
+                }
+                BrowserRequest::Ally { ally } => {
+                    let Ok(room) = answers.clone().reserve_owned().await else {
+                        return Ok(());
+                    };
+                    let answer = call(&caller.calls, caller.account, ally);
+                    // The server may take a while, and pages wait for what their hosts are.
+                    tokio::spawn(async move {
+                        if let Ok(message) = to_message(&AllyMessage { ally: answer.await }) {
+                            room.send(message);
+                        }
+                    });
                 }
             }
         }

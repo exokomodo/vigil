@@ -2,6 +2,7 @@
 //! monotonic heartbeats, clock-tamper checks, firewall drift reconciliation,
 //! signed `UnlockGrant` verification, offline break-glass unlocks, and clean unenrollment.
 
+mod ask_ally;
 mod list_delivery;
 mod release;
 
@@ -34,6 +35,7 @@ use vigil_core::{
     verify_policy_with_unlisted_sites,
 };
 
+use crate::ally_requests::AllyRequests;
 use crate::app_closing::{AppClosing, CloseJob, Denied, Look, Outcome, Verdict, is_about_opening};
 use crate::app_limits::{AppLimitTracker, Moment, unnamed_browser};
 use crate::app_sessions;
@@ -389,6 +391,8 @@ pub struct DaemonAgent {
     usage_sampled_at: u64,
     /// Whether [`Self::note_start`] was called.
     start_noted: bool,
+    /// What the people here asked of their ally, and whether the server reads that.
+    ally_requests: AllyRequests,
     /// The version of the usage report that the server reads, by its last answer, or 0 if it reads none.
     server_usage_version: u32,
     /// The grants for one use that the server still hears about.
@@ -563,6 +567,7 @@ impl DaemonAgent {
         agent.limit_watch = state.limit_watch;
         agent.limit_watch.start(agent.usage_sampled_at);
         agent.closing = AppClosing::with_notices(state.notices);
+        agent.ally_requests = state.ally_requests;
         agent.released = released;
         agent.release_not_counted = state.release_not_counted;
         if released {
@@ -572,6 +577,7 @@ impl DaemonAgent {
         if let Some(envelope) = policy {
             agent.restore_policy(envelope, wall_now_unix_ts)?;
         }
+        agent.tell_browsers_about_ally_requests();
         let health = agent.clock.check(monotonic_now_secs, wall_now_unix_ts);
         agent.dns_proxy.set_clock_health(health);
         agent.report_restart(health.trusted_now(), stopped_cleanly, saved_at);
@@ -812,6 +818,7 @@ impl DaemonAgent {
             unread_before_start: None,
             usage_sampled_at: monotonic_now_secs,
             start_noted: false,
+            ally_requests: AllyRequests::default(),
             server_usage_version: 0,
             use_reports: UseReports::default(),
             server_reads_grant_uses: false,
@@ -1080,6 +1087,7 @@ impl DaemonAgent {
             .clone_from(&self.categories_reported);
         state.limit_watch.clone_from(&self.limit_watch);
         state.notices.clone_from(self.closing.notices());
+        state.ally_requests.clone_from(&self.ally_requests);
         state.released = self.released;
         state.release_not_counted = self.release_not_counted;
         state.stopped_cleanly = stopped_cleanly;
@@ -2309,8 +2317,8 @@ impl DaemonAgent {
             self.keep_after_refusal(usage.is_some());
         }
         self.save(false);
-        if acknowledged && let Err(err) = self.upload_journal(wall_unix_ts).await {
-            tracing::warn!(error = %err, "could not send the journal; it stays on disk");
+        if acknowledged {
+            self.send_what_waits(&hb_resp, wall_unix_ts).await;
         }
 
         // These carry signatures of their own, and a clock that is wrong must not hold back a release. Trusted time is
@@ -2350,6 +2358,16 @@ impl DaemonAgent {
             },
             next_heartbeat_sec: hb_resp.next_heartbeat_sec.filter(|_| acknowledged),
         })
+    }
+
+    /// Send what has a route of its own, now that the server answers.
+    async fn send_what_waits(&mut self, answer: &HeartbeatResponse, wall_unix_ts: u64) {
+        let now = self.clock.high_water_unix_ts();
+        self.follow_ally_requests(answer.reads_ally_requests, now)
+            .await;
+        if let Err(err) = self.upload_journal(wall_unix_ts).await {
+            tracing::warn!(error = %err, "could not send the journal; it stays on disk");
+        }
     }
 
     /// Forget the events in `sent` and the counters, which the server acknowledged, and note when that was.

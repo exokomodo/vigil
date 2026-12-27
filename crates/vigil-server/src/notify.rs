@@ -290,6 +290,8 @@ pub enum AlertDetails {
     CheckIn {
         /// Server-generated check-in ID.
         check_in_id: String,
+        /// When the button on a device was pressed and when that arrived, if the check-in came from that.
+        asked_and_received: Option<(u64, u64)>,
     },
     /// A held passcode was not confirmed for a long time.
     HeldPasscode {
@@ -359,6 +361,20 @@ pub enum AlertDetails {
     },
 }
 
+/// From when on the alert about a request to get in touch says that it is late.
+const LATE_REQUEST_SECS: u64 = 5 * 60;
+
+/// The time from `from` to `to` in words.
+fn time_between(from: u64, to: u64) -> String {
+    let hours = to.saturating_sub(from) / 3_600;
+    match hours {
+        0 => "less than an hour".to_owned(),
+        1 => "1 hour".to_owned(),
+        2..48 => format!("{hours} hours"),
+        _ => format!("{} days", hours / 24),
+    }
+}
+
 impl AlertDetails {
     fn metadata(&self) -> serde_json::Value {
         match self {
@@ -403,7 +419,16 @@ impl AlertDetails {
             Self::AccessRequest { request_id, .. } => {
                 serde_json::json!({ "request_id": request_id })
             }
-            Self::CheckIn { check_in_id } => serde_json::json!({ "check_in_id": check_in_id }),
+            Self::CheckIn {
+                check_in_id,
+                asked_and_received,
+            } => {
+                let mut metadata = serde_json::json!({ "check_in_id": check_in_id });
+                if let Some((asked_at, _)) = asked_and_received {
+                    metadata["asked_at"] = (*asked_at).into();
+                }
+                metadata
+            }
             Self::HeldPasscode {
                 holder_id,
                 confirmed_at,
@@ -484,17 +509,18 @@ impl AlertDetails {
                  still in use. This change does nothing to the devices.\n{SIGN_IN}",
                 short_list(device_ids)
             ),
+            Self::CheckIn {
+                asked_and_received: Some((asked_at, received_at)),
+                ..
+            } if received_at.saturating_sub(*asked_at) >= LATE_REQUEST_SECS => format!(
+                "This was asked {} before it arrived here, because the device could not send it earlier. {SIGN_IN}",
+                time_between(*asked_at, *received_at)
+            ),
             Self::LateRelease {
                 handed_over_at,
                 received_at,
             } => {
-                let hours = received_at.saturating_sub(*handed_over_at) / 3_600;
-                let since = match hours {
-                    0 => "less than an hour".to_owned(),
-                    1 => "1 hour".to_owned(),
-                    2..48 => format!("{hours} hours"),
-                    _ => format!("{} days", hours / 24),
-                };
+                let since = time_between(*handed_over_at, *received_at);
                 format!(
                     "The device reported this late: the server gave it the release {since} before the report arrived. {SIGN_IN}"
                 )

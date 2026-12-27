@@ -387,6 +387,10 @@ pub struct HeartbeatResponse {
     /// Whether the server reads [`HeartbeatPayload::one_use_grants`]. An older one refuses a heartbeat that has it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_grant_uses: bool,
+    /// Whether the server reads the `asked` of an [`AllyRequest`](crate::AllyRequest). An older one would take the same
+    /// request for a new one each time it arrives.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_ally_requests: bool,
     /// Seconds after which the server would like the next heartbeat, because somebody waits for an answer
     /// to a request. A device only uses it through [`next_heartbeat_wait`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -949,16 +953,21 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_says_that_grant_uses_are_read_only_if_the_server_reads_them() {
+    fn an_answer_says_what_the_server_reads_only_if_it_does() {
         const OLDER: &str = r#"{"server_unix_ts":1,"latest_policy_version":2,"pending_grant_ids":[],"server_time_sig_ed25519":"sig","reads_browser_reports":true}"#;
         let mut answer: HeartbeatResponse = serde_json::from_str(OLDER).expect("older answer");
         assert!(!answer.reads_grant_uses);
         let unset = serde_json::to_string(&answer).expect("json");
         assert!(!unset.contains("reads_grant_uses"));
 
+        assert!(!answer.reads_ally_requests);
+        assert!(!unset.contains("reads_ally_requests"));
+
         answer.reads_grant_uses = true;
+        answer.reads_ally_requests = true;
         let sent = serde_json::to_string(&answer).expect("json");
         assert!(sent.contains(r#""reads_grant_uses":true"#));
+        assert!(sent.contains(r#""reads_ally_requests":true"#));
         serde_json::from_str::<OldHeartbeatResponse>(&sent).expect("an old device reads it");
     }
 

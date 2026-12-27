@@ -9,13 +9,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinSet};
 use vigil_core::{
     CloserAnswer, LimitProblemReason, MobileConfigOptions, ModeratorPublicKey, PolicyBundle,
     ProtectionTier, ReleaseKeyHolders, next_heartbeat_wait, refuse_unlisted_sites,
     render_mobileconfig,
 };
+use vigil_daemon::ally_requests::{self, AllyCall};
 #[cfg(target_os = "linux")]
 use vigil_daemon::app_closing::TIME_TO_CLOSE;
 use vigil_daemon::app_closing::{CloseJob, Look};
@@ -63,6 +64,9 @@ use vigil_daemon::{
 
 /// How often the foreground is sampled, and events, counters and usage saved between heartbeats.
 const CHECKPOINT_INTERVAL: Duration = USAGE_SAMPLE_INTERVAL;
+
+/// How soon the next heartbeat comes after a request to the ally that could not be sent.
+const ALLY_RETRY_DELAY: Duration = Duration::from_mins(1);
 
 /// Wait before the next heartbeat when there is more to report than the last one could say.
 const FOLLOW_UP_DELAY: Duration = Duration::from_secs(1);
@@ -562,7 +566,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 enrollment_token,
                 std::env::var(ENROLLMENT_TOKEN_ENV).ok(),
             );
-            run_daemon(RunOptions {
+            Box::pin(run_daemon(RunOptions {
                 enroll: EnrollOptions {
                     server_url,
                     enrollment_token,
@@ -601,7 +605,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 learning: learning_account.zip(Some(learning_socket)),
                 closer_socket,
                 heartbeat_interval: Duration::from_secs(heartbeat_secs.max(10)),
-            })
+            }))
             .await
             .map(|ended| match ended {
                 Ended::Released => ExitCode::SUCCESS,
@@ -795,7 +799,8 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     }
     serve_dns(&agent, options.dns_bind).await?;
     let links = BrowserLinks::default();
-    let browser_link = serve_browsers(options.browser_socket.as_deref(), &agent, &links);
+    let (browser_link, mut asked_of_ally) =
+        serve_browsers(options.browser_socket.as_deref(), &agent, &links);
     // Looked for even if the socket could not be opened, because the extension does not work then.
     let links = options.browser_socket.as_ref().map(|_| links);
     let sessions = SessionReports::default();
@@ -833,6 +838,12 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
                 }
                 continue;
             }
+            Some(call) = asked_of_ally.recv() => {
+                tokio::select! {
+                    () = &mut stop => break,
+                    () = take_ally_call(&mut agent, call, started, &mut next_heartbeat) => continue,
+                }
+            }
             () = tokio::time::sleep_until(next_heartbeat) => {}
         }
         let uptime = started.elapsed().as_secs();
@@ -848,11 +859,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
                 failures = 0;
                 log_heartbeat(&report);
                 write_status(&agent);
-                if report.more_to_report {
-                    FOLLOW_UP_DELAY
-                } else {
-                    next_heartbeat_wait(interval, report.next_heartbeat_sec)
-                }
+                delay_after_success(&report, interval)
             }
             Err(err) => {
                 failures = failures.saturating_add(1);
@@ -955,6 +962,30 @@ fn log_heartbeat(report: &HeartbeatTickReport) {
     }
 }
 
+/// Answer what the extension asks of the ally. If a request could not be sent, `next_heartbeat` comes sooner, because
+/// that tries again.
+async fn take_ally_call(
+    agent: &mut DaemonAgent,
+    call: AllyCall,
+    started: Instant,
+    next_heartbeat: &mut tokio::time::Instant,
+) {
+    let uptime = started.elapsed().as_secs();
+    agent.take_ally_call(call, uptime, unix_now()).await;
+    if agent.has_waiting_ally_requests() {
+        let soon = tokio::time::Instant::now() + ALLY_RETRY_DELAY;
+        *next_heartbeat = soon.min(*next_heartbeat);
+    }
+}
+
+fn delay_after_success(report: &HeartbeatTickReport, interval: Duration) -> Duration {
+    if report.more_to_report {
+        FOLLOW_UP_DELAY
+    } else {
+        next_heartbeat_wait(interval, report.next_heartbeat_sec)
+    }
+}
+
 /// How long to wait after `failures` heartbeats failed in a row, the last one with `err`.
 fn delay_after_failure(err: &DaemonError, failures: u32, interval: Duration) -> Duration {
     let delay = retry_delay(failures, interval);
@@ -968,10 +999,15 @@ fn delay_after_failure(err: &DaemonError, failures: u32, interval: Duration) -> 
 }
 
 /// Open the socket for the browser extension, until the returned set is dropped. Everything else goes on without
-/// it.
+/// it. The receiver has what the extension asks of the ally.
 #[cfg(unix)]
-fn serve_browsers(path: Option<&Path>, agent: &DaemonAgent, links: &BrowserLinks) -> JoinSet<()> {
+fn serve_browsers(
+    path: Option<&Path>,
+    agent: &DaemonAgent,
+    links: &BrowserLinks,
+) -> (JoinSet<()>, mpsc::Receiver<AllyCall>) {
     let mut tasks = JoinSet::new();
+    let (calls, asked) = ally_requests::ally_calls();
     match path.map(browser_link::listen) {
         None => {}
         Some(Ok(listener)) => {
@@ -980,6 +1016,7 @@ fn serve_browsers(path: Option<&Path>, agent: &DaemonAgent, links: &BrowserLinks
                 agent.browser_state(),
                 agent.dns_proxy(),
                 links.clone(),
+                calls,
             ));
         }
         Some(Err(err)) => tracing::warn!(
@@ -987,15 +1024,19 @@ fn serve_browsers(path: Option<&Path>, agent: &DaemonAgent, links: &BrowserLinks
             "no socket for the browser extension; grants do not reach it"
         ),
     }
-    tasks
+    (tasks, asked)
 }
 
 #[cfg(not(unix))]
-fn serve_browsers(path: Option<&Path>, _: &DaemonAgent, _: &BrowserLinks) -> JoinSet<()> {
+fn serve_browsers(
+    path: Option<&Path>,
+    _: &DaemonAgent,
+    _: &BrowserLinks,
+) -> (JoinSet<()>, mpsc::Receiver<AllyCall>) {
     if path.is_some() {
         tracing::warn!("--browser-socket is not available on this system");
     }
-    JoinSet::new()
+    (JoinSet::new(), ally_requests::ally_calls().1)
 }
 
 /// Open the socket on which a session says what is in front, until the returned set is dropped. Everything else goes

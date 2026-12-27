@@ -38,6 +38,7 @@ import {
   browserCoverageHtml,
   type SetupClosure,
   canModeratorAct,
+  checkInTimeHtml,
   categoryCoverageHtml,
   codeHtml,
   deviceLabels,
@@ -137,6 +138,8 @@ interface CheckInItem {
   mood: string;
   note: string;
   created_at: number;
+  /** When the user pressed the button on a device, for a request to get in touch. An older server leaves it out. */
+  asked_at?: number;
 }
 
 interface WindowSummary {
@@ -829,7 +832,7 @@ function renderCheckIns(container: HTMLDivElement, items: CheckInItem[] | undefi
             ${moodBadgeHtml(ci.mood)}
             <strong>${ci.author_role === "moderator" ? "Ally" : "User"}</strong>
           </span>
-          <span class="muted">${timeHtml(ci.created_at)}</span>
+          <span class="muted">${checkInTimeHtml(ci.created_at, ci.asked_at)}</span>
         </div>
         <p>${escapeHtml(ci.note)}</p>
       </div>`

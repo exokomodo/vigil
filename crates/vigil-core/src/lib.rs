@@ -3,6 +3,7 @@
 //! verification primitives for Vigil.
 
 pub mod address_names;
+pub mod ally_request;
 pub mod android_usage;
 pub mod antibypass;
 pub mod app_blocks;
@@ -67,6 +68,7 @@ pub mod usage_collect;
 pub mod use_reports;
 
 pub use address_names::AddressNames;
+pub use ally_request::{ALLY_REQUEST_MOOD, ALLY_REQUEST_NOTE, AllyRequest, AskedAt};
 pub use android_usage::{
     ANDROID_EVENT_TYPES, AndroidEvent, AndroidReading, AndroidUsage, UsageProblemReason,
     UsageProblemReport,
