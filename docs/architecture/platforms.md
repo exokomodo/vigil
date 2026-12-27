@@ -257,6 +257,10 @@ Fetching over the network, storing, and the time between two heartbeats are left
   `executable` engine, which is part of `plasma-workspace`. The widget shares no code with the KWin script that reports
   the foreground, so removing or breaking it changes nothing there. It was seen in Plasma 6.3 on X11 in a container only,
   with the same stand-in for `vigil-daemon`.
+- **The ring for Cinnamon** is an applet that the user adds to a panel (`desktop/cinnamon`). It loads `watch.mjs` of the
+  Plasma widget and `picture.js` of the GNOME extension, so it asks at the same times and calls the same answers
+  "unknown". It reports nothing: on X11 the daemon itself reads which app is in front, and in Cinnamon's Wayland session
+  nothing tells it. It was seen in Cinnamon 6.4 and 6.8 on X11 in containers only, with the same stand-in.
 
 **App limits.** Each sample also drives the app sessions (`app_sessions.rs`) that `app_limits.rs` holds against
 `apps.limits` and the curfews. Limits are measured and reported, not enforced.

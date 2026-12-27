@@ -1,0 +1,8 @@
+{
+  "uuid": "vigil-screen-time@exokomodo.com",
+  "name": "Vigil Screen Time",
+  "description": "Shows today's screen time as Vigil measured it on this computer. Removing it changes nothing about filtering or reporting.",
+  "icon": "preferences-system-time",
+  "url": "https://github.com/exokomodo/vigil",
+  "cinnamon-version": ["6.4"]
+}

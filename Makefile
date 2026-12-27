@@ -173,7 +173,7 @@ test/unit/web: ## Run web console tests
 	node --test web/tests/*.test.mjs
 
 .PHONY: test/unit/desktop
-test/unit/desktop: ## Run the tests of the KWin script, the GNOME Shell extension and the Plasma widget
+test/unit/desktop: ## Run the tests of the KWin script, the GNOME Shell extension, the Plasma widget and the Cinnamon applet
 	node --test crates/vigil-daemon/desktop/tests/*.test.mjs
 
 .PHONY: test/unit/licenses

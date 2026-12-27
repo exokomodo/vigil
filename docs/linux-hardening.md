@@ -401,7 +401,18 @@ cp -rL crates/vigil-daemon/desktop/plasma ~/.local/share/plasma/plasmoids/com.ex
 
 Nobody has seen the widget on a real Plasma desktop yet. It was tried in Plasma 6.3 on X11 in a container.
 
-**On Xfce and Cinnamon** Vigil brings no ring.
+**In Cinnamon 6.4 or later** the ring is an applet, which the Debian package brings. Right-click the panel, choose **Applets**, select **Vigil Screen Time** and click **Add**. It behaves like the ring in GNOME. Removing it from the panel changes nothing about filtering or reporting. In the Wayland session of Cinnamon the daemon cannot see which app is in front, so most of the time is unknown there.
+
+Without the package, copy the applet from the source code. Three of its files are links, which `-L` follows:
+
+```bash
+mkdir -p ~/.local/share/cinnamon/applets
+cp -rL crates/vigil-daemon/desktop/cinnamon ~/.local/share/cinnamon/applets/vigil-screen-time@exokomodo.com
+```
+
+Nobody has seen the applet on a real Cinnamon desktop yet. It was tried in Cinnamon 6.4 and 6.8 on X11 in containers.
+
+**On Xfce** Vigil brings no ring.
 
 ### Screen Time in a Wayland Session
 

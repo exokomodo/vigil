@@ -186,6 +186,11 @@ inside() {
     fail "the Plasma widget is incomplete"
   [[ -z $(find "${plasma}" -type l) ]] || fail "the Plasma widget has links in it"
   ok "the Plasma widget is there"
+  local cinnamon=/usr/share/cinnamon/applets/vigil-screen-time@exokomodo.com
+  all_filled "${cinnamon}"/{metadata.json,applet.js,watch.mjs,picture.mjs,unknown.svg} ||
+    fail "the Cinnamon applet is incomplete"
+  [[ -z $(find "${cinnamon}" -type l) ]] || fail "the Cinnamon applet has links in it"
+  ok "the Cinnamon applet is there"
   grep -q 'disclaims copyright' /usr/share/doc/vigil-daemon/THIRD-PARTY-LICENSES.txt ||
     fail "the licence texts of the dependencies are missing, or SQLite's is"
   ok "the licence texts of the dependencies are there"
@@ -195,6 +200,7 @@ inside() {
   [[ ! -e /var/lib/vigil && ! -e /etc/vigil ]] && none_exists "${chromium[@]}" "${firefox_based[@]}" || fail "files were left"
   [[ ! -e ${gnome} ]] || fail "the GNOME extension was left"
   [[ ! -e ${plasma} ]] || fail "the Plasma widget was left"
+  [[ ! -e ${cinnamon} ]] || fail "the Cinnamon applet was left"
   grep -q DisablePocket "${firefox}" && grep -q DisablePocket "${flatpak_firefox}" || fail "a Firefox policy that is not Vigil's was deleted"
   getent passwd _vigil >/dev/null || fail "the account was deleted"
   ok "only the account and the other Firefox policy remain"
