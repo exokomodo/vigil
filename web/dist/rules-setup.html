@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sign the first rules · Vigil</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <h1>Vigil</h1>
+        <p class="subtitle">Sign the first rules</p>
+      </div>
+      <a href="/">Back to the console</a>
+    </div>
+  </header>
+
+  <main class="container container-narrow">
+    <div id="sign-status" class="banner banner-info">
+      <div role="status">Loading…</div>
+      <div role="alert"></div>
+    </div>
+    <noscript><p class="banner banner-error">This page needs JavaScript. You can sign rules with <code>vigilctl sign-policy</code> instead.</p></noscript>
+
+    <section class="card">
+      <h2>1. Choose and sign</h2>
+      <p>Decide together with the person what to choose. Do this on your own device, not on one that Vigil protects.</p>
+      <p>The rules are signed in this browser, and this page cannot send your key anywhere. If you do not trust the people who run this server, use <code>vigilctl</code> on your own computer instead, because they control this page.</p>
+      <form id="sign-form" method="post" class="form-stack" hidden>
+        <label>ID of the person
+          <input id="sign-person" name="person_id" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="usr_..." />
+        </label>
+        <label>Rules to start with
+          <select id="sign-profile" name="profile"></select>
+        </label>
+        <div id="sign-summary" aria-live="polite"></div>
+        <p class="muted field-note">Categories of sites, such as adult sites, are blocked only once the rules also name a list of sites. These first rules name none. Add one later with <code>vigilctl fetch-lists</code>. The rules last 90 days. Later versions are signed with <code>vigilctl</code>.</p>
+        <details class="details-box">
+          <summary>Exactly what you sign</summary>
+          <pre id="sign-exact" class="json-box"></pre>
+        </details>
+        <label>Name of the key, for your password manager
+          <input id="sign-key-name" name="username" type="text" autocomplete="username" />
+        </label>
+        <label>Your signing key
+          <input id="sign-key" name="password" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required />
+        </label>
+        <button type="submit" class="btn btn-primary">Sign These Rules</button>
+      </form>
+    </section>
+
+    <section id="sign-result" class="card" hidden>
+      <h2 tabindex="-1">2. Save and publish</h2>
+      <p id="sign-file"></p>
+      <p>Then go <a href="/">back to the console</a>. Under <strong>Publish Signed Rules</strong>, choose the file that you saved. The console shows what the rules do before you publish them. No device uses them before that.</p>
+      <p class="muted">Signed with the key <code id="sign-key-id" class="key-text"></code></p>
+    </section>
+  </main>
+
+  <script id="starter-rules" type="application/json">["STARTER_RULES"]</script>
+  <script type="module" src="/assets/rules-setup.js"></script>
+</body>
+</html>

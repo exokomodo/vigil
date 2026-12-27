@@ -2,11 +2,20 @@
 
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
+use serde::Serialize;
+use vigil_core::{StarterProfileKind, build_starter_policy, starter_profile_catalog};
+
+use crate::api::ApiError;
 
 const INDEX_HTML: &str = include_str!("../../../web/dist/index.html");
 const APP_JS: &str = include_str!("../../../web/dist/app.js");
 const KEY_SETUP_HTML: &str = include_str!("../../../web/dist/key-setup.html");
 const KEY_SETUP_JS: &str = include_str!("../../../web/dist/key-setup.js");
+const RULES_SETUP_HTML: &str = include_str!("../../../web/dist/rules-setup.html");
+const RULES_SETUP_JS: &str = include_str!("../../../web/dist/rules-setup.js");
+const STARTER_RULES_JS: &str = include_str!("../../../web/dist/starter-rules.js");
+const MODERATORS_JS: &str = include_str!("../../../web/dist/moderators.js");
+const READINESS_JS: &str = include_str!("../../../web/dist/readiness.js");
 const KEY_TEXT_JS: &str = include_str!("../../../web/dist/key-text.js");
 const KEY_CHECKS_JS: &str = include_str!("../../../web/dist/key-checks.js");
 const LAST_BACKUP_JS: &str = include_str!("../../../web/dist/last-backup.js");
@@ -315,6 +324,76 @@ pub async fn key_setup() -> Response {
         Html(KEY_SETUP_HTML),
     )
         .into_response()
+}
+
+/// Days for which rules signed on the rules page are valid, as with `vigilctl init-policy`.
+const STARTER_RULES_DAYS: u64 = 90;
+
+/// Where the page for signing the first rules has the starter profiles.
+const STARTER_RULES_PLACE: &str = "[\"STARTER_RULES\"]";
+
+/// A starter profile as the page for signing the first rules gets it.
+#[derive(Serialize)]
+struct StarterRules {
+    name: String,
+    summary: String,
+    /// The policy without its ID and user, issued at 0. A number has the digits that the signature covers.
+    policy: serde_json::Value,
+}
+
+/// Serve the page on which a moderator chooses and signs the first rules for somebody.
+///
+/// It takes a private key, so like [`key_setup`] it may send nothing. The profiles are in the page for that reason:
+/// it could not ask for them.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Internal`] if a profile cannot be written as JSON.
+pub async fn rules_setup() -> Result<Response, ApiError> {
+    let page = rules_setup_page().map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok((
+        [(header::CONTENT_SECURITY_POLICY, KEY_SETUP_CSP)],
+        Html(page),
+    )
+        .into_response())
+}
+
+fn rules_setup_page() -> Result<String, serde_json::Error> {
+    let profiles = starter_profile_catalog()
+        .into_iter()
+        .zip(StarterProfileKind::all())
+        .map(|(profile, kind)| {
+            let policy = build_starter_policy(kind, kind.as_str(), "", None, 0, STARTER_RULES_DAYS);
+            Ok(StarterRules {
+                name: profile.name,
+                summary: profile.summary,
+                policy: serde_json::to_value(policy)?,
+            })
+        })
+        .collect::<Result<Vec<_>, serde_json::Error>>()?;
+    // Nothing in a profile can end the element that holds them.
+    let profiles = serde_json::to_string(&profiles)?.replace('<', "\\u003c");
+    Ok(RULES_SETUP_HTML.replace(STARTER_RULES_PLACE, &profiles))
+}
+
+/// Serve the script of the page for signing the first rules.
+pub async fn rules_setup_js() -> Response {
+    script(RULES_SETUP_JS)
+}
+
+/// Serve the module that makes and signs the first rules.
+pub async fn starter_rules_js() -> Response {
+    script(STARTER_RULES_JS)
+}
+
+/// Serve the module that registers moderators and gives them a role.
+pub async fn moderators_js() -> Response {
+    script(MODERATORS_JS)
+}
+
+/// Serve the module that says whether each device is protected.
+pub async fn readiness_js() -> Response {
+    script(READINESS_JS)
 }
 
 /// Serve the compiled script of the key setup page.

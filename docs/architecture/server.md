@@ -44,6 +44,8 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `public_address.rs` | The address that links in alerts start with |
 | `block_suggestions.rs`, `db/block_suggestions.rs` | [What a user asks to have blocked](#suggesting-what-to-block), and the answer |
 | `bootstrap.rs` | The token that registers the first moderator |
+| `user_moderators.rs` | [Who is there for a user](#who-is-there-for-a-user) |
+| `readiness.rs`, `db/readiness.rs` | [Whether protection works](#whether-protection-works) on each device |
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
 | `keys.rs` | Creates, loads and replaces the server's keys |
 | `db/organizations.rs` | [Organizations](#organizations), and the triggers that keep them apart |
@@ -161,7 +163,7 @@ All routes are registered in `build_router` in `api.rs`.
 
 | Group | Routes | Authentication |
 | --- | --- | --- |
-| Console | `/`, `/request/{id}`, `/key-setup`, `/operator`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
+| Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/operator`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
 | Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles`, `/api/v1/block-choices` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
@@ -252,7 +254,7 @@ go only to the server's log, without user content. `tests/rejected_input.rs` che
 | Response | What the policy allows |
 | --- | --- |
 | `/`, `/request/{id}`, `/operator` | Scripts, styles, images, requests and form submissions, all to this server only. No inline script or style |
-| `/key-setup` | Its own script and style, and no requests or form submissions |
+| `/key-setup`, `/rules-setup` | Their own scripts and styles, and no requests or form submissions |
 | Everything else | Nothing |
 
 The server does not send `Strict-Transport-Security`, because it speaks plain HTTP. The reverse proxy that ends TLS
@@ -277,6 +279,27 @@ matches does the page show the public key, which goes into the registration requ
   form, above all while it has no password for the console yet. The console and the page for one request take the key out
   of the form and say so. They never send a password that looks like a Vigil key, and the console refuses one as
   a sign-in code or email code too.
+
+### Page for the first rules
+
+`/rules-setup` lets a moderator sign the first rules for somebody without a terminal. It offers the starter profiles
+that `vigilctl init-policy` uses, shows exactly what is signed, takes the
+[signing key](./trust-and-keys.md#moderator-signing-key) and gives back a file with the signed rules. The moderator
+publishes that file in the console under **Publish Signed Rules**, where the page says what the rules do.
+
+- **The key stays in the browser.** The page has the content security policy of the [key setup page](#key-setup-page), so
+  it cannot send anything. It also stores nothing, and it needs HTTPS for the same reasons. The profiles are part of
+  the page, because it cannot ask the server for them. The console links to it with the person's ID after `#`, which a
+  browser does not send.
+- **Whoever runs the server controls the page** and could change it to keep keys or to sign other rules. A moderator who
+  does not trust them should use `vigilctl` on their own computer.
+- **It makes version 1 only.** Devices refuse a second version 1, so later rules come from `vigilctl`.
+- **The rules name no category list**, so sites are not blocked by category until a version
+  [with a list](#category-lists) is published. They apply to all devices of the person, last 90 days, and use the time
+  zone of the browser for blocked hours.
+
+`web/src/starter-rules.ts` writes and signs the rules, and is tested against `build_starter_policy` and `sign_policy` in
+`vigil-core` with `crates/vigil-server/testdata/starter_rules_kat.json`.
 
 ### Organizations
 
@@ -368,7 +391,8 @@ end another person's sessions directly. A change of a moderator's role [ends som
 A password chosen at registration needs at least 15 characters, the minimum that NIST SP 800-63B-4 sets
 where a password is the only factor. It must not be the account's email address. There are no other rules.
 Registration answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
-working. No route changes a password. Registration is only in the API: the console has no form for it.
+working. No route changes a password. A signed-in moderator can register another
+one in the console. The [first moderator](./trust-and-keys.md#first-moderator) is registered through the API.
 
 #### Asking for access
 
@@ -487,10 +511,10 @@ known.
 
 #### Console forms
 
-Password managers can save and fill the moderator sign-in and nothing else. A signing key that they fill in there is
+Password managers can save and fill the moderator sign-in, and save the password of a moderator who is being registered. A signing key that they fill in there is
 [taken out](#key-setup-page). The user's sign-in code is marked
 as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
-takes a signing key (`/key-setup` does), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
+takes a signing key (`/key-setup` and `/rules-setup` do), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
 with a random topic that the page makes, shows once and drops at sign-out, or when a request shows that the session has ended. The settings for a Linux computer
 hold an enrollment token. They are hidden at sign-out, when the dashboard finds that the session has ended, and when the
 token expires. Every form is `method="post"`, so if the script
@@ -556,7 +580,7 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 
 | Assignment | Routes |
 | --- | --- |
-| Any role, including `viewer` | Read [one access request](#the-page-for-one-request), the digest, usage, the week of time use, gaps, check-ins, suggestions of what to block, who holds passcodes, when each key was last proven, a device and its release key holders, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
+| Any role, including `viewer` | Read [one access request](#the-page-for-one-request), the digest, usage, the week of time use, gaps, check-ins, suggestions of what to block, who holds passcodes, [who else is assigned](#who-is-there-for-a-user), [whether protection works](#whether-protection-works), when each key was last proven, a device and its release key holders, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
 | `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, upload [category lists](#category-lists), issue grants, open and sign [releases and changes of the key holders](./trust-and-keys.md#release), resolve access requests, generate offline codes, post check-ins, answer suggestions of what to block, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
 | None | None of the above. A route for one user or device returns 403, the one for a single access request 404, and the lists leave that user out |
 
@@ -581,6 +605,28 @@ its moderator has not published. The answer has one comparison for each latest p
 because a policy for all devices with a higher version also replaces the ones for a single device. It names the devices that
 did not report using that latest policy, those that keep it because the new version is not higher, and those that take
 policies from another moderator's key. It shows what a stored policy says, so it counts as a view of the record. The console names the server as the source; `vigilctl compare-policies` does the same without it.
+
+#### Who is there for a user
+
+`GET /api/v1/mod/users/{user_id}/moderators` returns the ID, name and role of everyone who is assigned to the user. The
+console shows it beside the form that gives somebody a role. It has no email addresses.
+
+#### Whether protection works
+
+`GET /api/v1/mod/readiness` answers, for each device of the caller's users, the questions that come up after an
+enrollment. It leaves out released devices and [closed setups](#closing-a-setup-that-never-finished).
+
+| Field | Meaning |
+| --- | --- |
+| `heartbeat_received` | Whether a signed heartbeat has ever arrived |
+| `policy` | `active` if the last heartbeat named the latest version of the rules, which the device does only after it checked their signature. Otherwise `outdated`, `not_in_force` if those rules have ended or not begun, `none` if there are no rules that the device takes, or `unknown` |
+| `dns_answering` | What the last heartbeat said about the DNS filter. `null` if that is not known |
+| `deadman_state` | The [state](#device-states) of the device |
+| `ready` | `true` only if all four are good. Unknown is not good |
+
+All of this is what the device reports. It does not show which sites are blocked. The console asks again every 15 seconds
+while a device is not ready, the page is visible and it was loaded less than about 30 minutes ago. Each answer counts as a
+view of the record.
 
 #### What each version changed
 

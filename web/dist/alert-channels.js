@@ -52,6 +52,7 @@ function channelHtml(channel, failedTest) {
           ${failedTest ? `<p>The last test did not arrive.</p>` : ""}
           ${channel.enabled && usable ? `<button type="button" class="btn" data-test-channel="${id}">Send a Test</button>` : ""}
           <button type="button" class="btn" data-switch-channel="${id}">${channel.enabled ? "Turn Off" : "Turn On"}</button>
+          ${channel.enabled ? `<button type="button" class="btn" data-replace-channel="${id}">Replace</button>` : ""}
         </div>
         ${badgeHtml(channel)}
       </div>`;
@@ -62,6 +63,15 @@ export function channelsHtml(channels, failed) {
     const warning = reached ? "" : `<p class="banner banner-error">${NOBODY_IS_TOLD}</p>`;
     const proof = channels.length === 0 ? "" : `<p class="muted">${ON_IS_NO_PROOF}</p>`;
     return warning + channels.map((channel) => channelHtml(channel, failed.has(channel.id))).join("") + proof;
+}
+export function replacementHtml({ old }) {
+    return `
+      <p><strong>Replacing: ${escapeHtml(channelName(old))}.</strong> Set up the new way below, on your phone or by email. Then press Send a Test on it. The old one stays on until a test of the new one was sent, so that no alert is missed.</p>
+      <button type="button" class="btn" data-keep-channel>Keep the Old One</button>`;
+}
+/** Turns the old channel off once a test of a new one was sent. Whether the replacement is over. */
+export async function finishReplacement({ old, before }, tested, page) {
+    return !before.has(tested.id) && (await switchChannel(old, page));
 }
 /** A topic that nobody can guess, because whoever knows it can read the notifications. */
 export function createTopic() {
@@ -190,6 +200,7 @@ export async function testChannel(channel, page) {
         return null;
     }
 }
+/** Whether the server switched it. */
 export async function switchChannel(channel, page) {
     const enabled = !channel.enabled;
     try {
@@ -198,9 +209,11 @@ export async function switchChannel(channel, page) {
             body: JSON.stringify({ enabled }),
         });
         page.setStatus(`Turned ${enabled ? "on" : "off"}: ${channelName(channel)}`);
+        return true;
     }
     catch (err) {
         page.setStatus(reportFailure("switch_alerts", err), true);
+        return false;
     }
 }
 function find(id) {
@@ -216,6 +229,7 @@ export function setupAlertChannels(page) {
     const submitButton = find("alerts-submit-btn");
     const list = find("alerts-list");
     const subscription = find("alerts-subscription");
+    const replacing = find("alerts-replacing");
     const emailForm = find("alerts-email-form");
     const email = find("alerts-email");
     const emailLevel = find("alerts-email-level");
@@ -225,6 +239,7 @@ export function setupAlertChannels(page) {
     const code = find("alerts-code");
     let channels = [];
     let moderatorId = null;
+    let replacement = null;
     // Changes with the session, so that an answer to the last one shows nothing in the next.
     let session = 0;
     let latestLoad = 0;
@@ -253,6 +268,22 @@ export function setupAlertChannels(page) {
         subscription.replaceChildren();
         subscription.hidden = true;
     }
+    function setReplacement(next) {
+        replacement = next;
+        replacing.innerHTML = next ? replacementHtml(next) : "";
+        replacing.hidden = next === null;
+    }
+    /** The new way starts with what the old one tells about, as far as the forms offer that. */
+    function startReplacing(old) {
+        setReplacement({ old, before: new Set(channels.map(({ id }) => id)) });
+        for (const select of [level, emailLevel]) {
+            if (Array.from(select.options).some(({ value }) => value === old.min_severity))
+                select.value = old.min_severity;
+        }
+        page.setStatus("Set up the new way below, then send a test. The old one stays on until then");
+        replacing.scrollIntoView({ block: "nearest" });
+        replacing.querySelector("button")?.focus();
+    }
     function hideCode() {
         codeForm.reset();
         codeForm.hidden = true;
@@ -265,6 +296,7 @@ export function setupAlertChannels(page) {
         hideCode();
         failedTests.clear();
         hideTopic();
+        setReplacement(null);
     }
     async function reload() {
         const load = ++latestLoad;
@@ -352,18 +384,30 @@ export function setupAlertChannels(page) {
         button.disabled = false;
         if (startedIn !== session || delivered === null)
             return;
-        if (delivered)
+        if (delivered) {
             failedTests.delete(channel.id);
-        else
+            const current = replacement;
+            const done = current !== null && (await finishReplacement(current, channel, thisSession()));
+            if (startedIn !== session)
+                return;
+            if (done && current === replacement)
+                setReplacement(null);
+        }
+        else {
             failedTests.add(channel.id);
+        }
         await reload();
     }
     list.addEventListener("click", (event) => {
         const button = event.target instanceof HTMLElement ? event.target.closest("button") : null;
-        const { testChannel: toTest, switchChannel: toSwitch } = button?.dataset ?? {};
-        const channel = channels.find(({ id }) => id === (toTest ?? toSwitch));
+        const { testChannel: toTest, switchChannel: toSwitch, replaceChannel: toReplace } = button?.dataset ?? {};
+        const channel = channels.find(({ id }) => id === (toTest ?? toSwitch ?? toReplace));
         if (!button || !channel)
             return;
+        if (toReplace !== undefined) {
+            startReplacing(channel);
+            return;
+        }
         button.disabled = true;
         if (toTest !== undefined) {
             void runTest(channel, button);
@@ -371,6 +415,10 @@ export function setupAlertChannels(page) {
         else {
             void switchChannel(channel, thisSession()).then(reload);
         }
+    });
+    replacing.addEventListener("click", (event) => {
+        if (event.target instanceof HTMLElement && event.target.closest("[data-keep-channel]"))
+            setReplacement(null);
     });
     subscription.addEventListener("click", (event) => {
         if (event.target instanceof HTMLElement && event.target.closest("[data-subscribed]"))

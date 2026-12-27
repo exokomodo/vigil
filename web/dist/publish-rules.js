@@ -1,4 +1,4 @@
-// Publishes rules that a moderator signed with vigilctl, and the compiled list of sites that they name.
+// Publishes rules that a moderator signed with vigilctl or on the page for the first rules, and the compiled list of sites that they name.
 // The devices check the signature and the list again. Nothing here takes a private key.
 import { categoryNames } from "./block-choices.js";
 import { textEl } from "./elements.js";
@@ -12,7 +12,7 @@ const LIST_HEADER = 64;
 const LIST_MAGIC = "VBLK0001";
 const NO_RULES = "Choose the file with the signed rules first.";
 const PRIVATE_KEY = "That file looks like a private key, not signed rules. It was not sent. Never choose your key here.";
-const NOT_RULES = "That file does not hold signed rules, so nothing was sent. Choose the one that vigilctl sign-policy wrote.";
+const NOT_RULES = "That file does not hold signed rules, so nothing was sent. Choose the one that you saved after signing.";
 const EXPIRED = "These rules have already expired, so nothing was sent. Give them a later end and sign them again.";
 const NOT_YOURS = "These rules are for someone you are not an ally of, so nothing was sent.";
 const ONLY_VIEWER = "You can only read this person's record, so you cannot publish rules for them.";
@@ -210,12 +210,18 @@ function comparisonParts(answer, devices) {
     const note = "Not every device enforces every setting. The server made this comparison. To make it yourself, use vigilctl compare-policies.";
     return [...parts, textEl("p", note, "muted")];
 }
+/** The page on which the first rules of a person are signed. A browser does not send what is after `#`. */
+export function signingPage(userId) {
+    return `/rules-setup${userId === "" ? "" : `#${encodeURIComponent(userId)}`}`;
+}
 export function setupPublishRules(page) {
     const form = find("rules-form");
     const rulesFile = find("rules-file");
     const listFile = find("rules-list-file");
     const submitButton = find("rules-submit-btn");
     const summary = find("rules-summary");
+    const person = find("rules-person");
+    const signingLink = find("rules-sign-link");
     let users = [];
     let devices = [];
     let moderatorId = null;
@@ -273,6 +279,16 @@ export function setupPublishRules(page) {
         form.reset();
         summary.replaceChildren();
     }
+    /** Offers the people whom the moderator may sign rules for. */
+    function setPeople(whenNone) {
+        const previous = person.value;
+        const own = users.filter(({ role }) => canModeratorAct(role));
+        const options = own.map(({ id, display_name }) => new Option(display_name, id));
+        person.replaceChildren(...(options.length > 0 ? options : [new Option(whenNone, "")]));
+        if (own.some(({ id }) => id === previous))
+            person.value = previous;
+        signingLink.href = signingPage(person.value);
+    }
     /** Takes over who the moderator can publish for. Another moderator does not see what the last one chose. */
     function show(signedInId, knownUsers, knownDevices) {
         if (moderatorId !== null && moderatorId !== signedInId)
@@ -280,6 +296,7 @@ export function setupPublishRules(page) {
         moderatorId = signedInId;
         users = knownUsers;
         devices = knownDevices;
+        setPeople("Add a person first");
         submitButton.disabled = !users.some(({ role }) => canModeratorAct(role));
         void showChosen();
     }
@@ -289,6 +306,7 @@ export function setupPublishRules(page) {
         summary.replaceChildren();
         users = [];
         devices = [];
+        setPeople("Not loaded");
         submitButton.disabled = true;
     }
     async function submit() {
@@ -318,6 +336,9 @@ export function setupPublishRules(page) {
         else
             submitButton.disabled = false;
     }
+    person.addEventListener("change", () => {
+        signingLink.href = signingPage(person.value);
+    });
     rulesFile.addEventListener("change", () => void showChosen());
     return { form, show, showUnavailable, clear, submit };
 }

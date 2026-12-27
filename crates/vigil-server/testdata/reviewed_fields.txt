@@ -433,6 +433,9 @@ field AppsConfig.deny: Vec<String>
 field AssignModeratorReq.moderator_id: String
 field AssignModeratorReq.role: String
 field AssignModeratorReq.user_id: String
+field AssignedModerator.display_name: String
+field AssignedModerator.moderator_id: String
+field AssignedModerator.role: String
 field AssignedUserRecord.display_name: String
 field AssignedUserRecord.email: Option<String>
 field AssignedUserRecord.id: String
@@ -546,6 +549,8 @@ field DeviceHeaders.signature: String
 field DeviceHeaders.timestamp: String
 field DeviceLimits.device_id: String
 field DeviceLimits.device_name: String
+field DeviceReadiness.deadman_state: String
+field DeviceReadiness.device_id: String
 field DeviceRecord.deadman_state: String
 field DeviceRecord.device_pk_b64: String
 field DeviceRecord.id: String
@@ -993,6 +998,9 @@ field StarterProfileMetadata.name: String
 field StarterProfileMetadata.safesearch_summary: String
 field StarterProfileMetadata.summary: String
 field StarterProfileMetadata.tagline: String
+field StarterRules.name: String
+field StarterRules.policy: serde_json::Value
+field StarterRules.summary: String
 field StarterSites.sites: Vec<String>
 field Step.detail: String
 field Step.what: String

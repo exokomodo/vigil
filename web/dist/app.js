@@ -16,7 +16,9 @@ import { setupHeldPasscodes } from "./held-passcodes.js";
 import { holdersHtml, setupKeyChecks } from "./key-checks.js";
 import { lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
+import { setupModerators } from "./moderators.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
+import { setupReadiness } from "./readiness.js";
 import { recordViewText } from "./record-views.js";
 import { enrollerHtml } from "./device-enroller.js";
 import { setupPublishRules } from "./publish-rules.js";
@@ -129,6 +131,8 @@ const answerConsole = {
 };
 const addDevice = setupAddDevice({ request: apiFetch, setStatus, reload: loadDashboard });
 const alertChannels = setupAlertChannels({ request: apiFetch, setStatus });
+const moderators = setupModerators(answerConsole);
+const readiness = setupReadiness({ request: apiFetch });
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
 const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
     void loadModeratorKeyHolders(byId("mod-checkin-user").value);
@@ -209,6 +213,8 @@ async function loadDashboard(notice) {
         publishRules.show(data.moderator_id, users, distinct);
         void releaseDevice.show(data.moderator_id, users, distinct, data.release_keys ?? []);
         addDevice.show(data.moderator_id, users, data.devices);
+        void moderators.show(data.moderator_id, users);
+        readiness.show(deviceLabels(data.devices));
         void alertChannels.show(data.moderator_id);
         void loadLastBackup();
         void keyChecks.show();
@@ -226,6 +232,8 @@ async function loadDashboard(notice) {
         publishRules.showUnavailable();
         releaseDevice.showUnavailable();
         addDevice.showUnavailable();
+        moderators.showUnavailable();
+        readiness.showUnavailable();
         alertChannels.showUnavailable();
         keyChecks.showUnavailable();
         heldPasscodes.showUnavailable();
@@ -235,6 +243,7 @@ async function loadDashboard(notice) {
             publishRules.clear();
             releaseDevice.clear();
             addDevice.clear();
+            moderators.clear();
             alertChannels.clear();
             keyChecks.clear();
             showSessionControls();
@@ -1216,6 +1225,8 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(releaseDevice.form, releaseDevice.submit);
     onSubmit(addDevice.personForm, addDevice.submitPerson);
     onSubmit(addDevice.deviceForm, addDevice.submitDevice);
+    onSubmit(moderators.registerForm, moderators.submitRegister);
+    onSubmit(moderators.roleForm, moderators.submitRole);
     onSubmit(alertChannels.form, alertChannels.submit);
     onSubmit(alertChannels.emailForm, alertChannels.submitEmail);
     onSubmit(alertChannels.codeForm, alertChannels.submitCode);

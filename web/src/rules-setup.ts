@@ -1,0 +1,121 @@
+// The page on which an ally chooses and signs the first rules for somebody. It takes the signing key, so it may send
+// nothing: the signed rules leave it as a file that the ally saves, and publishes on the main page.
+
+import { textEl } from "./elements.js";
+import { KEY_PROBLEMS, KeyTextError } from "./key-text.js";
+import { showStatus } from "./status.js";
+import {
+  type StarterRules,
+  firstRules,
+  hasHours,
+  isUserId,
+  signRules,
+  userInAddress,
+} from "./starter-rules.js";
+
+function byId<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing element #${id}`);
+  return el as T;
+}
+
+const form = byId<HTMLFormElement>("sign-form");
+const person = byId<HTMLInputElement>("sign-person");
+const profile = byId<HTMLSelectElement>("sign-profile");
+const summary = byId<HTMLDivElement>("sign-summary");
+const exactRules = byId<HTMLPreElement>("sign-exact");
+const key = byId<HTMLInputElement>("sign-key");
+const result = byId<HTMLElement>("sign-result");
+const keyId = byId<HTMLElement>("sign-key-id");
+const file = byId<HTMLParagraphElement>("sign-file");
+
+const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const profiles: StarterRules[] = JSON.parse(byId("starter-rules").textContent ?? "[]");
+let payload: string | null = null;
+
+function say(message: string, isError = false): void {
+  showStatus(byId<HTMLDivElement>("sign-status"), message, isError);
+}
+
+function randomText(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Shows what would be signed. Any change makes new rules, so what is on the page is what the key signs. */
+function show(): void {
+  result.hidden = true;
+  file.replaceChildren();
+  const chosen = profiles[Number(profile.value)];
+  const userId = person.value.trim();
+  summary.replaceChildren();
+  payload = null;
+  exactRules.textContent = "Enter whose rules these are first.";
+  if (!chosen) return;
+  summary.append(textEl("p", chosen.summary));
+  if (hasHours(chosen)) {
+    summary.append(textEl("p", `The hours are in the time zone of this browser: ${timeZone}.`));
+  }
+  if (!isUserId(userId)) return;
+  payload = firstRules(chosen, userId, Math.floor(Date.now() / 1000), timeZone, randomText());
+  exactRules.textContent = JSON.stringify(JSON.parse(payload), null, 2);
+}
+
+async function sign(): Promise<void> {
+  if (payload === null) {
+    say("Enter the ID of the person. It starts with usr_, and the console fills it in when you come from there.", true);
+    return;
+  }
+  const toSign = payload;
+  try {
+    const signed = await signRules(toSign, key.value);
+    // The rules on the page changed while these were signed.
+    if (payload !== toSign) return;
+    const link = document.createElement("a");
+    link.href = `data:application/json,${encodeURIComponent(JSON.stringify(signed))}`;
+    link.download = "vigil-rules.signed.json";
+    link.className = "btn btn-primary";
+    link.textContent = "Save the Signed Rules";
+    file.replaceChildren(link);
+    keyId.textContent = signed.moderator_key_id;
+    key.value = "";
+    result.hidden = false;
+    say("The rules are signed, and your key is no longer on this page. Now save them");
+    result.querySelector("h2")?.focus();
+  } catch (err) {
+    say(
+      err instanceof KeyTextError
+        ? KEY_PROBLEMS[err.problem]
+        : "This browser cannot work with signing keys. Update it, or use vigilctl sign-policy.",
+      true
+    );
+  }
+}
+
+let pending = false;
+form.addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  if (pending) return;
+  pending = true;
+  void sign().finally(() => {
+    pending = false;
+  });
+});
+profile.addEventListener("change", show);
+person.addEventListener("input", show);
+window.addEventListener("pagehide", () => {
+  key.value = "";
+});
+
+if (window.isSecureContext) {
+  person.value = userInAddress(document.URL) ?? "";
+  profile.replaceChildren(...profiles.map(({ name }, index) => new Option(name, String(index))));
+  show();
+  form.hidden = false;
+  say("Nothing is signed until you press the button.");
+} else {
+  say(
+    "Open this page over HTTPS. On an unencrypted connection, someone on the network could change the page and read your key.",
+    true
+  );
+}
