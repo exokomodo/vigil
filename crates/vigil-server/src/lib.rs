@@ -29,6 +29,8 @@ pub mod held_passcodes;
 pub mod journal;
 pub mod key_checks;
 pub mod keys;
+pub mod list_fetch;
+mod list_page;
 pub mod login;
 pub mod mdm;
 pub mod mdm_signature;
@@ -67,6 +69,7 @@ use crate::clock::{ServerClock, SystemServerClock};
 use crate::db::Database;
 use crate::dns_gateway::{DEFAULT_QUERIES_PER_MINUTE, DnsGateway, query_limiter};
 use crate::email_alerts::EmailCodes;
+use crate::list_fetch::ListFetcher;
 use crate::login::PasswordChecker;
 use crate::metrics::{MetricsToken, ServerMetrics};
 use crate::notify::AlertDispatcher;
@@ -93,6 +96,8 @@ pub struct AppState {
     pub dns_limiter: SharedCounters,
     /// Counters for enrollment attempts from each source address.
     pub enroll_limiter: SharedCounters,
+    /// Counters for downloads of the original lists of sites from each source address.
+    pub list_text_limiter: SharedCounters,
     /// Email addresses that wait for the code that was sent there.
     pub email_codes: EmailCodes,
     /// Bounded records of refused requests from callers who are not signed in.
@@ -113,6 +118,8 @@ pub struct AppState {
     pub public_address: Option<PublicAddress>,
     /// Where the copies of the database are. Without it, no backup is known.
     pub backup_dir: Option<BackupDir>,
+    /// Fetches lists of sites. Without it, the server fetches none.
+    pub list_fetcher: Option<ListFetcher>,
 }
 
 impl AppState {
@@ -145,6 +152,7 @@ impl AppState {
             rate_limiter: RateLimiter::default(),
             dns_limiter: query_limiter(DEFAULT_QUERIES_PER_MINUTE),
             enroll_limiter: SharedCounters::new(api::ENROLL_SOURCE_LIMIT),
+            list_text_limiter: SharedCounters::new(list_page::LIST_TEXT_LIMIT),
             email_codes: EmailCodes::default(),
             refusals: RefusalLog::default(),
             password_checker: PasswordChecker::default(),
@@ -155,6 +163,7 @@ impl AppState {
             metrics_token: None,
             public_address: None,
             backup_dir: None,
+            list_fetcher: None,
         }
     }
 
@@ -211,6 +220,13 @@ impl AppState {
     #[must_use]
     pub fn with_backup_dir(mut self, dir: BackupDir) -> Self {
         self.backup_dir = Some(dir);
+        self
+    }
+
+    /// Fetch lists of sites with `fetcher`. [`list_fetch::spawn_list_fetcher`] starts it.
+    #[must_use]
+    pub fn with_list_fetcher(mut self, fetcher: ListFetcher) -> Self {
+        self.list_fetcher = Some(fetcher);
         self
     }
 

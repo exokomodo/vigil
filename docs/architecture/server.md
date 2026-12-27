@@ -70,6 +70,8 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `grant_limits.rs` | Re-export of the grant limits in `vigil-core` |
 | `refusals.rs` | Bounded records of refused requests |
 | `category_lists.rs`, `db/category_lists.rs` | [Compiled lists of sites](#category-lists), from a moderator to devices |
+| `list_fetch.rs`, `db/fetched_lists.rs` | [Lists of sites that the server fetches](#lists-that-the-server-fetches) |
+| `list_page.rs` | The page `/lists` with their licences and original texts |
 | `db/unlisted_sites.rs` | [Which devices can block unlisted sites](#rules-that-block-unlisted-sites), and whether they use the rules that say so |
 | `held_passcodes.rs`, `db/held_passcodes.rs` | Who holds a passcode for a device, handover and reminders |
 | `key_checks.rs`, `db/key_checks.rs` | [Key check-ups](#key-check-up-routes): challenges, answers and who holds which key |
@@ -147,6 +149,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `block_suggestions` | [What a user asks to have blocked](#suggesting-what-to-block): the choice, a note, and the answer with its reason |
 | `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
 | `category_lists` | [Compiled lists of sites](#category-lists) that a moderator uploaded for a user, by digest |
+| `list_sources`, `list_texts`, `fetched_lists`, `fetched_list_texts` | [Lists of sites that the server fetches](#lists-that-the-server-fetches): the state of each source, the original texts, the compiled lists, and what each was made of. The same for everybody |
 | `held_passcodes` | That a moderator holds a passcode for a device, of which kind, since when, and who takes over. Ended records stay. Never the passcode |
 | `usage_records` | Seconds in one app, or on one website in it, for one device and hour |
 | `usage_hours` | How much of an hour one device could not measure |
@@ -174,6 +177,7 @@ All routes are registered in `build_router` in `api.rs`.
 | --- | --- | --- |
 | Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/operator`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
 | Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles`, `/api/v1/block-choices` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
+| Licences of the lists of sites | `/lists`, `/lists/gpl-3.0.txt`, `/lists/texts/{sha256}` | None, because devices get these lists without anybody signing in. Nothing about a user. The original texts are limited to 30 an hour for each source address |
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session, or in the same header the setup token of an [organization](#adding-an-organization) |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
@@ -265,6 +269,7 @@ go only to the server's log, without user content. `tests/rejected_input.rs` che
 | --- | --- |
 | `/`, `/request/{id}`, `/operator` | Scripts, styles, images, requests and form submissions, all to this server only. No inline script or style |
 | `/key-setup`, `/rules-setup` | Their own scripts and styles, and no requests or form submissions |
+| `/lists` | Its style, and nothing else |
 | Everything else | Nothing |
 
 The server does not send `Strict-Transport-Security`, because it speaks plain HTTP. The reverse proxy that ends TLS
@@ -811,6 +816,26 @@ that `vigilctl` wrote, up to 64 MiB.
   denied categories or as its [list of known sites](./protocol.md#unlisted-sites).
 - `GET /api/v1/category-lists/{sha256}` gives a device the list if it was uploaded for the device's user, and otherwise a 404.
 
+#### Lists that the server fetches
+
+With `--fetch-lists true` the server fetches the sources in `data/list-sources.toml` itself and compiles all of them into
+one list for everybody. It is off by default (`FETCH_LISTS_BY_DEFAULT` in `list_fetch.rs`). Rules cannot be signed for
+this list in the console yet, and devices do not get it yet.
+
+- **Once a week for each source**, and after a day if that failed. Only over HTTPS, from the addresses in that file, and by
+  the [rules for alerts](#where-alerts-may-go) about public addresses. `--allow-alert-destination` makes no exception
+  here. No redirect is followed, a text has at most 32 MB, and a download at most five minutes.
+- **A bad answer never replaces a good list.** That is an error, a text that fails the checks of `vigilctl fetch-lists`, or
+  one with less than half of the sites of the last. The last good text stays in use with its own date, the other
+  sources are still renewed, and the operator sees the problem.
+- **What is kept:** the newest list, those that a policy in force names, and those replaced in the last two weeks, so that
+  rules signed for them can still be published. Each stays with its original texts, which takes about 28 MB for a list.
+- **Memory:** one text is in memory at a time. On 2026-12-27, a release build that fetched and compiled all sources used at
+  most 104 MB, and 47 MB afterwards. Without the lists it used at most 31 MB.
+- **Licences:** some lists are under the GPL. The page `/lists` has the licence, the credits and the original texts of every
+  list that is kept.
+- **Privacy:** the publishers see the address of the server, and nothing about a user.
+
 #### Who opened a record
 
 Each route that shows a moderator a user's record calls `record_view` in `api.rs` after reading the data. It adds a
@@ -906,7 +931,8 @@ ends the sessions, and create the account again. The server can keep running for
 
 The operator signs in at `/operator`. `GET /api/v1/operator/status` returns the server's version, start and time, the
 [check states](#health-and-metrics), the time of the last sweep, the size of the database, the counts of delivered, failed,
-dropped and waiting alerts, and the [age of the last backup](#age-of-the-last-backup). What is not known is null or
+dropped and waiting alerts, the [age of the last backup](#age-of-the-last-backup), and for each [list of sites that the server
+fetches](#lists-that-the-server-fetches) when that last worked and why not since. What is not known is null or
 `unknown`. It names no user, device or moderator and does not count them. Free disk space is not in it.
 
 - **Accounts and sessions have their own tables.** The code that checks a moderator's, a user's or a device's credentials

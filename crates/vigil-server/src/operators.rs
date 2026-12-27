@@ -20,6 +20,7 @@ use crate::api::{ApiError, extract_bearer_token, generate_random_token};
 use crate::backups::LastBackupResp;
 use crate::db::{Database, DbError, OperatorAccount, hash_password};
 use crate::keys::create_private_file;
+use crate::list_fetch::ListProblem;
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome};
 use crate::metrics::{Readiness, readiness};
 use crate::rate_limit::RateLimit;
@@ -290,6 +291,16 @@ struct AlertCounts {
     waiting: usize,
 }
 
+/// How a source of the lists of sites is doing.
+#[derive(Debug, Serialize)]
+struct ListSourceResp {
+    id: String,
+    /// When its last good text was fetched. Null if there is none.
+    fetched_at: Option<u64>,
+    /// Why the last attempt failed. Null if it did not, or if there was none.
+    problem: Option<ListProblem>,
+}
+
 /// Everything that an operator can see. States, counts, sizes and times of the server itself. A new field must not
 /// be about a user, a device or a moderator, not even as a number.
 #[derive(Debug, Serialize)]
@@ -303,6 +314,25 @@ struct ServerStatusResp {
     database_bytes: u64,
     alerts: AlertCounts,
     last_backup: LastBackupResp,
+    /// Null if the server fetches no lists.
+    list_sources: Option<Vec<ListSourceResp>>,
+}
+
+fn list_sources(state: &AppState) -> Result<Option<Vec<ListSourceResp>>, DbError> {
+    let Some(fetcher) = &state.list_fetcher else {
+        return Ok(None);
+    };
+    let sources = fetcher.sources().iter().map(|source| {
+        let stored = state.db.list_source(&source.id)?;
+        Ok(ListSourceResp {
+            id: source.id.clone(),
+            fetched_at: stored
+                .as_ref()
+                .and_then(|s| Some(s.text.as_ref()?.fetched_at)),
+            problem: stored.and_then(|s| s.problem),
+        })
+    });
+    sources.collect::<Result<_, _>>().map(Some)
 }
 
 /// Not recorded as a view, because it shows no record.
@@ -328,5 +358,6 @@ async fn status(
             waiting: deliveries.waiting,
         },
         last_backup: LastBackupResp::new(last_backup, now),
+        list_sources: list_sources(&state)?,
     }))
 }

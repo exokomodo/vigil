@@ -18,6 +18,7 @@ use vigil_server::email_alerts::{MAIL_ACCOUNT_ENV, MailAccount};
 use vigil_server::keys::{
     KeyError, KeySource, SERVER_KEYS_ENV, open_database, open_used_database, replace_lost_keys,
 };
+use vigil_server::list_fetch::{FETCH_LISTS_BY_DEFAULT, ListFetcher, spawn_list_fetcher};
 use vigil_server::metrics::{METRICS_TOKEN_ENV, MetricsToken};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::operators::{create_operator, remove_operator};
@@ -105,6 +106,17 @@ struct Args {
     /// times of the files, never their content. Without it, the console says that no backup is known.
     #[arg(long, value_name = "PATH")]
     backup_dir: Option<PathBuf>,
+
+    /// Fetch the recommended lists of sites once a week, from their publishers and over HTTPS, and make one list of
+    /// them for everybody. The publishers see the address of this server, and nothing about a user. Devices use the
+    /// list only if their signed rules name it.
+    #[arg(
+        long,
+        value_name = "true|false",
+        action = clap::ArgAction::Set,
+        default_value_t = FETCH_LISTS_BY_DEFAULT
+    )]
+    fetch_lists: bool,
 
     /// Without a command, run the server.
     #[command(subcommand)]
@@ -256,6 +268,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(dir) = args.backup_dir {
         state = state.with_backup_dir(BackupDir::new(dir));
     }
+    if args.fetch_lists {
+        state = state.with_list_fetcher(ListFetcher::bundled()?);
+    }
     let mail_account = MailAccount::from_operator(
         std::env::var_os(MAIL_ACCOUNT_ENV),
         args.mail_account_file.as_deref(),
@@ -288,6 +303,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Duration::from_secs(args.sweep_interval_sec.max(5)),
     );
 
+    let list_fetcher = state
+        .list_fetcher
+        .clone()
+        .map(|fetcher| spawn_list_fetcher(Arc::clone(&state), fetcher));
+
     let listener = TcpListener::bind(args.listen).await?;
     tracing::info!(
         listen = %listener.local_addr()?,
@@ -312,6 +332,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         () = stop_requested() => tracing::info!("stopping: finishing the alerts under way"),
     }
     scheduler.abort();
+    if let Some(list_fetcher) = list_fetcher {
+        list_fetcher.abort();
+    }
     dispatcher.stop().await;
     Ok(())
 }

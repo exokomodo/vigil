@@ -50,6 +50,7 @@ use crate::grant_limits::check_grant_limits;
 use crate::held_passcodes;
 use crate::journal;
 use crate::key_checks::{self, KeyHolders, key_holders_of};
+use crate::list_page;
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::mdm;
 use crate::metrics;
@@ -431,6 +432,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::block_suggestions::routes())
         .merge(email_alerts::routes())
         .merge(category_lists::routes())
+        .merge(list_page::routes())
         .merge(crate::policy_compare::routes())
         .merge(crate::policy_history::routes())
         .merge(crate::excluded_sites::routes())
