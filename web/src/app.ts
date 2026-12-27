@@ -23,6 +23,7 @@ import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "
 import { setupReadiness } from "./readiness.js";
 import { type ModeratorViews, recordViewText } from "./record-views.js";
 import { type DeviceEnroller, enrollerHtml } from "./device-enroller.js";
+import { setupLimitsEditor } from "./limits-editor.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
 import {
@@ -385,6 +386,7 @@ const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
 });
 const releaseDevice = setupReleaseDevice(answerConsole);
 const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
+const limitsEditor = setupLimitsEditor({ request: apiFetch, setStatus });
 const ruleChanges = setupRuleChanges("user", { request: userFetch, setStatus: setUserStatus });
 const modRuleChanges = setupRuleChanges("mod", { request: apiFetch, setStatus });
 const modReviews = setupModeratorReviews({
@@ -487,6 +489,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     renderEvents(data);
     renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
     publishRules.show(data.moderator_id, users, distinct);
+    limitsEditor.show(data.moderator_id, users, distinct);
     void releaseDevice.show(data.moderator_id, users, distinct, data.release_keys ?? []);
     addDevice.show(data.moderator_id, users, data.devices);
     void moderators.show(data.moderator_id, users);
@@ -506,6 +509,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     syncOfflineRoleControls([]);
     syncSelectedUserRole(undefined);
     publishRules.showUnavailable();
+    limitsEditor.showUnavailable();
     releaseDevice.showUnavailable();
     addDevice.showUnavailable();
     moderators.showUnavailable();
@@ -518,6 +522,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
       sessionToken = null;
       publishRules.clear();
+      limitsEditor.clear();
       releaseDevice.clear();
       addDevice.clear();
       moderators.clear();
@@ -1645,6 +1650,7 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(askAccess.form, askAccess.submit);
   onSubmit(ownSuggestions.form, ownSuggestions.submit);
   onSubmit(publishRules.form, publishRules.submit);
+  onSubmit(limitsEditor.form, limitsEditor.submit);
   onSubmit(releaseDevice.form, releaseDevice.submit);
   onSubmit(addDevice.personForm, addDevice.submitPerson);
   onSubmit(addDevice.deviceForm, addDevice.submitDevice);

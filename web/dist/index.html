@@ -294,6 +294,70 @@
       </div>
 
       <div class="card">
+        <h2>Time Limits for Apps</h2>
+        <p class="muted">Change how long and when apps may be used. Choose the latest signed rules from your own computer. This page changes only the limits in them and gives you a new file, which you sign there and publish below. Everything else in the rules stays as it is, curfews included. Your key never belongs here.</p>
+        <details class="details-box">
+          <summary>What devices do with a limit today</summary>
+          <ul>
+            <li><strong>No device closes an app that is already running when its limit is reached.</strong> Nothing can warn the user before it closes yet.</li>
+            <li><strong>Linux</strong> measures the limits and tells you when one is reached and gone past. If a strict limit is reached and the app is opened again, Vigil closes it, though not terminals, the desktop and a few others. It counts only while Vigil can see which app is in front, and knows only which apps are browsers, finance, health or system. For other kinds, write down the IDs of the apps. A limit that names one browser can miss time, so choose the kind browsers instead.</li>
+            <li><strong>Websites</strong> count toward minutes a day on Linux, where Vigil's browser extension is connected. Vigil closes no website because of a limit.</li>
+            <li><strong>Android</strong> blocks an app only if a strict limit has blocked hours that leave no minute of the week open. The limit has to name the app by its package name, or the kind gambling, which covers about 70 well-known betting apps. The phone has to be set up with Vigil as device owner. It does nothing with other limits.</li>
+            <li><strong>iPhone, iPad, Mac and Windows</strong> do nothing with limits.</li>
+          </ul>
+        </details>
+        <div class="form-stack held-start">
+          <label>The latest signed rules
+            <input id="limits-file" name="limits_rules" type="file" accept=".json,application/json" autocomplete="off" disabled>
+          </label>
+        </div>
+        <div id="limits-now" class="held-start" aria-live="polite"></div>
+        <form id="limit-form" method="post" class="form-stack held-start" novalidate hidden>
+          <h3 id="limit-heading">A New Limit</h3>
+          <div id="limit-id-box" class="form-stack">
+            <label>Name of the limit, such as social-evening
+              <input id="limit-id" name="limit_id" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64">
+            </label>
+          </div>
+          <fieldset id="limit-categories" class="check-group"></fieldset>
+          <label>IDs of single apps, one on each line
+            <textarea id="limit-apps" name="limit_apps" rows="3" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea>
+          </label>
+          <p class="muted field-note">All of these count together. Leave a field below empty if the limit has no such rule.</p>
+          <label>Minutes a day
+            <input id="limit-minutes" name="limit_minutes" type="text" inputmode="numeric" autocomplete="off">
+          </label>
+          <label>Time on websites of the same kinds
+            <select id="limit-websites" name="limit_websites">
+              <option value="no">Does not count</option>
+              <option value="yes">Counts toward the minutes a day</option>
+            </select>
+          </label>
+          <div id="limit-hours" class="form-stack"></div>
+          <div class="actions"><button id="limit-add-hours" type="button" class="btn">Add Blocked Hours</button></div>
+          <p class="muted field-note">Hours are local time on the device. If they end earlier than they start, they go on into the next morning. The same time twice means the whole day.</p>
+          <label>Opens a day
+            <input id="limit-opens" name="limit_opens" type="text" inputmode="numeric" autocomplete="off">
+          </label>
+          <label>Minutes of break after each use
+            <input id="limit-break" name="limit_break" type="text" inputmode="numeric" autocomplete="off">
+          </label>
+          <label>When the limit is reached
+            <select id="limit-mode" name="limit_mode">
+              <option value="strict">Strict: meant to block</option>
+              <option value="soft">Only warn</option>
+            </select>
+          </label>
+          <p id="limit-problem" class="form-problem" role="alert"></p>
+          <div class="actions">
+            <button type="submit" class="btn btn-primary">Keep This Limit</button>
+            <button id="limit-cancel" type="button" class="btn">Cancel</button>
+          </div>
+        </form>
+        <div id="limits-result" class="held-start" aria-live="polite"></div>
+      </div>
+
+      <div class="card">
         <h2>Publish Signed Rules</h2>
         <h3>Sign the First Rules</h3>
         <p class="muted">Somebody new has no rules, and a device without rules blocks nothing. Choose a starter profile and sign it on a page that cannot send your key. It gives you a file to publish below.</p>

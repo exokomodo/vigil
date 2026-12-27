@@ -188,6 +188,9 @@ column key_check_challenges.challenge_id TEXT clear
 column key_check_challenges.expires_at INTEGER clear
 column key_check_challenges.issued_at INTEGER clear
 column key_check_challenges.moderator_id TEXT clear
+column key_check_reminders.last_sent_at INTEGER clear
+column key_check_reminders.moderator_key_id TEXT clear
+column key_check_reminders.sent INTEGER clear
 column key_proofs.moderator_key_id TEXT clear
 column key_proofs.proven_at INTEGER clear
 column log_chain.chain_id TEXT clear

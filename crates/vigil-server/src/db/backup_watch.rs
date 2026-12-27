@@ -3,9 +3,9 @@
 use rusqlite::{OptionalExtension as _, params};
 use vigil_core::TelemetrySeverity;
 
-use super::{Database, DbError, channel_takes, from_i64, to_i64};
+use super::{Database, DbError, from_i64, to_i64};
 use crate::backups::STOPPED_AFTER_SECS;
-use crate::notify::{ABOUT_NOTHING, AlertKind, NoticeKind};
+use crate::notify::{AlertKind, NoticeKind};
 
 const STOPPED: &str = AlertKind::Notice(NoticeKind::BackupsStopped).as_str();
 const RUN_AGAIN: &str = AlertKind::Notice(NoticeKind::BackupsRunAgain).as_str();
@@ -62,33 +62,17 @@ impl Database {
             if stopped == was_stopped {
                 return Ok(None);
             }
-            let (notice, kind) = if stopped {
-                (NoticeKind::BackupsStopped, STOPPED)
+            let notice = if stopped {
+                NoticeKind::BackupsStopped
             } else {
-                (NoticeKind::BackupsRunAgain, RUN_AGAIN)
+                NoticeKind::BackupsRunAgain
             };
             // What a channel still lacks is out of date now.
             conn.execute(
                 "DELETE FROM alert_retries WHERE kind IN (?1, ?2)",
                 params![STOPPED, RUN_AGAIN],
             )?;
-            let channels = conn
-                .prepare("SELECT id, enabled, min_severity FROM alert_channels")?
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        channel_takes(row.get(1)?, &row.get::<_, String>(2)?, SEVERITY),
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            for (channel_id, _) in channels.into_iter().filter(|(_, takes)| *takes) {
-                conn.execute(
-                    "INSERT INTO alert_retries
-                         (channel_id, user_id, device_id, kind, severity, raised_at, attempts, next_attempt_at)
-                     VALUES (?1, ?2, ?2, ?3, ?4, ?5, 0, ?5)",
-                    params![channel_id, ABOUT_NOTHING, kind, SEVERITY.as_str(), to_i64(now)],
-                )?;
-            }
+            tx.queue_message(None, AlertKind::Notice(notice), SEVERITY, now)?;
             Ok(Some(notice))
         })
     }

@@ -71,6 +71,9 @@ before you add anything, and reuse what is there.
   Never put it in a request, a URL, storage, a log or an input. An input could be saved by a password manager and
   offered at sign-in. [`held-passcodes.md`](../docs/held-passcodes.md) lists the vendor pages behind its instructions,
   so change both together.
+- **Rules to be signed come from the moderator's own file**, never from the server. `web/src/limits-editor.ts` edits
+  them, keeps every setting that it does not know, and refuses rules that it cannot write back exactly.
+  [`server.md`](../docs/architecture/server.md#editing-time-limits) says why.
 - **Announce what happened.** Status messages go through `web/src/status.ts`, which has one live region for news and one
   for errors. Each view has its own banner: a message belongs to the view that caused it, whichever one is open, and
   nothing from a moderator's session goes into the user's. The tabs follow the ARIA tab pattern, so keep the roles and the arrow keys.

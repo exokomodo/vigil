@@ -247,6 +247,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/assets/block-suggestions.js",
             get(web::block_suggestions_js),
         )
+        .route("/assets/limit-rules.js", get(web::limit_rules_js))
+        .route("/assets/limits-editor.js", get(web::limits_editor_js))
         .route("/assets/publish-rules.js", get(web::publish_rules_js))
         .route("/assets/release-device.js", get(web::release_device_js))
         .route("/assets/release-text.js", get(web::release_text_js))
