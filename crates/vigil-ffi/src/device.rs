@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    ClockHealth, CryptoError, DeviceClock, DevicePublicKey, EnrollmentAnswer, EnrollmentError,
-    EnrollmentRequest, GrantNotUsable, GrantRefusal, GrantUses, HeartbeatPayload,
-    HeartbeatResponse, ModeratorPublicKey, ProtectionTier, ReleaseKeyHolders, SendOrder,
+    ANSWER_SIGNATURE_FIELD, AnswerRecord, ClockHealth, CryptoError, DeviceClock, DevicePublicKey,
+    EnrollmentAnswer, EnrollmentError, EnrollmentRequest, GrantNotUsable, GrantRefusal, GrantUses,
+    HeartbeatPayload, ModeratorPublicKey, ProtectionTier, ReleaseKeyHolders, SendOrder,
     ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetrySeverity, UnlockGrant,
     attach_heartbeat_signature, check_device_grant, check_grant_usable, check_release_holders,
     device_request_signing_message, device_short_id, heartbeat_may_be_recorded,
-    heartbeat_signing_message, next_heartbeat_wait, records_use, verify_server_time,
+    heartbeat_signing_message, next_heartbeat_wait, records_use, verify_heartbeat_answer,
 };
 
 use crate::{BASE64_STANDARD, FfiError, requests, run_ffi_json};
@@ -316,10 +316,12 @@ struct SettleFailedHeartbeatResponse {
     last_seq: u64,
 }
 
-/// JSON request payload for `vigil_ffi_verify_heartbeat_answer`. Every field is required.
+/// JSON request payload for `vigil_ffi_verify_heartbeat_answer`. Every field is required but the last two, which go
+/// together.
 #[derive(Debug, Deserialize)]
 struct VerifyHeartbeatAnswerRequest {
-    answer: HeartbeatResponse,
+    /// As it arrived, with the fields that this version does not know.
+    answer: serde_json::Value,
     device_id: String,
     server_pk_b64: String,
     clock: DeviceClock,
@@ -332,6 +334,24 @@ struct VerifyHeartbeatAnswerRequest {
     heartbeat_interval_sec: u64,
     /// The uses that the device has saved.
     grant_uses: GrantUses,
+    /// The body that `vigil_ffi_finish_heartbeat` returned and that was sent. Without it, nobody can tell whether the
+    /// answer belongs to it.
+    #[serde(default)]
+    request_body_b64: Option<String>,
+    /// What the device has saved, or `{}` if there is nothing yet.
+    #[serde(default)]
+    answer_record: Option<AnswerRecord>,
+}
+
+/// Something that the device has to report.
+#[derive(Debug, Serialize)]
+struct Finding {
+    #[serde(rename = "tamper_kind")]
+    kind: TamperEventKind,
+    #[serde(rename = "tamper_severity")]
+    severity: TelemetrySeverity,
+    #[serde(rename = "tamper_metadata")]
+    metadata: serde_json::Value,
 }
 
 /// JSON response data for `vigil_ffi_verify_heartbeat_answer`.
@@ -348,8 +368,12 @@ struct VerifyHeartbeatAnswerResponse {
     next_heartbeat_sec: u64,
     /// To save together with the time. Uses end sooner if time was set back.
     grant_uses: GrantUses,
-    /// By how much the server's time set trusted time back.
+    /// By how much the server's time set trusted time back, or makes it wait.
     set_back_secs: u64,
+    /// To save together with the time. `None` if the request had none.
+    answer_record: Option<AnswerRecord>,
+    /// To report, besides what the reading says.
+    findings: Vec<Finding>,
     #[serde(flatten)]
     reading: ClockReading,
 }
@@ -597,36 +621,68 @@ fn handle_verify_heartbeat_answer(
     mut req: VerifyHeartbeatAnswerRequest,
 ) -> Result<VerifyHeartbeatAnswerResponse, FfiError> {
     let server_key = ServerPublicKey::from_base64url(&req.server_pk_b64)?;
-    verify_server_time(
+    let request_body = match (&req.request_body_b64, &req.answer_record) {
+        (Some(body), Some(_)) => decode_b64("request_body_b64", body)?,
+        (None, None) => {
+            // A caller from before the signature of the answer. Only that of the time is checked for it.
+            if let Some(fields) = req.answer.as_object_mut() {
+                fields.remove(ANSWER_SIGNATURE_FIELD);
+            }
+            Vec::new()
+        }
+        _ => {
+            return Err("request_body_b64 and answer_record go together"
+                .to_owned()
+                .into());
+        }
+    };
+    let verified = verify_heartbeat_answer(
         &server_key,
         &req.device_id,
-        req.answer.server_unix_ts,
-        req.answer.latest_policy_version,
-        &req.answer.server_time_sig_ed25519,
-    )?;
-    let anchored = req.clock.anchor(
-        req.answer.server_unix_ts,
+        &request_body,
+        req.answer.to_string().as_bytes(),
+    )
+    .map_err(|e| match e {
+        CryptoError::InvalidPayloadJson(e) => FfiError::from(crate::unreadable_json(&e)),
+        e => e.into(),
+    })?;
+    let mut record = req.answer_record.clone().unwrap_or_default();
+    let taken = req.clock.take_answer(
+        &verified,
+        &mut record,
         req.asked_at_monotonic_secs,
         req.answered_after_secs,
         req.wall_unix_ts,
     );
-    req.grant_uses.set_back(anchored.set_back_secs);
-    // A time from before the request does not belong to an answer to it.
-    let acknowledged = req.answer.server_unix_ts >= anchored.health.trusted_now();
+    req.grant_uses.set_back(taken.anchored.set_back_secs);
+    let answer = verified.answer;
     Ok(VerifyHeartbeatAnswerResponse {
-        acknowledged,
-        fetch_policy: req.answer.latest_policy_version > req.active_policy_version,
-        fetch_grants: !req.answer.pending_grant_ids.is_empty(),
-        usage_schema_version: req.answer.usage_schema_version,
+        acknowledged: taken.acknowledged,
+        fetch_policy: answer.latest_policy_version > req.active_policy_version,
+        fetch_grants: !answer.pending_grant_ids.is_empty(),
+        usage_schema_version: answer.usage_schema_version,
         next_heartbeat_sec: next_heartbeat_wait(
             Duration::from_secs(req.heartbeat_interval_sec),
             // An answer from before the request says nothing about now.
-            req.answer.next_heartbeat_sec.filter(|_| acknowledged),
+            answer.next_heartbeat_sec.filter(|_| taken.acknowledged),
         )
         .as_secs(),
         grant_uses: req.grant_uses,
-        set_back_secs: anchored.set_back_secs,
-        reading: ClockReading::new(req.clock, anchored.health),
+        set_back_secs: taken.anchored.set_back_secs,
+        answer_record: req.answer_record.map(|_| record),
+        findings: taken
+            .findings
+            .iter()
+            .map(|finding| {
+                let (kind, severity, metadata) = finding.event();
+                Finding {
+                    kind,
+                    severity,
+                    metadata,
+                }
+            })
+            .collect(),
+        reading: ClockReading::new(req.clock, taken.anchored.health),
     })
 }
 

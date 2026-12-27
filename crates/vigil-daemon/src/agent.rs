@@ -20,17 +20,18 @@ use uuid::Uuid;
 use vigil_core::usage::local_day;
 use vigil_core::usage_collect::{categorize_app, identify_app};
 use vigil_core::{
-    AppCategory, AppId, AppsConfig, BrowserProblem, CategoryReport, Challenge, ClockHealth,
-    ContentAnalysisState, CryptoError, Decision, DecisionReason, DeviceClock, DeviceKeypair,
-    EnrollmentAnswer, EnrollmentError, EnrollmentRequest, GrantRefusal, GrantUses, HealthFlags,
-    HeartbeatPayload, HeartbeatResponse, JournalRecord, LimitProblemReason, ModeratorPublicKey,
-    OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator,
-    PolicyTarget, PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey,
-    SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity,
-    UnlockGrant, UsageAggregator, UsageReport, VerifiedPolicy, check_device_grant,
+    Anchored, AnswerRecord, AnswerTaken, AppCategory, AppId, AppsConfig, BrowserProblem,
+    CategoryReport, Challenge, ClockHealth, ContentAnalysisState, CryptoError, Decision,
+    DecisionReason, DeviceClock, DeviceKeypair, EnrollmentAnswer, EnrollmentError,
+    EnrollmentRequest, GrantRefusal, GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse,
+    JournalRecord, LimitProblemReason, ModeratorPublicKey, OfflineAction, OfflineError,
+    OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget,
+    PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey, SignedEnvelope,
+    TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, UnlockGrant,
+    UsageAggregator, UsageReport, VerifiedHeartbeatAnswer, VerifiedPolicy, check_device_grant,
     check_release_holders, device_short_id, heartbeat_may_be_recorded, records_use,
-    sign_device_request, sign_heartbeat, verify_policy, verify_policy_with_unlisted_sites,
-    verify_server_time,
+    sign_device_request, sign_heartbeat, verify_heartbeat_answer, verify_policy,
+    verify_policy_with_unlisted_sites,
 };
 
 use crate::app_limits::{AppLimitTracker, Moment, unnamed_browser};
@@ -321,6 +322,8 @@ pub struct DaemonAgent {
     offline_verifier: OfflineVerifier,
     policy_guard: PolicyVersionGuard,
     clock: DeviceClock,
+    /// What the clock has to remember about the answers of the server.
+    answer_record: AnswerRecord,
     nft_config: NftablesConfig,
     firewall: FirewallWatchdog,
     dns_proxy: Arc<DnsProxy>,
@@ -510,6 +513,7 @@ impl DaemonAgent {
         agent.offline_counter = offline_counter;
         agent.offline_verifier = agent.offline_verifier.resuming_after(offline_counter);
         agent.pending_events = state.outbox;
+        agent.answer_record = state.answer_record;
         agent.unreadable_grants = state.unreadable_grants;
         agent.refused_releases = state.refused_releases;
         agent.refused_policy = state.refused_policy;
@@ -645,12 +649,20 @@ impl DaemonAgent {
             firewall_backend,
             upstream_resolver,
         );
-        agent.anchor_clock(
+        let own_clock = agent
+            .clock
+            .clone()
+            .check(monotonic_now_secs, wall_now_unix_ts);
+        let anchored = agent.clock.anchor(
             enrolled.server_unix_ts,
             monotonic_now_secs,
-            answered_after,
+            answered_after.as_secs(),
             wall_now_unix_ts,
         );
+        agent.follow_clock(anchored, false, own_clock);
+        if enrolled.server_unix_ts >= anchored.health.trusted_now() {
+            agent.note_server_time(enrolled.server_unix_ts);
+        }
         // The device has to be saved before anything else can fail.
         agent.use_store(store, GrantUses::default());
         if let Some(store) = &agent.store {
@@ -762,6 +774,7 @@ impl DaemonAgent {
             limit_watch,
             server_reads_limits: false,
             journal: None,
+            answer_record: AnswerRecord::default(),
         }
     }
 
@@ -834,24 +847,45 @@ impl DaemonAgent {
         }
     }
 
-    /// Set trusted time to `server_unix_ts`, whose answer came `answered_after` the clocks were read,
-    /// which was at `asked_at`. Returns whether the time was accepted. One from before the request is not: the clock
-    /// then counts as tampered with, and nothing else in the answer says what the server knows now.
-    fn anchor_clock(
+    /// Take over the time in `answer`, which came `answered_after` the clocks were read, which was at `asked_at`.
+    /// Report what is wrong with it.
+    fn take_answer(
         &mut self,
-        server_unix_ts: u64,
+        answer: &VerifiedHeartbeatAnswer,
         asked_at: u64,
         answered_after: Duration,
         wall_unix_ts: u64,
-    ) -> bool {
+    ) -> AnswerTaken {
         let was_confirmed = self.clock.is_confirmed();
         let own_clock = self.clock.clone().check(asked_at, wall_unix_ts);
-        let anchored = self.clock.anchor(
-            server_unix_ts,
+        let taken = self.clock.take_answer(
+            answer,
+            &mut self.answer_record,
             asked_at,
             answered_after.as_secs(),
             wall_unix_ts,
         );
+        self.follow_clock(taken.anchored, was_confirmed, own_clock);
+        for finding in &taken.findings {
+            let (kind, severity, metadata) = finding.event();
+            tracing::warn!(%metadata, "the server's answer has to be reported");
+            self.pending_events.push(TelemetryEvent {
+                event_id: format!("evt_{}", Uuid::new_v4().simple()),
+                ts: taken.anchored.health.trusted_now(),
+                severity,
+                kind,
+                metadata,
+            });
+        }
+        if taken.acknowledged {
+            self.note_server_time(answer.answer.server_unix_ts);
+        }
+        taken
+    }
+
+    /// Have everything go by trusted time as the server's answer left it. Before, the clock said `own_clock`, and
+    /// `was_confirmed` whether the server had confirmed that.
+    fn follow_clock(&mut self, anchored: Anchored, was_confirmed: bool, own_clock: ClockHealth) {
         // First, so that nothing begins by the old time any more.
         self.dns_proxy.set_clock_health(anchored.health);
         if anchored.set_back_secs > 0 {
@@ -861,15 +895,10 @@ impl DaemonAgent {
             self.app_limits
                 .confirm_time(anchored.health.trusted_now(), own_clock.trusted_now());
         }
-        let accepted = server_unix_ts >= anchored.health.trusted_now();
-        if accepted {
-            self.note_server_time(server_unix_ts);
-        }
-        accepted
     }
 
-    /// Trusted time was set back by `secs` to `now`. Whatever was begun by it ends that much sooner, so that
-    /// it does not last longer than it would have.
+    /// Trusted time was set back by `secs` to `now`, or waits there for as long. Whatever was begun by it ends that
+    /// much sooner, so that it does not last longer than it would have.
     fn shorten_what_runs(&mut self, secs: u64, now: u64) {
         self.dns_proxy.grant_ledger().set_back(secs);
         self.app_limits.set_back(secs, now);
@@ -924,6 +953,7 @@ impl DaemonAgent {
         state.offline_counter = self.offline_counter;
         state.clock_high_water = self.clock.high_water_unix_ts();
         state.clock_confirmed = Some(self.clock.confirmed_unix_ts());
+        state.answer_record.clone_from(&self.answer_record);
         state.policy.clone_from(&self.policy_envelope);
         state.outbox = self.pending_events.clone();
         state.unreadable_grants.clone_from(&self.unreadable_grants);
@@ -1717,7 +1747,7 @@ impl DaemonAgent {
             usage: usage.clone(),
         };
 
-        let hb_resp = match self.post_heartbeat(payload, wall_unix_ts).await {
+        let answer = match self.post_heartbeat(payload, wall_unix_ts).await {
             Ok(response) => response,
             Err(failure) => {
                 // The server may have been replaced by one that refuses usage.
@@ -1730,14 +1760,15 @@ impl DaemonAgent {
             }
         };
         // First, because only an answer to this heartbeat acknowledges what it carried.
-        let acknowledged = self.anchor_clock(
-            hb_resp.server_unix_ts,
-            monotonic_secs,
-            began.elapsed(),
-            wall_unix_ts,
-        );
+        let taken = self.take_answer(&answer, monotonic_secs, began.elapsed(), wall_unix_ts);
+        let acknowledged = taken.acknowledged;
+        let hb_resp = answer.answer;
         if acknowledged {
-            self.acknowledge_events(&hb_resp, &batch, wall_unix_ts);
+            self.acknowledge_events(&batch, wall_unix_ts);
+            if taken.is_server_time {
+                self.browser_state
+                    .send_modify(|state| state.set_time(&hb_resp));
+            }
             self.acknowledge_usage(&hb_resp, usage.as_ref(), records_sent, wall_unix_ts);
         } else {
             self.keep_after_refusal(usage.is_some());
@@ -1778,7 +1809,7 @@ impl DaemonAgent {
             unenrolled,
             acknowledged,
             more_to_report: if acknowledged {
-                self.has_unsent_events() || clock_was_unknown
+                self.has_unsent_events() || (clock_was_unknown && self.clock.is_confirmed())
             } else {
                 self.has_never_sent_events()
             },
@@ -1786,13 +1817,11 @@ impl DaemonAgent {
         })
     }
 
-    /// Forget the events in `sent` and the counters, which `answer` acknowledges, and note when that was.
-    fn acknowledge_events(&mut self, answer: &HeartbeatResponse, sent: &Batch, now: u64) {
+    /// Forget the events in `sent` and the counters, which the server acknowledged, and note when that was.
+    fn acknowledge_events(&mut self, sent: &Batch, now: u64) {
         self.pending_events.acknowledge(sent);
         self.pending_events.acknowledge_counters();
         self.last_heartbeat_ack_at = Some(now);
-        self.browser_state
-            .send_modify(|state| state.set_time(answer));
     }
 
     /// The clock refused the time of the answer. What the heartbeat carried stays, and the next one begins with what
@@ -1985,7 +2014,7 @@ impl DaemonAgent {
         &self,
         payload: HeartbeatPayload,
         wall_unix_ts: u64,
-    ) -> Result<HeartbeatResponse, SendFailure> {
+    ) -> Result<VerifiedHeartbeatAnswer, SendFailure> {
         let not_sent = |error| SendFailure {
             error,
             maybe_recorded: false,
@@ -1994,7 +2023,7 @@ impl DaemonAgent {
             sign_heartbeat(payload, &self.device_keypair).map_err(|e| not_sent(e.into()))?;
         let body_bytes = serde_json::to_vec(&signed_hb).map_err(|e| not_sent(e.into()))?;
         let resp = self
-            .signed_post("/api/v1/heartbeat", wall_unix_ts, body_bytes)
+            .signed_post("/api/v1/heartbeat", wall_unix_ts, body_bytes.clone())
             .await
             .map_err(|e| SendFailure {
                 maybe_recorded: !e.is_connect(),
@@ -2011,16 +2040,11 @@ impl DaemonAgent {
             });
         }
 
-        let hb_resp: HeartbeatResponse = resp.json().await.map_err(|e| http_error(&e))?;
-        verify_server_time(
-            &self.server_pk,
-            &self.device_id,
-            hb_resp.server_unix_ts,
-            hb_resp.latest_policy_version,
-            &hb_resp.server_time_sig_ed25519,
-        )
-        .map_err(DaemonError::from)?;
-        Ok(hb_resp)
+        let answer = resp.bytes().await.map_err(|e| http_error(&e))?;
+        let answer =
+            verify_heartbeat_answer(&self.server_pk, &self.device_id, &body_bytes, &answer)
+                .map_err(DaemonError::from)?;
+        Ok(answer)
     }
 
     /// Send the queued events now, to `POST /api/v1/events`. Counters wait for the next heartbeat.

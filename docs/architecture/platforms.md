@@ -102,7 +102,7 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_prepare_heartbeat` | Number a heartbeat and return the bytes to sign |
 | `vigil_ffi_finish_heartbeat` | Check the signature and return the body |
 | `vigil_ffi_settle_failed_heartbeat` | Say which sequence number counts as used after a failure |
-| `vigil_ffi_verify_heartbeat_answer` | Check the server's signature in the answer and take over its time |
+| `vigil_ffi_verify_heartbeat_answer` | Check that the server signed the answer, and to which heartbeat, and take over its time |
 | `vigil_ffi_choose_reports` | Say which waiting reports go into the next heartbeat |
 | `vigil_ffi_plan_android_usage` | Say which of Android's events about apps to read |
 | `vigil_ffi_collect_android_usage` | Count time in apps from those events, and return the usage for the next heartbeat |
@@ -150,7 +150,10 @@ monotonic clock, and do not notice that the wall clock was changed.
   single-use grants and the pinned keys. Each function takes what it needs and returns what to store.
 - **A refusal has a code**, such as `expired` or `another_device`. If it has to be reported, the answer also has the
   kind, severity and metadata of the event.
-- **An answer to a heartbeat with a time from before the request is not taken as an answer.** The clock then counts as
+- **An answer to a heartbeat counts only for the heartbeat that was sent.** `vigil_ffi_verify_heartbeat_answer` gets the
+  body that was sent and the saved `answer_record`, and goes by [the signature of the answer](./protocol.md#answer-to-a-heartbeat).
+  What it returns in `findings` has to be reported. A caller that passes neither is served as before.
+- **Without that signature, an answer with a time from before the request is not taken as one.** The clock then counts as
   tampered with, and `acknowledged` is false, so the caller keeps its events and sends them again. Reports that never went out come first then, and the others take
   turns after them. `vigil_ffi_choose_reports` picks them.
 - **The calls that change the clock or the grant uses run one after the other.** A result that is stored late would

@@ -3,7 +3,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::antibypass::{TamperEventKind, TelemetrySeverity};
 use crate::clock::{ClockGuard, ClockHealth, DEFAULT_MAX_WALL_DRIFT_SECS};
+use crate::protocol::VerifiedHeartbeatAnswer;
+
+/// By how many seconds a device follows its server's clock back, in total and for as long as it is enrolled.
+pub const MAX_FOLLOWED_BACK_SECS: u64 = 300;
 
 /// How far behind the end of the request [`DeviceClock::anchor`] places the server's time. Trusted time stands still
 /// for that long after an answer.
@@ -31,10 +36,74 @@ pub struct DeviceClock {
 pub struct Anchored {
     /// What the clock says now.
     pub health: ClockHealth,
-    /// By how many seconds the server's time set trusted time back. That happens only with the first answer after a
-    /// restart, if the wall clock was ahead. Whatever was begun by trusted time and is to end later has to end this
-    /// much sooner, or the change would lengthen it.
+    /// By how many seconds the server's time set trusted time back, or makes it wait. It is set back only by the first
+    /// answer after a restart, if the wall clock was ahead. It waits after [`DeviceClock::take_answer`] followed the
+    /// server's clock back. Whatever was begun by trusted time and is to end later has to end this much sooner, or the
+    /// change would lengthen it.
     pub set_back_secs: u64,
+}
+
+/// What a device has to remember about the answers of its server, from its enrollment on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerRecord {
+    /// Whether the last answer was signed as the answer to its request.
+    #[serde(default)]
+    signs_answers: bool,
+    /// By how many seconds the clock followed the server's back, in total. It never goes down.
+    #[serde(default)]
+    followed_back_secs: u64,
+}
+
+/// Something in an answer that the device has to report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerFinding {
+    /// The server's clock was set back, and the device followed it.
+    ServerClockSetBack {
+        /// By how many seconds this time.
+        secs: u64,
+        /// By how many seconds since the enrollment.
+        total_secs: u64,
+    },
+    /// The server signed its answers before and has stopped. That is reported once each time it stops.
+    AnswersNoLongerSigned,
+}
+
+impl AnswerFinding {
+    /// The event that reports it. Both are of a kind that every server knows, because the server may just have gone
+    /// back to an earlier version.
+    #[must_use]
+    pub fn event(&self) -> (TamperEventKind, TelemetrySeverity, serde_json::Value) {
+        let metadata = match self {
+            Self::ServerClockSetBack { secs, total_secs } => serde_json::json!({
+                "reason": "The clock of the server was set back",
+                "set_back_secs": secs,
+                "total_set_back_secs": total_secs,
+                "most_allowed_secs": MAX_FOLLOWED_BACK_SECS,
+            }),
+            Self::AnswersNoLongerSigned => serde_json::json!({
+                "reason": "The server no longer signs its whole answers. It may have gone back to an earlier version",
+            }),
+        };
+        (
+            TamperEventKind::ClockTamper,
+            TelemetrySeverity::HighTamper,
+            metadata,
+        )
+    }
+}
+
+/// What [`DeviceClock::take_answer`] did with an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnswerTaken {
+    /// What the clock did with its time.
+    pub anchored: Anchored,
+    /// Whether the answer is to this very heartbeat, so that what it confirms may be forgotten and what it asks for
+    /// counts.
+    pub acknowledged: bool,
+    /// Whether trusted time is the server's now. If not, it is later.
+    pub is_server_time: bool,
+    /// What has to be reported.
+    pub findings: Vec<AnswerFinding>,
 }
 
 impl DeviceClock {
@@ -147,31 +216,121 @@ impl DeviceClock {
         answered_after_secs: u64,
         wall_unix_ts: u64,
     ) -> Anchored {
+        self.anchor_within(
+            server_unix_ts,
+            asked_at,
+            answered_after_secs,
+            wall_unix_ts,
+            None,
+        )
+        .0
+    }
+
+    /// Take over the time in `answer`, which came `answered_after_secs` after a heartbeat that was sent at `asked_at`.
+    ///
+    /// If the server signed it as the answer to that heartbeat, it acknowledges the heartbeat whatever its time is. The
+    /// clock then also follows a server whose clock was set back, by [`MAX_FOLLOWED_BACK_SECS`] at most over all
+    /// answers together. Trusted time does not go back by that. It waits until the server's clock has caught up.
+    ///
+    /// An answer without that signature is treated as by [`Self::anchor`], and acknowledges only if its time is taken.
+    /// `record` has to be saved with the clock.
+    pub fn take_answer(
+        &mut self,
+        answer: &VerifiedHeartbeatAnswer,
+        record: &mut AnswerRecord,
+        asked_at: u64,
+        answered_after_secs: u64,
+        wall_unix_ts: u64,
+    ) -> AnswerTaken {
+        let mut findings = Vec::new();
+        if record.signs_answers && !answer.answers_request {
+            findings.push(AnswerFinding::AnswersNoLongerSigned);
+        }
+        record.signs_answers = answer.answers_request;
+        let server_unix_ts = answer.answer.server_unix_ts;
+        let left = MAX_FOLLOWED_BACK_SECS.saturating_sub(record.followed_back_secs);
+        let (anchored, followed) = self.anchor_within(
+            server_unix_ts,
+            asked_at,
+            answered_after_secs,
+            wall_unix_ts,
+            answer.answers_request.then_some(left),
+        );
+        if followed > 0 {
+            record.followed_back_secs += followed;
+            findings.push(AnswerFinding::ServerClockSetBack {
+                secs: followed,
+                total_secs: record.followed_back_secs,
+            });
+        }
+        let is_server_time = server_unix_ts >= anchored.health.trusted_now();
+        AnswerTaken {
+            anchored,
+            acknowledged: answer.answers_request || is_server_time,
+            is_server_time,
+            findings,
+        }
+    }
+
+    /// [`Self::anchor`], and by how many seconds the clock followed the server's back. With `may_follow`, the answer is
+    /// to the request, and the clock may follow by as many seconds.
+    fn anchor_within(
+        &mut self,
+        server_unix_ts: u64,
+        asked_at: u64,
+        answered_after_secs: u64,
+        wall_unix_ts: u64,
+        may_follow: Option<u64>,
+    ) -> (Anchored, u64) {
         // Brings the latest trusted time up to the moment of the request. The rest of this look does not matter,
         // because the server's time settles it.
         let _ = self.check(asked_at, wall_unix_ts);
         let answered_at = asked_at.saturating_add(answered_after_secs);
         let placed_at = answered_at.saturating_add(ANCHOR_MARGIN_SECS);
+        // What the server's clock said by now. While trusted time waits for it, only a time before this is a step back.
+        let expected = if self.confirmed {
+            self.guard.server_now(self.reading(asked_at))
+        } else {
+            Some(self.confirmed_before)
+        };
+        let step = expected
+            .unwrap_or_else(|| self.high_water_unix_ts())
+            .saturating_sub(server_unix_ts);
+        let follows = may_follow.is_some_and(|left| step <= left);
         let mut set_back_secs = 0;
-        if !self.confirmed && server_unix_ts >= self.confirmed_before {
+        if !self.confirmed && (follows || server_unix_ts >= self.confirmed_before) {
             let before = self
                 .guard
                 .clone()
                 .sample(self.reading(answered_at), wall_unix_ts);
-            set_back_secs = before.trusted_now().saturating_sub(server_unix_ts);
-            self.guard = ClockGuard::new(server_unix_ts, placed_at, server_unix_ts);
+            let start = server_unix_ts.max(self.confirmed_before);
+            set_back_secs = before.trusted_now().saturating_sub(start);
+            self.guard = ClockGuard::new(start, placed_at, start);
+        }
+        if follows && server_unix_ts < self.high_water_unix_ts() {
+            self.confirmed = true;
+            self.asked_at = asked_at;
+            self.placed_at = placed_at;
+            let anchored = Anchored {
+                health: self
+                    .guard
+                    .follow_back(server_unix_ts, placed_at, wall_unix_ts),
+                set_back_secs: set_back_secs.saturating_add(step),
+            };
+            return (anchored, step);
         }
         if server_unix_ts >= self.high_water_unix_ts() {
             self.confirmed = true;
             self.asked_at = asked_at;
             self.placed_at = placed_at;
         }
-        Anchored {
+        let anchored = Anchored {
             health: self
                 .guard
                 .resync_server_time(server_unix_ts, placed_at, wall_unix_ts),
             set_back_secs,
-        }
+        };
+        (anchored, 0)
     }
 
     fn reading(&self, monotonic_secs: u64) -> u64 {
@@ -336,5 +495,181 @@ mod tests {
     fn a_monotonic_clock_that_started_again_is_found() {
         let mut clock = enrolled();
         assert!(clock.check(12, NOW + 60).is_tampered());
+    }
+
+    fn answer(server_unix_ts: u64, answers_request: bool) -> VerifiedHeartbeatAnswer {
+        let answer = serde_json::from_value(serde_json::json!({
+            "server_unix_ts": server_unix_ts,
+            "latest_policy_version": 1,
+            "pending_grant_ids": [],
+            "server_time_sig_ed25519": "",
+        }));
+        VerifiedHeartbeatAnswer {
+            answer: answer.expect("answer"),
+            answers_request,
+        }
+    }
+
+    /// A heartbeat `uptime` seconds after the enrollment, whose answer says `server`. The wall clock is right.
+    fn beat(
+        clock: &mut DeviceClock,
+        record: &mut AnswerRecord,
+        uptime: u64,
+        server: u64,
+        signed: bool,
+    ) -> AnswerTaken {
+        clock.check(100 + uptime, NOW + uptime);
+        clock.take_answer(
+            &answer(server, signed),
+            record,
+            100 + uptime,
+            0,
+            NOW + uptime,
+        )
+    }
+
+    #[test]
+    fn trusted_time_waits_for_a_server_whose_clock_was_set_back() {
+        let (mut clock, mut record) = (enrolled(), AnswerRecord::default());
+        let good = beat(&mut clock, &mut record, 600, NOW + 600, true);
+        assert!(good.acknowledged && good.is_server_time);
+        assert_eq!(good.findings, []);
+
+        // 100 seconds back, after 60 seconds.
+        let back = beat(&mut clock, &mut record, 660, NOW + 560, true);
+        assert!(back.acknowledged && !back.is_server_time);
+        let reached = NOW + 660 - ANCHOR_MARGIN_SECS;
+        let step = 100 - ANCHOR_MARGIN_SECS;
+        assert_eq!(back.anchored.health.trusted_now(), reached);
+        assert!(!back.anchored.health.is_tampered());
+        assert_eq!(back.anchored.set_back_secs, step);
+        assert_eq!(
+            back.findings,
+            [AnswerFinding::ServerClockSetBack {
+                secs: step,
+                total_secs: step
+            }]
+        );
+        assert_eq!(clock.high_water_unix_ts(), reached);
+        assert_eq!(clock.confirmed_unix_ts(), reached);
+
+        // It waits, and the next answers of the same clock are no further steps.
+        for uptime in [690, 720] {
+            let health = clock.check(100 + uptime, NOW + uptime);
+            assert_eq!(health.trusted_now(), reached);
+            assert!(!health.is_tampered());
+            let next = beat(&mut clock, &mut record, uptime, NOW + uptime - 100, true);
+            assert!(next.acknowledged && next.findings.is_empty());
+            assert_eq!(next.anchored.set_back_secs, 0);
+        }
+        let caught_up = beat(&mut clock, &mut record, 800, NOW + 700, true);
+        assert!(caught_up.is_server_time && clock.is_verified());
+        assert_eq!(caught_up.anchored.health.trusted_now(), NOW + 700);
+        assert_eq!(record.followed_back_secs, step);
+    }
+
+    #[test]
+    fn many_small_steps_back_count_together_and_survive_a_restart() {
+        let (mut clock, mut record) = (enrolled(), AnswerRecord::default());
+        let (mut uptime, mut server) = (0, NOW);
+        let (mut followed, mut reached) = (0, NOW);
+        for _ in 0..20 {
+            uptime += 60;
+            // The server's clock stands still.
+            let taken = beat(&mut clock, &mut record, uptime, server, true);
+            assert!(taken.acknowledged);
+            let now = taken.anchored.health.trusted_now();
+            assert!(now >= reached, "trusted time never goes back");
+            reached = now;
+            if !taken.anchored.health.is_tampered() {
+                assert_eq!(taken.findings.len(), 1, "each step is reported");
+                followed += 1;
+            }
+        }
+        let each = 60 - ANCHOR_MARGIN_SECS;
+        assert_eq!(followed, MAX_FOLLOWED_BACK_SECS / each);
+        assert!(record.followed_back_secs <= MAX_FOLLOWED_BACK_SECS);
+        assert!(clock.guard.is_fail_closed());
+
+        // The total is not forgotten, not even when the server is right for a while or the device starts again.
+        server = NOW + uptime + 60;
+        let good = beat(&mut clock, &mut record, uptime + 60, server, true);
+        assert!(!good.anchored.health.is_tampered());
+        let saved = serde_json::to_string(&record).expect("json");
+        let mut record: AnswerRecord = serde_json::from_str(&saved).expect("record");
+        let mut clock = DeviceClock::resume(
+            server + 5,
+            1,
+            clock.high_water_unix_ts(),
+            clock.confirmed_unix_ts(),
+        );
+        let refused = clock.take_answer(&answer(server - 60, true), &mut record, 2, 0, server + 6);
+        assert!(refused.anchored.health.is_tampered());
+        assert!(refused.acknowledged);
+        assert!(!clock.is_confirmed());
+        assert_eq!(clock.confirmed_unix_ts(), server);
+    }
+
+    #[test]
+    fn a_step_of_more_than_five_minutes_is_not_followed_at_all() {
+        for (step, follows) in [(300, true), (301, false)] {
+            let (mut clock, mut record) = (enrolled(), AnswerRecord::default());
+            // The anchor of the enrollment lies a little after it, so this is when trusted time is NOW + 600.
+            let after = 600 + ANCHOR_MARGIN_SECS;
+            clock.check(100 + after, NOW + after);
+            let server = NOW + 600 - step;
+            // The wall clock agrees with the server, or that alone would count as tampering.
+            let taken =
+                clock.take_answer(&answer(server, true), &mut record, 100 + after, 0, server);
+            assert_eq!(!taken.anchored.health.is_tampered(), follows);
+            assert_eq!(taken.findings.len(), usize::from(follows));
+            assert_eq!(taken.anchored.health.trusted_now(), NOW + 600);
+            assert!(taken.acknowledged, "it is an answer to this heartbeat");
+            assert_eq!(record.followed_back_secs, if follows { step } else { 0 });
+        }
+    }
+
+    #[test]
+    fn the_first_answer_after_a_restart_may_be_a_little_behind_too() {
+        let mut record = AnswerRecord::default();
+        let mut clock = DeviceClock::resume(NOW + 40, 5, NOW + 30, NOW);
+        let taken = clock.take_answer(&answer(NOW - 50, true), &mut record, 5, 0, NOW + 40);
+        assert!(clock.is_verified());
+        assert_eq!(taken.anchored.health.trusted_now(), NOW);
+        // What the wall clock was ahead, and what the server's went back.
+        assert_eq!(taken.anchored.set_back_secs, 40 + 50);
+        assert_eq!(record.followed_back_secs, 50);
+        assert_eq!(clock.check(27, NOW - 30).trusted_now(), NOW);
+    }
+
+    #[test]
+    fn without_the_signature_no_clock_is_followed_and_that_is_reported_once() {
+        let (mut clock, mut record) = (enrolled(), AnswerRecord::default());
+        // A server that never signed its answers is no finding.
+        let old = beat(&mut clock, &mut record, 60, NOW + 60, false);
+        assert!(old.acknowledged && old.findings.is_empty());
+        let signed = beat(&mut clock, &mut record, 120, NOW + 120, true);
+        assert_eq!(signed.findings, []);
+
+        let stopped = beat(&mut clock, &mut record, 180, NOW + 180, false);
+        assert!(stopped.acknowledged);
+        assert_eq!(stopped.findings, [AnswerFinding::AnswersNoLongerSigned]);
+        let behind = beat(&mut clock, &mut record, 240, NOW + 200, false);
+        assert!(!behind.acknowledged && behind.findings.is_empty());
+        assert!(behind.anchored.health.is_tampered());
+        assert_eq!(record.followed_back_secs, 0);
+
+        // It signs again, and stops again.
+        beat(&mut clock, &mut record, 300, NOW + 300, true);
+        let again = beat(&mut clock, &mut record, 360, NOW + 360, false);
+        assert_eq!(again.findings, [AnswerFinding::AnswersNoLongerSigned]);
+    }
+
+    #[test]
+    fn a_wall_clock_that_was_changed_is_still_found_while_trusted_time_waits() {
+        let (mut clock, mut record) = (enrolled(), AnswerRecord::default());
+        beat(&mut clock, &mut record, 600, NOW + 400, true);
+        assert!(!clock.check(710, NOW + 610).is_tampered());
+        assert!(clock.check(720, NOW + 4_000).is_tampered());
     }
 }

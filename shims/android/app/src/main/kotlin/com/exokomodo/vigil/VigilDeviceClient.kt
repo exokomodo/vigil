@@ -400,14 +400,18 @@ internal class VigilDeviceClient(
         // One step, so that no use of a grant begins between reading the uses and saving them.
         val answered = synchronized(stateLock) {
             val answered = try {
-                verifyAnswer(reply, askedAt, policy)
+                verifyAnswer(reply, bodyB64, askedAt, policy)
             } catch (failure: Exception) {
                 settle(seq, reply)
                 usage.settle(null)
                 throw failure
             }
+            // Before what Rust remembers of it is saved, so that a crash in between can repeat it and not lose it.
+            reportFindings(answered)
             change {
-                val next = it.withTimesOf(answered).put("grant_uses", answered.getJSONObject("grant_uses"))
+                val next = it.withTimesOf(answered)
+                    .put("grant_uses", answered.getJSONObject("grant_uses"))
+                    .put("answer_record", answered.getJSONObject("answer_record"))
                 // The server adds counters up. Those that went out before without an answer that counts go out
                 // once more.
                 if (answered.getBoolean("acknowledged")) next.put("counters", gone.toJson()) else next
@@ -624,6 +628,7 @@ internal class VigilDeviceClient(
     /** The data of an answer that the pinned server signed. Everything else is a failed heartbeat. */
     private fun verifyAnswer(
         reply: VigilReply,
+        sentBodyB64: String,
         askedAt: Long,
         policy: VigilVerifiedPolicy?,
     ): JSONObject {
@@ -653,6 +658,8 @@ internal class VigilDeviceClient(
                     .put("active_policy_version", policy?.version ?: 0L)
                     .put("heartbeat_interval_sec", policy?.heartbeatIntervalSecs ?: DEFAULT_INTERVAL_SECS)
                     .put("grant_uses", state().getJSONObject("grant_uses"))
+                    .put("request_body_b64", sentBodyB64)
+                    .put("answer_record", state().optJSONObject("answer_record") ?: JSONObject())
                     .toString(),
             )
         }
@@ -747,6 +754,12 @@ internal class VigilDeviceClient(
         reading.stringOrNull("tamper_kind")?.let { kind ->
             report(kind, reading.stringOrNull("tamper_severity"), reading.opt("tamper_metadata").toString())
         }
+    }
+
+    /** Report what Rust found in the server's answer, besides its time. */
+    private fun reportFindings(answered: JSONObject) {
+        val findings = answered.getJSONArray("findings")
+        for (place in 0 until findings.length()) reportClock(findings.getJSONObject(place))
     }
 
     private fun report(kind: String, severity: String?, detail: String) {

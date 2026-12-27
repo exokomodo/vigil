@@ -535,6 +535,58 @@ class VigilDeviceClientTest {
     }
 
     @Test
+    fun `a signed answer to another heartbeat is refused, and so is one that was changed`() {
+        server.signsAnswers = true
+        client.run()
+        val before = state()
+        events.add("SAFE_MODE_BOOT", "HIGH_TAMPER", "test")
+        server.next += { server.heartbeatAnswer(requestBody = "{}".toByteArray()) }
+        server.next += { server.heartbeatAnswer { put("next_heartbeat_sec", 60) } }
+        repeat(2) {
+            facts.pass(60)
+            client.run()
+            assertTrue("SAFE_MODE_BOOT" in kinds())
+            assertEquals(before.getJSONObject("answer_record").toString(), state().getJSONObject("answer_record").toString())
+        }
+        facts.pass(60)
+        client.run()
+        assertEquals(emptyList<String>(), kinds())
+    }
+
+    @Test
+    fun `trusted time waits for a server that was set back, which is reported and not forgotten`() {
+        server.signsAnswers = true
+        facts.pass(600)
+        client.run()
+        facts.pass(60)
+        val reached = state().getLong("high_water_unix_ts")
+        repeat(2) { server.next += { server.heartbeatAnswer(unixSecs = facts.wall - 200) } }
+        client.run()
+        assertTrue(state().getLong("high_water_unix_ts") >= reached)
+        val followed = state().getJSONObject("answer_record").getLong("followed_back_secs")
+        assertTrue("$followed", followed in 150..200)
+        val reports = server.heartbeats.flatMap { it.events }.filter { it.getString("kind") == "CLOCK_TAMPER" }
+        assertEquals(1, reports.size)
+        restart()
+        facts.pass(60)
+        client.run()
+        assertEquals(followed, state().getJSONObject("answer_record").getLong("followed_back_secs"))
+    }
+
+    @Test
+    fun `a server that stops signing its answers is reported once`() {
+        server.signsAnswers = true
+        client.run()
+        server.signsAnswers = false
+        repeat(3) {
+            facts.pass(60)
+            client.run()
+        }
+        val reports = server.heartbeats.flatMap { it.events }.filter { it.getString("kind") == "CLOCK_TAMPER" }
+        assertEquals(1, reports.size)
+    }
+
+    @Test
     fun `after such an answer the other events go out, and no counter is added up twice`() {
         enroll()
         val most = VigilEventQueue.MAX_BATCH

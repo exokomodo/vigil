@@ -169,6 +169,11 @@ async fn the_extension_gets_the_signed_grants_and_the_signed_time() {
     let later = |message: &Value| message["time"]["server_unix_ts"] == T0 + 70;
     let latest = message_where(&mut messages, later).await;
 
+    // The server's clock is set back. The extension keeps the time that it has.
+    world.clock.set(T0 + 30);
+    let report = agent.send_heartbeat(UPTIME + 80, T0 + 80).await;
+    assert!(report.expect("heartbeat").acknowledged);
+
     // A browser that starts later gets everything at once.
     let (mut second, mut second_messages) = start_helper(&socket);
     assert_eq!(

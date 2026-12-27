@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use crate::extension_watch::ExtensionStates;
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    BrowserProblem, CategoryReport, CosignedEnvelope, DeviceClock, DevicePublicKey, GrantUses,
-    JournalError, ReleaseError, ReleaseGrant, ReleaseKeyHolders, SignedEnvelope, UsageAggregator,
-    verify_release,
+    AnswerRecord, BrowserProblem, CategoryReport, CosignedEnvelope, DeviceClock, DevicePublicKey,
+    GrantUses, JournalError, ReleaseError, ReleaseGrant, ReleaseKeyHolders, SignedEnvelope,
+    UsageAggregator, verify_release,
 };
 
 use crate::app_limits::AppLimitTracker;
@@ -134,6 +134,9 @@ pub struct DaemonState {
     /// it.
     #[serde(default)]
     pub clock_confirmed: Option<u64>,
+    /// What to remember about the server's answers. Files from before answers were signed do not have it.
+    #[serde(default)]
+    pub answer_record: AnswerRecord,
     /// The policy in force, still signed. Its version is the floor for the next one.
     pub policy: Option<SignedEnvelope>,
     /// Events and counters the server has not acknowledged.
@@ -207,6 +210,7 @@ impl DaemonState {
             offline_counter: 0,
             clock_high_water: 0,
             clock_confirmed: None,
+            answer_record: AnswerRecord::default(),
             policy: None,
             outbox: Outbox::default(),
             unreadable_grants: BTreeSet::new(),
@@ -707,6 +711,7 @@ mod tests {
         assert_eq!(loaded.outbox, outbox);
         assert_eq!(loaded.outbox.next_batch().events.len(), 1);
         assert_eq!(loaded.clock_confirmed, None);
+        assert_eq!(loaded.answer_record, AnswerRecord::default());
         assert_eq!(loaded.grant_uses, GrantUses::default());
         assert_eq!(loaded.app_limits, AppLimitTracker::default());
 

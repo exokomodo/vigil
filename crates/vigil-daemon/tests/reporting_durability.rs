@@ -94,7 +94,9 @@ async fn a_lost_answer_is_not_a_replay_and_stores_each_event_once() {
 
 #[tokio::test]
 async fn an_answer_with_a_time_from_before_the_heartbeat_acknowledges_nothing() {
-    let world = World::new().await;
+    let mut world = World::new().await;
+    // A server that signs its whole answers acknowledges whatever its clock says: `heartbeat_answers.rs`.
+    world.set_link(Link::HidesAnswerSignature).await;
     world.publish_policy(1);
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut agent = world.enroll(tmp.path()).await;
@@ -189,7 +191,9 @@ async fn more_events_than_one_heartbeat_carries_follow_at_once() {
 
 #[tokio::test]
 async fn while_the_clock_of_the_server_is_behind_every_event_arrives_and_a_restart_ends_it() {
-    let world = World::new().await;
+    let mut world = World::new().await;
+    // A server that signs its whole answers acknowledges whatever its clock says: `heartbeat_answers.rs`.
+    world.set_link(Link::HidesAnswerSignature).await;
     world.publish_policy(1);
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut agent = world.enroll(tmp.path()).await;

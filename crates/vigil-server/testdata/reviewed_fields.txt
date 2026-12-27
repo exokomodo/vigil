@@ -465,6 +465,7 @@ field FfiOkEnvelope.data: T
 field FieldWords.autocomplete: Vec<String>
 field FieldWords.parts: Vec<String>
 field FieldWords.words: Vec<String>
+field Finding.metadata: serde_json::Value
 field FinishDeviceRequest.device_id: String
 field FinishDeviceRequest.device_pk_b64: String
 field FinishDeviceRequest.signature_b64: String
@@ -902,7 +903,9 @@ field VerifyEnrollmentResponse.server_pk_b64: String
 field VerifyEnrollmentResponse.user_id: String
 field VerifyGrantResponse.moderator_key_id: String
 field VerifyGrantResponse.payload_sha256_hex: String
+field VerifyHeartbeatAnswerRequest.answer: serde_json::Value
 field VerifyHeartbeatAnswerRequest.device_id: String
+field VerifyHeartbeatAnswerRequest.request_body_b64: Option<String>
 field VerifyHeartbeatAnswerRequest.server_pk_b64: String
 field VerifyListsSummary.categories: Vec<String>
 field VerifyListsSummary.lookup_categories: Option<Vec<String>>

@@ -5,7 +5,7 @@ pub mod cosigned;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -71,12 +71,19 @@ pub enum Link {
     LosesEvents,
     /// Only the answers from `/api/v1/events` are lost.
     LosesEventAnswers,
-    /// The server's answers do not say that it reads the versions of browsers.
+    /// The server is from before it read the versions of browsers.
     HidesBrowserVersions,
+    /// The server is from before it signed its whole answers.
+    HidesAnswerSignature,
+    /// Something in the server's answers is changed.
+    ChangesAnswers,
+    /// Every heartbeat gets the answer of the last one before this.
+    RepeatsHeartbeatAnswer,
 }
 
 /// Forwards connections from `listener` to `server` until the link goes down.
 async fn relay(listener: TcpListener, server: SocketAddr, link: watch::Receiver<Link>) {
+    let last_answer = Arc::new(Mutex::new(Vec::new()));
     loop {
         let Ok((client, _)) = listener.accept().await else {
             return;
@@ -84,25 +91,36 @@ async fn relay(listener: TcpListener, server: SocketAddr, link: watch::Receiver<
         let Ok(upstream) = TcpStream::connect(server).await else {
             return;
         };
-        tokio::spawn(forward(client, upstream, link.clone()));
+        tokio::spawn(forward(
+            client,
+            upstream,
+            link.clone(),
+            Arc::clone(&last_answer),
+        ));
     }
 }
 
 /// Give a field in `answer` a name that nobody knows, of the same length.
-fn rename_field(answer: &mut [u8], field: &[u8; 22], unknown: &[u8; 22]) {
+fn rename_field<const N: usize>(answer: &mut [u8], field: &[u8; N], unknown: &[u8; N]) {
     let start = answer.windows(field.len()).position(|part| part == field);
     if let Some(start) = start {
         answer[start..start + field.len()].copy_from_slice(unknown);
     }
 }
 
-async fn forward(mut client: TcpStream, mut server: TcpStream, link: watch::Receiver<Link>) {
+async fn forward(
+    mut client: TcpStream,
+    mut server: TcpStream,
+    link: watch::Receiver<Link>,
+    last_answer: Arc<Mutex<Vec<u8>>>,
+) {
     let mut changes = link.clone();
     let mut down = std::pin::pin!(async move {
         let _ = changes.wait_for(|link| *link == Link::Down).await.is_ok();
     });
     // The daemon makes one connection for each request.
     let mut for_events = false;
+    let mut for_heartbeat = false;
     let (mut request, mut answer) = (vec![0; 65_536], vec![0; 65_536]);
     loop {
         tokio::select! {
@@ -110,15 +128,33 @@ async fn forward(mut client: TcpStream, mut server: TcpStream, link: watch::Rece
             read = client.read(&mut request) => {
                 let Ok(n @ 1..) = read else { return };
                 for_events |= request[..n].starts_with(b"POST /api/v1/events");
+                for_heartbeat |= request[..n].starts_with(b"POST /api/v1/heartbeat");
          let lost = for_events && *link.borrow() == Link::LosesEvents;
          if lost || server.write_all(&request[..n]).await.is_err() {
              return;
                 }
             }
             read = server.read(&mut answer) => {
-                let Ok(n @ 1..) = read else { return };
-                if *link.borrow() == Link::HidesBrowserVersions {
+                let Ok(mut n @ 1..) = read else { return };
+                let now = *link.borrow();
+                if now == Link::HidesBrowserVersions {
                     rename_field(&mut answer[..n], b"reads_browser_versions", b"unknown_field_of_later");
+                }
+                if matches!(now, Link::HidesBrowserVersions | Link::HidesAnswerSignature) {
+                    rename_field(&mut answer[..n], b"answer_sig_ed25519", b"unknown_field_late");
+                }
+                if now == Link::ChangesAnswers {
+                    rename_field(&mut answer[..n], b"reads_category_reports", b"unknown_field_of_later");
+                }
+                if for_heartbeat {
+                    let mut last = last_answer.lock().expect("last answer");
+                    if now == Link::RepeatsHeartbeatAnswer {
+                        n = last.len();
+                        answer[..n].copy_from_slice(&last);
+                    } else {
+                        last.clear();
+                        last.extend_from_slice(&answer[..n]);
+                    }
                 }
                 let lost = match *link.borrow() {
              Link::LosesAnswers => true,

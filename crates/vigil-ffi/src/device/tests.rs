@@ -3,7 +3,8 @@ use serde_json::{Value, json};
 use vigil_core::{
     DeviceKeypair, GrantScope, ModeratorKeypair, OfflineSecret, SINGLE_USE_SECS, ServerKeypair,
     StarterProfileKind, UnlistedSites, UnlistedSitesMode, build_starter_policy, sign_grant,
-    sign_policy, sign_server_time, verify_device_request, verify_heartbeat_json,
+    sign_heartbeat_answer, sign_policy, sign_server_time, verify_device_request,
+    verify_heartbeat_json,
 };
 
 use super::*;
@@ -583,6 +584,123 @@ fn answered(server: &ServerKeypair, clock: &Value, asked_at: u64, server_unix_ts
         "heartbeat_interval_sec": 900,
         "grant_uses": {},
     })
+}
+
+/// `request` with an answer that the server signed as the one to `body`, for `device_id`.
+fn signed_whole(request: &Value, server: &ServerKeypair, device_id: &str, body: &[u8]) -> Value {
+    let mut answer = serde_json::from_value(request["answer"].clone()).expect("answer");
+    sign_heartbeat_answer(server, device_id, body, &mut answer).expect("sign");
+    let mut request = with(
+        request,
+        "answer",
+        serde_json::to_value(answer).expect("json"),
+    );
+    request["request_body_b64"] = json!(BASE64_STANDARD.encode(BODY));
+    request["answer_record"] = json!({});
+    request
+}
+
+/// The body of the heartbeat that was sent.
+const BODY: &[u8] = b"{\"seq\":7}";
+
+#[test]
+fn a_whole_answer_counts_only_for_the_heartbeat_that_was_sent() {
+    let server = ServerKeypair::generate();
+    let clock = check_clock(&enrolled_clock(), 700, NOW + 600)["clock"].clone();
+    let plain = answered(&server, &clock, 700, NOW + 600);
+    let request = signed_whole(&plain, &server, DEVICE, BODY);
+    let data = accept(vigil_ffi_verify_heartbeat_answer, &request);
+    assert_eq!(data["acknowledged"], true);
+    assert_eq!(data["findings"], json!([]));
+    assert_eq!(data["answer_record"]["signs_answers"], true);
+
+    let stranger = ServerKeypair::generate();
+    let mut unknown_field = request.clone();
+    unknown_field["answer"]["from_a_later_version"] = json!(true);
+    let mut changed = request.clone();
+    changed["answer"]["pending_grant_ids"] = json!([]);
+    let mut wrong_key = signed_whole(&plain, &stranger, DEVICE, BODY);
+    wrong_key["answer"]["server_time_sig_ed25519"] =
+        plain["answer"]["server_time_sig_ed25519"].clone();
+    for refused in [
+        signed_whole(&plain, &server, DEVICE, b"{\"seq\":6}"),
+        signed_whole(&plain, &server, "dev_other", BODY),
+        wrong_key,
+        changed,
+        unknown_field,
+    ] {
+        refuse(
+            vigil_ffi_verify_heartbeat_answer,
+            &refused,
+            "invalid_signature",
+        );
+    }
+
+    // An older shim passes neither, and gets what it got before. One without the other is a mistake.
+    for (field, other) in [
+        ("request_body_b64", "answer_record"),
+        ("answer_record", "request_body_b64"),
+    ] {
+        let mut older = request.clone();
+        older.as_object_mut().expect("object").remove(field);
+        assert_eq!(
+            call_ffi(vigil_ffi_verify_heartbeat_answer, &older)["ok"],
+            false
+        );
+        older.as_object_mut().expect("object").remove(other);
+        let data = accept(vigil_ffi_verify_heartbeat_answer, &older);
+        assert_eq!(data["acknowledged"], true);
+        assert_eq!(data["answer_record"], Value::Null);
+    }
+    let mut unreadable = request.clone();
+    unreadable["answer"] = json!("a secret");
+    let refusal = call_ffi(vigil_ffi_verify_heartbeat_answer, &unreadable);
+    assert_eq!(refusal["ok"], false);
+    assert!(!refusal.to_string().contains("a secret"));
+}
+
+#[test]
+fn trusted_time_waits_for_a_server_whose_clock_was_set_back_by_a_little() {
+    let server = ServerKeypair::generate();
+    let clock = check_clock(&enrolled_clock(), 700, NOW + 600)["clock"].clone();
+    let back = |server_unix_ts: u64, record: &Value| {
+        let request = answered(&server, &clock, 700, server_unix_ts);
+        let mut request = signed_whole(&request, &server, DEVICE, BODY);
+        request["answer_record"] = record.clone();
+        request["grant_uses"] = json!({ "grt_1": NOW + 1_000 });
+        accept(vigil_ffi_verify_heartbeat_answer, &request)
+    };
+    let data = back(NOW + 397, &json!({}));
+    assert_eq!(data["acknowledged"], true);
+    assert_eq!(data["clock_tampered"], false);
+    assert_eq!(data["trusted_now"], NOW + 597);
+    assert_eq!(data["set_back_secs"], 200);
+    assert_eq!(data["grant_uses"], json!({ "grt_1": NOW + 800 }));
+    assert_eq!(data["findings"][0]["tamper_kind"], "CLOCK_TAMPER");
+    assert_eq!(data["findings"][0]["tamper_severity"], "HIGH_TAMPER");
+    assert_eq!(data["findings"][0]["tamper_metadata"]["set_back_secs"], 200);
+
+    // What was followed before counts.
+    let data = back(NOW + 397, &data["answer_record"]);
+    assert_eq!(data["clock_tampered"], true);
+    assert_eq!(data["trusted_now"], NOW + 597);
+    assert_eq!(data["set_back_secs"], 0);
+    assert_eq!(data["answer_record"]["followed_back_secs"], 200);
+}
+
+#[test]
+fn a_server_that_stops_signing_its_answers_is_a_finding_once() {
+    let server = ServerKeypair::generate();
+    let clock = check_clock(&enrolled_clock(), 700, NOW + 600)["clock"].clone();
+    let mut request = answered(&server, &clock, 700, NOW + 600);
+    request["request_body_b64"] = json!(BASE64_STANDARD.encode(BODY));
+    request["answer_record"] = json!({ "signs_answers": true });
+    let data = accept(vigil_ffi_verify_heartbeat_answer, &request);
+    assert_eq!(data["acknowledged"], true);
+    assert_eq!(data["findings"].as_array().map(Vec::len), Some(1));
+    request["answer_record"] = data["answer_record"].clone();
+    let data = accept(vigil_ffi_verify_heartbeat_answer, &request);
+    assert_eq!(data["findings"], json!([]));
 }
 
 #[test]
