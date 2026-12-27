@@ -48,6 +48,7 @@ Before any screen frame is captured or passed to a `VisionClassifier`, `Sensitiv
 4. **Healthcare & Medical Apps (hardcoded baseline):** MyChart, Apple Health, telehealth/pharmacy apps, and any app categorized as `healthcare`, `medical`, or `health`.
 5. **OS Lock Screens & Authentication Prompts (hardcoded baseline):** `loginwindow`, `LocalAuthentication`, `keyguard`, `swaylock`, `hyprlock`, `gnome-screensaver`, `winlogon`, `logonui`, `credentialui`.
 6. **Policy-Extensible Exclusions (`local_ai.extra_excluded_apps`):** Merged **additively** on top of the hardcoded baseline. No Moderator policy can disable or remove baseline exclusions.
+7. **Sites that an ally adds (`local_ai.excluded_sites`):** The signed policy can hold them, and [their format and bounds](./architecture/protocol.md#sites-that-content-analysis-leaves-out) are fixed. No client analyses pages yet, so nothing uses them.
 
 ### 2.1 Web pages that are never looked at
 

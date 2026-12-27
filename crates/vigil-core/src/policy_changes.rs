@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::app_limits::is_app_target;
 use crate::block_choices::BlockChoices;
+use crate::excluded_sites::is_at_or_below;
 use crate::policy::{
     AntiBypassConfig, AppLimit, AppSchedule, AppsConfig, CategoriesConfig, DomainsConfig,
     EnforcementConfig, KeywordsConfig, LimitMode, LimitSchedule, LocalAiConfig, PolicyBundle,
@@ -713,6 +714,7 @@ impl Changes {
             sample_interval_ms,
             monitored_app_categories,
             extra_excluded_apps,
+            excluded_sites,
         } = old;
         self.switch("Content analysis on the device", *enabled, new.enabled);
         if !(*enabled && new.enabled) {
@@ -762,6 +764,15 @@ impl Changes {
             [
                 "Content analysis leaves out the app (or, with a dot at the end, every app that starts with)",
                 "Content analysis no longer leaves out the app (or, with a dot at the end, every app that starts with)",
+            ],
+        );
+        self.entries(
+            &widest(excluded_sites),
+            &widest(&new.excluded_sites),
+            ChangeEffect::Loosens,
+            [
+                "Content analysis never looks at the site, with every name below it,",
+                "Content analysis may look again, unless Vigil always leaves it out, at the site",
             ],
         );
     }
@@ -932,6 +943,21 @@ fn trimmed(entries: &[String]) -> BTreeSet<String> {
     entries
         .iter()
         .map(|entry| entry.trim().to_owned())
+        .collect()
+}
+
+/// Sites without those that another entry covers, because they change nothing.
+fn widest(sites: &[String]) -> BTreeSet<String> {
+    let sites = lowercase(sites);
+    let is_covered = |site: &String| {
+        sites
+            .iter()
+            .any(|other| other != site && is_at_or_below(site, other))
+    };
+    sites
+        .iter()
+        .filter(|site| !is_covered(site))
+        .cloned()
         .collect()
 }
 
@@ -1466,7 +1492,35 @@ mod tests {
                 Loosens,
                 "Content analysis leaves out the app (or, with a dot at the end, every app that starts with) \"org.x\"",
             ),
+            (
+                |p| p.local_ai.excluded_sites = vec!["example.com".to_owned()],
+                Loosens,
+                "Content analysis never looks at the site, with every name below it, \"example.com\"",
+            ),
         ]);
+    }
+
+    #[test]
+    fn a_site_that_is_looked_at_again_is_named_and_one_that_stays_covered_is_not() {
+        let with = |sites: &[&str]| {
+            let mut policy = policy();
+            policy.local_ai.excluded_sites = sites.iter().map(|&site| site.to_owned()).collect();
+            policy
+        };
+        let again = "Content analysis may look again, unless Vigil always leaves it out, at the site \"example.com\"";
+        assert_eq!(
+            changes(&with(&["example.com"]), &with(&[])),
+            [(Tightens, again.to_owned())]
+        );
+        let narrower =
+            "Content analysis never looks at the site, with every name below it, \"a.example.com\"";
+        assert_eq!(
+            changes(&with(&["example.com"]), &with(&["a.example.com"])),
+            [(Loosens, narrower.to_owned()), (Tightens, again.to_owned())]
+        );
+        for same in [&["example.com", "a.example.com"][..], &["example.com"]] {
+            assert_eq!(changes(&with(&["example.com"]), &with(same)), []);
+        }
     }
 
     #[test]

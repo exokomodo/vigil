@@ -99,6 +99,27 @@ of the payload when it is off, so a policy without them keeps its bytes, hash an
 fields ignores them. Only the browser extension applies them, and it checks the policy itself
 ([platforms.md](./platforms.md#browser-extension)). The `strict` starter profile turns both on.
 
+### Sites that content analysis leaves out
+
+`local_ai.excluded_sites` is an optional list of sites that content analysis never looks at. An ally can add sites with
+it. What Vigil itself leaves out is not part of a policy, so no policy can take it away. The list is left out of the
+payload when empty, so a policy without it keeps its bytes, hash and signature.
+
+- An entry is the name of a public website in lowercase, such as `example.com`, and covers every name below it. It has no
+  `www.`, `*`, port or path. A domain where anybody can have a site, such as `github.io`, is refused.
+- A policy holds at most 500 of them. `check_excluded_sites` in `crates/vigil-core/src/excluded_sites.rs` holds these
+  bounds. The server refuses a policy outside them with 400, and `vigilctl sign-policy` will not sign one. A device does
+  not refuse a signed policy for them, because the bounds depend on lists that grow.
+- The comparison of two policies calls a new entry looser and says which site it is.
+
+**No client analyses content yet, so nothing uses the list.** The browser extension checks the policy and keeps the list.
+A client older than the field accepts the policy and ignores the list. That is safe only because no such client reads
+page text, so the first one that does has to know the field.
+
+**Upgrade order:** the server, then the daemon and the extension, then `vigilctl`. A `vigilctl` from before the field
+warns that it does not know the setting, and signs the policy without it. An older server stores the policy
+without checking the bounds, and its comparison only says that it does not know the setting.
+
 ### App limits
 
 `apps.limits` is an optional list of `AppLimit`s. It is left out of the payload when empty, so a policy

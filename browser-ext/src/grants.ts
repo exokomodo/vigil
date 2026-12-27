@@ -43,6 +43,11 @@ export interface SignedRules {
   block_video_search: boolean;
   /** Whether a page opens only if the daemon says that its host may. */
   block_unlisted_sites: boolean;
+  /**
+   * Sites that content analysis never looks at, each with every name below it. `null` if nobody knows them, because an
+   * extension from before the field stored these rules. Nothing uses them yet.
+   */
+  excluded_sites: readonly string[] | null;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -53,6 +58,10 @@ function isObject(value: unknown): value is JsonObject {
 
 function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function isTextList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -206,19 +215,23 @@ function parsePolicy(policy: unknown, deviceId: string): SignedRules | null {
   if (block_unlisted_sites && !isUnlistedSites(policy.unlisted_sites, policy.not_before, policyBytes)) {
     return null;
   }
-  const { user_id, policy_version, safesearch = {} } = policy;
+  const { user_id, policy_version, safesearch = {}, local_ai = {} } = policy;
   // Without a device, it is for all of the user's.
   if (typeof user_id !== "string" || !isCount(policy_version) || (policy.device_id ?? deviceId) !== deviceId) {
     return null;
   }
-  if (!isObject(safesearch)) {
+  if (!isObject(safesearch) || !isObject(local_ai)) {
     return null;
   }
   const { block_image_search = false, block_video_search = false } = safesearch;
   if (typeof block_image_search !== "boolean" || typeof block_video_search !== "boolean") {
     return null;
   }
-  return { user_id, policy_version, block_image_search, block_video_search, block_unlisted_sites };
+  const { excluded_sites = [] } = local_ai;
+  if (!isTextList(excluded_sites)) {
+    return null;
+  }
+  return { user_id, policy_version, block_image_search, block_video_search, block_unlisted_sites, excluded_sites };
 }
 
 /**

@@ -3,7 +3,7 @@
 // Gets an ally's grants and policy from the Vigil daemon on the same computer, through the program that the browser
 // starts for this extension. A grant or a policy counts only with the signature of the ally, and a time only with that
 // of the server. How long ago the server signed it is not signed.
-import { SignedClock, verifyGrant, verifyPolicy, verifyServerTime, } from "./grants.js";
+import { isTextList, SignedClock, verifyGrant, verifyPolicy, verifyServerTime, } from "./grants.js";
 /** The name in the file that tells the browser about `vigil-browser-helper`. */
 const NATIVE_HOST = "org.exokomodo.vigil";
 /** How long a page that is blocked otherwise waits for the daemon after a start. */
@@ -59,8 +59,13 @@ function readRules(stored, keys) {
     if (typeof block_unlisted_sites !== "boolean") {
         throw new TypeError("these are not the rules of an ally");
     }
+    // Rules from before this extension knew the field. The next copy of the policy says which sites it has.
+    const excluded_sites = rules.excluded_sites ?? null;
+    if (excluded_sites !== null && !isTextList(excluded_sites)) {
+        throw new TypeError("these are not the rules of an ally");
+    }
     const isForKeys = rules.ally === keys.ally && rules.device === keys.device && isForUser(rules, keys);
-    return isForKeys ? { ...rules, block_unlisted_sites } : null;
+    return isForKeys ? { ...rules, block_unlisted_sites, excluded_sites } : null;
 }
 export class DaemonLink {
     #keys;
@@ -340,9 +345,15 @@ export class DaemonLink {
 function isAnswer(message) {
     return typeof message?.host === "string";
 }
-/** Whether `rules` replace `known`. An ally may sign for several people, each with versions of their own. */
+/**
+ * Whether `rules` replace `known`. An ally may sign for several people, each with versions of their own. The same version
+ * does if an extension that did not know all of its fields stored it.
+ */
 function isNewer(rules, known) {
-    return !known || (rules.user_id === known.user_id && rules.policy_version > known.policy_version);
+    if (!known)
+        return true;
+    const isFuller = rules.policy_version === known.policy_version && known.excluded_sites === null;
+    return rules.user_id === known.user_id && (isFuller || rules.policy_version > known.policy_version);
 }
 /** The kinds that open pages. */
 function opensPages({ scope }) {

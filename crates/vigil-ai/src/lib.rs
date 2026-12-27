@@ -76,6 +76,7 @@ mod tests {
             sample_interval_ms: 5_000,
             monitored_app_categories: vec!["browsers".to_owned(), "social".to_owned()],
             extra_excluded_apps: vec!["com.custom.vault".to_owned()],
+            excluded_sites: Vec::new(),
         }
     }
 

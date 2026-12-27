@@ -524,8 +524,9 @@ the change and 409 when it would leave nobody who may act for the user. No route
 and no route can assign a moderator to a user who has none with an acting role.
 
 `POST /api/v1/mod/policies` returns 403 for a policy that names a device of another user, and 400 for one
-whose [app limits](./protocol.md#app-limits) are outside the bounds or whose `categories.list_bundle_sha256` is not a
-SHA-256 digest. This route and the next also return 400 for a policy with
+whose [app limits](./protocol.md#app-limits) or
+[sites left out of content analysis](./protocol.md#sites-that-content-analysis-leaves-out) are outside the bounds or
+whose `categories.list_bundle_sha256` is not a SHA-256 digest. This route and the next also return 400 for a policy with
 [`unlisted_sites`](./protocol.md#unlisted-sites), which only the Linux daemon can enforce yet, and for one whose version is
 [far above the last](./protocol.md#anti-rollback).
 

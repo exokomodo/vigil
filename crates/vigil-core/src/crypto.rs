@@ -1051,6 +1051,78 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn sites_left_out_of_content_analysis_are_signed_and_leave_a_policy_without_them_alone() {
+        // The section as a build without the field reads it.
+        #[derive(serde::Deserialize)]
+        struct OldLocalAi {
+            enabled: bool,
+            extra_excluded_apps: Vec<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct OldPolicy {
+            local_ai: OldLocalAi,
+        }
+        // `KAT_POLICY_JCS` with the field, as every later version has to write and sign it.
+        const FIELD: &str = r#""excluded_sites":["forum.example.com","example.org"],"#;
+        const SIGNATURE: &str = "31DiBaSeWn9agEyyZSxqaIgqf7LiOx6JE9_uJm7nQ8ijayasNSdRCG0kweiBHL0FdJuKpMShYEasKgScSkaRBg";
+
+        let keypair = ModeratorKeypair::from_secret_bytes(&KAT_SEED);
+        let old: PolicyBundle = serde_json::from_str(KAT_POLICY_JCS).expect("old policy");
+        assert_eq!(old.local_ai.excluded_sites, [""; 0]);
+        assert_eq!(
+            to_canonical_string(&old).expect("canonical"),
+            KAT_POLICY_JCS
+        );
+
+        let mut policy = old;
+        policy.local_ai.excluded_sites = ["forum.example.com", "example.org"]
+            .map(str::to_owned)
+            .into();
+        let signed = sign_policy(&policy, &keypair).expect("sign");
+        let after = r#""extra_excluded_apps""#;
+        let expected = KAT_POLICY_JCS.replace(after, &format!("{FIELD}{after}"));
+        assert_eq!(signed, kat_envelope(&expected, SIGNATURE));
+        let verified = verify_policy(&signed, keypair.public_key()).expect("verify");
+        assert_eq!(verified.policy, policy);
+
+        // An old device checks the same bytes under the same prefix, and then reads only what it knows.
+        verify_envelope_signature(&signed, POLICY_DOMAIN_PREFIX, keypair.public_key())
+            .expect("an old device accepts the signature");
+        let as_before: OldPolicy = serde_json::from_str(&signed.payload_jcs).expect("old reader");
+        assert!(!as_before.local_ai.enabled);
+        assert_eq!(as_before.local_ai.extra_excluded_apps, [""; 0]);
+
+        for changed in [
+            signed.payload_jcs.replace(FIELD, ""),
+            signed
+                .payload_jcs
+                .replace("forum.example.com", "other.example.com"),
+        ] {
+            assert_ne!(changed, signed.payload_jcs);
+            let tampered = SignedEnvelope {
+                payload_jcs: changed,
+                ..signed.clone()
+            };
+            assert!(matches!(
+                verify_policy(&tampered, keypair.public_key()),
+                Err(CryptoError::InvalidSignature)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_device_does_not_refuse_a_signed_policy_for_the_names_of_excluded_sites() {
+        // A later version may refuse to sign a name that this one signed, and the device has to keep its rules.
+        let keypair = ModeratorKeypair::generate();
+        let mut policy: PolicyBundle = serde_json::from_str(KAT_POLICY_JCS).expect("policy");
+        policy.local_ai.excluded_sites = vec!["not a site".to_owned()];
+        assert!(crate::check_policy_limits(&policy).is_err());
+        let signed = sign_policy(&policy, &keypair).expect("sign");
+        let verified = verify_policy(&signed, keypair.public_key()).expect("verify");
+        assert_eq!(verified.policy, policy);
+    }
+
     // `browser-ext/src/grants.ts` checks grants, policies and the server's time itself, and is tested with the same
     // file.
     // To write it again after adding a case, take what this test prints when it fails.
@@ -1150,7 +1222,18 @@ mod tests {
             .as_object_mut()
             .expect("object")
             .remove("user_id");
+        let excluding = |sites: Value| {
+            replace(
+                policy(json!({})),
+                "local_ai",
+                json!({ "enabled": true, "excluded_sites": sites }),
+            )
+        };
         let policy_accepted = json!({
+            "sites that content analysis leaves out":
+                signed_policy(&excluding(json!(["forum.example.com", "example.org"]))),
+            "no word on sites that content analysis leaves out":
+                signed_policy(&replace(policy(json!({})), "local_ai", json!({ "enabled": true }))),
             "image search": signed_policy(&switched_on()),
             "video search, among everything else that a policy has": signed_policy(&complete),
             "neither": signed_policy(&policy(json!({ "block_image_search": false }))),
@@ -1168,6 +1251,10 @@ mod tests {
             "a section that is null": signed_policy(&policy(json!(null))),
             "a version that is text": signed_policy(&replace(switched_on(), "policy_version", json!("7"))),
             "for nobody": signed_policy(&without_user),
+            "sites that are null": signed_policy(&excluding(json!(null))),
+            "sites that are one text": signed_policy(&excluding(json!("example.org"))),
+            "sites that are not all text": signed_policy(&excluding(json!(["example.org", 1]))),
+            "content analysis that is null": signed_policy(&replace(policy(json!({})), "local_ai", json!(null))),
         });
 
         let time = |device: &str, at: u64, signed_at: u64, key: &DeviceKeypair| {
@@ -1234,6 +1321,12 @@ mod tests {
                 policy.safesearch.block_video_search,
                 name.starts_with("video search")
             );
+            let excluded: &[&str] = if name == "sites that content analysis leaves out" {
+                &["forum.example.com", "example.org"]
+            } else {
+                &[]
+            };
+            assert_eq!(policy.local_ai.excluded_sites, excluded, "{name}");
         }
         for (name, envelope) in cases("policy_refused") {
             assert!(judge_policy(&envelope).is_err(), "{name}");

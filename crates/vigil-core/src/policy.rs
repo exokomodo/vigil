@@ -472,6 +472,11 @@ pub struct LocalAiConfig {
     pub monitored_app_categories: Vec<String>,
     /// Additional sensitive app IDs excluded from screen capture.
     pub extra_excluded_apps: Vec<String>,
+    /// Sites that content analysis never looks at, each with every name below it, beside those that Vigil always leaves
+    /// out. Left out when it is empty, so that a policy without it keeps its bytes.
+    /// [`check_excluded_sites`](crate::check_excluded_sites) says which names are accepted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub excluded_sites: Vec<String>,
 }
 
 impl Default for LocalAiConfig {
@@ -484,6 +489,7 @@ impl Default for LocalAiConfig {
             sample_interval_ms: 5_000,
             monitored_app_categories: vec!["browsers".to_owned(), "social".to_owned()],
             extra_excluded_apps: Vec::new(),
+            excluded_sites: Vec::new(),
         }
     }
 }

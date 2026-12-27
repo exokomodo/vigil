@@ -1132,6 +1132,46 @@ apps = ["category:games"]
 }
 
 #[test]
+fn cli_signs_sites_left_out_of_content_analysis_within_their_bounds() {
+    let dir = unique_temp_dir("excluded-sites");
+    let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
+    let [key, plain, adding] = ["key.json", "plain.toml", "adding.toml"].map(path);
+    run_ok(&["keygen", "--out", &key]);
+    let base = r#"
+policy_id = "pol_excluded"
+policy_version = 1
+user_id = "usr_excluded"
+issued_at = 1797532800
+not_before = 1797532800
+expires_at = 1800124800
+[local_ai]
+enabled = true
+"#;
+    let write = |sites: &str| {
+        fs::write(&adding, format!("{base}excluded_sites = [\"{sites}\"]\n")).expect("write");
+    };
+    fs::write(&plain, base).expect("write policy");
+    let sign = |policy: &str| run_ok(&["sign-policy", "--policy", policy, "--key", &key]);
+    assert!(!sign(&plain).contains("excluded_sites"));
+
+    write("forum.example.com");
+    let signed = sign(&adding);
+    assert!(signed.contains("forum.example.com"), "{signed}");
+    let changes = run_ok(&["compare-policies", "--old", &plain, "--new", &adding]);
+    let loosened = changes.split("loosens:").nth(1).expect("loosens");
+    assert!(
+        loosened.contains("Content analysis never looks at the site"),
+        "{changes}"
+    );
+    write("*.example.com");
+    assert_refused(
+        &["sign-policy", "--policy", &adding, "--key", &key],
+        "local_ai.excluded_sites: entry 1",
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_says_what_a_new_policy_loosens_before_it_is_signed() {
     let dir = unique_temp_dir("policy-changes");
     let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();

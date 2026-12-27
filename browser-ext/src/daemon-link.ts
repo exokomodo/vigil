@@ -7,6 +7,7 @@
 import type { ClockContext, ExtensionPolicy } from "./filter.js";
 import type { SiteCategory } from "./site-categories.js";
 import {
+  isTextList,
   SignedClock,
   verifyGrant,
   verifyPolicy,
@@ -131,8 +132,13 @@ function readRules(stored: unknown, keys: Keys): SignedRules | null {
   if (typeof block_unlisted_sites !== "boolean") {
     throw new TypeError("these are not the rules of an ally");
   }
+  // Rules from before this extension knew the field. The next copy of the policy says which sites it has.
+  const excluded_sites = rules.excluded_sites ?? null;
+  if (excluded_sites !== null && !isTextList(excluded_sites)) {
+    throw new TypeError("these are not the rules of an ally");
+  }
   const isForKeys = rules.ally === keys.ally && rules.device === keys.device && isForUser(rules as StoredRules, keys);
-  return isForKeys ? { ...(rules as StoredRules), block_unlisted_sites } : null;
+  return isForKeys ? { ...(rules as StoredRules), block_unlisted_sites, excluded_sites } : null;
 }
 
 export class DaemonLink {
@@ -428,9 +434,14 @@ function isAnswer(message: unknown): message is { host: string; page?: unknown }
   return typeof (message as { host?: unknown } | null)?.host === "string";
 }
 
-/** Whether `rules` replace `known`. An ally may sign for several people, each with versions of their own. */
+/**
+ * Whether `rules` replace `known`. An ally may sign for several people, each with versions of their own. The same version
+ * does if an extension that did not know all of its fields stored it.
+ */
 function isNewer(rules: SignedRules, known: SignedRules | null): boolean {
-  return !known || (rules.user_id === known.user_id && rules.policy_version > known.policy_version);
+  if (!known) return true;
+  const isFuller = rules.policy_version === known.policy_version && known.excluded_sites === null;
+  return rules.user_id === known.user_id && (isFuller || rules.policy_version > known.policy_version);
 }
 
 /** The kinds that open pages. */
