@@ -128,8 +128,8 @@ char *vigil_ffi_verify_key_holder_change(const char *request_json);
  * expired, already_used or clock_tampered. If the refusal has to be reported, tamper_kind, tamper_severity and tamper_metadata are
  * there too. Report the same refused message once. A request that cannot be read gives only its line and column.
  *
- * Stored state. The caller keeps the clock, last_seq, high_water_unix_ts, confirmed_unix_ts, grant_uses and the
- * pinned keys. Empty values, {} for grant_uses and 0 for a time or number, are right only for a device that has just
+ * Stored state. The caller keeps the clock, last_seq, high_water_unix_ts, confirmed_unix_ts, grant_uses, use_reports and
+ * the pinned keys. Empty values, {} for grant_uses and 0 for a time or number, are right only for a device that has just
  * enrolled. State that is missing or cannot be read later is not empty: keep blocking, and report it.
  *
  * Order. Run every call that takes a clock or grant_uses one after the other, from reading the stored value to
@@ -353,8 +353,11 @@ char *vigil_ffi_count_unnamed_connections(const char *request_json);
  * sooner, as it does when trusted time has to wait, so save it with the clock. End everything else that you timed by trusted time data.set_back_secs sooner.
  * Send the next heartbeat after data.next_heartbeat_sec. heartbeat_interval_sec is the one of the verified policy, and
  * the server can only shorten it.
- * Request JSON: { answer, device_id, server_pk_b64, clock, asked_at_monotonic_secs, answered_after_secs, wall_unix_ts, active_policy_version, heartbeat_interval_sec, grant_uses, request_body_b64?, answer_record? }
- * Response data: { acknowledged, fetch_policy, fetch_grants, usage_schema_version, next_heartbeat_sec, grant_uses, set_back_secs, answer_record, findings: [{ tamper_kind, tamper_severity, tamper_metadata }], + the data of check_clock }
+ * If the heartbeat had one_use_grants, pass use_report = { use_reports, trusted_now }: what is saved now, and the time of
+ * vigil_ffi_report_grant_uses. Save data.use_reports then. data.reads_grant_uses says whether the next heartbeat may have
+ * one_use_grants. An older server refuses such a heartbeat, so leave them out after a failure and after a restart.
+ * Request JSON: { answer, device_id, server_pk_b64, clock, asked_at_monotonic_secs, answered_after_secs, wall_unix_ts, active_policy_version, heartbeat_interval_sec, grant_uses, request_body_b64?, answer_record?, use_report? }
+ * Response data: { acknowledged, fetch_policy, fetch_grants, usage_schema_version, reads_grant_uses, use_reports, next_heartbeat_sec, grant_uses, set_back_secs, answer_record, findings: [{ tamper_kind, tamper_severity, tamper_metadata }], + the data of check_clock }
  */
 char *vigil_ffi_verify_heartbeat_answer(const char *request_json);
 
@@ -380,6 +383,21 @@ char *vigil_ffi_verify_grant(const char *request_json);
  * Response data: { grant_uses, ends_at }
  */
 char *vigil_ffi_begin_grant_use(const char *request_json);
+
+/**
+ * Say what a heartbeat reports about the grants for one use: whether each was used, and when its use ends.
+ * Call it when new grants were verified and before each heartbeat, with the verified grants that the device has now, and
+ * save data.use_reports. A grant stays in it until the server has heard of it after its end.
+ * Put data.one_use_grants into the heartbeat as it is, if it is not null and the server's last answer had
+ * data.reads_grant_uses. A grant with null in it counts as not used, and one that is left out as unknown. So if this gives
+ * an error, leave that out and report the problem. Never pass empty grant_uses instead.
+ * not_saved has the IDs of the grants whose use could not be saved, until it is. use_reports begins with that of
+ * vigil_ffi_verify_enrollment. Leave it out if none is saved or it cannot be read: the grants that began until now are then
+ * left out until their use is saved.
+ * Request JSON: { use_reports?, grant_uses, grants, not_saved, trusted_now }
+ * Response data: { use_reports, one_use_grants }
+ */
+char *vigil_ffi_report_grant_uses(const char *request_json);
 
 /*
  * The relay of a VPN tunnel. It takes the TCP and UDP packets of the apps, and connects or sends to a server only after

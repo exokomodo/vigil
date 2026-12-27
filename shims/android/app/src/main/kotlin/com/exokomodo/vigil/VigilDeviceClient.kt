@@ -158,6 +158,21 @@ internal class VigilDeviceClient(
      */
     private var countersGone: VigilCounts? = null
 
+    /**
+     * Whether the server's last answer said that it reads whether grants for one use were used. One that does not
+     * refuses the whole heartbeat, so it is not told until it says so. Not stored: after a restart it is asked first.
+     */
+    private var serverReadsGrantUses = false
+
+    /**
+     * The grants whose use could not be begun and saved, until it is. Heartbeats leave them out, because that is not the
+     * same as unused. Under [stateLock]. Rust notes them in what is saved with the next heartbeat.
+     */
+    private val unsavedUses = mutableSetOf<String>()
+
+    /** Whether it was reported that the saved uses, or the list of what to report about them, cannot be read. */
+    private var usesUnreadable = false
+
     /** Failures since the last good answer. */
     private var failures = 0
 
@@ -335,12 +350,55 @@ internal class VigilDeviceClient(
                     ),
                 )
                 change { it.with("grant_uses", begun.getJSONObject("grant_uses")) }
+                unsavedUses -= id
             }
             true
         } catch (problem: Exception) {
             log("the use of a grant did not begin: ${problem.javaClass.simpleName}")
+            // A refusal with a code is about the grant or the clock, and says that no use began.
+            if ((problem as? VigilRefusal)?.code == null && synchronized(stateLock) { unsavedUses.add(id) }) {
+                reportUnknownUse("The use of an approval could not be saved, so it opened nothing", problem)
+            }
             false
         }
+
+    /**
+     * Have Rust say what the next heartbeat reports about the grants for one use, and save which it still has to name.
+     *
+     * Returns `null` if there is nothing to report or if that is not known. A grant that is left out counts as unknown,
+     * and one that is named without a use as not used, so nothing is guessed here.
+     */
+    private fun reportGrantUses(trustedNow: Long): JSONObject? =
+        synchronized(stateLock) {
+            val stored = state().opt(USE_REPORTS)
+            val report = try {
+                VigilNative.dataOf(
+                    VigilNative.reportGrantUses(
+                        JSONObject()
+                            // Without it, Rust takes no grant that began before now for unused.
+                            .putOpt(USE_REPORTS, stored)
+                            .put("grant_uses", state().getJSONObject("grant_uses"))
+                            .put("grants", JSONArray(VigilRuntimeState.grants().map { it.grant }))
+                            .put("not_saved", JSONArray(unsavedUses))
+                            .put("trusted_now", trustedNow)
+                            .toString(),
+                    ),
+                )
+            } catch (problem: Exception) {
+                if (!usesUnreadable) reportUnknownUse("It cannot be read whether approvals were used", problem)
+                null
+            }
+            usesUnreadable = report == null
+            // Without a list that can be read, the next call begins a new one.
+            val next = report?.getJSONObject(USE_REPORTS)
+            if (next?.toString() != stored?.toString()) change { JSONObject(it.toString()).put(USE_REPORTS, next) }
+            report?.optJSONObject("one_use_grants")
+        }
+
+    /** Like [reportProblem], with the nearest kind that `TamperEventKind` knows. It names neither grant nor site. */
+    private fun reportUnknownUse(what: String, problem: Exception) {
+        report("FIREWALL_RULE_TAMPER", "HIGH_TAMPER", "$what: ${problem.javaClass.simpleName}")
+    }
 
     private fun enroll(extras: VigilProvisioningExtras) {
         val devicePk = key.createIfMissing()
@@ -383,6 +441,7 @@ internal class VigilDeviceClient(
             .put("grant_uses", JSONObject())
             .put("counters", VigilCounts().toJson())
             .put(LAST_CONTACT, enrolled.getLong("trusted_now"))
+        state.put(USE_REPORTS, enrolled.getJSONObject(USE_REPORTS))
         for (name in listOf("device_id", "user_id", "server_pk_b64", "offline_secret_b64", "device_short_id_hex")) {
             state.put(name, enrolled.getString(name))
         }
@@ -432,6 +491,8 @@ internal class VigilDeviceClient(
         // These two first, because they can have something to report.
         var grantEndsInSecs = appBlocks.check()
         val timeInApps = usage.collect(reading.getLong("trusted_now"))
+        val reportedAt = reading.getLong("trusted_now")
+        val grantUses = reportGrantUses(reportedAt).takeIf { serverReadsGrantUses }
         val batch = events.nextBatch()
         // On disk before anything goes out, so that the server can tell later that this phone was only offline.
         journal.write(journalOwner(), wallUnixSecs, askedAt, timeInApps, ::eventJson)
@@ -445,7 +506,7 @@ internal class VigilDeviceClient(
                 JSONObject()
                     .put("last_seq", state().getLong("last_seq"))
                     .put("clock", reading.getJSONObject("clock"))
-                    .put("heartbeat", heartbeat(askedAt, wallUnixSecs, policy, health, counters() - gone, batch).putOpt("usage", timeInApps))
+                    .put("heartbeat", heartbeat(askedAt, wallUnixSecs, policy, health, counters() - gone, batch).putOpt("usage", timeInApps).putOpt("one_use_grants", grantUses))
                     .toString(),
             ),
         )
@@ -469,10 +530,12 @@ internal class VigilDeviceClient(
         // One step, so that no use of a grant begins between reading the uses and saving them.
         val answered = synchronized(stateLock) {
             val answered = try {
-                verifyAnswer(reply, bodyB64, askedAt, policy)
+                verifyAnswer(reply, bodyB64, askedAt, policy, reportedAt.takeIf { grantUses != null })
             } catch (failure: Exception) {
                 settle(seq, reply)
                 usage.settle(null)
+                // The server may have been replaced by one that refuses them.
+                serverReadsGrantUses = false
                 throw failure
             }
             // Before what Rust remembers of it is saved, so that a crash in between can repeat it and not lose it.
@@ -481,6 +544,7 @@ internal class VigilDeviceClient(
                 val next = it.withTimesOf(answered)
                     .put("grant_uses", answered.getJSONObject("grant_uses"))
                     .put("answer_record", answered.getJSONObject("answer_record"))
+                    .putOpt(USE_REPORTS, answered.optJSONObject(USE_REPORTS))
                 if (answered.getBoolean("acknowledged")) {
                     // The server adds counters up. Those that went out before without an answer that counts go out
                     // once more.
@@ -492,6 +556,7 @@ internal class VigilDeviceClient(
             answered
         }
         usage.settle(answered)
+        serverReadsGrantUses = answered.getBoolean("reads_grant_uses")
         val acknowledged = answered.getBoolean("acknowledged")
         countersGone = if (acknowledged) null else counters()
         if (!acknowledged) {
@@ -586,6 +651,8 @@ internal class VigilDeviceClient(
             }
             if (refused != reported) change { it.with("refused_grants", JSONArray(refused)) }
             VigilRuntimeState.useGrants(verified)
+            // Saved now, so that a grant that ends while the app is not running is reported on all the same.
+            reportGrantUses(trustedNow)
         }
     }
 
@@ -944,12 +1011,17 @@ internal class VigilDeviceClient(
         return headers.keys().asSequence().associateWith { headers.getString(it) }
     }
 
-    /** The data of an answer that the pinned server signed. Everything else is a failed heartbeat. */
+    /**
+     * The data of an answer that the pinned server signed. Everything else is a failed heartbeat.
+     *
+     * [usesReportedAt] is the trusted time at which the uses of grants in the heartbeat were read, if it has them.
+     */
     private fun verifyAnswer(
         reply: VigilReply,
         sentBodyB64: String,
         askedAt: Long,
         policy: VigilVerifiedPolicy?,
+        usesReportedAt: Long?,
     ): JSONObject {
         val answer = answerOf(reply)
         if (answer.status != 200) {
@@ -959,6 +1031,9 @@ internal class VigilDeviceClient(
             JSONObject(answer.body)
         } catch (_: JSONException) {
             throw VigilNotYet("the answer cannot be read")
+        }
+        val useReport = usesReportedAt?.let {
+            JSONObject().put(USE_REPORTS, state().getJSONObject(USE_REPORTS)).put("trusted_now", it)
         }
         return VigilRuntimeState.useClock { clock ->
             VigilNative.verifyHeartbeatAnswer(
@@ -975,6 +1050,7 @@ internal class VigilDeviceClient(
                     .put("grant_uses", state().getJSONObject("grant_uses"))
                     .put("request_body_b64", sentBodyB64)
                     .put("answer_record", state().optJSONObject("answer_record") ?: JSONObject())
+                    .putOpt("use_report", useReport)
                     .toString(),
             )
         }
@@ -1119,6 +1195,9 @@ internal class VigilDeviceClient(
     companion object {
         private const val PLATFORM = "android"
         private const val LAST_CONTACT = "last_contact_unix_ts"
+
+        /** The grants for one use that the server still hears about. States from before that do not have it, nor after it could not be read. */
+        private const val USE_REPORTS = "use_reports"
         private const val POLICY_PATH = "/api/v1/policy/latest"
         private const val GRANTS_PATH = "/api/v1/grants/active"
         private const val RELEASE_PATH = "/api/v1/release/sync"

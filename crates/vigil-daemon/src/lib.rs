@@ -71,7 +71,6 @@ pub mod templates;
 pub mod usage;
 pub mod usage_chart;
 pub mod usage_today;
-pub mod use_reports;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 pub mod windows;

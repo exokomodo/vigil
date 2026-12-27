@@ -61,6 +61,7 @@ pub mod unnamed_connections;
 pub mod url_filter;
 pub mod usage;
 pub mod usage_collect;
+pub mod use_reports;
 
 pub use address_names::AddressNames;
 pub use android_usage::{
@@ -254,3 +255,4 @@ pub use usage::{
 pub use usage_collect::{
     SENSITIVE_APP_ID, UNNAMED_BROWSER_APP_ID, UsageAggregator, categorize_app, reported_attributes,
 };
+pub use use_reports::UseReports;

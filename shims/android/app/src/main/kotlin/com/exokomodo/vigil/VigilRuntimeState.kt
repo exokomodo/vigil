@@ -159,6 +159,10 @@ internal object VigilRuntimeState {
         onChange()
     }
 
+    /** The grants that the device has now, also those that are used up since. */
+    @Synchronized
+    fun grants(): List<VigilVerifiedGrant> = grants
+
     @Synchronized
     fun grant(id: String): VigilVerifiedGrant? = grants.firstOrNull { it.id == id }
 

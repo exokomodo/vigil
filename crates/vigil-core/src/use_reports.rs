@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use vigil_core::{GrantUses, MAX_ONE_USE_GRANTS, UnlockGrant, records_use};
+
+use crate::{GrantUses, MAX_ONE_USE_GRANTS, UnlockGrant, records_use};
 
 /// The grants for one use that this device has applied.
 ///
@@ -25,7 +26,7 @@ struct ReportedGrant {
 
 impl UseReports {
     /// For a device whose saved state is from before it kept what is uncertain. `last_active` is the latest time that it
-    /// knew. That daemon may have let a grant be used without a record.
+    /// knew. That version may have let a grant be used without a record.
     #[must_use]
     pub const fn after_upgrade(last_active: u64) -> Self {
         Self {
@@ -97,7 +98,7 @@ impl UseReports {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vigil_core::GrantScope;
+    use crate::GrantScope;
 
     const NOW: u64 = 1_797_532_800;
 

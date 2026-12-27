@@ -28,7 +28,7 @@ use vigil_core::{
     OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator,
     PolicyTarget, PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey,
     SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity,
-    UnlockGrant, UsageAggregator, UsageReport, VerifiedHeartbeatAnswer, VerifiedPolicy,
+    UnlockGrant, UsageAggregator, UsageReport, UseReports, VerifiedHeartbeatAnswer, VerifiedPolicy,
     check_device_grant, check_release_holders, device_short_id, heartbeat_may_be_recorded,
     records_use, sign_device_request, sign_heartbeat, verify_heartbeat_answer, verify_policy,
     verify_policy_with_unlisted_sites,
@@ -55,7 +55,6 @@ use crate::outbox::{Batch, Outbox};
 use crate::state::{DaemonState, StateError, StateStore};
 use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
 use crate::usage_today::{BudgetToday, UsageDay, UsageToday};
-use crate::use_reports::UseReports;
 
 /// Issuer of the grants that the device makes for an offline code.
 const OFFLINE_ISSUER: &str = "offline_moderator";

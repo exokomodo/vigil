@@ -1000,6 +1000,8 @@ field ReleaseProof.device_id: String
 field ReleaseSyncResponse.key_holder_change: Option<serde_json::Value>
 field ReleaseSyncResponse.release: Option<serde_json::Value>
 field RenameDeviceReq.name: String
+field ReportGrantUsesRequest.not_saved: BTreeSet<String>
+field ReportGrantUsesResponse.one_use_grants: Option<BTreeMap<String, Option<u64>>>
 field ReportedAnalysisState.0: String
 field RequestPageResp.device_name: String
 field RequestPageResp.moderator_id: String

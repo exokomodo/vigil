@@ -1036,6 +1036,168 @@ fn a_single_use_grant_works_for_one_use() {
     assert_eq!(data["ends_at"], many.expires_at);
 }
 
+/// What a device has saved that reports on these grants, by ID and expiry.
+fn reports_of(grants: &[(&str, u64)]) -> Value {
+    let grants: serde_json::Map<_, _> = grants
+        .iter()
+        .map(|(id, expires_at)| {
+            let grant = json!({ "expires_at": expires_at, "unsure": false });
+            ((*id).to_owned(), grant)
+        })
+        .collect();
+    json!({ "grants": grants, "unsure_until": 0 })
+}
+
+#[test]
+fn a_heartbeat_names_the_grants_for_one_use_and_whether_each_was_used() {
+    let site = |id: &str| UnlockGrant {
+        grant_id: id.to_owned(),
+        ..grant(GrantScope::AllowDomain("docs.example.test".to_owned()))
+    };
+    let lasting = UnlockGrant {
+        single_use: false,
+        ..site("grt_lasting")
+    };
+    let request = json!({
+        "use_reports": reports_of(&[]),
+        "grant_uses": { "grt_used": NOW + 60 },
+        "grants": [site("grt_used"), site("grt_waiting"), lasting],
+        "not_saved": [],
+        "trusted_now": NOW,
+    });
+    let data = accept(vigil_ffi_report_grant_uses, &request);
+    let expires_at = NOW + 10 * SINGLE_USE_SECS;
+    let reports = reports_of(&[("grt_used", expires_at), ("grt_waiting", expires_at)]);
+    let report = json!({ "grt_used": NOW + 60, "grt_waiting": null });
+    assert_eq!(data["use_reports"], reports);
+    assert_eq!(data["one_use_grants"], report);
+
+    // They are named as well once the device does not have them any more.
+    let mut later = with(&request, "use_reports", reports.clone());
+    later["grants"] = json!([]);
+    later["trusted_now"] = json!(expires_at + 1);
+    let data = accept(vigil_ffi_report_grant_uses, &later);
+    assert_eq!(data["one_use_grants"], report);
+
+    let nothing = with(&request, "grants", json!([]));
+    let data = accept(vigil_ffi_report_grant_uses, &nothing);
+    assert_eq!(data["one_use_grants"], Value::Null);
+
+    // A use that could not be saved, a new list and no list: only what is certain is said.
+    let only_used = json!({ "grt_used": NOW + 60 });
+    let doubted = with(&request, "not_saved", json!(["grt_waiting"]));
+    let data = accept(vigil_ffi_report_grant_uses, &doubted);
+    assert_eq!(data["one_use_grants"], only_used);
+    let next = with(&request, "use_reports", data["use_reports"].clone());
+    let data = accept(vigil_ffi_report_grant_uses, &next);
+    assert_eq!(data["one_use_grants"], only_used, "it is remembered");
+    let mut without = request.clone();
+    without
+        .as_object_mut()
+        .expect("object")
+        .remove("use_reports");
+    let data = accept(vigil_ffi_report_grant_uses, &without);
+    assert_eq!(data["one_use_grants"], only_used);
+    assert_needs_every_field(vigil_ffi_report_grant_uses, &without);
+    for (field, unreadable) in [
+        ("grant_uses", json!({ "grt_used": "a secret" })),
+        ("grant_uses", json!("a secret")),
+        ("use_reports", json!({})),
+        ("use_reports", json!("a secret")),
+    ] {
+        let refusal = call_ffi(
+            vigil_ffi_report_grant_uses,
+            &with(&request, field, unreadable),
+        );
+        assert_eq!(refusal["ok"], false, "never as not used");
+        assert!(!refusal.to_string().contains("a secret"));
+    }
+}
+
+/// The body of a heartbeat with this report, as a device sends it.
+fn heartbeat_with_uses(clock: &Value, one_use_grants: &Value) -> Vec<u8> {
+    let device = DeviceKeypair::generate();
+    let mut request = heartbeat_request(clock);
+    request["heartbeat"]["one_use_grants"] = one_use_grants.clone();
+    let prepared = accept(vigil_ffi_prepare_heartbeat, &request);
+    let finished = accept(
+        vigil_ffi_finish_heartbeat,
+        &json!({
+            "payload_json": prepared["payload_json"],
+            "device_pk_b64": device.public_key().to_base64url(),
+            "signature_b64": key_store_signs(&device, &prepared["message_b64"]),
+        }),
+    );
+    decode(&finished["body_b64"])
+}
+
+#[test]
+fn a_grant_is_forgotten_once_the_server_heard_of_it_after_its_end() {
+    let server = ServerKeypair::generate();
+    let clock = check_clock(&enrolled_clock(), 700, NOW + 600)["clock"].clone();
+    let sent = json!({ "grt_over": null, "grt_runs": NOW + 700 });
+    let body = heartbeat_with_uses(&clock, &sent);
+    let reports = reports_of(&[
+        ("grt_over", NOW + 599),
+        ("grt_runs", NOW + 600),
+        ("grt_unsent", NOW),
+    ]);
+    let ask = |reads_grant_uses: bool, server_unix_ts: u64, trusted_now: u64| {
+        let mut request = answered(&server, &clock, 700, server_unix_ts);
+        request["answer"]["reads_grant_uses"] = json!(reads_grant_uses);
+        let mut request = signed_whole(&request, &server, DEVICE, &body);
+        request["request_body_b64"] = json!(BASE64_STANDARD.encode(&body));
+        request["use_report"] = json!({ "use_reports": reports, "trusted_now": trusted_now });
+        request
+    };
+    let data = accept(
+        vigil_ffi_verify_heartbeat_answer,
+        &ask(true, NOW + 600, NOW + 600),
+    );
+    assert_eq!(data["acknowledged"], true);
+    assert_eq!(data["reads_grant_uses"], true);
+    assert_eq!(
+        data["use_reports"],
+        reports_of(&[("grt_runs", NOW + 600), ("grt_unsent", NOW)])
+    );
+
+    // A report from before the end proves nothing, and neither does a server that does not read it.
+    for request in [
+        ask(true, NOW + 600, NOW + 599),
+        ask(false, NOW + 600, NOW + 600),
+    ] {
+        let data = accept(vigil_ffi_verify_heartbeat_answer, &request);
+        assert_eq!(data["acknowledged"], true);
+        assert_eq!(data["use_reports"], reports);
+    }
+    // An answer from before the request, of a server that does not sign whole answers.
+    let mut request = answered(&server, &clock, 700, NOW + 60);
+    request["answer"]["reads_grant_uses"] = json!(true);
+    request["request_body_b64"] = json!(BASE64_STANDARD.encode(&body));
+    request["answer_record"] = json!({});
+    request["use_report"] = json!({ "use_reports": reports, "trusted_now": NOW + 600 });
+    let refused_time = accept(vigil_ffi_verify_heartbeat_answer, &request);
+    assert_eq!(refused_time["acknowledged"], false);
+    assert_eq!(refused_time["use_reports"], reports);
+
+    // An older shim does not pass the report, and one that does has to say what was sent.
+    let mut request = ask(true, NOW + 600, NOW + 600);
+    request
+        .as_object_mut()
+        .expect("object")
+        .remove("use_report");
+    let data = accept(vigil_ffi_verify_heartbeat_answer, &request);
+    assert_eq!(data["use_reports"], Value::Null);
+    let mut request = ask(true, NOW + 600, NOW + 600);
+    for field in ["request_body_b64", "answer_record"] {
+        request.as_object_mut().expect("object").remove(field);
+    }
+    assert_eq!(
+        call_ffi(vigil_ffi_verify_heartbeat_answer, &request)["ok"],
+        false
+    );
+}
+
 #[test]
 fn every_function_answers_a_call_without_a_request() {
     for function in [
@@ -1052,6 +1214,7 @@ fn every_function_answers_a_call_without_a_request() {
         vigil_ffi_verify_heartbeat_answer,
         vigil_ffi_verify_grant,
         vigil_ffi_begin_grant_use,
+        vigil_ffi_report_grant_uses,
     ] {
         assert_eq!(call_ffi(function, &json!("text"))["ok"], false);
         // SAFETY: null is a documented input, and the answer is freed once, right after it is read.

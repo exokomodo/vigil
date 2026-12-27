@@ -4,6 +4,7 @@
 //! No function here takes the device's private key. Where something has to be signed, one function returns the
 //! bytes, the caller signs them, and a second one checks the signature against the public key before it is used.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_char;
 use std::time::Duration;
 
@@ -12,10 +13,11 @@ use vigil_core::{
     ANSWER_SIGNATURE_FIELD, AnswerRecord, ClockHealth, CryptoError, DeviceClock, DevicePublicKey,
     EnrollmentAnswer, EnrollmentError, EnrollmentRequest, GrantNotUsable, GrantRefusal, GrantUses,
     HeartbeatPayload, ModeratorPublicKey, ProtectionTier, ReleaseKeyHolders, SendOrder,
-    ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetrySeverity, UnlockGrant,
-    attach_heartbeat_signature, check_device_grant, check_grant_usable, check_release_holders,
-    device_request_signing_message, device_short_id, heartbeat_may_be_recorded,
-    heartbeat_signing_message, next_heartbeat_wait, records_use, verify_heartbeat_answer,
+    ServerPublicKey, SignedEnvelope, SignedHeartbeat, TamperEventKind, TelemetrySeverity,
+    UnlockGrant, UseReports, attach_heartbeat_signature, check_device_grant, check_grant_usable,
+    check_release_holders, device_request_signing_message, device_short_id,
+    heartbeat_may_be_recorded, heartbeat_signing_message, next_heartbeat_wait, records_use,
+    verify_heartbeat_answer,
 };
 
 use crate::{BASE64_STANDARD, FfiError, requests, run_ffi_json};
@@ -199,6 +201,8 @@ struct VerifyEnrollmentResponse {
     device_short_id_hex: String,
     /// Not verified yet. It goes through `vigil_ffi_verify_policy`.
     initial_policy: Option<SignedEnvelope>,
+    /// To save, for `vigil_ffi_report_grant_uses`. No grant was used on a device that has just enrolled.
+    use_reports: UseReports,
     #[serde(flatten)]
     reading: ClockReading,
 }
@@ -316,8 +320,8 @@ struct SettleFailedHeartbeatResponse {
     last_seq: u64,
 }
 
-/// JSON request payload for `vigil_ffi_verify_heartbeat_answer`. Every field is required but the last two, which go
-/// together.
+/// JSON request payload for `vigil_ffi_verify_heartbeat_answer`. Every field is required but the last three. The first
+/// two of these go together, and the third needs them.
 #[derive(Debug, Deserialize)]
 struct VerifyHeartbeatAnswerRequest {
     /// As it arrived, with the fields that this version does not know.
@@ -341,6 +345,18 @@ struct VerifyHeartbeatAnswerRequest {
     /// What the device has saved, or `{}` if there is nothing yet.
     #[serde(default)]
     answer_record: Option<AnswerRecord>,
+    /// For a heartbeat with `one_use_grants`.
+    #[serde(default)]
+    use_report: Option<SentUseReport>,
+}
+
+/// What `vigil_ffi_verify_heartbeat_answer` needs to know which grants need no further report.
+#[derive(Debug, Deserialize)]
+struct SentUseReport {
+    /// What the device has saved.
+    use_reports: UseReports,
+    /// The trusted time at which the report was made.
+    trusted_now: u64,
 }
 
 /// Something that the device has to report.
@@ -356,6 +372,8 @@ struct Finding {
 
 /// JSON response data for `vigil_ffi_verify_heartbeat_answer`.
 #[derive(Debug, Serialize)]
+// Each is one word of the C ABI, which cannot be changed any more.
+#[allow(clippy::struct_excessive_bools)]
 struct VerifyHeartbeatAnswerResponse {
     /// Whether the events and counters that were sent may be forgotten.
     acknowledged: bool,
@@ -364,6 +382,10 @@ struct VerifyHeartbeatAnswerResponse {
     /// Whether the server has grants for the device.
     fetch_grants: bool,
     usage_schema_version: Option<u32>,
+    /// Whether the next heartbeat may have `one_use_grants`. After a failed heartbeat, it may not.
+    reads_grant_uses: bool,
+    /// To save. `None` if the request had no `use_report`.
+    use_reports: Option<UseReports>,
     /// How long to wait before the next heartbeat. The server can only shorten the interval of the policy.
     next_heartbeat_sec: u64,
     /// To save together with the time. Uses end sooner if time was set back.
@@ -420,12 +442,37 @@ struct BeginGrantUseResponse {
     ends_at: u64,
 }
 
+/// JSON request payload for `vigil_ffi_report_grant_uses`. Every field is required but `use_reports`.
+#[derive(Debug, Deserialize)]
+struct ReportGrantUsesRequest {
+    /// What the device has saved. Left out if there is none or it cannot be read. The grants that began until now are
+    /// then unknown until their use is saved, and never count as not used.
+    #[serde(default)]
+    use_reports: Option<UseReports>,
+    /// The uses that the device has saved.
+    grant_uses: GrantUses,
+    /// The verified grants that the device has now.
+    grants: Vec<UnlockGrant>,
+    /// The IDs of the grants whose use could not be saved.
+    not_saved: BTreeSet<String>,
+    trusted_now: u64,
+}
+
+/// JSON response data for `vigil_ffi_report_grant_uses`.
+#[derive(Debug, Serialize)]
+struct ReportGrantUsesResponse {
+    /// To save.
+    use_reports: UseReports,
+    /// For the heartbeat, if the server reads it. `None` if there is nothing to report.
+    one_use_grants: Option<BTreeMap<String, Option<u64>>>,
+}
+
 requests!(
     // The policy in an enrollment answer is handed on, still signed, to `vigil_ffi_verify_policy`.
     without_policy: ResumeClockRequest, CheckClockRequest, PrepareEnrollmentRequest, VerifyEnrollmentRequest,
         DeviceRequest, FinishDeviceRequest, PrepareHeartbeatRequest, FinishHeartbeatRequest,
         SettleFailedHeartbeatRequest, VerifyHeartbeatAnswerRequest, GrantRequest, BeginGrantUseRequest,
-        ChooseReportsRequest,
+        ChooseReportsRequest, ReportGrantUsesRequest,
 );
 
 fn handle_resume_clock(req: &ResumeClockRequest) -> ClockReading {
@@ -504,6 +551,7 @@ fn handle_verify_enrollment(
         server_pk_b64: enrolled.server_key.to_base64url(),
         offline_secret_b64: enrolled.offline_secret.to_base64url(),
         initial_policy: enrolled.initial_policy,
+        use_reports: UseReports::default(),
         reading: ClockReading::new(clock, anchored.health),
     })
 }
@@ -646,6 +694,18 @@ fn handle_verify_heartbeat_answer(
         CryptoError::InvalidPayloadJson(e) => FfiError::from(crate::unreadable_json(&e)),
         e => e.into(),
     })?;
+    // Read before the answer is taken over, so that a request that makes no sense changes nothing.
+    let mut sent_uses = match req.use_report {
+        Some(_) if request_body.is_empty() => {
+            return Err("use_report needs request_body_b64".to_owned().into());
+        }
+        Some(report) => {
+            let sent: SignedHeartbeat =
+                serde_json::from_slice(&request_body).map_err(|e| crate::unreadable_json(&e))?;
+            Some((report, sent.payload.one_use_grants.unwrap_or_default()))
+        }
+        None => None,
+    };
     let mut record = req.answer_record.clone().unwrap_or_default();
     let taken = req.clock.take_answer(
         &verified,
@@ -656,11 +716,20 @@ fn handle_verify_heartbeat_answer(
     );
     req.grant_uses.set_back(taken.anchored.set_back_secs);
     let answer = verified.answer;
+    if let (Some((report, sent)), true) = (
+        &mut sent_uses,
+        taken.acknowledged && answer.reads_grant_uses,
+    ) {
+        let until = report.trusted_now.min(answer.server_unix_ts);
+        report.use_reports.acknowledge(sent, until);
+    }
     Ok(VerifyHeartbeatAnswerResponse {
         acknowledged: taken.acknowledged,
         fetch_policy: answer.latest_policy_version > req.active_policy_version,
         fetch_grants: !answer.pending_grant_ids.is_empty(),
         usage_schema_version: answer.usage_schema_version,
+        reads_grant_uses: answer.reads_grant_uses,
+        use_reports: sent_uses.map(|(report, _)| report.use_reports),
         next_heartbeat_sec: next_heartbeat_wait(
             Duration::from_secs(req.heartbeat_interval_sec),
             // An answer from before the request says nothing about now.
@@ -770,6 +839,18 @@ fn handle_begin_grant_use(req: BeginGrantUseRequest) -> Result<BeginGrantUseResp
             .unwrap_or(grant.expires_at),
         grant_uses: req.grant_uses,
     })
+}
+
+fn handle_report_grant_uses(req: ReportGrantUsesRequest) -> ReportGrantUsesResponse {
+    let mut use_reports = req
+        .use_reports
+        .unwrap_or_else(|| UseReports::after_upgrade(req.trusted_now));
+    use_reports.add(&req.grants, req.trusted_now);
+    use_reports.doubt(&req.not_saved);
+    ReportGrantUsesResponse {
+        one_use_grants: use_reports.to_send(&req.grant_uses),
+        use_reports,
+    }
 }
 
 /// Start trusted time again after a restart, from the wall clock and the latest trusted time that was saved.
@@ -959,6 +1040,20 @@ pub unsafe extern "C" fn vigil_ffi_verify_grant(request_json: *const c_char) -> 
 #[allow(unsafe_code)]
 pub unsafe extern "C" fn vigil_ffi_begin_grant_use(request_json: *const c_char) -> *mut c_char {
     run_ffi_json(request_json, handle_begin_grant_use)
+}
+
+/// Say what a heartbeat reports about the grants for one use: whether each was used, and when its use ends.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `ReportGrantUsesRequest`. The returned pointer must be freed via [`crate::vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_report_grant_uses(request_json: *const c_char) -> *mut c_char {
+    run_ffi_json(request_json, |req| {
+        Ok::<_, FfiError>(handle_report_grant_uses(req))
+    })
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use vigil_core::{
     AnswerRecord, BrowserProblem, CategoryReport, CosignedEnvelope, DeviceClock, DevicePublicKey,
     GrantUses, JournalError, ReleaseError, ReleaseGrant, ReleaseKeyHolders, SignedEnvelope,
-    UsageAggregator, verify_release,
+    UsageAggregator, UseReports, verify_release,
 };
 
 use crate::app_limits::AppLimitTracker;
@@ -19,7 +19,6 @@ use crate::learning_week::LearningWeek;
 use crate::limit_watch::LimitWatch;
 use crate::outbox::Outbox;
 use crate::usage_today::UsageDay;
-use crate::use_reports::UseReports;
 
 /// Version of the file layout. A daemon refuses a file with a number it does not know, and says so apart
 /// when the file is from a newer daemon.

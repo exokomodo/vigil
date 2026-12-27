@@ -221,6 +221,180 @@ class VigilGrantTest {
         assertEquals("allow", actionFor("denied.test"))
     }
 
+    // Whether a grant for one use was used
+
+    /** What the last heartbeat said about it, as text, or `null` if it said nothing. */
+    private fun reportedUses(): String? = server.heartbeats.last().body.opt("one_use_grants")?.toString()
+
+    private fun beat(secs: Long = 900) {
+        facts.pass(secs)
+        client.run()
+    }
+
+    private fun useProblems() = server.heartbeats.flatMap { it.events }
+        .filter { it.getString("kind") == "FIREWALL_RULE_TAMPER" }
+        .map { it.getJSONObject("metadata").getString("detail") }
+        .filter { "approval" in it }
+
+    /** Runs [then] while the state cannot be saved, because a folder is where the next one would be written. */
+    private fun withoutSaving(then: () -> Unit) {
+        val next = File(file.path + ".next").apply { mkdirs() }
+        File(next, "in the way").writeText("")
+        then()
+        next.deleteRecursively()
+    }
+
+    @Test
+    fun `the server hears whether a grant for one use was used, and nothing else about it`() {
+        server.readsGrantUses = true
+        give(ally.grant("grt_1", singleUse = true), ally.grant("grt_many", domain = "many.test"))
+        beat()
+        assertEquals("{\"grt_1\":null}", reportedUses())
+        assertEquals("allow", actionFor("denied.test"))
+        beat()
+        assertEquals("{\"grt_1\":${uses().getLong("grt_1")}}", reportedUses())
+        // Also once the use is over, after a restart, and when the server does not hand it out any more.
+        server.grants = emptyList()
+        facts.pass(3_600)
+        restart()
+        client.run()
+        beat()
+        assertEquals("{\"grt_1\":${uses().getLong("grt_1")}}", reportedUses())
+        assertTrue(server.heartbeats.flatMap { it.events }.isEmpty())
+    }
+
+    @Test
+    fun `a grant is named until a heartbeat after its end was accepted`() {
+        server.readsGrantUses = true
+        give(ally.grant("grt_1", singleUse = true, secs = 1_000))
+        beat()
+        assertEquals("{\"grt_1\":null}", reportedUses())
+        server.grants = emptyList()
+        server.next += { VigilReply.NoAnswer("test") }
+        beat()
+        restart()
+        val before = server.heartbeats.size
+        client.run()
+        assertFalse("a client that started asks first what the server reads", server.heartbeats[before].body.has("one_use_grants"))
+        assertEquals("{\"grt_1\":null}", reportedUses())
+        assertTrue(state().getJSONObject("use_reports").getJSONObject("grants").isEmpty)
+        beat()
+        assertNull(reportedUses())
+    }
+
+    @Test
+    fun `a server that does not read uses is not told, also when it replaced one that does`() {
+        give(ally.grant("grt_1", singleUse = true))
+        repeat(2) { beat() }
+        assertTrue(server.heartbeats.none { it.body.has("one_use_grants") })
+        server.readsGrantUses = true
+        repeat(2) { beat() }
+        assertEquals("{\"grt_1\":null}", reportedUses())
+        server.readsGrantUses = false
+        beat()
+        val refused = server.heartbeats.size
+        repeat(3) {
+            facts.pass(900)
+            assertEquals("the server took it", 900L, client.run())
+        }
+        val after = server.heartbeats.drop(refused)
+        assertEquals(3, after.size)
+        assertTrue(after.none { it.body.has("one_use_grants") })
+    }
+
+    @Test
+    fun `an answer without the word stops the reports, without a refused heartbeat`() {
+        server.readsGrantUses = true
+        give(ally.grant("grt_1", singleUse = true))
+        beat()
+        server.next += {
+            server.readsGrantUses = false
+            server.heartbeatAnswer()
+        }
+        repeat(2) { beat() }
+        assertNull(reportedUses())
+    }
+
+    @Test
+    fun `a use that cannot be saved is unknown and not unused, and is reported once`() {
+        server.readsGrantUses = true
+        give(ally.grant("grt_1", singleUse = true), ally.grant("grt_2", singleUse = true, domain = "other.test"))
+        withoutSaving { repeat(3) { assertEquals("block", actionFor("denied.test")) } }
+        repeat(2) { beat() }
+        assertEquals("{\"grt_2\":null}", reportedUses())
+        assertEquals(1, useProblems().size)
+        assertFalse("denied.test" in useProblems().single() || "grt_1" in useProblems().single())
+        // Nor after a restart.
+        restart()
+        repeat(2) { beat() }
+        assertEquals("{\"grt_2\":null}", reportedUses())
+        assertEquals("allow", actionFor("denied.test"))
+        beat()
+        val said = JSONObject(reportedUses()!!)
+        assertEquals(uses().getLong("grt_1"), said.getLong("grt_1"))
+        assertTrue(said.isNull("grt_2"))
+    }
+
+    @Test
+    fun `a use that is refused because of the clock is unused, and no problem of the app`() {
+        server.readsGrantUses = true
+        give(ally.grant("grt_1", singleUse = true))
+        facts.wall += 86_400
+        assertEquals("block", actionFor("denied.test"))
+        facts.wall -= 86_400
+        repeat(2) { beat() }
+        assertEquals("{\"grt_1\":null}", reportedUses())
+        assertTrue(useProblems().isEmpty())
+    }
+
+    @Test
+    fun `after an update, a grant that began before is unknown until it is used`() {
+        server.readsGrantUses = true
+        give(ally.grant("grt_1", singleUse = true))
+        val old = state()
+        old.remove("use_reports")
+        file.writeText(old.toString())
+        restart()
+        server.grants += ally.grant("grt_later", singleUse = true, domain = "other.test", beginsAt = facts.wall + 5_000)
+        repeat(2) { beat() }
+        assertEquals("{\"grt_later\":null}", reportedUses())
+        assertTrue(useProblems().isEmpty())
+        assertEquals("allow", actionFor("denied.test"))
+        beat()
+        assertEquals(uses().getLong("grt_1"), JSONObject(reportedUses()!!).getLong("grt_1"))
+    }
+
+    @Test
+    fun `a list of reports that cannot be read is reported, and a grant from before is named only once it is used`() {
+        server.readsGrantUses = true
+        give(ally.grant("grt_1", singleUse = true), ally.grant("grt_unused", singleUse = true, domain = "other.test"))
+        assertEquals("allow", actionFor("denied.test"))
+        for (unreadable in listOf<Any>("none", JSONObject().put("grants", "soon"))) {
+            facts.pass(200)
+            file.writeText(state().put("use_reports", unreadable).toString())
+            restart()
+            server.received.clear()
+            client.run()
+            beat(60)
+            assertEquals("{\"grt_1\":${uses().getLong("grt_1")}}", reportedUses())
+            assertEquals(1, useProblems().size)
+        }
+    }
+
+    @Test
+    fun `uses that cannot be read are reported once and never as unused`() {
+        server.readsGrantUses = true
+        give(ally.grant("grt_1", singleUse = true))
+        assertEquals("allow", actionFor("denied.test"))
+        file.writeText(state().put("grant_uses", "none").toString())
+        restart()
+        server.received.clear()
+        repeat(3) { beat() }
+        assertTrue(server.heartbeats.none { it.body.has("one_use_grants") })
+        assertEquals(1, server.heartbeats.flatMap { it.events }.map { it.getString("event_id") to it.getJSONObject("metadata").getString("detail") }
+            .distinct().count { "approval" in it.second })
+    }
+
     private fun actionOnAnotherThread(domain: String): String? {
         var action: String? = null
         Thread { action = actionFor(domain) }.apply { start() }.join(10_000)
