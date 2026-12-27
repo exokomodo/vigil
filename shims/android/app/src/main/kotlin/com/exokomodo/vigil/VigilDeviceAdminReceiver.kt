@@ -110,6 +110,11 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
         internal fun isDeviceOwner(context: Context): Boolean =
             context.getSystemService(DevicePolicyManager::class.java).isDeviceOwnerApp(context.packageName)
 
+        /** Whether this app is Device Owner and Android is set to keep its VPN on. */
+        internal fun isAlwaysOnVpn(context: Context): Boolean =
+            isDeviceOwner(context) && context.getSystemService(DevicePolicyManager::class.java)
+                .getAlwaysOnVpnPackage(componentName(context)) == context.packageName
+
         /**
          * How many users and profiles this phone has besides the user that this app runs in. Throws if Android does
          * not say.
