@@ -135,6 +135,10 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
     assert_eq!(has_list("adult"), true);
     let choice = choices.iter().find(|choice| choice["id"] == "image-search");
     assert_eq!(choice.expect("choice")["switch"], "block_image_search");
+    let choice = choices
+        .iter()
+        .find(|choice| choice["id"] == "gambling-apps");
+    assert_eq!(choice.expect("choice")["app_category"], "gambling");
 
     // 2. Verify embedded portal HTML and compiled JS are served with Phase 5 UX elements.
     let index_resp = http

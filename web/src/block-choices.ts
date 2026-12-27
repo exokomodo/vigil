@@ -8,6 +8,8 @@ export interface BlockChoice {
   categories: string[];
   /** The setting below `safesearch` that this choice turns on, if it is not about categories. */
   switch?: string;
+  /** The kind of app that this choice blocks at every hour, if it is about apps and not about websites. */
+  app_category?: string;
   covers: string;
   leaves_open: string;
   /** What the ally and the user should settle before the rules are signed. */
@@ -56,6 +58,9 @@ function listHtml(choice: BlockChoice): string {
   if (choice.switch) {
     return `<span class="badge badge-ok">No list needed</span> Vigil's browser extension blocks this.`;
   }
+  if (choice.app_category) {
+    return `<span class="badge badge-ok">No list needed</span> Vigil brings a short list of apps. An app that is not on it has to be named.`;
+  }
   return choice.has_list
     ? `<span class="badge badge-ok">List available</span>`
     : `<span class="badge badge-warn">No list yet</span> Nothing blocks this until somebody makes a list for it.`;
@@ -67,6 +72,7 @@ export function askFirstHtml(choice: BlockChoice): string {
 }
 
 function nameInRules(choice: BlockChoice): string {
+  if (choice.app_category) return `category:${choice.app_category}`;
   return choice.switch ? `safesearch.${choice.switch}` : choice.categories.join(", ");
 }
 
