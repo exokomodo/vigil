@@ -289,8 +289,14 @@ object VigilTelemetryBridge {
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
         ).also { queue = it }
 
-    /** Store an event. The next heartbeat sends it. */
+    /** Delete all events, for a phone on which Vigil has ended. */
+    internal fun forget(context: Context) {
+        context.deleteSharedPreferences(PREFS_NAME)
+    }
+
+    /** Store an event. The next heartbeat sends it. After a release, there is nothing more to report. */
     fun emit(context: Context, kind: String, severity: String, detail: String) {
+        if (VigilHeartbeatReceiver.isReleased(context)) return
         queue(context).add(kind, severity, detail)
     }
 }

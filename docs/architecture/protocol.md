@@ -824,7 +824,7 @@ After each accepted heartbeat the Linux daemon and the Android app post the key 
 `CosignedEnvelope` or null. The device verifies both itself. If it takes over a change, it asks again. It reports what it
 refuses once, as a `POLICY_ROLLBACK_ATTEMPT` with the reason `release_not_applied` or
 `key_holder_change_not_applied` and the SHA-256 of the payload as received (`payload_sha256`), except a message that is only
-early or late. The Android app does not [act on a release](./platforms.md#android) yet.
+early or late.
 
 ## Device journal
 

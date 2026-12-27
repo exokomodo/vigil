@@ -191,6 +191,7 @@ internal class TestFacts : VigilDeviceFacts {
     override fun clientVersion() = "0.1.0"
     override fun protectionTier() = "TIER_2_HARDENED"
     override fun health() = measured
+    override fun pause(secs: Long) = pass(secs)
 }
 
 /** What Android keeps about the use of apps. A test adds events as they would happen now. */
@@ -255,6 +256,15 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
     /** What the phone sent when it asked for a release, which is not in [received]. */
     val releaseRequests = mutableListOf<Received>()
 
+    /** The events that came outside a heartbeat, a list for each request. */
+    val reports = mutableListOf<List<JSONObject>>()
+
+    /** What it answers to those, if not what a server does. */
+    var reportAnswer: (() -> VigilReply)? = null
+
+    /** The server took the report of a release, and takes nothing more. */
+    var unenrolled = false
+
     /** What it answers then, whether that is right or not. */
     var releaseAnswer: () -> VigilReply = { releaseOffer() }
 
@@ -289,6 +299,7 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
             releaseRequests += request
             return releaseAnswer()
         }
+        if (path == "/api/v1/events") return takeReport(request)
         received += request
         lastBody = body ?: ByteArray(0)
         next.removeFirstOrNull()?.let { return it() }
@@ -300,6 +311,14 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
                 VigilReply.Answer(200, JSONObject().put("grants", JSONArray(grants)).toString())
             else -> heartbeatAnswer()
         }
+    }
+
+    private fun takeReport(request: Received): VigilReply {
+        reportAnswer?.let { return it() }
+        if (unenrolled) return VigilReply.Answer(403, "{\"error\":\"device is unenrolled; enroll it again to report\"}")
+        reports += request.events
+        unenrolled = request.events.any { it.getString("kind") == "CLEAN_UNENROLL" }
+        return VigilReply.Answer(200, "{}")
     }
 
     override fun download(serverUrl: String, path: String, headers: Map<String, String>, into: File): VigilReply {
@@ -392,6 +411,35 @@ internal class TestPhoneApps : VigilPhoneApps {
             if (suspended) installed.getValue(name) += "vigil" else installed.getValue(name) -= "vigil"
         }
     }
+}
+
+/** As if Android had ended the app. Nothing in the app catches this. */
+internal class TestKill : Throwable()
+
+/** The parts of a phone that end with a release. */
+internal class TestPhoneRelease : VigilPhoneRelease {
+    var deviceOwner = true
+    val done = mutableListOf<String>()
+
+    /** Runs before each step, with its name. */
+    var before: (String) -> Unit = {}
+
+    private fun step(name: String) {
+        before(name)
+        done += name
+    }
+
+    override fun isDeviceOwner() = deviceOwner
+
+    override fun giveUpDeviceOwner() {
+        check(deviceOwner) { "not Device Owner" }
+        step("locks")
+        deviceOwner = false
+    }
+
+    override fun endVpn() = step("vpn")
+
+    override fun forget() = step("forget")
 }
 
 /** No app is installed, and the policies of these tests block none. */

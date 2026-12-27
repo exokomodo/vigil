@@ -241,6 +241,11 @@ class VigilVpnService : VpnService() {
     private var readerThread: Thread? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (ended || VigilHeartbeatReceiver.hasEnded(this)) {
+            // Android or the user started it after the release. Without a policy it would block everything.
+            stopSelf()
+            return START_NOT_STICKY
+        }
         live = this
         if (intent?.action == TRY_AGAIN && !carriesTraffic()) {
             // Otherwise a tunnel that is only half there would count as started.
@@ -440,6 +445,10 @@ class VigilVpnService : VpnService() {
         @Volatile
         private var live: VigilVpnService? = null
 
+        /** The device is released, so no tunnel starts any more. */
+        @Volatile
+        private var ended = false
+
         val dnsHealth = VigilDnsHealth { SystemClock.elapsedRealtime() }
 
         /** Whether there is a tunnel and a thread that reads from it. */
@@ -472,6 +481,14 @@ class VigilVpnService : VpnService() {
         /** Start the service again because the user asked for it. For an app that is in front. */
         fun tryAgain(context: Context) {
             context.startService(Intent(context, VigilVpnService::class.java).setAction(TRY_AGAIN))
+        }
+
+        /** End the service and its tunnel for good. Only for a device that is released. */
+        fun end(context: Context) {
+            ended = true
+            context.stopService(Intent(context, VigilVpnService::class.java))
+            // Android can still be bound to the service, and then it goes on without this.
+            Handler(Looper.getMainLooper()).post { live?.stopTunTunnel() }
         }
 
         /** Whether Android keeps this VPN on and blocks what goes around it. */

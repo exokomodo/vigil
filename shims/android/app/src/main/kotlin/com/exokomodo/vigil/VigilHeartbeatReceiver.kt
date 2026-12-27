@@ -48,6 +48,9 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
     }
 
     internal companion object {
+        /** What the device pinned and counted. After a release, it says that Vigil has ended. */
+        const val STATE_FILE = "device-state.json"
+
         private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "vigil-client") }
 
         /** A list can take minutes, longer than a broadcast may run. The VPN service keeps the app alive meanwhile. */
@@ -74,6 +77,15 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
         fun enforceStored(context: Context) {
             client(context.applicationContext).enforceStored()
         }
+
+        /** Whether a release that Rust accepted is on this phone. No lock is set then. */
+        fun isReleased(context: Context): Boolean = client(context.applicationContext).isReleased()
+
+        /** Whether Vigil has ended on this phone after a release. */
+        fun hasEnded(context: Context): Boolean = client(context.applicationContext).hasEnded()
+
+        /** Whether the server knows that it has. */
+        fun isEndReported(context: Context): Boolean = client(context.applicationContext).isEndReported()
 
         /** Begin the use of a single-use grant. Returns whether it applies now. For a thread that may wait. */
         fun beginGrantUse(context: Context, id: String): Boolean =
@@ -150,7 +162,7 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
             val events = VigilTelemetryBridge.queue(app)
             return VigilDeviceClient(
                 settings = { VigilProvisioning.savedSettings(app) },
-                store = VigilStateStore(File(app.filesDir, "device-state.json")),
+                store = VigilStateStore(File(app.filesDir, STATE_FILE)),
                 key = VigilKeystoreKey,
                 transport = transport,
                 facts = VigilAndroidFacts(app),
@@ -163,6 +175,7 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
                     ::logWarning,
                 ),
                 appBlocks = appBlocks(app),
+                phone = VigilAndroidRelease(app),
                 log = ::logWarning,
             )
         }
@@ -189,6 +202,8 @@ internal class VigilAndroidFacts(private val context: Context) : VigilDeviceFact
         deviceOwnerLocks = measured { VigilDeviceAdminReceiver.areTier2LocksInPlace(context) },
         dnsAnswers = VigilVpnService.dnsHealth.answers(),
     )
+
+    override fun pause(secs: Long) = Thread.sleep(secs * 1_000L)
 
     /** `null` when Android does not say. */
     private fun measured(measure: () -> Boolean): Boolean? =

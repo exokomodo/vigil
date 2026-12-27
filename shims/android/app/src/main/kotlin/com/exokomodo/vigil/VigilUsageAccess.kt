@@ -96,37 +96,68 @@ class VigilUsageAccessActivity : Activity() {
         setContentView(R.layout.usage_access)
         findViewById<Button>(R.id.open_settings).setOnClickListener { openSettings() }
         findViewById<Button>(R.id.try_again).setOnClickListener { VigilVpnService.tryAgain(this) }
+        findViewById<Button>(R.id.remove).setOnClickListener { openAppPage() }
     }
 
     override fun onResume() {
         super.onResume()
-        showFilter.run()
+        showNow.run()
         val allowed = hasUsageAccess(this)
         findViewById<TextView>(R.id.state).setText(if (allowed) R.string.usage_on else R.string.usage_off)
         findViewById<View>(R.id.open_settings).visibility = if (allowed) View.GONE else View.VISIBLE
     }
 
     override fun onPause() {
-        window.decorView.removeCallbacks(showFilter)
+        window.decorView.removeCallbacks(showNow)
         super.onPause()
     }
 
-    /** Shows the state of the filter, and again every second while this page is in front. */
-    private val showFilter = object : Runnable {
+    /** Shows how things are, and again every second while this page is in front. */
+    private val showNow = object : Runnable {
         override fun run() {
-            val state = VigilFilterNotice.state(this@VigilUsageAccessActivity)
-            val text = when (state) {
-                VigilFilterState.WORKING -> R.string.filter_working
-                VigilFilterState.STARTING -> R.string.filter_starting
-                VigilFilterState.STUCK -> R.string.filter_stuck
-                VigilFilterState.NOT_SET_UP -> R.string.filter_not_set_up
-            }
-            val view = findViewById<TextView>(R.id.filter_state)
-            // Only a new text, or a screen reader would read it out each time.
-            if (view.text != getString(text)) view.setText(text)
-            val failing = state == VigilFilterState.STARTING || state == VigilFilterState.STUCK
-            findViewById<View>(R.id.try_again).visibility = if (failing) View.VISIBLE else View.GONE
+            val ended = VigilHeartbeatReceiver.hasEnded(this@VigilUsageAccessActivity)
+            show(R.id.ended, ended)
+            show(R.id.not_ended, !ended)
+            if (ended) showEnd() else showFilter()
             window.decorView.postDelayed(this, 1_000L)
+        }
+    }
+
+    private fun showEnd() {
+        val reported = VigilHeartbeatReceiver.isEndReported(this)
+        setNewText(R.id.ended_next, if (reported) R.string.ended_remove else R.string.ended_unreported)
+        show(R.id.remove, reported)
+    }
+
+    private fun showFilter() {
+        val state = VigilFilterNotice.state(this)
+        val text = when (state) {
+            VigilFilterState.WORKING -> R.string.filter_working
+            VigilFilterState.STARTING -> R.string.filter_starting
+            VigilFilterState.STUCK -> R.string.filter_stuck
+            VigilFilterState.NOT_SET_UP -> R.string.filter_not_set_up
+        }
+        setNewText(R.id.filter_state, text)
+        show(R.id.try_again, state == VigilFilterState.STARTING || state == VigilFilterState.STUCK)
+    }
+
+    private fun show(view: Int, visible: Boolean) {
+        findViewById<View>(view).visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
+    /** Only a new text, or a screen reader would read it out each time. */
+    private fun setNewText(view: Int, text: Int) {
+        val shown = findViewById<TextView>(view)
+        if (shown.text != getString(text)) shown.setText(text)
+    }
+
+    /** Android's page about this app, which has the button to remove it. */
+    private fun openAppPage() {
+        val page = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+        try {
+            startActivity(page)
+        } catch (_: ActivityNotFoundException) {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
         }
     }
 

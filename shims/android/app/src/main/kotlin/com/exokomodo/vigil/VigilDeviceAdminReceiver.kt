@@ -4,7 +4,7 @@
 // Enforces Always-On Lockdown VPN, Private DNS lock, uninstall block, Safe Mode block,
 // ADB debugging lock, date/time lock, and locks on additional users and profiles per Design 0001 Section 2.4.
 //
-// This shim only applies locks. It cannot release the device.
+// It takes them off only for `VigilPhoneRelease`, after a release that Rust accepted.
 
 package com.exokomodo.vigil
 
@@ -74,6 +74,8 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
             "no_add_clone_profile",
         )
 
+        private const val ALWAYS_ON_VPN = "always_on_vpn"
+
         @Volatile
         private var keeper: VigilLockKeeper? = null
 
@@ -86,7 +88,7 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
          *
          * A lock that cannot be set is reported. Without a pinned moderator key no policy can be verified
          * and nobody can authorize a release, so no lock is set and that is reported. Locks already in
-         * place are kept.
+         * place are kept. A phone that was released gets none.
          */
         fun applyTier2HardeningLocks(context: Context): Boolean {
             val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
@@ -95,6 +97,9 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
             }
             if (VigilProvisioning.pinnedModeratorPk(context).isNullOrEmpty()) {
                 reportLocks(context, "Device Owner locks were not applied because no moderator key is pinned")
+                return false
+            }
+            if (VigilHeartbeatReceiver.isReleased(context)) {
                 return false
             }
             return keeper(context.applicationContext).setMissing(tier2Locks(context, dpm))
@@ -135,17 +140,19 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
             return listOf(
                 // "Block connections without VPN" is on.
                 VigilLock(
-                    "always_on_vpn",
+                    ALWAYS_ON_VPN,
                     {
                         dpm.getAlwaysOnVpnPackage(admin) == context.packageName &&
                             dpm.isAlwaysOnVpnLockdownEnabled(admin)
                     },
                     { dpm.setAlwaysOnVpnPackage(admin, context.packageName, true) },
+                    { dpm.setAlwaysOnVpnPackage(admin, null, false) },
                 ),
                 VigilLock(
                     "uninstall_blocked",
                     { dpm.isUninstallBlocked(admin, context.packageName) },
                     { dpm.setUninstallBlocked(admin, context.packageName, true) },
+                    { dpm.setUninstallBlocked(admin, context.packageName, false) },
                 ),
                 // Automatic network time, so that wall-clock edits cannot defeat curfews and grants.
                 VigilLock("auto_time", { dpm.getAutoTimeEnabled(admin) }, { dpm.setAutoTimeEnabled(admin, true) }),
@@ -154,6 +161,7 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
                     restriction,
                     { dpm.getUserRestrictions(admin).getBoolean(restriction) },
                     { dpm.addUserRestriction(admin, restriction) },
+                    { dpm.clearUserRestriction(admin, restriction) },
                 )
             } + ANDROID_USER_RESTRICTIONS.map { restriction ->
                 VigilLock(
@@ -176,8 +184,21 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
             VigilTelemetryBridge.emit(context, "FIREWALL_RULE_TAMPER", "HIGH_TAMPER", detail)
         }
 
-        // There is no release function here. Releasing the device or dropping a lock requires a
-        // release that `VigilNative.verifyRelease` accepted for the key holders pinned on this device.
-        // This app does not ask for one yet.
+        /**
+         * Take off the locks and give up Device Owner. Only [VigilAndroidRelease] calls this, for a release that Rust
+         * accepted for the key holders pinned on this device.
+         *
+         * Android takes off the restrictions itself when there is no Device Owner any more, but not the VPN lock, and
+         * then nobody could. So it throws if that one is still there, and this app stays Device Owner.
+         */
+        internal fun giveUpDeviceOwner(context: Context) {
+            val app = context.applicationContext
+            val dpm = app.getSystemService(DevicePolicyManager::class.java)
+            val left = keeper(app).lift(tier2Locks(app, dpm))
+            if (left.isNotEmpty()) Log.w("VigilClient", "locks still in place: ${left.joinToString()}")
+            check(ALWAYS_ON_VPN !in left) { "the VPN lock is still in place" }
+            @Suppress("DEPRECATION") // The one function for this. Google keeps it for tests, and it works for all.
+            dpm.clearDeviceOwnerApp(app.packageName)
+        }
     }
 }
