@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use tokio::sync::watch;
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 use vigil_core::{
     CloserAnswer, LimitProblemReason, MobileConfigOptions, ModeratorPublicKey, PolicyBundle,
     ProtectionTier, ReleaseKeyHolders, next_heartbeat_wait, refuse_unlisted_sites,
@@ -394,7 +394,7 @@ async fn main() -> ExitCode {
         .init();
 
     let cli = Cli::parse();
-    match execute(cli).await {
+    match Box::pin(execute(cli)).await {
         Ok(code) => code,
         Err(err) => {
             eprintln!("error: {err}");
@@ -694,10 +694,17 @@ impl Closer {
         self.orders.spawn(close_app(self.socket.clone(), job));
     }
 
-    /// Go on after `progress`, at `uptime` of the daemon. Returns whether to look at the screen again soon.
-    fn note(&mut self, agent: &mut DaemonAgent, progress: Progress, uptime: u64) -> bool {
+    /// Go on after `progress` in the daemon that `started` then. Returns whether to look at the screen again soon.
+    fn note(
+        &mut self,
+        agent: &mut DaemonAgent,
+        progress: Result<Progress, JoinError>,
+        started: Instant,
+    ) -> bool {
         match progress {
-            Progress::Asked(job, utc_offset_min) => {
+            Err(_) => false,
+            Ok(Progress::Asked(job, utc_offset_min)) => {
+                let uptime = started.elapsed().as_secs();
                 let job = agent.close_after_asking(job, utc_offset_min, uptime, unix_now());
                 let is_done = job.is_none();
                 if let Some(job) = job {
@@ -705,7 +712,7 @@ impl Closer {
                 }
                 is_done
             }
-            Progress::Answered(job, answer) => {
+            Ok(Progress::Answered(job, answer)) => {
                 uptime_ticks().is_some_and(|uptime| agent.note_close(&job, answer, uptime))
             }
         }
@@ -794,8 +801,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
                 continue;
             }
             Some(progress) = closer.orders.join_next() => {
-                let uptime = started.elapsed().as_secs();
-                if progress.is_ok_and(|progress| closer.note(&mut agent, progress, uptime)) {
+                if closer.note(&mut agent, progress, started) {
                     checkpoints.reset_after(LOOK_AGAIN);
                 }
                 continue;
