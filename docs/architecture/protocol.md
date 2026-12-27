@@ -170,7 +170,12 @@ to do:
 - For a browser or a launcher, `vigilctl sign-policy` warns that everything in it closes too. The console says that for
   every such policy.
 - The comparison of two policies names the switch and the denied apps, and calls turning it on tighter.
-- No starter profile turns it on.
+- **New rules turn it on, and nothing changes in rules that were signed before.** The `strict` starter profile has it, but
+  names no app, so nothing closes until the ally names one. The other profiles do not have it.
+- **`vigilctl block --app` and `vigilctl init-policy --block-app` turn it on** and say what it means, also that it covers apps
+  which the rules denied before. `close_denied = false` under `[apps]` turns it off again before the rules are signed. If the list
+  has a name from the table above, they leave the field off and say why, or refuse if the rules had it on.
+- The [page for the first rules](./server.md#page-for-the-first-rules) says what it means when the chosen profile has it.
 
 A client older than the field accepts the policy and ignores the field. It goes on doing with `apps.deny` what it did
 before, so apps stay open there.

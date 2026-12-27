@@ -39,6 +39,7 @@ deny = []
 
 [apps]
 deny = []
+close_denied = true
 schedules = []
 [[apps.limits]]
 id = "social-video-budget"

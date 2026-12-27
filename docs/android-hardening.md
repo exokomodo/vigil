@@ -153,6 +153,9 @@ then shows the ally the steps.
 so look at which betting apps are on the phone and name those that are missing with `--app`, once for each. The package name of an app is
 the part after `id=` in the address of its page in Google Play. Without `gambling-apps`, only the apps that you name are blocked.
 
+`--app` also lets the rules [close denied apps on computers](./architecture/protocol.md#closing-denied-apps), so far only on
+Linux. Work that is not saved there can be lost. `vigilctl` says so, and how to turn it off.
+
 To write the rules by hand instead:
 
 ```toml

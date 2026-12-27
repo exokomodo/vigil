@@ -1338,7 +1338,8 @@ fn cli_signs_closing_denied_apps_and_says_what_that_means() {
             .contains("such as every tab or game: steam, firefox\n")
     );
     write(&closing, "close_denied = true");
-    assert!(sign(&closing).1.contains("names no app"));
+    let (_, said) = sign(&closing);
+    assert!(said.contains("names no app") && !said.contains("Tell the person"));
 
     let refused = ["sign-policy", "--policy", &closing, "--key", &key];
     for (name, expected) in [
@@ -2068,6 +2069,77 @@ fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
 }
 
 #[test]
+fn blocking_an_app_by_name_closes_denied_apps_and_says_so() {
+    let dir = unique_temp_dir("block-closes");
+    let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
+    let (old, next) = (path("old.toml"), path("next.toml"));
+    let init = |profile: &str, more: &[&str]| {
+        let args = ["init-policy", "--user-id", "usr_01", "--profile", profile];
+        let command = Command::new(vigilctl_bin())
+            .args(args)
+            .args(["--out", &old])
+            .args(more)
+            .output();
+        command.expect("run vigilctl")
+    };
+    let block = |what: &[&str]| {
+        let _ = fs::remove_file(&next);
+        let args = ["block", "--policy", &old, "--out", &next];
+        let command = Command::new(vigilctl_bin()).args(args).args(what).output();
+        let output = command.expect("run vigilctl");
+        let said = String::from_utf8(output.stderr).expect("utf8");
+        (output.status.success(), said)
+    };
+    let read = |file: &str| -> PolicyBundle {
+        toml::from_str(&fs::read_to_string(file).expect("read")).expect("policy")
+    };
+    let meaning = [
+        "Work that is not saved can be lost",
+        "only the Linux client closes denied apps so far",
+    ];
+
+    // Rules from before the switch, which deny an app already. The ally hears that this one closes as well.
+    assert!(init("standard", &[]).status.success());
+    let mut before = read(&old);
+    before.apps.deny.push("openttd".to_owned());
+    fs::write(&old, toml::to_string(&before).expect("toml")).expect("write");
+    let (ok, said) = block(&["--app", "supertux"]);
+    assert!(ok && read(&next).apps.close_denied, "{said}");
+    assert!(said.contains("openttd, supertux") && said.contains("close_denied = false"));
+    assert!(meaning.iter().all(|part| said.contains(part)), "{said}");
+
+    // An app that is denied already is closed from now on.
+    let (ok, said) = block(&["--app", "openttd"]);
+    assert!(ok, "{said}");
+    assert_eq!(read(&next).apps.deny, ["openttd"]);
+    assert!(read(&next).apps.close_denied);
+
+    // Blocking something else does not turn it on.
+    let (ok, said) = block(&["gambling-apps"]);
+    assert!(ok && !read(&next).apps.close_denied, "{said}");
+    assert!(!said.contains("not saved"), "{said}");
+
+    // A name that must not be closed is denied as before, and the ally hears why nothing closes.
+    let (ok, said) = block(&["--app", "python3"]);
+    assert!(ok && !read(&next).apps.close_denied, "{said}");
+    assert!(said.contains("do not close denied apps") && said.contains("'python3'"));
+    assert!(!said.contains("not saved"), "{said}");
+
+    // Rules that close denied apps never lose that on the way.
+    assert!(init("strict", &[]).status.success());
+    let (ok, said) = block(&["--app", "supertux"]);
+    assert!(ok && read(&next).apps.close_denied, "{said}");
+    assert!(meaning.iter().all(|part| said.contains(part)), "{said}");
+    let (ok, said) = block(&["--app", "python3"]);
+    assert!(!ok && said.contains("'python3'"), "{said}");
+    assert!(!dir.join("next.toml").exists());
+    fs::remove_file(&old).expect("remove");
+    assert!(!init("strict", &["--block-app", "python3"]).status.success());
+    assert!(!dir.join("old.toml").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn gambling_apps_are_blocked_in_new_rules_and_in_ones_that_exist() {
     let dir = unique_temp_dir("block-apps");
     let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
@@ -2099,6 +2171,7 @@ fn gambling_apps_are_blocked_in_new_rules_and_in_ones_that_exist() {
     assert!(said.contains("open bets"), "{said}");
     assert!(blocks(&read("new.toml")));
     assert_eq!(read("new.toml").apps.deny, ["com.example.bets"]);
+    assert!(read("new.toml").apps.close_denied && !read("old.toml").apps.close_denied);
     // Apps and websites are separate choices.
     assert_eq!(read("new.toml").categories, read("old.toml").categories);
 
