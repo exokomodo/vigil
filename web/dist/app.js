@@ -17,6 +17,7 @@ import { holdersHtml, setupKeyChecks } from "./key-checks.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { recordViewText } from "./record-views.js";
+import { enrollerHtml } from "./device-enroller.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
 import { browserCoverageHtml, canModeratorAct, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, limitEnforcementHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
@@ -199,7 +200,7 @@ async function loadDashboard(notice) {
         renderTriage(byId("triage-list"), data.triage, data.devices);
         populateModeratorUsers(users, data.digests ?? []);
         syncOfflineRoleControls(users);
-        renderDevices(data.devices, userRoles(users), data.release_keys ?? [], data.browser_coverage ?? [], data.category_coverage ?? [], data.limit_enforcement ?? []);
+        renderDevices(data.devices, userRoles(users), data.release_keys ?? [], data.browser_coverage ?? [], data.category_coverage ?? [], data.limit_enforcement ?? [], data.device_enrollers ?? []);
         renderRequests(data.pending_requests, distinct, users, data.moderator_id);
         byId("approvals-list").innerHTML = runningApprovalsHtml(data.running_approvals, distinct, Date.now() / 1000);
         renderEvents(data);
@@ -484,7 +485,7 @@ function limitsOf(device, limits) {
         return "";
     return limitEnforcementHtml(limits.find((l) => l.device_id === device.id), device);
 }
-function renderDevices(devices, roles, releaseKeys, coverage, categories, limits) {
+function renderDevices(devices, roles, releaseKeys, coverage, categories, limits, enrollers) {
     const tbody = byId("devices-tbody");
     if (devices.length === 0) {
         tbody.innerHTML = `<tr><td colspan="7" class="muted">No enrolled devices yet.</td></tr>`;
@@ -493,7 +494,7 @@ function renderDevices(devices, roles, releaseKeys, coverage, categories, limits
     tbody.innerHTML = devices
         .map((d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}</td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
         <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}</td>
@@ -842,6 +843,7 @@ function renderUserSummary(summary) {
             ${browsersOf(d, summary.browser_coverage ?? [], true)}
             ${categoriesOf(d, summary.category_coverage ?? [])}
             ${limitsOf(d, summary.limit_enforcement ?? [])}
+            ${enrollerHtml(d.id, summary.device_enrollers ?? [], d.deadman_state === "unenrolled")}
             ${supportCodesHtml([d.id])}
           </div>
           <div class="actions">

@@ -360,6 +360,7 @@ field DashboardResp.moderator_id: String
 field DayCounters.apps: BTreeMap<String, AppDay>
 field DayCounters.reported: BTreeSet<String>
 field DayCounters.websites: BTreeMap<String, BTreeMap<AppCategory, u64>>
+field DeviceEnroller.device_id: String
 field DeviceHeaders.device_id: String
 field DeviceHeaders.signature: String
 field DeviceHeaders.timestamp: String
@@ -393,6 +394,7 @@ field EnrollResp.offline_secret_b64: String
 field EnrollResp.server_pk_b64: String
 field EnrollResp.server_time_sig_ed25519: String
 field EnrollResp.user_id: String
+field Enroller.display_name: String
 field EnrollmentAnswer.device_id: String
 field EnrollmentAnswer.moderator_pk_b64: String
 field EnrollmentAnswer.offline_secret_b64: String

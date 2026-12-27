@@ -33,10 +33,10 @@ use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignedUserRecord,
     AssignmentRefusal, AuditLogRecord, BrowserCoverage, CategoryCoverage, CheckInRecord, Database,
-    DbError, DeviceEventOutcome, DeviceRecord, LimitEnforcement, ModeratorAssignment,
-    ModeratorRecord, ModeratorViews, NewDevice, NewHeartbeat, PolicyRecord, RecordKind,
-    RefusedGrant, TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord, WindowSummary,
-    WriteTransaction, is_acting_role,
+    DbError, DeviceEnroller, DeviceEventOutcome, DeviceRecord, LimitEnforcement,
+    ModeratorAssignment, ModeratorRecord, ModeratorViews, NewDevice, NewHeartbeat, PolicyRecord,
+    RecordKind, RefusedGrant, TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord,
+    WindowSummary, WriteTransaction, is_acting_role,
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::DestinationError;
@@ -232,6 +232,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/findings.js", get(web::findings_js))
         .route("/assets/pauses.js", get(web::pauses_js))
         .route("/assets/record-views.js", get(web::record_views_js))
+        .route("/assets/device-enroller.js", get(web::device_enroller_js))
         .route("/assets/time-use.js", get(web::time_use_js))
         .route("/assets/ask-access.js", get(web::ask_access_js))
         .route("/assets/add-device.js", get(web::add_device_js))
@@ -800,6 +801,7 @@ async fn mod_assign_user(
         ));
     }
     let now = state.clock.now_unix_ts();
+    let could_act = moderator_may_act(&state, &req.moderator_id, &req.user_id)?;
     let changed =
         state
             .db
@@ -829,7 +831,39 @@ async fn mod_assign_user(
         &serde_json::json!({ "moderator_id": req.moderator_id, "role": req.role }),
         now,
     )?;
+    if could_act && !is_acting_role(&req.role) {
+        ask_to_check_devices(&state, &req.moderator_id, &req.user_id, now).await?;
+    }
     Ok((StatusCode::CREATED, Json(assignment)))
+}
+
+/// Point the moderators of a user to the devices that `moderator_id` enrolled, whose role no longer lets them
+/// act. The devices stay as they are.
+async fn ask_to_check_devices(
+    state: &AppState,
+    moderator_id: &str,
+    user_id: &str,
+    now: u64,
+) -> Result<(), ApiError> {
+    let device_ids = state.db.devices_enrolled_by(moderator_id, user_id)?;
+    let device_id = match device_ids.as_slice() {
+        [] => return Ok(()),
+        [only] => only.clone(),
+        _ => "several-devices".to_owned(),
+    };
+    let alert = AlertMessage::new(
+        TelemetrySeverity::Warn,
+        NoticeKind::EnrolledDevicesToCheck,
+        device_id,
+        user_id,
+        now,
+        &AlertDetails::EnrolledBy {
+            moderator_id: moderator_id.to_owned(),
+            device_ids,
+        },
+    );
+    send_alerts(state, user_id, &[alert]).await;
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1029,6 +1063,8 @@ struct DashboardResp {
     category_coverage: Vec<CategoryCoverage>,
     /// What each device last reported about enforcing app limits.
     limit_enforcement: Vec<LimitEnforcement>,
+    /// Who enrolled each device.
+    device_enrollers: Vec<DeviceEnroller>,
 }
 
 async fn mod_dashboard(
@@ -1060,6 +1096,7 @@ async fn mod_dashboard(
     let browser_coverage = state.db.browser_coverage(&devices)?;
     let category_coverage = state.db.category_coverage(&devices)?;
     let limit_enforcement = state.db.limit_enforcement(&devices)?;
+    let device_enrollers = state.db.device_enrollers(&devices)?;
 
     record_view(&state, &moderator.id, None, RecordKind::Overview)?;
     Ok(Json(DashboardResp {
@@ -1077,6 +1114,7 @@ async fn mod_dashboard(
         browser_coverage,
         category_coverage,
         limit_enforcement,
+        device_enrollers,
     }))
 }
 
@@ -1809,6 +1847,8 @@ struct UserSummaryResp {
     category_coverage: Vec<CategoryCoverage>,
     /// What each device last reported about enforcing app limits.
     limit_enforcement: Vec<LimitEnforcement>,
+    /// Who enrolled each device.
+    device_enrollers: Vec<DeviceEnroller>,
     active_policy_version: Option<u64>,
     active_policy_summary: Option<serde_json::Value>,
     recent_requests: Vec<OwnRequestItem>,
@@ -2113,6 +2153,7 @@ async fn user_summary(
         browser_coverage: state.db.browser_coverage(&devices)?,
         category_coverage: state.db.category_coverage(&devices)?,
         limit_enforcement: state.db.limit_enforcement(&devices)?,
+        device_enrollers: state.db.device_enrollers(&devices)?,
         devices,
         active_policy_version,
         active_policy_summary,

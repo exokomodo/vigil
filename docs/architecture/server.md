@@ -682,7 +682,8 @@ a `viewer`, or have no assignment:
 | MDM command not delivered yet | Marked `cancelled` when the device next connects, with an `MDM_COMMAND_NOT_DELIVERED` audit entry. The commands behind it are delivered |
 | Unexpired grant | Not relayed, and neither counted as a travel window nor as the cause of a gap. [A device that already holds it is not affected](./trust-and-keys.md#grants-from-a-former-moderator) |
 | Held passcode record | Stays, and says that the holder may no longer act. A primary moderator has to [hand it over](#held-passcodes) |
-| Published policy, enrolled device, completed release, user session that another moderator's code opened | Unchanged |
+| Enrolled device | Stays enrolled. [The moderators are asked to check it](#who-enrolled-a-device) |
+| Published policy, completed release, user session that another moderator's code opened | Unchanged |
 
 The login codes and sessions are deleted in the transaction that changes the role, and stay gone if the moderator gets
 an acting role back. The audit log gets one `USER_ACCESS_FROM_CODES_ENDED` entry with both numbers, if there was
@@ -790,6 +791,17 @@ name, and alerts have only the ID of the device, as before.
 
 Two devices can have the same name. The console then says so in the list of devices, and adds a part of the ID wherever
 else it names one of them.
+
+### Who enrolled a device
+
+`device_enrollers` on the dashboard and in the user's summary has an entry for each device: the name of the moderator who
+created its enrollment token, and whether they may act for the user now. `moderator` is `null` if the server does not
+know, as for some devices from before `device_moderator_pins` existed. The console shows it in both lists of devices.
+
+When a moderator's role for a user changes to one that may not act, nothing changes on the devices they enrolled. If there
+are any that were not released, all moderators of the user get one `ENROLLED_DEVICES_TO_CHECK` alert at `WARN` with the
+IDs, so that somebody can check that each is still in use. The entry of each device asks for the same in the console, for
+as long as that role lasts. Nobody has to confirm that they checked.
 
 ### Closing a setup that never finished
 
@@ -1191,18 +1203,18 @@ STARTTLS or TLS, and `smtp` for email without encryption. No route can change th
 ### What an alert says
 
 Channels are third-party services, so an alert only says that something happened. It carries the kind,
-the severity, the time, the device ID (`portal` for a check-in, `several-devices` for new rules that concern more than one), the user ID and a line telling the
+the severity, the time, the device ID (`portal` for a check-in, `several-devices` for new rules, or for devices to check, that concern more than one), the user ID and a line telling the
 moderator to sign in to the console. For an access request, the link to
 [its page](#the-page-for-one-request) follows, if the operator set `--public-address`. The link holds the request ID and
 gives no access. A webhook also gets it as `link`, and a tap on an ntfy push opens it. No other alert has a link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
 the reason and scope of an access request and the note and mood of a check-in. The [weekly time-use digest](#weekly-time-use-digest) is the
 one exception. Its body holds the whole summary: hours by category, unusual days, limits, silent periods, pauses and
-findings with their evidence. A moderator asks for it by setting a channel to `INFO`. The body of an alert about new rules also
-has what its `metadata` says.
+findings with their evidence. A moderator asks for it by setting a channel to `INFO`. The body of an alert about new rules, or
+about devices to check, also has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS` and `CHANNEL_TEST`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `ENROLLED_DEVICES_TO_CHECK`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS` and `CHANNEL_TEST`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console.
 
@@ -1216,6 +1228,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |
 | Access request | `request_id` |
 | Check-in | `check_in_id` |
+| Enrolled devices to check | `moderator_id`, `device_ids` |
 | New rules | `moderator_id`, `version`, `loosened` as a number, `loosened_device_ids`, `unknown_device_ids` |
 | [Repeated alerts](#repeated-alerts) | `repeated`, `from`, `to`. Its body also says how many there were |
 | Alerts that are [sent again](#alerts-that-are-sent-again) | `sent_again`, and `heard_since` for a missing device. Not what the first attempt had |
