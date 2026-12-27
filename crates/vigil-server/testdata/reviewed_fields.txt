@@ -394,6 +394,8 @@ column weekly_reviews.reminded_at INTEGER clear
 column weekly_reviews.reviewed_at INTEGER clear
 column weekly_reviews.user_id TEXT clear
 column weekly_reviews.week_end_day INTEGER clear
+field AccessRequest.requested_scope: String
+field AccessRequest.user_reason: String
 field AccessRequestApiResponse.id: String
 field AccessRequestRecord.device_id: String
 field AccessRequestRecord.grant_id: Option<String>
@@ -457,6 +459,8 @@ field AppSurfaceContext.app_id: String
 field AppSurfaceContext.domain_if_known: Option<String>
 field AppsConfig.deny: Vec<String>
 field AskedAt.id: String
+field AskedFor::App.name: String
+field AskedFor::Site.address: String
 field AssignModeratorReq.moderator_id: String
 field AssignModeratorReq.role: String
 field AssignModeratorReq.user_id: String
@@ -810,6 +814,10 @@ field ListSourceSummary.licence: String
 field ListSources.help_sites: Vec<String>
 field ListSources.license: String
 field ListSources.ordinary_sites: Vec<String>
+field ListedRequest.grant_id: Option<String>
+field ListedRequest.id: String
+field ListedRequest.requested_scope: String
+field ListedRequest.status: String
 field LocalAiConfig.excluded_sites: Vec<String>
 field LocalAiConfig.extra_excluded_apps: Vec<String>
 field LocalAiConfig.mode: String
@@ -975,6 +983,7 @@ field PolicyRecord.payload_sha256: String
 field PolicyRecord.signature_b64: String
 field PolicyRecord.user_id: String
 field PolicyVersionGuard.last_applied_sha256: Option<String>
+field PrepareAccessRequestRequest.reason: String
 field PrepareEnrollmentRequest.device_name: String
 field PrepareEnrollmentRequest.device_pk_b64: String
 field PrepareEnrollmentRequest.enrollment_token: String
@@ -1055,6 +1064,7 @@ field SettleJournalUploadResponse.journal: String
 field SetupClosure.closed_by: String
 field SetupClosure.closed_by_name: String
 field SharedDomains.domains: Vec<String>
+field ShownRequest.id: String
 field SignReviewReq.note: Option<String>
 field SignReviewReq.to: String
 field SignalConfig.api_url: String
@@ -1097,6 +1107,9 @@ field StoredUsageEvent.day: String
 field StoredUsageEvent.device_id: String
 field StoredUsageEvent.domain: Option<String>
 field StoredUsageEvent.name: String
+field Subject::App.0: String
+field Subject::Site.0: String
+field Subject::WholeSite.0: String
 field SuggestBlockReq.choice_id: String
 field SuggestBlockReq.note: Option<String>
 field SwayNode.app_id: Option<String>
@@ -1121,6 +1134,7 @@ field TriageItem.headline: String
 field TriageItem.next_step: String
 field TriageItem.platform: String
 field TriageItem.severity: String
+field UnconfirmedRequest.requested_scope: String
 field UnknownEvent.event_id: String
 field UnknownEvent.kind: String
 field UnknownEvent.metadata: Value

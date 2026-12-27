@@ -111,9 +111,9 @@ make test/unit/shims/android   # needs JDK 17 and ANDROID_HOME
 make test/e2e/android          # the app in an emulator; needs Linux with KVM, and the SDK's emulator and image
 ```
 
-- **Keep Android out of `VigilDeviceClient.kt`, `VigilAppBlocks.kt`, `VigilDecisions.kt`, `VigilDeviceOwnerLocks.kt`, `VigilDnsForwarder.kt`, `VigilFilterWatch.kt`, `VigilOtherProfiles.kt`, `VigilRelay.kt`, `VigilStatus.kt`, `VigilUnnamedConnections.kt`, `VigilUsage.kt`, `VigilJournal.kt` and `VigilIpPacket.kt`.** The client takes the key, the server, the clocks and the health through
+- **Keep Android out of `VigilDeviceClient.kt`, `VigilAppBlocks.kt`, `VigilDecisions.kt`, `VigilDeviceOwnerLocks.kt`, `VigilDnsForwarder.kt`, `VigilFilterWatch.kt`, `VigilOtherProfiles.kt`, `VigilRelay.kt`, `VigilRequests.kt`, `VigilStatus.kt`, `VigilUnnamedConnections.kt`, `VigilUsage.kt`, `VigilJournal.kt` and `VigilIpPacket.kt`.** The client takes the key, the server, the clocks and the health through
   interfaces, so the unit tests run it on a computer against the real `vigil-ffi`. What only Android can answer goes in
-  `VigilHeartbeatReceiver.kt`, `VigilKeystoreKey.kt`, `VigilUsageAccess.kt`, `VigilAndroidApps.kt`, `VigilFilterNotice.kt`, `VigilAndroidRelease.kt` or one of the services, which only `make test/e2e/android` runs, and only [in part](../docs/architecture/platforms.md#the-android-app-in-an-emulator).
+  `VigilHeartbeatReceiver.kt`, `VigilKeystoreKey.kt`, `VigilUsageAccess.kt`, `VigilAsk.kt`, `VigilAndroidApps.kt`, `VigilFilterNotice.kt`, `VigilAndroidRelease.kt` or one of the services, which only `make test/e2e/android` runs, and only [in part](../docs/architecture/platforms.md#the-android-app-in-an-emulator).
 - **Change the stored state only through `change` in `VigilDeviceClient`.** The VPN service begins uses of grants while a
   heartbeat is under way, and `change` lets neither undo the other.
 - **Only `VigilStateStore` holds what the device pinned at enrollment.** A file that cannot be read is an error, never an
@@ -124,6 +124,8 @@ make test/e2e/android          # the app in an emulator; needs Linux with KVM, a
   journal in place of a damaged one.
 - **Suspend an app only through `VigilAppBlocks`**, which saves what it is about to suspend first. No name of an app goes into
   an event or the log.
+- **Send what the user asks for only through `VigilRequests`.** What was asked for and the reason go into no event and no log. The
+  screen calls a request approved only if Rust says so, which takes the verified grant.
 - **A new Device Owner lock is a `VigilLock`** in `VigilDeviceAdminReceiver.kt`, with a way to read it back.
 - **Leave out health that was not measured.** `VigilMeasuredHealth` takes `null` for that.
 - **Pass a list to JSON as a `JSONArray`.** Android's `JSONObject.put` turns a Kotlin list into text, while the `org.json` of

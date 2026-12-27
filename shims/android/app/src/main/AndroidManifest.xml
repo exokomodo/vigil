@@ -88,6 +88,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Where the user asks the ally for a site, an app or a pause. Only the start screen opens it -->
+        <activity
+            android:name=".VigilAskActivity"
+            android:exported="false"
+            android:label="@string/ask_title"
+            android:parentActivityName=".VigilUsageAccessActivity"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Enrollment and heartbeats: at each alarm, after a boot and after an update of the app -->
         <receiver
             android:name=".VigilHeartbeatReceiver"

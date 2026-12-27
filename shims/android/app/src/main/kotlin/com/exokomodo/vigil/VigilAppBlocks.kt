@@ -82,6 +82,10 @@ internal class VigilAppBlocks(
         if (names.isNotEmpty()) phone.setSuspended(names.toList(), false)
     }
 
+    /** The apps that Vigil keeps closed now, by the last check. `null` if that is not known. */
+    @Synchronized
+    fun closed(): List<String>? = (state ?: saved())?.optJSONArray("ours")?.strings()
+
     private fun checkBy(first: VigilRuntimeState.Snapshot): Long? {
         var before = state ?: saved()
         val names = try {

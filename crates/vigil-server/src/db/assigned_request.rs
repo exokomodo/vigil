@@ -61,6 +61,22 @@ pub struct AssignedRequest {
     pub granted: Option<StoredApproval>,
 }
 
+/// Whose requests to list.
+#[derive(Clone, Copy)]
+enum RequestOwner {
+    User,
+    Device,
+}
+
+impl RequestOwner {
+    const fn column(self) -> &'static str {
+        match self {
+            Self::User => "user_id",
+            Self::Device => "device_id",
+        }
+    }
+}
+
 /// Read the columns `scope_json`, `not_before`, `expires_at`, `fetched_at`, `refused_at` and `payload_jcs`,
 /// and those of [`map_reported_use`], starting at `first`.
 fn map_approval(r: &Row<'_>, first: usize) -> rusqlite::Result<Option<StoredApproval>> {
@@ -129,10 +145,31 @@ impl Database {
     /// # Errors
     ///
     /// Returns [`DbError::Sqlite`] on failure.
-    #[allow(clippy::missing_panics_doc)]
     pub fn list_own_requests(&self, user_id: &str, limit: u32) -> Result<Vec<OwnRequest>, DbError> {
+        self.list_requests(RequestOwner::User, user_id, limit)
+    }
+
+    /// The latest `limit` requests for `device_id`, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn list_device_requests(
+        &self,
+        device_id: &str,
+        limit: u32,
+    ) -> Result<Vec<OwnRequest>, DbError> {
+        self.list_requests(RequestOwner::Device, device_id, limit)
+    }
+
+    fn list_requests(
+        &self,
+        owner: RequestOwner,
+        id: &str,
+        limit: u32,
+    ) -> Result<Vec<OwnRequest>, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT ar.id, ar.device_id, ar.user_id, ar.requested_scope, ar.requested_ttl_s,
                     ar.user_reason, ar.status, ar.resolved_by, ar.grant_id, ar.created_at,
                     ar.resolved_at, g.scope_json, g.not_before, g.expires_at,
@@ -142,10 +179,11 @@ impl Database {
                LEFT JOIN unlock_grants g ON g.id = ar.grant_id
                LEFT JOIN grant_pickups p ON p.grant_id = g.id
                LEFT JOIN grant_uses gu ON gu.grant_id = g.id
-              WHERE ar.user_id = ?1
+              WHERE ar.{} = ?1
               ORDER BY ar.created_at DESC LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![user_id, limit], |r| {
+            owner.column(),
+        ))?;
+        let rows = stmt.query_map(params![id, limit], |r| {
             Ok(OwnRequest {
                 request: map_access_request(r)?,
                 granted: map_approval(r, 11)?,

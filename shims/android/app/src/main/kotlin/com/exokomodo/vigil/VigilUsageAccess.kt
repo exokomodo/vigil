@@ -99,6 +99,9 @@ class VigilUsageAccessActivity : Activity() {
         findViewById<Button>(R.id.open_settings).setOnClickListener { openSettings() }
         findViewById<Button>(R.id.try_again).setOnClickListener { VigilVpnService.tryAgain(this) }
         findViewById<Button>(R.id.remove).setOnClickListener { openAppPage() }
+        findViewById<Button>(R.id.ask).setOnClickListener {
+            startActivity(Intent(this, VigilAskActivity::class.java))
+        }
     }
 
     override fun onResume() {
@@ -149,6 +152,7 @@ class VigilUsageAccessActivity : Activity() {
             hasPolicy = VigilRuntimeState.policy() != null,
         )
         setNewText(R.id.protection, getString(protection.text))
+        show(R.id.ask, protection != VigilProtection.NOT_SET_UP)
         val contact = VigilHeartbeatReceiver.lastContactUnixSecs(this)?.let {
             val format = DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME
             getString(R.string.status_last_contact, DateUtils.formatDateTime(this, it * 1_000L, format))

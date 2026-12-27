@@ -4,7 +4,7 @@
 //
 // Listens on loopback, which the emulator shows to the phone as 10.0.2.2. It writes its ports to ports.json, and needs
 // tls.crt, tls.key and the port of vigil-server in server.port.
-import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import dgram from "node:dgram";
 import http from "node:http";
 import net from "node:net";
@@ -25,11 +25,22 @@ const front = tls.createServer({ cert: readFileSync(file("tls.crt")), key: readF
 });
 front.on("tlsClientError", (problem) => console.log(`TLS with the phone failed: ${problem.code}`));
 
-// One line for each report of the test app.
+// One line for each report of the test app. The page for requests to the ally is filled in once the file "ask" says what
+// to ask for, and what it shows then goes to screen.txt.
 const reports = http.createServer((request, response) => {
   let body = "";
   request.on("data", (part) => (body += part));
   request.on("end", () => {
+    if (request.url === "/ask") {
+      response.end(existsSync(file("ask")) ? readFileSync(file("ask")) : "");
+      return;
+    }
+    if (request.url === "/screen") {
+      writeFileSync(file("screen.new"), body);
+      renameSync(file("screen.new"), file("screen.txt"));
+      response.writeHead(204).end();
+      return;
+    }
     appendFileSync(file("reports.jsonl"), `${JSON.stringify(JSON.parse(body))}\n`);
     response.writeHead(204).end();
   });

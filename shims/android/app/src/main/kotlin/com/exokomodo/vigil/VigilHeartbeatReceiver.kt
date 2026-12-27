@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import java.io.File
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
@@ -42,6 +43,7 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
                 }
                 unnamedConnections(app).check()
                 schedule(app, client(app).run())
+                requests(app).run { if (isReleased(app)) discard() else sendWaiting(byItself = true) }
             } finally {
                 pending.finish()
             }
@@ -68,6 +70,12 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
 
         @Volatile
         private var otherProfiles: VigilOtherProfiles? = null
+
+        /** For [requests], which can wait for the server for a while. */
+        val asks: ExecutorService = Executors.newSingleThreadExecutor { task -> Thread(task, "vigil-requests") }
+
+        @Volatile
+        private var requests: VigilRequests? = null
 
         @Volatile
         private var unnamedConnections: VigilUnnamedConnections? = null
@@ -141,6 +149,20 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
                 VigilTelemetryBridge.queue(app),
                 ::logWarning,
             ).also { unnamedConnections = it }
+
+        /** What the user asks the ally for. */
+        @Synchronized
+        fun requests(context: Context): VigilRequests {
+            val app = context.applicationContext
+            return requests ?: VigilRequests(
+                VigilStateStore(File(app.filesDir, "request.json")),
+                { path, body -> client(app).sendSigned(path, body) },
+                ::logWarning,
+            ).also { requests = it }
+        }
+
+        /** The apps that Vigil keeps closed, or `null` if that is not known. For a thread that may wait. */
+        fun closedApps(context: Context): List<String>? = appBlocks(context.applicationContext).closed()
 
         private fun logWarning(message: String) {
             Log.w("VigilClient", message)

@@ -457,6 +457,11 @@ there is no policy or the server cannot read it. `apps_to_ask_for` in `crates/vi
   report about the current policy it says that this is unknown.
 - **An approval for an app lifts no limit on time on websites.** The form says so.
 
+**A device reads how its requests stand** with a signed `GET /access-requests` (alias `/device/requests`). It gets its own latest 20,
+also those that its user sent from the console: `id`, `requested_scope`, `requested_ttl_s`, `status`, `grant_id`,
+`approved_until` and `created_at`. It gets neither the reason nor who answered. None of this is signed, so a device never opens
+anything because of it. The read makes no audit entry, like that of the policy.
+
 `submit` in `access_requests.rs` handles all kinds alike: the reason has 1 to 2,000 characters, the scope at most 300,
 the time is at most 30 days, neither text may hold [binary data](../no-image-data.md), and the reason no signing key. One user may send 10 requests
 an hour, counted together over the console and all their devices. Each one alerts the moderators and writes

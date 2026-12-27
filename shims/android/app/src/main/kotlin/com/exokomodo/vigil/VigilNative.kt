@@ -51,6 +51,9 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_list_apps_to_check(requestJson: String): Pointer?
     fun vigil_ffi_check_apps(requestJson: String): Pointer?
     fun vigil_ffi_count_unnamed_connections(requestJson: String): Pointer?
+    fun vigil_ffi_prepare_access_request(requestJson: String): Pointer?
+    fun vigil_ffi_settle_access_request(requestJson: String): Pointer?
+    fun vigil_ffi_show_access_requests(requestJson: String): Pointer?
     fun vigil_ffi_verify_grant(requestJson: String): Pointer?
     fun vigil_ffi_begin_grant_use(requestJson: String): Pointer?
     fun vigil_ffi_report_grant_uses(requestJson: String): Pointer?
@@ -328,6 +331,18 @@ object VigilNative {
     /** Add to the number of connections to addresses that no DNS answer named, and say once a day what to report. */
     fun countUnnamedConnections(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_count_unnamed_connections(it) }
+
+    /** Make the body of a request to the ally from what a person asks for. */
+    fun prepareAccessRequest(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_prepare_access_request(it) }
+
+    /** Say what a try to send a request came to. */
+    fun settleAccessRequest(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_settle_access_request(it) }
+
+    /** Say how things stand with the requests that the server lists. Only a verified grant makes one approved. */
+    fun showAccessRequests(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_show_access_requests(it) }
 
     /** Check that the pinned moderator signed a grant for this device, and that it is not over or used up. */
     fun verifyGrant(requestJson: String): JSONObject =
