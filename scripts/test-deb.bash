@@ -168,9 +168,10 @@ inside() {
   systemd-analyze verify "${unit}"
   dpkg --verify vigil-daemon
   ok "systemd accepts the unit, and the files are as packaged"
-  all_filled /usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com/{metadata.json,extension.js,front.js} ||
-    fail "the GNOME extension is missing"
-  ok "the GNOME extension is there"
+  local gnome=/usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com
+  all_filled "${gnome}"/{metadata.json,extension.js,front.js,icon.js,picture.js,switch.js,prefs.js,unknown.svg} ||
+    fail "the GNOME extension is incomplete"
+  ok "the GNOME extension is there, with the icon of the screen time"
   grep -q 'disclaims copyright' /usr/share/doc/vigil-daemon/THIRD-PARTY-LICENSES.txt ||
     fail "the licence texts of the dependencies are missing, or SQLite's is"
   ok "the licence texts of the dependencies are there"
@@ -178,6 +179,7 @@ inside() {
   step "Purge before anything was enrolled"
   packages purge vigil-daemon
   [[ ! -e /var/lib/vigil && ! -e /etc/vigil ]] && none_exists "${chromium[@]}" "${firefox_based[@]}" || fail "files were left"
+  [[ ! -e ${gnome} ]] || fail "the GNOME extension was left"
   grep -q DisablePocket "${firefox}" || fail "a Firefox policy that is not Vigil's was deleted"
   getent passwd _vigil >/dev/null || fail "the account was deleted"
   ok "only the account and the other Firefox policy remain"

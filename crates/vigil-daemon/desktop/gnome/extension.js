@@ -3,6 +3,8 @@
 //
 // It also runs while the screen is locked ("unlock-dialog" in metadata.json). It then says that no window is in front.
 // Otherwise the time behind a locked screen could not be told from time that nobody measured.
+//
+// It also shows today's screen time in the top bar (icon.js). The user can turn that off by itself.
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -25,13 +27,34 @@ export default class VigilForeground extends Extension {
             return GLib.SOURCE_CONTINUE;
         });
         this._look();
+        this._showScreenTime();
     }
 
     disable() {
+        // The reports first, so that nothing that the icon does can keep them from stopping.
         GLib.Source.remove(this._timer);
         this._timer = null;
         this._cancellable.cancel();
         this._cancellable = null;
+        try {
+            this._screenTime?.destroy();
+        } catch (error) {
+            console.error('Vigil could not take away the icon of the screen time', error);
+        }
+        this._screenTime = null;
+    }
+
+    /** Loaded only here and not above, so that the reports go on if the icon does not work in this GNOME. */
+    async _showScreenTime() {
+        const cancellable = this._cancellable;
+        try {
+            const {ScreenTime} = await import('./icon.js');
+            // The extension may have been turned off in the meantime.
+            if (this._cancellable === cancellable)
+                this._screenTime = new ScreenTime(this);
+        } catch (error) {
+            console.error('Vigil could not show the icon of the screen time', error);
+        }
     }
 
     _look() {

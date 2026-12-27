@@ -1,7 +1,7 @@
 {
   "uuid": "vigil-foreground@exokomodo.com",
   "name": "Vigil Screen Time",
-  "description": "Tells Vigil on this computer which app is in front, so that screen time can be measured. It reads no window titles.",
+  "description": "Tells Vigil on this computer which app is in front, so that screen time can be measured. It reads no window titles. It also shows today's screen time in the top bar, which you can turn off by itself in the settings.",
   "url": "https://github.com/exokomodo/vigil",
   "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
   "session-modes": ["user", "unlock-dialog"]

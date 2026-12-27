@@ -222,8 +222,9 @@ Fetching over the network, storing, and the time between two heartbeats are left
   itself, and idle time comes from `ext-idle-notify-v1`. For GNOME 45 to 51 the user turns on the extension in
   `desktop/gnome`, which also says when there was no input for 5 minutes and no app keeps the session awake. While the
   screen is locked it says that no window is in front. Only calls from KWin or GNOME Shell count. If the script is
-  missing, stops or says something that cannot be read, the foreground is unknown and never idle. The scripts were tested against stand-ins only:
-  nobody has run them on a real Plasma or GNOME desktop yet.
+  missing, stops or says something that cannot be read, the foreground is unknown and never idle. The GNOME extension ran in
+  GNOME Shell 48 without a screen, in a container, and reported a real window there. Nobody has used it on a real GNOME
+  desktop yet. The script for Plasma was tested against stand-ins only.
 - With `--usage-account` or `VIGIL_USAGE_ACCOUNT`, a local socket with today's time by category
   (`usage_today.rs`). It answers that account and root, and refuses the others. `vigil-daemon usage-today` prints the
   answer as text or JSON: the time in each category since local midnight, what is left of each daily limit, whether the
@@ -240,6 +241,13 @@ Fetching over the network, storing, and the time between two heartbeats are left
   With `--svg ring` or `--svg chart` it prints a picture (`usage_chart.rs`), for example for
   [Waybar](../linux-hardening.md#todays-screen-time). If there are no numbers, the picture is a ring with a question
   mark.
+- **The ring in the top bar of GNOME** is part of the same extension (`desktop/gnome/icon.js`). It runs
+  `usage-today --svg ring` once a minute, shows the numbers when the pointer is on it and the chart after a click. The
+  command runs beside the shell and is ended after 10 seconds. If it fails, hangs or prints no picture, and after sleep,
+  the ring with the question mark takes the place of the old one, and the text says "unknown". The user can turn the ring
+  off in the settings of the extension. The reports of the foreground go on then, and also if the ring cannot be loaded.
+  It is not shown on the lock screen. It was seen in GNOME Shell 48 in a container only, with a stand-in for
+  `vigil-daemon` that printed pictures of the real one. KDE Plasma has no such ring yet (#363).
 
 **App limits.** Each sample also drives the app sessions (`app_sessions.rs`) that `app_limits.rs` holds against
 `apps.limits` and the curfews. Limits are measured and reported, not enforced.
