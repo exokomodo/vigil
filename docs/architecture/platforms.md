@@ -793,6 +793,7 @@ cargo build --release -p vigil-daemon
   on-screen content (#57).
 - `VigilProvisioning.kt` saves the settings from a provisioning QR code made by `vigilctl android-qr`.
 - `VigilUsage.kt` and `VigilUsageAccess.kt` measure time in apps.
+- `VigilKeepRunningService.kt` starts the VPN service again after Android ended the app.
 - `VigilOtherProfiles.kt` reports users and profiles that Vigil does not cover.
 - `VigilAppBlocks.kt` and `VigilAndroidApps.kt` suspend the apps that the policy blocks at every hour.
 - `VigilDeviceClient.kt` enrolls the device, sends heartbeats and fetches newer policies. `VigilHeartbeatReceiver.kt` says
@@ -986,8 +987,13 @@ still checks each query and each answer, and the block for the apps stays. The l
 - **When the network changes**, a connection ends when Android takes its old network away, and apps have to connect again. In the
   emulator, switching Wi-Fi off reset the open connections after about 2 seconds, and new ones went over mobile data. When Wi-Fi came back, an open
   connection stayed on mobile data and new ones used Wi-Fi.
-- **If Android ends the app, the phone has no internet until the VPN service runs again.** Nothing gets out meanwhile. In the
-  emulator, Android did not start it again by itself within half a minute.
+- **If Android ends the app, the phone has no internet until the VPN service runs again.** The lock stays on, so nothing gets out meanwhile.
+  Android itself does not bring the VPN service back reliably. It does so with `VigilKeepRunningService.kt`, which it keeps bound for a Device
+  Owner, and that service starts the VPN service. If Android ends the app again within about a minute, it waits four times as long each time: 1, 4,
+  16, 64 seconds and so on. When memory is short, it can add up to 30 seconds. The alarm for the next heartbeat also starts the VPN service if it is
+  missing. In the emulator (Android 14), the tunnel was back 1.3 to 1.7 seconds after the process was killed, 4.4 seconds after a second kill right
+  behind it, and 30 seconds with memory set to critically low. No connection of another app got out in that time. How long it takes on a phone that
+  is really short of memory, or whose maker ends apps itself, is unknown.
 - In the emulator, eight downloads of 25 MB at once took 12.5 seconds, and 10 without the app, on a computer with little else to do. A file of 200 MB arrived whole. The app
   used 25 to 30 MB of memory, and 77 MB with 512 connections open. Speed, memory and battery on a phone are unknown.
 - If Android does not let the VPN service leave Vigil itself out of the tunnel, no relay starts, and the app reports it.

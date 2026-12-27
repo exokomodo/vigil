@@ -438,6 +438,22 @@ class VigilVpnService : VpnService() {
         fun isTunnelRunning(): Boolean =
             live?.let { it.running.get() && it.tunInterface != null && it.readerThread?.isAlive == true } == true
 
+        /**
+         * Start the service if this process has none and Android is set to keep this VPN on. The lock is not touched,
+         * so nothing gets out before the tunnel is there.
+         */
+        fun startIfMissing(context: Context) {
+            if (live != null || !VigilDeviceAdminReceiver.isAlwaysOnVpn(context)) {
+                return
+            }
+            try {
+                context.startService(Intent(context, VigilVpnService::class.java))
+            } catch (problem: IllegalStateException) {
+                // Android does not let an app in the background start one. The next alarm tries again.
+                Log.w("VigilClient", "the VPN service was not started: ${problem.javaClass.simpleName}")
+            }
+        }
+
         /** Whether Android keeps this VPN on and blocks what goes around it. */
         fun isLockedDown(): Boolean = live?.let { it.isAlwaysOn && it.isLockdownEnabled } == true
     }
