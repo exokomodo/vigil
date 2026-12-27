@@ -11,6 +11,7 @@ pub mod blocklist;
 pub mod browsers;
 pub mod categories;
 pub mod clock;
+pub mod close_order;
 pub mod content;
 pub mod cross_check;
 pub mod crypto;
@@ -78,6 +79,10 @@ pub use blocklist::{
 pub use browsers::{BrowserProblem, BrowserReport, BrowserResolution, ExtensionState};
 pub use categories::{CategoryListState, CategoryReport};
 pub use clock::{ClockGuard, ClockHealth, ClockTamperReason, DEFAULT_MAX_WALL_DRIFT_SECS};
+pub use close_order::{
+    CLOSER_VERSION, CloseOrder, CloserAnswer, CloserMessage, CloserRefusal, CloserRequest,
+    MAX_CLOSER_REQUEST_BYTES, ObservedProcess,
+};
 pub use content::{
     Confidence, ContentAction, ContentAnalysisState, ContentCategory, ContentFinding,
     ContentPlatform, ContentReport, ContentSurface, DropReason, DroppedFindings,

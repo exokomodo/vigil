@@ -24,6 +24,9 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 vigil-core = { path = "../vigil-core" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 axum.workspace = true

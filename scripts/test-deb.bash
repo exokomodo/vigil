@@ -18,7 +18,7 @@ fail() {
 # --- On this machine: build the system, start it, and wait for its verdict ---
 
 outside() {
-  local work root next later version suite status=0 options=()
+  local work root next later version suite status=0 options=() units
   for tool in debootstrap systemd-nspawn dpkg-deb; do
     command -v "${tool}" >/dev/null || fail "this test needs ${tool}"
   done
@@ -54,6 +54,13 @@ outside() {
     sed -i "s/^Version: .*/Version: ${version}+${later}/" "${next}/DEBIAN/control"
     dpkg-deb --root-owner-group -Znone --build "${next}" "${root}/test/${later}.deb" >/dev/null
   done
+
+  # And without the helper that ends programs, it stands in for the versions from before there was one.
+  units="${next}/usr/lib/systemd/system"
+  rm "${next}/usr/libexec/vigil-closer" "${units}/vigil-closer.socket" "${units}/vigil-closer@.service"
+  sed -i '/vigil-closer/d; /^Wants=network-online.target$/i After=network-online.target' "${units}/vigil-daemon.service"
+  sed -i "s/^Version: .*/Version: ${version}~before/" "${next}/DEBIAN/control"
+  dpkg-deb --root-owner-group -Znone --build "${next}" "${root}/test/before.deb" >/dev/null
 
   cat >"${root}/etc/systemd/system/vigil-deb-test.service" <<'EOF'
 [Unit]
@@ -103,6 +110,7 @@ flatpak=/var/lib/flatpak/extension
 chromium+=("${flatpak}/org.chromium.Chromium.Policy.vigil/$(uname -m)/1/policies/managed/vigil.json")
 flatpak_firefox="${flatpak}/org.mozilla.firefox.systemconfig/$(uname -m)/stable/policies/policies.json"
 releases=/var/log/vigil-releases.jsonl
+closer=/run/vigil-closer.sock
 server=http://127.0.0.1:8080
 
 wait_for() {
@@ -144,6 +152,27 @@ same_device() {
   ok "it is still the same device"
 }
 
+# Sends an account's order to the helper that ends programs, and prints the answer.
+ask() {
+  runuser -u "$1" -- perl -MIO::Socket::UNIX -e '
+    my $helper = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die "$!\n";
+    print $helper "$ARGV[1]\n";
+    print <$helper>;' "${closer}" "$2"
+}
+self_test='{"version":1,"request":"self_test"}'
+helper_works() { [[ $(ask _vigil "${self_test}") == '"self_test_passed"' ]]; }
+socket_is_gone() { [[ ! -e ${closer} ]] && ! systemctl --quiet is-active vigil-closer.socket; }
+
+# Prints the order to end a process.
+order_for() {
+  local fields
+  fields=$(<"/proc/$1/stat")
+  read -ra fields <<<"${fields##*) }"
+  jq --null-input --compact-output --argjson pid "$1" --argjson start "${fields[19]}" \
+    --argjson uid "$(stat --format %u "/proc/$1")" --arg comm "$(tr -d '\n' <"/proc/$1/comm" | base64)" \
+    '{version: 1, request: {close: {pid: $pid, start_time: $start, uid: $uid, comm_b64: $comm}}}'
+}
+
 inside() {
   local pid seq before changed linked below other password user device second second_token request restarts
   finish() {
@@ -174,7 +203,8 @@ inside() {
   ! enabled || fail "the unit is enabled before the device is configured"
   [[ $(property ActiveState) == inactive && $(property NRestarts) == 0 ]] || fail "the daemon was started"
   ok "the daemon is neither enabled nor started"
-  systemd-analyze verify "${unit}"
+  systemd-analyze verify "${unit}" vigil-closer.socket /usr/lib/systemd/system/vigil-closer@.service
+  socket_is_gone || fail "the socket of the helper is there without the daemon"
   dpkg --verify vigil-daemon
   ok "systemd accepts the unit, and the files are as packaged"
   local gnome=/usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com
@@ -295,6 +325,101 @@ inside() {
       '.data.device_id == $d and .data.ally_public_key == $k' >/dev/null || fail "the settings are for something else"
   ok "the settings of the extension have the device and the key of the moderator"
 
+  step "End programs with the helper"
+  # The daemon gives no orders yet, so this script does. Every program it ends is its own.
+  local person name refused stubborn becomes_root service
+  [[ $(mode "${closer}") == "600 _vigil:_vigil" ]] || fail "the socket is $(mode "${closer}")"
+  helper_works || fail "the self-test says $(ask _vigil "${self_test}")"
+  ok "the packaged unit lets it end programs of other accounts"
+  refused=$(ask nobody "${self_test}" 2>&1) && fail "an ordinary user could reach it"
+  [[ ${refused} == "Permission denied" ]] || fail "an ordinary user got: ${refused}"
+  chmod 666 "${closer}"
+  [[ $(ask nobody "${self_test}") == '{"refused":"caller"}' ]] || fail "it took an order from another account"
+  chmod 600 "${closer}"
+  ok "it takes orders from the daemon only"
+
+  useradd --create-home sam
+  person=$(id -u sam)
+  name=quiet-game
+  # Copies of bash that wait. A copy of `sleep` ends at once where one program is all the coreutils, as in Ubuntu.
+  mkfifo --mode 666 /test/never
+  echo 'read -r _ <>/test/never' >/test/wait.bash
+  cp /bin/bash "/test/${name}"
+  install -m 4755 /bin/bash /test/with-root
+  run_as_sam() { systemd-run --quiet --uid sam --unit "$1" --slice "$2" --property KillMode=process "${@:3}"; }
+  pid_of() { systemctl show --property MainPID --value "$1"; }
+  # `systemd-run` returns before the program has its name.
+  runs() { [[ $(cat "/proc/$(pid_of "$1")/comm") == "$2" ]]; }
+  # Waits until a unit runs the program. If it does not, the log says why.
+  starts() {
+    local what=$1 unit=$2 deadline=$((SECONDS + 5))
+    until runs "${unit}" "$3" 2>/dev/null; do
+      if ((SECONDS >= deadline)); then
+        systemctl status --no-pager --lines 20 "${unit}" || true
+        journalctl --no-pager --lines 20 --unit "${unit}"
+        fail "${what} (waited 5 s)"
+      fi
+      sleep 0.1
+    done
+    ok "${what}"
+  }
+  run_as_sam game "user-${person}.slice" --property Type=exec "/test/${name}" /test/wait.bash
+  starts "a program of a person runs" game "${name}"
+  pid=$(pid_of game)
+  [[ $(ask _vigil "$(order_for "${pid}")") == '"closed"' && ! -e /proc/${pid} ]] || fail "it was not ended"
+  ok "a program of a person ends"
+
+  # As a service, with the account of the person.
+  run_as_sam background system.slice --property Type=exec "/test/${name}" /test/wait.bash
+  starts "a service of a person runs" background "${name}"
+  service=$(pid_of background)
+  [[ $(ask _vigil "$(order_for "${service}")") == '{"refused":"outside_session"}' ]] || fail "a service was not refused"
+  [[ $(ask _vigil "$(order_for "$(property MainPID)")") == '{"refused":"system_account"}' ]] || fail "the daemon was not refused"
+  [[ $(ask _vigil "$(order_for "$(pid_of dbus.service)")") == '{"refused":"system_account"}' ]] || fail "D-Bus was not refused"
+  run_as_sam stubborn "user-${person}.slice" bash -c 'trap "" TERM; exec sleep 600'
+  run_as_sam becomes-root "user-${person}.slice" bash -c 'trap "exec /test/with-root -p /test/wait.bash" TERM; while :; do sleep 0.2; done'
+  starts "a program that ignores the request runs" stubborn sleep
+  starts "a program that starts another one runs" becomes-root bash
+  stubborn=$(pid_of stubborn)
+  becomes_root=$(pid_of becomes-root)
+  sleep 1
+  ask _vigil "$(order_for "${stubborn}")" >/test/answer.stubborn &
+  ask _vigil "$(order_for "${becomes_root}")" >/test/answer.becomes-root &
+  wait
+  [[ $(cat /test/answer.stubborn) == '"closed"' && ! -e /proc/${stubborn} ]] || fail "it was not ended by force"
+  ok "a program that ignores the request is ended by force"
+  [[ $(cat /test/answer.becomes-root) == '{"refused":"other_account"}' && $(stat --format %u "/proc/${becomes_root}") == 0 ]] ||
+    fail "a program that got the rights of root meanwhile: $(cat /test/answer.becomes-root)"
+  ok "a program that got the rights of root meanwhile is left alone"
+  [[ $(pid_of background) == "${service}" ]] || fail "the service was ended"
+  ok "a service, the daemon and system services are refused"
+  journalctl --no-pager --unit 'vigil-closer@*' >/test/helper.log
+  grep -q "process ${pid}: Closed" /test/helper.log || fail "the log does not have the answer"
+  ! grep -q "${name}" /test/helper.log || fail "the log names a program"
+  ok "the log has the answers and no names"
+  systemctl stop background becomes-root
+
+  # Four at a time, as fast as they are answered, and then more at once than it takes.
+  local answers
+  answers=$(for _ in 1 2 3 4; do
+    runuser -u _vigil -- perl -MIO::Socket::UNIX -e '
+      for (1 .. 100) {
+        my $helper = IO::Socket::UNIX->new(Peer => $ARGV[0]) or next;
+        print $helper "$ARGV[1]\n";
+        print <$helper>;
+      }' "${closer}" "${self_test}" &
+  done | grep -c '^"self_test_passed"$')
+  [[ ${answers} == 400 ]] || fail "it answered ${answers} of 400 orders"
+  ok "it answers four hundred orders in a row"
+  runuser -u _vigil -- perl -MIO::Socket::UNIX -e '
+    my @open = map { IO::Socket::UNIX->new(Peer => $ARGV[0]) } 1 .. 40; sleep 1;' "${closer}"
+  wait_for "it answers after forty connections at once that said nothing" 10 helper_works
+  systemctl restart "${unit}"
+  helper_works || fail "it does not answer after a restart of the daemon"
+  [[ -z $(systemctl --plain --no-legend --failed list-units 'vigil-closer*') ]] || fail "failed helpers were left"
+  ok "it answers after a restart of the daemon"
+  wait_for "the daemon reports again" 30 heartbeat_after "$(devices '.[0].last_heartbeat_seq')"
+
   step "Try to switch it off as an ordinary user"
   local verb refusal
   pid=$(property MainPID)
@@ -302,6 +427,10 @@ inside() {
     refusal=$(runuser -u nobody -- systemctl --no-ask-password "${verb}" "${unit}" 2>&1) && fail "an ordinary user could ${verb} it"
     # Without the rule, Polkit would offer to authenticate instead.
     [[ ${refusal} == *"Access denied"* ]] || fail "the Polkit rule is not in force for ${verb}: ${refusal}"
+  done
+  for verb in stop disable mask; do
+    refusal=$(runuser -u nobody -- systemctl --no-ask-password "${verb}" vigil-closer.socket 2>&1) && fail "an ordinary user could ${verb} the helper"
+    [[ ${refusal} == *"Access denied"* ]] || fail "the Polkit rule does not cover the helper for ${verb}: ${refusal}"
   done
   ! runuser -u nobody -- kill -KILL "${pid}" 2>/dev/null || fail "an ordinary user killed the process"
   running && enabled && [[ $(property MainPID) == "${pid}" ]] || fail "it does not run as before"
@@ -319,6 +448,8 @@ inside() {
     wait_for "it reports again" 30 heartbeat_after "${seq}"
     rules || fail "the firewall rules are gone"
     ok "the firewall rules are in place"
+    helper_works || fail "the helper that ends programs does not answer"
+    ok "the helper that ends programs answers"
     same_device
   }
 
@@ -331,6 +462,16 @@ inside() {
   recovers STOP 60
   journalctl --no-pager --unit "${unit}" | grep -qi "watchdog timeout" || fail "something else ended it"
   ok "the watchdog ended it"
+
+  step "Upgrade from a version without the helper that ends programs"
+  # Before its file is gone, because systemd then forgets that the socket has to be deleted.
+  systemctl stop vigil-closer.socket
+  packages install --allow-downgrades /test/before.deb
+  wait_for "the earlier version runs" 30 running
+  [[ ! -e /usr/libexec/vigil-closer ]] && socket_is_gone || fail "the earlier version has the helper"
+  # The files of the first version again, which are those of this one.
+  packages install /test/first.deb
+  wait_for "the helper is there without being enabled" 10 helper_works
 
   step "Upgrade"
   echo '# a line of the administrator' >>"${settings}"
@@ -372,6 +513,7 @@ inside() {
   [[ $(property MainPID) != "${pid}" ]] || fail "the old daemon still runs"
   # systemd calls a simple service started before the new process has loaded the binary.
   wait_for "the new daemon replaced the old one" 10 runs_packaged_binary
+  helper_works || fail "the helper that ends programs does not answer after the upgrade"
   [[ $(sha256sum "${settings}") == "${before}" && $(mode "${settings}") == "600 root:root" ]] || fail "the settings changed"
   ok "the settings are unchanged"
   wait_for "it reports again" 30 heartbeat_after "${seq}"
@@ -402,6 +544,7 @@ inside() {
   packages remove vigil-daemon
   said "removing the package does not release it"
   [[ ! -e /usr/bin/vigil-daemon && -z $(pidof vigil-daemon) ]] || fail "the daemon is still there"
+  socket_is_gone || fail "the socket of the helper is still there"
   [[ -s ${state} && -s ${settings} && -s ${firefox} ]] && all_filled "${chromium[@]}" "${flatpak_firefox}" "${firefox_based[@]}" || fail "files were deleted"
   ok "the device, the settings and the browser policies stay"
   rules || fail "the firewall rules were removed"
@@ -434,6 +577,7 @@ inside() {
   released() { [[ $(property ActiveState) == inactive && ! -e ${state} ]]; }
   wait_for "the daemon ended and deleted its state" 30 released
   ! rules || fail "the firewall rules are still there"
+  wait_for "the socket of the helper is gone" 10 socket_is_gone
   [[ $(cat /etc/resolv.conf) == "nameserver 192.0.2.1" ]] || fail "the resolver was not restored"
   none_exists "${firefox}" "${chromium[@]}" "${flatpak_firefox}" "${firefox_based[@]}" || fail "browser policies were left"
   jq --exit-status --arg d "${device}" '.device_id == $d and all(.steps[]; .outcome != "not_restored")' "${releases}" \
@@ -453,6 +597,7 @@ inside() {
   packages purge vigil-daemon
   [[ ! -e /var/lib/vigil && ! -e /etc/vigil && ! -e ${firefox} && ! -e /var/lib/flatpak ]] && none_exists "${chromium[@]}" /etc/{librewolf,zen,waterfox,floorp} || fail "files were left"
   ! enabled || fail "the unit is still enabled"
+  socket_is_gone && none_exists /usr/libexec/vigil-closer /usr/lib/systemd/system/vigil-closer* || fail "the helper was left"
   [[ $(wc -l <"${releases}") == 1 ]] || fail "the record of the release is gone, or was written twice"
   ok "nothing but the account and the record of the release is left"
 

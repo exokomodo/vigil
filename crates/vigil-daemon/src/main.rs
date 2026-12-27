@@ -30,8 +30,8 @@ use vigil_daemon::status::{
     saved_policy_version,
 };
 use vigil_daemon::templates::{
-    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FLATPAK_BROWSERS, POLKIT_RULE_TEMPLATE,
-    SYSTEMD_UNIT_TEMPLATE, SearchEngine, firefox_policy,
+    CHROMIUM_BROWSERS, CLOSER_SERVICE_TEMPLATE, CLOSER_SOCKET_TEMPLATE, FIREFOX_BROWSERS,
+    FLATPAK_BROWSERS, POLKIT_RULE_TEMPLATE, SYSTEMD_UNIT_TEMPLATE, SearchEngine, firefox_policy,
 };
 use vigil_daemon::usage::{
     SessionReports, USAGE_SAMPLE_INTERVAL, local_utc_offset, sample_foreground,
@@ -108,10 +108,10 @@ enum PictureKind {
 #[derive(Debug, Subcommand)]
 #[allow(clippy::large_enum_variant)] // There is one, and it is read once.
 enum Commands {
-    /// Print Linux hardening templates (systemd unit, Polkit rule, managed browser policies).
+    /// Print Linux hardening templates (systemd units, Polkit rule, managed browser policies).
     PrintTemplates {
-        /// Template name: `systemd`, `polkit`, `chromium`, `chrome`, `brave`, `edge`, `vivaldi`, `opera`,
-        /// `whale`, `firefox`, `librewolf`, `zen`, `waterfox`, `floorp`, or `all`.
+        /// Template name: `systemd`, `closer-socket`, `closer-service`, `polkit`, `chromium`, `chrome`, `brave`,
+        /// `edge`, `vivaldi`, `opera`, `whale`, `firefox`, `librewolf`, `zen`, `waterfox`, `floorp`, or `all`.
         #[arg(long, default_value = "all")]
         kind: String,
 
@@ -377,10 +377,18 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             let firefox_policy = firefox_policy(search_engine).map_err(|e| e.to_string())?;
             match kind.as_str() {
                 "systemd" => println!("{SYSTEMD_UNIT_TEMPLATE}"),
+                "closer-socket" => println!("{CLOSER_SOCKET_TEMPLATE}"),
+                "closer-service" => println!("{CLOSER_SERVICE_TEMPLATE}"),
                 "polkit" => println!("{POLKIT_RULE_TEMPLATE}"),
                 "all" => {
                     println!(
                         "=== /etc/systemd/system/vigil-daemon.service ===\n{SYSTEMD_UNIT_TEMPLATE}"
+                    );
+                    println!(
+                        "=== /etc/systemd/system/vigil-closer.socket ===\n{CLOSER_SOCKET_TEMPLATE}"
+                    );
+                    println!(
+                        "=== /etc/systemd/system/vigil-closer@.service ===\n{CLOSER_SERVICE_TEMPLATE}"
                     );
                     println!(
                         "=== /etc/polkit-1/rules.d/50-vigil-lockdown.rules ===\n{POLKIT_RULE_TEMPLATE}"
@@ -411,7 +419,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                         let chromium = CHROMIUM_BROWSERS.map(|b| b.kind).join(", ");
                         let firefox = FIREFOX_BROWSERS.map(|b| b.kind).join(", ");
                         return Err(format!(
-                            "unknown template '{other}' (expected systemd, polkit, {chromium}, {firefox}, or all)"
+                            "unknown template '{other}' (expected systemd, closer-socket, closer-service, polkit, {chromium}, {firefox}, or all)"
                         ));
                     };
                     println!(
@@ -1586,6 +1594,8 @@ expires_at = 1
             "org.freedesktop.systemd1.manage-unit-files",
             "org.freedesktop.systemd1.reload-daemon",
             "vigil-daemon.service",
+            "vigil-closer.socket",
+            "vigil-closer@",
             "nftables.service",
         ] {
             assert!(

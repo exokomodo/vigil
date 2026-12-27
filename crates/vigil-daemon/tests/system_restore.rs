@@ -20,8 +20,8 @@ use vigil_daemon::system_restore::{
     SystemRestore,
 };
 use vigil_daemon::templates::{
-    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FIREFOX_POLICY_TEMPLATE, FLATPAK_BROWSERS,
-    POLKIT_RULE_TEMPLATE, SearchEngine, earlier_firefox_policies, firefox_policy,
+    CHROMIUM_BROWSERS, EARLIER_POLKIT_RULES, FIREFOX_BROWSERS, FIREFOX_POLICY_TEMPLATE,
+    FLATPAK_BROWSERS, POLKIT_RULE_TEMPLATE, SearchEngine, earlier_firefox_policies, firefox_policy,
 };
 use vigil_daemon::{FirewallBackend as _, InMemoryFirewallBackend, StateStore};
 
@@ -348,6 +348,13 @@ fn a_policy_with_a_search_engine_goes_and_an_edited_one_stays_and_is_reported() 
     for path in [chrome.path, brave.path] {
         assert_eq!(of(path), Some(Outcome::NotRestored));
         assert!(computer.at(path).exists());
+    }
+
+    for earlier in EARLIER_POLKIT_RULES {
+        computer.write(POLKIT_RULE, earlier);
+        let report = computer.restore();
+        assert_eq!(outcome(&report, POLKIT_RULE), Some(Outcome::Restored));
+        assert!(!computer.at(POLKIT_RULE).exists());
     }
 
     computer.write(POLKIT_RULE, "// something else");

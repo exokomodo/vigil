@@ -212,7 +212,8 @@ UDP, and with it QUIC, is not carried. Nor are fragments of IP packets and IPv6 
   client. The Linux daemon [reports that](./protocol.md#denied-categories), and no other client does. The starter
   profiles are such policies.
 - `apps.deny`, curfew schedules and `apps.limits` are evaluated by `PolicyEvaluator::evaluate_app_with_usage`.
-  On Linux they are **measured and reported, but not enforced**: the daemon closes no app (#262). It does not send the
+  On Linux they are **measured and reported, but not enforced**: the daemon closes no app (#262), and gives
+  no orders to [the helper that could](#the-helper-that-ends-programs). It does not send the
   [report about that](./protocol.md#whether-app-limits-are-enforced) yet, so the console shows "Unknown". The Apple and
   Android shims do not evaluate them. [App limits on Linux](#linux) has the details.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
@@ -371,6 +372,34 @@ the limit events.
 - **In the JSON** `used_secs` is `null` if the number is not exact, so that a program that knows only this field shows
   nothing wrong. `used_at_least_secs` is what was measured, or `null` if what is left is unknown, and `not_measured_secs`
   is what may come on top. An answer with less than a minute there still has `used_secs`.
+
+### The helper that ends programs
+
+`vigil-closer` can end one program of a person when the daemon orders it. **Nothing orders it yet, so no app closes**
+(#262). The package installs it, so that the part with this right can be looked at and tested by itself.
+
+- **One right.** The [unit](../../crates/vigil-daemon/templates/vigil-closer@.service) gives it `CAP_KILL`, with which it can
+  send signals to programs of other accounts. It has no network and an account that exists only while it runs, and it reads
+  only four files of a process in `/proc`. The daemon does not get the right.
+- **One order, then it ends.** systemd starts it for each connection to `/run/vigil-closer.sock`, which only `_vigil` can open.
+  The helper checks again that the caller owns the socket. The socket starts and stops with the daemon. The daemon runs
+  without it too.
+- **An order is a line of JSON** of up to 1 KiB, with a version: the number of the process, when it started, its account and
+  its name (`crates/vigil-core/src/close_order.rs`). There is no field for a command, a signal or a path. The order has one
+  second to arrive.
+- **What it refuses**: another start time or account, a program that runs under more than one account, accounts that are
+  not those of people, a process outside the session of its account, such as a service or a container with accounts of its
+  own, the programs in `never_closed.rs`, and whatever it cannot read. If only the name is different, it answers `changed`
+  and does nothing.
+- **How it ends a program.** It takes hold of the process first, so that a later process with the same number is never hit.
+  It asks the program to end, waits 10 seconds, checks everything again and ends it by force. A few microseconds between the
+  last check and the signal remain. In them, the process could become a program with more rights that the same person
+  starts from it.
+- **Its answers** are `closed`, `already_gone`, `changed`, `still_running` and `refused` with a reason. The log has the number of
+  the process and the answer, never the name.
+- **A self-test** does the same with process 1, without a signal that has an effect. It fails if the helper lacks the
+  right, or cannot read about programs of other accounts, as with `/proc` mounted with `hidepid`.
+- **Needs** Linux 5.3 or later and version 2 of control groups. Elsewhere it refuses.
 
 ### App limits before the server confirms the time
 

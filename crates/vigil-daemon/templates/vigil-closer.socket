@@ -1,0 +1,21 @@
+# Where the daemon will order `vigil-closer` to end a program. Nothing sends orders yet.
+[Unit]
+Description=Socket of the Vigil helper that ends programs
+Documentation=https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md
+# vigil-daemon.service starts it, and it stops with the daemon. So it is there after an upgrade and gone after a
+# release, and nobody has to enable it
+StopWhenUnneeded=yes
+
+[Socket]
+# Not in /run/vigil, which systemd deletes whenever the daemon stops
+ListenStream=/run/vigil-closer.sock
+RemoveOnStop=yes
+SocketUser=_vigil
+SocketGroup=_vigil
+SocketMode=0600
+# One process for each order. With `no`, a few quick orders would make systemd give up on the socket
+Accept=yes
+MaxConnections=8
+# Many orders must not switch it off either
+TriggerLimitIntervalSec=0
+PollLimitIntervalSec=0

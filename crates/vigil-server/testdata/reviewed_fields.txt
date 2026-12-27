@@ -315,6 +315,7 @@ field CheckInRecord.user_id: String
 field ChooseReportsRequest.removed: Vec<usize>
 field ChooseReportsResponse.places: Vec<usize>
 field ClockReading.tamper_metadata: Option<serde_json::Value>
+field CloseOrder.comm_b64: String
 field ComparePolicyReq.policy: Value
 field ComparePolicyResp.other_key_device_ids: Vec<String>
 field CompileListsSummary.categories: Vec<String>

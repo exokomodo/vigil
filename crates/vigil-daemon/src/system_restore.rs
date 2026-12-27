@@ -18,8 +18,8 @@ use crate::extension_setup::EXTENSION_FILES;
 use crate::firewall::FirewallBackend;
 use crate::state::{StateError, holds_device, read_release_proof};
 use crate::templates::{
-    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FLATPAK_BROWSERS, POLKIT_RULE_TEMPLATE, SearchEngine,
-    earlier_firefox_policies, firefox_policy,
+    CHROMIUM_BROWSERS, EARLIER_POLKIT_RULES, FIREFOX_BROWSERS, FLATPAK_BROWSERS,
+    POLKIT_RULE_TEMPLATE, SearchEngine, earlier_firefox_policies, firefox_policy,
 };
 
 /// Where every release is recorded, one JSON object in a line. Purging the package keeps it.
@@ -39,7 +39,7 @@ const VIGIL_RESOLV_CONF: [&str; 2] = ["nameserver 127.0.0.1", "options edns0"];
 const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/50-vigil-lockdown.rules";
 
 /// What stays without filtering anything, and how to remove it.
-const LEFTOVERS: [(&str, &str); 5] = [
+const LEFTOVERS: [(&str, &str); 7] = [
     (
         "/etc/systemd/system/multi-user.target.wants/vigil-daemon.service",
         "the service is still enabled; run: systemctl disable vigil-daemon.service",
@@ -47,6 +47,14 @@ const LEFTOVERS: [(&str, &str); 5] = [
     (
         "/etc/systemd/system/vigil-daemon.service",
         "from an installation by hand; disable the service, then delete this file",
+    ),
+    (
+        "/etc/systemd/system/vigil-closer.socket",
+        "from an installation by hand; delete this file",
+    ),
+    (
+        "/etc/systemd/system/vigil-closer@.service",
+        "from an installation by hand; delete this file",
     ),
     (
         "/usr/share/polkit-1/rules.d/50-vigil-lockdown.rules",
@@ -426,7 +434,12 @@ impl<'a> SystemRestore<'a> {
             return None;
         }
         Some(match fs::read_to_string(&file) {
-            Ok(text) if text.trim_end() == POLKIT_RULE_TEMPLATE.trim_end() => {
+            Ok(text)
+                if EARLIER_POLKIT_RULES
+                    .iter()
+                    .chain([&POLKIT_RULE_TEMPLATE])
+                    .any(|ours| text.trim_end() == ours.trim_end()) =>
+            {
                 removed(POLKIT_RULE, fs::remove_file(&file))
             }
             Ok(_) => Step::new(

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packages vigil-daemon and vigilctl as a .deb, for the architecture and C library they were built for. It runs
+# Packages vigil-daemon, its helpers and vigilctl as a .deb, for the architecture and C library they were built for. It runs
 # the daemon to print the browser policies, so it needs a machine of that architecture. It also needs Node.js, for the
 # licence texts of the dependencies.
 #
@@ -7,8 +7,8 @@
 set -euo pipefail
 umask 022
 
-[[ $# -eq 2 && -x $1/vigil-daemon && -x $1/vigilctl && -x $1/vigil-browser-helper ]] || {
-  echo "usage: $0 <directory with vigil-daemon, vigilctl and vigil-browser-helper> <output directory>" >&2
+[[ $# -eq 2 && -x $1/vigil-daemon && -x $1/vigilctl && -x $1/vigil-browser-helper && -x $1/vigil-closer ]] || {
+  echo "usage: $0 <directory with vigil-daemon, vigilctl, vigil-browser-helper and vigil-closer> <output directory>" >&2
   exit 2
 }
 bin=$(realpath "$1")
@@ -23,7 +23,7 @@ fail() {
   exit 1
 }
 
-binaries=("${bin}/vigil-daemon" "${bin}/vigilctl" "${bin}/vigil-browser-helper")
+binaries=("${bin}/vigil-daemon" "${bin}/vigilctl" "${bin}/vigil-browser-helper" "${bin}/vigil-closer")
 export LC_ALL=C
 
 version=$(cargo pkgid -p vigil-daemon | sed 's/.*[#@]//')
@@ -54,8 +54,8 @@ chmod 755 "${root}"
 share="${root}/usr/share/vigil-daemon"
 
 install -D -m 0755 -t "${root}/usr/bin" "${binaries[@]:0:2}"
-# Browsers start this one, not people.
-install -D -m 0755 -t "${root}/usr/libexec" "${binaries[2]}"
+# Browsers and systemd start these, not people.
+install -D -m 0755 -t "${root}/usr/libexec" "${binaries[@]:2}"
 # Release builds have none. Debug builds would make the package ten times as large.
 if grep -q '\.debug_info' <<<"$(readelf --sections --wide "${binaries[@]}")"; then
   strip --strip-debug "${root}/usr/bin/"* "${root}/usr/libexec/"*
@@ -66,6 +66,10 @@ unit="${root}/usr/lib/systemd/system/vigil-daemon.service"
 sed -i -E 's#^(ExecStart=|ExecStopPost=\+)/usr/local/bin/vigil-daemon #\1/usr/bin/vigil-daemon #' "${unit}"
 grep -q '^ExecStart=/usr/bin/vigil-daemon ' "${unit}" || fail "the ExecStart line of the unit changed."
 grep -q '^ExecStopPost=+/usr/bin/vigil-daemon ' "${unit}" || fail "the ExecStopPost line of the unit changed."
+install -D -m 0644 -t "${root}/usr/lib/systemd/system" "${templates}/vigil-closer.socket" "${templates}/vigil-closer@.service"
+unit="${root}/usr/lib/systemd/system/vigil-closer@.service"
+sed -i 's#^ExecStart=/usr/local/libexec/vigil-closer$#ExecStart=/usr/libexec/vigil-closer#' "${unit}"
+grep -qx 'ExecStart=/usr/libexec/vigil-closer' "${unit}" || fail "the ExecStart line of the helper's unit changed."
 install -D -m 0644 -t "${root}/usr/share/polkit-1/rules.d" "${templates}/50-vigil-lockdown.rules"
 # One policy for each browser that the daemon knows. They are conffiles, so dpkg keeps an administrator's changes.
 conffiles=()
