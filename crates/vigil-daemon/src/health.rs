@@ -4,6 +4,8 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use vigil_core::ProtectionTier;
+
 /// Groups whose members are, or can make themselves, root.
 const ROOT_GROUPS: &[&str] = &[
     "root", "sudo", "wheel", "admin", "adm", "disk", "docker", "libvirt", "lxd", "incus",
@@ -16,25 +18,28 @@ const FIRST_PERSON_UID: u32 = 1_000;
 const NOBODY_UID: u32 = 65_534;
 
 /// Whether every person with an account on this machine is kept from becoming root, as far as the
-/// account files and the `sudo` rules tell.
+/// account files and the `sudo` rules under `etc` tell.
 ///
-/// Anything that cannot be read or understood counts as "no". `/etc/sudoers` is readable by root only,
-/// so a daemon that runs as its own user reports "no" wherever `sudo` is installed. Accounts from a
-/// directory service are not seen.
+/// `Some(false)` means that somebody was found who is not. `None` means that nobody was found, and that something could
+/// not be read or understood. `/etc/sudoers` is readable by root only, so a daemon that runs as its own user never
+/// says `Some(true)` where `sudo` is installed. Accounts from a directory service are not seen.
 #[must_use]
-pub fn people_lack_root() -> bool {
-    if !cfg!(target_os = "linux") {
-        return false;
-    }
-    let (Ok(passwd), Ok(group), Ok(sudoers)) = (
-        fs::read_to_string("/etc/passwd"),
-        fs::read_to_string("/etc/group"),
-        read_sudoers(Path::new("/etc")),
-    ) else {
-        return false;
-    };
+pub fn people_lack_root(etc: &Path) -> Option<bool> {
+    let passwd = fs::read_to_string(etc.join("passwd")).ok()?;
+    let group = fs::read_to_string(etc.join("group")).ok();
+    let sudoers = read_sudoers(etc).ok();
+    let lack_root = accounts_lack_root(&passwd, group.as_deref(), sudoers.as_deref());
     // `doas` does the same as `sudo`, with rules in another format.
-    !Path::new("/etc/doas.conf").exists() && accounts_lack_root(&passwd, &group, &sudoers)
+    lack_root.filter(|lack_root| !lack_root || !etc.join("doas.conf").exists())
+}
+
+/// The tier that follows from [`people_lack_root`]. What is not known never counts as the higher one.
+#[must_use]
+pub const fn protection_tier(people_lack_root: Option<bool>) -> ProtectionTier {
+    match people_lack_root {
+        Some(true) => ProtectionTier::Tier2Hardened,
+        Some(false) | None => ProtectionTier::Tier1Standard,
+    }
 }
 
 /// The text of every `sudo` rule file under `etc`, or an empty string if there is none.
@@ -55,65 +60,90 @@ fn read_sudoers(etc: &Path) -> io::Result<String> {
     Ok(rules)
 }
 
-fn accounts_lack_root(passwd: &str, group: &str, sudoers: &str) -> bool {
+fn accounts_lack_root(passwd: &str, group: Option<&str>, sudoers: Option<&str>) -> Option<bool> {
+    // One way to root is enough to know the answer, whatever else cannot be read.
+    let mut all_understood = group.is_some() && sudoers.is_some();
     let mut people = Vec::new();
     for line in passwd.lines().filter(|line| !line.is_empty()) {
         let fields: Vec<&str> = line.split(':').collect();
         let [name, _, uid, gid, _, _, shell] = fields[..] else {
-            return false;
+            all_understood = false;
+            continue;
         };
         let Ok(uid) = uid.parse::<u32>() else {
-            return false;
+            all_understood = false;
+            continue;
         };
         if uid == 0 && name != "root" {
-            return false;
+            return Some(false);
         }
         let can_log_in = !shell.ends_with("/nologin") && !shell.ends_with("/false");
         if uid >= FIRST_PERSON_UID && uid != NOBODY_UID && can_log_in {
-            people.push((name, gid));
+            people.push(Person { name, uid, gid });
         }
     }
-    for line in group.lines().filter(|line| !line.is_empty()) {
+    let groups = group.unwrap_or_default().lines();
+    for line in groups.filter(|line| !line.is_empty()) {
         let fields: Vec<&str> = line.split(':').collect();
         let [name, _, gid, members] = fields[..] else {
-            return false;
+            all_understood = false;
+            continue;
         };
-        let has_person = people.iter().any(|(person, primary_gid)| {
-            *primary_gid == gid || members.split(',').any(|member| member == *person)
+        let has_person = people.iter().any(|person| {
+            person.gid == gid || members.split(',').any(|member| member == person.name)
         });
         if ROOT_GROUPS.contains(&name) && has_person {
-            return false;
+            return Some(false);
+        }
+    }
+    let rules = sudoers.unwrap_or_default().replace("\\\n", " ");
+    for line in rules.lines() {
+        match people_with_rights(line, &people) {
+            Some(true) => return Some(false),
+            Some(false) => {}
+            None => all_understood = false,
         }
     }
     // Without a person there is nobody whose rights could be separate.
-    !people.is_empty()
-        && sudoers
-            .replace("\\\n", " ")
-            .lines()
-            .all(grants_no_person_root)
+    (all_understood && !people.is_empty()).then_some(true)
 }
 
-/// Whether a line of a `sudo` rule file is one that gives nobody rights beyond [`ROOT_GROUPS`].
-fn grants_no_person_root(line: &str) -> bool {
+/// An account that somebody can sign in to.
+struct Person<'a> {
+    name: &'a str,
+    uid: u32,
+    gid: &'a str,
+}
+
+/// Whether a line of a `sudo` rule file gives one of `people` rights, other than through [`ROOT_GROUPS`]. `None` if that
+/// is not clear.
+fn people_with_rights(line: &str, people: &[Person]) -> Option<bool> {
     let mut words = line.split_whitespace();
     let Some(first) = words.next() else {
-        return true;
+        return Some(false);
     };
     match first {
-        "root" | "Defaults" => true,
-        "@includedir" | "#includedir" => words.next() == Some("/etc/sudoers.d"),
-        "@include" | "#include" => false,
+        "root" | "Defaults" => Some(false),
+        "ALL" if !people.is_empty() => Some(true),
+        "@includedir" | "#includedir" if words.next() == Some("/etc/sudoers.d") => Some(false),
+        "@includedir" | "#includedir" | "@include" | "#include" => None,
+        name if people.iter().any(|person| person.name == name) => Some(true),
         _ => {
             let qualified_default = first
                 .strip_prefix("Defaults")
                 .is_some_and(|rest| rest.starts_with(['@', ':', '!', '>']));
-            let names_a_uid =
-                first.starts_with('#') && first[1..].starts_with(|c: char| c.is_ascii_digit());
-            let comment = first.starts_with('#') && !names_a_uid;
             let root_group = first
                 .strip_prefix('%')
                 .is_some_and(|group| ROOT_GROUPS.contains(&group));
-            qualified_default || comment || root_group
+            if qualified_default || root_group {
+                return Some(false);
+            }
+            let after_hash = first.strip_prefix('#')?;
+            if !after_hash.starts_with(|c: char| c.is_ascii_digit()) {
+                return Some(false);
+            }
+            let is_person = |uid: u32| people.iter().any(|person| person.uid == uid);
+            after_hash.parse().is_ok_and(is_person).then_some(true)
         }
     }
 }
@@ -130,40 +160,83 @@ mod tests {
     const SUDOERS: &str = "# comment\nDefaults env_reset\nDefaults:%sudo env_keep += \"X\"\n\n\
         root ALL=(ALL:ALL) ALL\n%sudo ALL=(ALL:ALL) \\\n  ALL\n@includedir /etc/sudoers.d\n";
 
+    fn judge(passwd: &str, group: &str, sudoers: &str) -> Option<bool> {
+        accounts_lack_root(passwd, Some(group), Some(sudoers))
+    }
+
     #[test]
     fn people_without_a_way_to_root_are_separate() {
-        assert!(accounts_lack_root(PASSWD, GROUP, SUDOERS));
-        assert!(accounts_lack_root(PASSWD, GROUP, ""));
+        assert_eq!(judge(PASSWD, GROUP, SUDOERS), Some(true));
+        assert_eq!(judge(PASSWD, GROUP, ""), Some(true));
     }
 
     #[test]
     fn a_way_to_root_is_found_in_every_file() {
         let member = GROUP.replace("docker:x:998:", "docker:x:998:kim,sam");
-        assert!(!accounts_lack_root(PASSWD, &member, SUDOERS));
+        assert_eq!(judge(PASSWD, &member, SUDOERS), Some(false));
         let primary_group = PASSWD.replace("sam:x:1000:1000:", "sam:x:1000:27:");
-        assert!(!accounts_lack_root(&primary_group, GROUP, SUDOERS));
+        assert_eq!(judge(&primary_group, GROUP, SUDOERS), Some(false));
         let second_root = format!("{PASSWD}toor:x:0:0::/root:/bin/sh\n");
-        assert!(!accounts_lack_root(&second_root, GROUP, SUDOERS));
+        assert_eq!(judge(&second_root, GROUP, SUDOERS), Some(false));
         for rule in [
             "sam ALL=(ALL) NOPASSWD: ALL",
             "#1000 ALL=(ALL) ALL",
             "ALL ALL=(ALL) ALL",
+        ] {
+            let sudoers = format!("{SUDOERS}{rule}\n");
+            assert_eq!(judge(PASSWD, GROUP, &sudoers), Some(false), "{rule}");
+        }
+    }
+
+    #[test]
+    fn a_way_to_root_counts_whatever_else_cannot_be_read() {
+        let member = GROUP.replace("sudo:x:27:", "sudo:x:27:sam");
+        assert_eq!(accounts_lack_root(PASSWD, Some(&member), None), Some(false));
+        let broken = format!("odd\n{member}");
+        assert_eq!(judge(PASSWD, &broken, SUDOERS), Some(false));
+    }
+
+    #[test]
+    fn what_cannot_be_judged_is_unknown() {
+        let nobody_here = PASSWD.replace("/bin/bash\n", "/usr/sbin/nologin\n");
+        assert_eq!(judge(&nobody_here, GROUP, SUDOERS), None);
+        assert_eq!(judge("sam:x:1000\n", GROUP, SUDOERS), None);
+        assert_eq!(judge(PASSWD, "sudo\n", SUDOERS), None);
+        assert_eq!(accounts_lack_root(PASSWD, None, Some(SUDOERS)), None);
+        assert_eq!(accounts_lack_root(PASSWD, Some(GROUP), None), None);
+        for rule in [
             "%family ALL=(ALL) ALL",
+            "kim ALL=(ALL) ALL",
+            "#1001 ALL=(ALL) ALL",
             "User_Alias KIDS = sam",
             "@include /srv/rules",
             "@includedir /srv/rules",
         ] {
             let sudoers = format!("{SUDOERS}{rule}\n");
-            assert!(!accounts_lack_root(PASSWD, GROUP, &sudoers), "{rule}");
+            assert_eq!(judge(PASSWD, GROUP, &sudoers), None, "{rule}");
         }
     }
 
     #[test]
-    fn what_cannot_be_judged_is_not_separate() {
-        let nobody_here = PASSWD.replace("/bin/bash\n", "/usr/sbin/nologin\n");
-        assert!(!accounts_lack_root(&nobody_here, GROUP, SUDOERS));
-        assert!(!accounts_lack_root("sam:x:1000\n", GROUP, SUDOERS));
-        assert!(!accounts_lack_root(PASSWD, "sudo\n", SUDOERS));
+    fn only_a_confirmed_separation_is_the_higher_tier() {
+        let etc = tempfile::tempdir().expect("tempdir");
+        let tier = || protection_tier(people_lack_root(etc.path()));
+        assert_eq!(people_lack_root(etc.path()), None);
+        assert_eq!(tier(), ProtectionTier::Tier1Standard);
+
+        fs::write(etc.path().join("passwd"), PASSWD).expect("write");
+        fs::write(etc.path().join("group"), GROUP).expect("write");
+        assert_eq!(people_lack_root(etc.path()), Some(true));
+        assert_eq!(tier(), ProtectionTier::Tier2Hardened);
+
+        fs::write(etc.path().join("doas.conf"), "").expect("write");
+        assert_eq!(people_lack_root(etc.path()), None);
+        assert_eq!(tier(), ProtectionTier::Tier1Standard);
+
+        let member = GROUP.replace("sudo:x:27:", "sudo:x:27:sam");
+        fs::write(etc.path().join("group"), member).expect("write");
+        assert_eq!(people_lack_root(etc.path()), Some(false));
+        assert_eq!(tier(), ProtectionTier::Tier1Standard);
     }
 
     #[test]
@@ -176,7 +249,7 @@ mod tests {
         fs::create_dir(&extra).expect("mkdir");
         fs::write(extra.join("sam"), "sam ALL=(ALL) ALL").expect("write");
         let rules = read_sudoers(etc.path()).expect("read");
-        assert!(!accounts_lack_root(PASSWD, GROUP, &rules));
+        assert_eq!(judge(PASSWD, GROUP, &rules), Some(false));
 
         // A directory cannot be read as a file, whoever runs the test.
         fs::create_dir(extra.join("odd")).expect("mkdir");

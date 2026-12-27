@@ -13,8 +13,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinSet};
 use vigil_core::{
     CloserAnswer, LimitProblemReason, MobileConfigOptions, ModeratorPublicKey, PolicyBundle,
-    ProtectionTier, ReleaseKeyHolders, next_heartbeat_wait, refuse_unlisted_sites,
-    render_mobileconfig,
+    ReleaseKeyHolders, next_heartbeat_wait, refuse_unlisted_sites, render_mobileconfig,
 };
 use vigil_daemon::ally_requests::{self, AllyCall};
 #[cfg(target_os = "linux")]
@@ -576,7 +575,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                     ),
                     platform,
                     os_version: std::env::consts::OS.to_owned(),
-                    protection_tier: ProtectionTier::Tier2Hardened,
+                    etc: PathBuf::from("/etc"),
                     release_holders: ReleaseKeyHolders::with_moderator(
                         &pinned_mod_pk,
                         &release_holders,

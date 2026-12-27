@@ -14,9 +14,8 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{
-    GrantScope, ModeratorKeypair, PolicyBundle, ProtectionTier, ReleaseGrant, ReleaseKeyHolders,
-    ServerKeypair, SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy,
-    sign_grant, sign_policy,
+    GrantScope, ModeratorKeypair, PolicyBundle, ReleaseGrant, ReleaseKeyHolders, ServerKeypair,
+    SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy, sign_grant, sign_policy,
 };
 use vigil_daemon::{
     DaemonAgent, DaemonError, DnsProxyError, EnrollOptions, InMemoryFirewallBackend,
@@ -200,6 +199,8 @@ pub struct World {
     pub firewall: Arc<InMemoryFirewallBackend>,
     /// Path of the compiled list that daemons started from now on use. No such file exists at first.
     pub category_list: PathBuf,
+    /// Directory of the account files that daemons started from now on read. There are none at first.
+    pub etc: PathBuf,
     server: SocketAddr,
     server_task: JoinHandle<()>,
     link_addr: SocketAddr,
@@ -272,6 +273,7 @@ impl World {
             cosigner,
             firewall: Arc::new(InMemoryFirewallBackend::new()),
             category_list: PathBuf::new(),
+            etc: PathBuf::new(),
             server,
             server_task,
             link_addr,
@@ -467,7 +469,7 @@ impl World {
             device_name: "laptop".to_owned(),
             platform: "linux".to_owned(),
             os_version: "6.12".to_owned(),
-            protection_tier: ProtectionTier::Tier2Hardened,
+            etc: self.etc.clone(),
             pinned_moderator_pk: self.moderator.public_key().clone(),
             release_holders: self.holders(),
             nft_config: NftablesConfig::default(),

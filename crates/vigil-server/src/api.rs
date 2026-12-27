@@ -66,6 +66,7 @@ use crate::release::{self, ReleaseKeyStatus, release_keys_of_enrolled};
 use crate::reported::{HeartbeatError, ReportedEvent, UnknownEvent, read_heartbeat};
 use crate::request_page::{OwnRequestItem, RunningApproval};
 use crate::set_up_again;
+use crate::tier_falls;
 use crate::web;
 use crate::{time_use, usage};
 
@@ -2447,13 +2448,18 @@ struct EnrollReq {
     device_name: String,
     platform: String,
     device_pk_b64: String,
-    #[serde(default)]
+    /// Not the higher tier if the device does not say.
+    #[serde(default = "standard_tier")]
     protection_tier: ProtectionTier,
     /// Optional client-contributed 32-byte key exchange secret (base64url) for deriving `K_offline`.
     offline_ikm_b64: Option<String>,
     /// Whether the device enforces the section `unlisted_sites` of a policy. Only the Linux daemon says so.
     #[serde(default)]
     enforces_unlisted_sites: bool,
+}
+
+const fn standard_tier() -> ProtectionTier {
+    ProtectionTier::Tier1Standard
 }
 
 /// Not `Debug`, so that the secret it carries cannot be printed.
@@ -2774,9 +2780,11 @@ async fn device_heartbeat(
     // The sequence number and the events are stored together. If either fails, the device can send the
     // same heartbeat again.
     let accepted = state.db.in_transaction(|tx| {
+        let tier_before = tx.protection_tier(&device.id)?;
         if !tx.record_heartbeat(&heartbeat)? {
             return Ok::<_, ApiError>(None);
         }
+        let tier_fall = tier_falls::note_fall(tx, &heartbeat, &device.user_id, &tier_before)?;
         tx.record_policy_report(
             &device.id,
             &payload.active_policy_sha256,
@@ -2788,13 +2796,15 @@ async fn device_heartbeat(
         if let Some(uses) = &payload.one_use_grants {
             tx.record_grant_uses(&device.id, uses, now)?;
         }
-        ingest_device_events(tx, &device, payload.seq, &events, now).map(Some)
+        let alerts = ingest_device_events(tx, &device, payload.seq, &events, now)?;
+        Ok(Some((alerts, tier_fall)))
     })?;
-    let Some(alerts) = accepted else {
+    let Some((alerts, tier_fall)) = accepted else {
         return Err(refuse_heartbeat(&state, &device.id, payload.seq, now).await?);
     };
     state.metrics.record_heartbeat();
     send_reported_alerts(&state, &device.user_id, &alerts).await;
+    send_alerts(&state, &device.user_id, tier_fall.as_slice()).await;
     let usage_schema_version = usage::store_reported(&state, &device.id, usage, now);
 
     let next_heartbeat_sec = state

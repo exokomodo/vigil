@@ -211,6 +211,9 @@ const fn event_headline(kind: TamperEventKind) -> &'static str {
         Kind::OtherProfileFound => {
             "A phone has, or may have, another user or profile that Vigil does not cover"
         }
+        Kind::ProtectionTierLowered => {
+            "The protection of a device can, or may, be removed more easily than before"
+        }
         Kind::ClosedSetupReported => "A device whose setup was closed is reporting after all",
         Kind::UninstallAttempt => "An attempt to remove Vigil, or a release that was refused",
         Kind::VpnLockdownRevoked => "The VPN lockdown was turned off",

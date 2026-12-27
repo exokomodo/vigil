@@ -221,6 +221,7 @@ async fn a_server_only_kind_is_recorded_as_tampering_and_the_batch_is_kept() {
         (TamperEventKind::GatewayWitnessMissing, false),
         (TamperEventKind::JournalChainBroken, false),
         (TamperEventKind::ClosedSetupReported, false),
+        (TamperEventKind::ProtectionTierLowered, false),
     ] {
         let h = harness();
         let batch = [

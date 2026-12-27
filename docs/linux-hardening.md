@@ -23,6 +23,8 @@ sudo gpasswd -d <daily_user> wheel 2>/dev/null || true
 sudo gpasswd -d <daily_user> docker 2>/dev/null || true
 ```
 
+Vigil checks this and tells the Moderator if somebody still has these rights. Where `sudo` is installed, it may not read all of the rules. The console then says that Vigil could not check, and shows the tier as "Standard", also after these steps.
+
 ---
 
 ## 2. Install the Daemon

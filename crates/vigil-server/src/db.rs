@@ -975,6 +975,19 @@ impl WriteTransaction<'_> {
         Ok(renamed == 1)
     }
 
+    /// The protection tier that a device reported last.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn protection_tier(&self, device_id: &str) -> Result<String, DbError> {
+        Ok(self.0.query_row(
+            "SELECT protection_tier FROM devices WHERE id = ?1",
+            [device_id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Record a verified heartbeat and update the device's live state, unless its sequence number does
     /// not exceed the last accepted one or the device was released. Returns whether it was recorded.
     ///
@@ -4474,7 +4487,13 @@ impl Database {
         });
         let protection_score =
             first_enrolled_at.map(|_| compute_protection_score(&active_devices, high_tamper_count));
-        let triage = build_triage_items(&devices);
+        let mut root_rights = BTreeMap::new();
+        for device in active_devices.iter().filter(|d| d.platform == "linux") {
+            let health = self.last_health_flags(&device.id)?;
+            let people_lack_root = health.and_then(|health| health.device_owner_or_mdm_active);
+            root_rights.insert(device.id.as_str(), people_lack_root);
+        }
+        let triage = build_triage_items(&devices, &root_rights);
         let recent_check_ins = check_ins.into_iter().take(25).collect();
 
         Ok(Some(AccountabilityDigest {
@@ -4553,7 +4572,42 @@ fn closed_setup_item(dev: &DeviceRecord, closure: &SetupClosure) -> TriageItem {
     }
 }
 
-fn build_triage_items(devices: &[DeviceRecord]) -> Vec<TriageItem> {
+/// What is missing for the highest protection tier. `people_lack_root` is what a Linux device said about that, and
+/// `None` for others.
+fn tier_item(dev: &DeviceRecord, people_lack_root: Option<&Option<bool>>) -> TriageItem {
+    let name = &dev.name;
+    let (headline, next_step) = match people_lack_root {
+        Some(Some(false)) => (
+            format!("Somebody who uses {name} has administrator rights, or may have them"),
+            "With these rights, Vigil can be switched off. Let somebody else keep the administrator password, and give the person an account without administrator rights.",
+        ),
+        Some(None) => (
+            format!("Vigil could not check who has administrator rights on {name}"),
+            "With these rights, Vigil can be switched off. Ask who knows the administrator password. Where sudo is installed, Vigil may not read its rules, so this message can stay although all is well.",
+        ),
+        Some(Some(true)) | None => (
+            format!(
+                "{name} is running at {} instead of TIER_2_HARDENED",
+                dev.protection_tier
+            ),
+            "Install supervised MDM / System Extension / non-admin setup to harden against local removal.",
+        ),
+    };
+    TriageItem {
+        device_id: dev.id.clone(),
+        device_name: dev.name.clone(),
+        platform: dev.platform.clone(),
+        category: "tier".to_owned(),
+        severity: "warn".to_owned(),
+        headline,
+        next_step: next_step.to_owned(),
+    }
+}
+
+fn build_triage_items(
+    devices: &[DeviceRecord],
+    root_rights: &BTreeMap<&str, Option<bool>>,
+) -> Vec<TriageItem> {
     let mut items = Vec::new();
     for dev in devices {
         if dev.unenrolled_at.is_some() || dev.deadman_state == "unenrolled" {
@@ -4632,19 +4686,7 @@ fn build_triage_items(devices: &[DeviceRecord]) -> Vec<TriageItem> {
             _ => {}
         }
         if dev.protection_tier != "TIER_2_HARDENED" {
-            items.push(TriageItem {
-                device_id: dev.id.clone(),
-                device_name: dev.name.clone(),
-                platform: dev.platform.clone(),
-                category: "tier".to_owned(),
-                severity: "warn".to_owned(),
-                headline: format!(
-                    "{} is running at {} instead of TIER_2_HARDENED",
-                    dev.name, dev.protection_tier
-                ),
-                next_step: "Install supervised MDM / System Extension / non-admin setup to harden against local removal."
-                    .to_owned(),
-            });
+            items.push(tier_item(dev, root_rights.get(dev.id.as_str())));
         }
     }
     items
