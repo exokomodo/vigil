@@ -1441,6 +1441,22 @@ impl PolicyEvaluator {
         })
     }
 
+    /// The ID of the first curfew or strict limit that covers the app, whether it is reached or not. For a denial that
+    /// names none, such as [`DecisionReason::ClockTamperFailClosed`].
+    #[must_use]
+    pub fn strict_rule_for(&self, app_id: &str, app_categories: &[&str]) -> Option<&str> {
+        let apps = &self.policy.apps;
+        let mut curfews = apps.schedules.iter();
+        let curfew = curfews.find(|curfew| targets_app(&curfew.apps, app_id, app_categories));
+        let mut limits = apps.limits.iter();
+        curfew.map(|curfew| curfew.id.as_str()).or_else(|| {
+            let limit = limits.find(|limit| {
+                limit.mode == LimitMode::Strict && limit.applies_to(app_id, app_categories)
+            });
+            limit.map(|limit| limit.id.as_str())
+        })
+    }
+
     /// The attached `allow_app` grants for `app_id` that are active at the time of `clock`. There are
     /// none when `clock` is tampered and `fail_closed_on_clock_tamper` is set.
     pub fn active_app_grants(
@@ -2498,6 +2514,31 @@ mod tests {
             ),
             Decision::Deny(DecisionReason::ClockTamperFailClosed)
         );
+    }
+
+    #[test]
+    fn only_a_curfew_or_a_strict_limit_is_named_as_the_rule_that_covers_an_app() {
+        let covering = |policy: PolicyBundle, app: &str, categories: &[&str]| {
+            let evaluator = PolicyEvaluator::new(policy);
+            evaluator
+                .strict_rule_for(app, categories)
+                .map(ToOwned::to_owned)
+        };
+        let strict = || limited_policy(LimitMode::Strict);
+        let limit = Some("social-budget".to_owned());
+        assert_eq!(covering(strict(), "com.example.chat", &[]), limit);
+        assert_eq!(covering(strict(), "org.example.other", &["social"]), limit);
+        assert_eq!(covering(strict(), "org.example.other", &[]), None);
+        let soft = limited_policy(LimitMode::Soft);
+        assert_eq!(covering(soft, "com.example.chat", &[]), None);
+
+        let browser = ("org.mozilla.firefox", ["browsers"]);
+        let curfew = Some("night-curfew".to_owned());
+        assert_eq!(covering(sample_policy(), browser.0, &browser.1), curfew);
+        let mut both = strict();
+        both.apps.schedules = sample_policy().apps.schedules;
+        both.apps.limits[0].apps = vec!["category:browsers".to_owned()];
+        assert_eq!(covering(both, browser.0, &browser.1), curfew);
     }
 
     #[test]

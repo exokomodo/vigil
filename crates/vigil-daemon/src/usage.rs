@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use vigil_core::{AppId, is_account_of_a_person};
 
-use crate::held_process::FrontProcess;
+use crate::held_process::{FrontProcess, may_have_started};
 
 /// How often the foreground is sampled.
 pub const USAGE_SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
@@ -91,11 +91,14 @@ struct Arrived {
 pub struct SessionReports(Arc<Mutex<HashMap<SessionKey, Arrived>>>);
 
 impl SessionReports {
-    /// Keep `report`, which a process of `account` sent at `now`.
+    /// Keep `report`, which the process `reader` of `account` sent at `now`.
     #[allow(clippy::missing_panics_doc)]
-    pub fn note(&self, account: u32, report: SessionReport, now: Instant) {
+    pub fn note(&self, account: u32, reader: Option<u32>, report: SessionReport, now: Instant) {
         let process = match report.front {
-            SessionFront::Window { pid, .. } => FrontProcess::open(pid),
+            SessionFront::Window { pid, .. } => FrontProcess::open(pid).map(|mut process| {
+                process.is_above_reader = reader.is_none_or(|reader| may_have_started(pid, reader));
+                process
+            }),
             SessionFront::Nothing | SessionFront::Idle | SessionFront::Unknown => None,
         };
         let mut reports = self.0.lock().expect("session reports lock");
@@ -128,8 +131,13 @@ impl SessionReports {
 
 /// Sample the foreground now, in a Wayland session from `reports`. Returns `None` when it cannot be known. This runs
 /// commands and blocks.
+///
+/// With it comes the process of the window, held since it was found. On X11 it is there only if the X server said
+/// whose the window is, because a window can name any process as its own.
 #[must_use]
-pub fn sample_foreground(reports: &SessionReports) -> Option<ForegroundSample> {
+pub fn sample_foreground(
+    reports: &SessionReports,
+) -> Option<(ForegroundSample, Option<FrontProcess>)> {
     let utc_offset_min = local_utc_offset()?;
     let nobody = |idle| ForegroundSample {
         app: None,
@@ -143,7 +151,7 @@ pub fn sample_foreground(reports: &SessionReports) -> Option<ForegroundSample> {
     )?;
     let session = session.trim();
     if session.is_empty() {
-        return Some(nobody(true));
+        return Some((nobody(true), None));
     }
     let properties = parse_properties(&run(
         "loginctl",
@@ -168,24 +176,25 @@ pub fn sample_foreground(reports: &SessionReports) -> Option<ForegroundSample> {
     )?);
     let property = |key: &str| properties.get(key).map(String::as_str);
     if property("Active") == Some("no") {
-        return Some(nobody(true));
+        return Some((nobody(true), None));
     }
     let account = property("User")?.parse().ok()?;
     if is_sign_in_screen(property("Class"), account) {
-        return Some(nobody(true));
+        return Some((nobody(true), None));
     }
     match property("Type") {
         Some("x11") => {}
         Some("wayland") => {
             let report = reports.arrived(account, session, Instant::now())?;
-            return sample_of_session(account, &report, utc_offset_min);
+            let sample = sample_of_session(account, &report, utc_offset_min)?;
+            return Some((sample, report.process));
         }
         _ => return None,
     }
     let display = property("Display")?;
     let said_idle = property("IdleHint") == Some("yes") || property("LockedHint") == Some("yes");
     if said_idle && no_input_for_a_while(time_since_input(display))? {
-        return Some(nobody(true));
+        return Some((nobody(true), None));
     }
     let xprop = |args: &[&str]| {
         let mut full = vec!["-display", display];
@@ -194,7 +203,7 @@ pub fn sample_foreground(reports: &SessionReports) -> Option<ForegroundSample> {
     };
     let window = parse_active_window(&xprop(&["-root", "_NET_ACTIVE_WINDOW"])?)?;
     if window == "0x0" {
-        return Some(nobody(false));
+        return Some((nobody(false), None));
     }
     let about = xprop(&["-id", &window, "_NET_WM_PID", "WM_CLASS"])?;
     let owner = window_owner(display, &window);
@@ -204,12 +213,13 @@ pub fn sample_foreground(reports: &SessionReports) -> Option<ForegroundSample> {
         // Only the window says that this process is its own, and it cannot be.
         return None;
     }
-    Some(ForegroundSample {
+    let sample = ForegroundSample {
         app: Some(app_id_from_name(&process.name)?),
         window_class: about.lines().find_map(parse_window_class),
         idle: false,
         utc_offset_min,
-    })
+    };
+    Some((sample, owner.map(|_| process)))
 }
 
 /// Whether a session shows the sign-in screen, where nobody is signed in. Only root can start a session of an account
@@ -390,7 +400,7 @@ mod tests {
         let at = |secs| start + Duration::from_secs(secs);
         let note = |account, session: &str, front: &SessionFront, secs| {
             let (session, front) = (session.to_owned(), front.clone());
-            reports.note(account, SessionReport { session, front }, at(secs));
+            reports.note(account, None, SessionReport { session, front }, at(secs));
         };
         let latest = |account, session, secs| reports.latest(account, session, at(secs));
         let window = SessionFront::Window {
@@ -426,7 +436,13 @@ mod tests {
         let reports = SessionReports::default();
         let note = |front| {
             let session = "1".to_owned();
-            reports.note(account, SessionReport { session, front }, Instant::now());
+            let reader = Some(std::process::id());
+            reports.note(
+                account,
+                reader,
+                SessionReport { session, front },
+                Instant::now(),
+            );
         };
         let sample = |of| {
             let report = reports.arrived(account, "1", Instant::now());
@@ -454,6 +470,19 @@ mod tests {
             assert_eq!(sample(account), expected(Some("sleep"), class, false));
         }
         assert_eq!(sample(account + 1), None, "of another account");
+        let is_above_reader = || {
+            let report = reports.arrived(account, "1", Instant::now());
+            let process = report.expect("a report").process;
+            process.expect("held").is_above_reader
+        };
+        assert!(!is_above_reader());
+        // This test sends the reports, so its own process stands for a desktop here.
+        note(SessionFront::Window {
+            pid: std::os::unix::process::parent_id(),
+            class: None,
+        });
+        assert!(is_above_reader());
+        note(SessionFront::Window { pid, class: None });
 
         // Whatever has the number from here on is not what was in front.
         child.kill().expect("our own process");

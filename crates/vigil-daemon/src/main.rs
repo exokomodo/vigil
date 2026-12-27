@@ -10,17 +10,20 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use tokio::sync::watch;
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 use vigil_core::{
-    LimitProblemReason, MobileConfigOptions, ModeratorPublicKey, PolicyBundle, ProtectionTier,
-    ReleaseKeyHolders, next_heartbeat_wait, refuse_unlisted_sites, render_mobileconfig,
+    CloserAnswer, LimitProblemReason, MobileConfigOptions, ModeratorPublicKey, PolicyBundle,
+    ProtectionTier, ReleaseKeyHolders, next_heartbeat_wait, refuse_unlisted_sites,
+    render_mobileconfig,
 };
+use vigil_daemon::app_closing::{CloseJob, Look};
 #[cfg(unix)]
 use vigil_daemon::browser_link;
 use vigil_daemon::browsers::survey_browsers;
 use vigil_daemon::category_list::DEFAULT_CATEGORY_LIST_PATH;
 use vigil_daemon::extension_setup::{ExtensionBrowser, setup_files};
 use vigil_daemon::extension_watch::{BrowserLinks, ExtensionLook};
+use vigil_daemon::held_process::uptime_ticks;
 use vigil_daemon::macos::protection_tier_label;
 #[cfg(target_os = "linux")]
 use vigil_daemon::session_link::{self, receive_sessions};
@@ -594,26 +597,43 @@ enum Ended {
     Stopped,
 }
 
-/// The question to the helper that ends programs whether it works. It is asked beside everything else, because the
-/// answer may take a while.
-struct CloserTest {
+/// How soon to look at the screen again after an app was closed, because it may be back.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
+
+/// An order to the helper that ends programs, with its answer.
+type Answered = (CloseJob, Result<CloserAnswer, LimitProblemReason>);
+
+/// What the helper that ends programs was asked. It is asked beside everything else, because an answer may take a
+/// while.
+struct Closer {
     socket: PathBuf,
-    open: JoinSet<Result<(), LimitProblemReason>>,
+    tests: JoinSet<Result<(), LimitProblemReason>>,
+    /// Never more than one, so that nobody can start many helpers.
+    orders: JoinSet<Answered>,
 }
 
-impl CloserTest {
+impl Closer {
     fn new(socket: PathBuf) -> Self {
-        let open = JoinSet::new();
-        Self { socket, open }
+        Self {
+            socket,
+            tests: JoinSet::new(),
+            orders: JoinSet::new(),
+        }
     }
 
-    /// Tell the agent the answer if there is one, and ask again if it is time to.
+    /// Give the order for what the agent has just found to close. Tell it whether the helper works if there is an
+    /// answer, and ask again if it is time to.
     fn continue_with(&mut self, agent: &mut DaemonAgent) {
-        if let Some(answer) = self.open.try_join_next() {
+        if self.orders.is_empty()
+            && let Some(job) = agent.take_close_job()
+        {
+            self.orders.spawn(close_app(self.socket.clone(), job));
+        }
+        if let Some(answer) = self.tests.try_join_next() {
             agent.note_closer_test(answer.unwrap_or(Err(LimitProblemReason::NoAnswer)));
         }
-        if self.open.is_empty() && agent.is_closer_test_due() {
-            self.open.spawn(test_closer(self.socket.clone()));
+        if self.tests.is_empty() && agent.is_closer_test_due() {
+            self.tests.spawn(test_closer(self.socket.clone()));
         }
     }
 }
@@ -676,19 +696,16 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     let sessions = SessionReports::default();
     let session_link = receive_foreground(options.foreground_socket.as_deref(), &sessions);
     let usage_link = link_usage(options.usage_account.as_deref(), &options.usage_socket);
+    let (status_file, portal_url) = (options.status_file, options.portal_url);
     let write_status = |agent: &DaemonAgent| {
-        if let Some(path) = &options.status_file
-            && let Err(err) = persist_status_snapshot(path, options.portal_url.as_deref(), agent)
-        {
-            tracing::warn!(error = %err, "failed to write status snapshot");
-        }
+        write_status(status_file.as_deref(), portal_url.as_deref(), agent);
     };
     write_status(&agent);
 
     let mut checkpoints = tokio::time::interval(CHECKPOINT_INTERVAL);
     let mut next_heartbeat = tokio::time::Instant::now();
     let mut failures = 0u32;
-    let mut closer = CloserTest::new(options.closer_socket);
+    let mut closer = Closer::new(options.closer_socket);
     loop {
         tokio::select! {
             () = &mut stop => break,
@@ -699,6 +716,12 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
                     today.send_replace(agent.usage_today(utc_offset_min, uptime, unix_now()));
                 }
                 closer.continue_with(&mut agent);
+                continue;
+            }
+            Some(answered) = closer.orders.join_next() => {
+                if note_close(&mut agent, answered) {
+                    checkpoints.reset_after(LOOK_AGAIN);
+                }
                 continue;
             }
             () = tokio::time::sleep_until(next_heartbeat) => {}
@@ -739,6 +762,23 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     Ok(Ended::Stopped)
 }
 
+/// Tell the agent what became of an order. Returns whether to look at the screen again soon.
+fn note_close(agent: &mut DaemonAgent, answered: Result<Answered, JoinError>) -> bool {
+    let answered = answered.ok().zip(uptime_ticks());
+    answered.is_some_and(|((job, answer), uptime)| agent.note_close(&job, answer, uptime))
+}
+
+#[cfg(unix)]
+async fn close_app(socket: PathBuf, job: CloseJob) -> Answered {
+    let answer = vigil_daemon::closer_link::close(&socket, job.order.clone()).await;
+    (job, answer)
+}
+
+#[cfg(not(unix))]
+async fn close_app(_: PathBuf, job: CloseJob) -> Answered {
+    std::future::ready((job, Err(LimitProblemReason::HelperMissing))).await
+}
+
 #[cfg(unix)]
 async fn test_closer(socket: PathBuf) -> Result<(), LimitProblemReason> {
     vigil_daemon::closer_link::self_test(&socket).await
@@ -747,6 +787,14 @@ async fn test_closer(socket: PathBuf) -> Result<(), LimitProblemReason> {
 #[cfg(not(unix))]
 async fn test_closer(_: PathBuf) -> Result<(), LimitProblemReason> {
     std::future::ready(Err(LimitProblemReason::HelperMissing)).await
+}
+
+fn write_status(path: Option<&Path>, portal_url: Option<&str>, agent: &DaemonAgent) {
+    if let Some(path) = path
+        && let Err(err) = persist_status_snapshot(path, portal_url, agent)
+    {
+        tracing::warn!(error = %err, "failed to write status snapshot");
+    }
 }
 
 fn log_heartbeat(report: &HeartbeatTickReport) {
@@ -911,14 +959,22 @@ async fn checkpoint(
     let front = links.and_then(|links| links.front(Instant::now()));
     let sessions = sessions.clone();
     let look = move || {
-        let sample = sample_foreground(&sessions);
+        let (sample, front) = sample_foreground(&sessions).unzip();
+        let look = uptime_ticks().map(|uptime| Look {
+            uptime,
+            front: front.flatten(),
+        });
         let offset = sample.as_ref().map(|sample| sample.utc_offset_min);
         let offset = offset.or_else(local_utc_offset);
-        (sample, offset)
+        (sample, look, offset)
     };
-    let (sample, utc_offset_min) = tokio::task::spawn_blocking(look).await.unwrap_or_default();
+    let (sample, look, utc_offset_min) =
+        tokio::task::spawn_blocking(look).await.unwrap_or_default();
     if let Some(offset) = utc_offset_min {
         agent.note_start(computer_up_secs(), offset, unix_now());
+    }
+    if let Some(look) = look {
+        agent.begin_look(look);
     }
     agent.record_usage_beside(sample.as_ref(), front, utc_offset_min, uptime, unix_now());
     if cfg!(target_os = "linux") {

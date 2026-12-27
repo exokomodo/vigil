@@ -113,7 +113,7 @@ const APP_RULES: Record<string, string> = {
 const LIMIT_PROBLEMS: Record<string, string> = {
   helper_missing: "The part of Vigil that enforces them is not installed or cannot be reached.",
   no_answer: "The part of Vigil that enforces them did not answer.",
-  refused: "The part of Vigil that enforces them refused.",
+  refused: "Vigil refused to close an app. Some programs are never closed, such as terminals and the desktop.",
   still_running: "An app went on running after its limit.",
   foreground_unknown: "The device cannot tell which app is in front.",
 };

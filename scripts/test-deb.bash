@@ -295,7 +295,7 @@ inside() {
   vigilctl init-policy --profile standard --user-id "${user}" --out policy.toml >/dev/null
   sed -i 's/^heartbeat_interval_sec = .*/heartbeat_interval_sec = 2/' policy.toml
   grep -q '^heartbeat_interval_sec = 2$' policy.toml || fail "the policy template changed, so this script has to"
-  printf '\n[[apps.limits]]\nid = "games"\napps = ["quiet-game"]\ndaily_budget_minutes = 30\nmode = "strict"\n' >>policy.toml
+  printf '\n[[apps.limits]]\nid = "games"\napps = ["quiet-game"]\nmax_opens_per_day = 1\nmode = "strict"\n' >>policy.toml
   vigilctl sign-policy --policy policy.toml --key moderator.key --out policy.json >/dev/null
   api mod/policies -d @policy.json >/dev/null
 
@@ -336,7 +336,7 @@ inside() {
   ok "the settings of the extension have the device and the key of the moderator"
 
   step "End programs with the helper"
-  # The daemon gives no orders yet, so this script does. Every program it ends is its own.
+  # This script gives the orders here, and the daemon in the next step. Every program that ends is the script's own.
   local person name refused stubborn becomes_root service
   # Only the daemon has asked so far. Its policy has a strict limit.
   tested() { journalctl --no-pager --unit 'vigil-closer@*' | grep "self-test: $1"; }
@@ -412,6 +412,51 @@ inside() {
   ! grep -q "${name}" /test/helper.log || fail "the log names a program"
   ok "the log has the answers and no names"
   systemctl stop background becomes-root
+
+  step "Close an app that is opened too often"
+  # There is no screen here. So loginctl gets other answers, and a program says what is in front.
+  cat >/usr/local/bin/loginctl <<END
+#!/bin/sh
+case \$1 in
+show-seat) echo 1 ;;
+show-session) printf 'Type=wayland\nClass=user\nUser=${person}\nActive=yes\nIdleHint=no\nLockedHint=no\n' ;;
+esac
+END
+  chmod 755 /usr/local/bin/loginctl
+  echo 'VIGIL_FOREGROUND_SOCKET=/run/vigil/foreground.sock' >>"${settings}"
+  systemctl restart "${unit}"
+  in_front() { echo "{\"session\":\"1\",\"front\":$1}" >/test/front; }
+  in_front '"nothing"'
+  run_as_sam reporter "user-${person}.slice" perl -MIO::Socket::UNIX -e '
+    for (;; sleep 1) {
+      my $daemon = IO::Socket::UNIX->new(Peer => "/run/vigil/foreground.sock") or next;
+      open my $front, "<", "/test/front" or next;
+      print $daemon <$front>;
+    }'
+  run_as_sam game-1 "user-${person}.slice" --property Type=exec "/test/${name}" /test/wait.bash
+  starts "an app runs" game-1 "${name}"
+  in_front "{\"window\":{\"pid\":$(pid_of game-1),\"class\":null}}"
+  enforced() { api mod/dashboard | jq -e '.limit_enforcement[0].report == {policy_version: 1}'; }
+  wait_for "the device says that it enforces the limit" 60 enforced
+  systemctl stop game-1
+  in_front '"nothing"'
+  sleep 17 # longer than between two looks
+  run_as_sam game-2 "user-${person}.slice" --property Type=exec "/test/${name}" /test/wait.bash
+  starts "the app is opened again" game-2 "${name}"
+  pid=$(pid_of game-2)
+  in_front "{\"window\":{\"pid\":${pid},\"class\":null}}"
+  has_ended() { [[ ! -e /proc/${pid} ]]; }
+  wait_for "it closes" 40 has_ended
+  closed_by_helper() { journalctl --no-pager --unit 'vigil-closer@*' | grep "process ${pid}: Closed"; }
+  wait_for "the helper did that for the daemon" 5 closed_by_helper
+  enforced >/dev/null || fail "the device no longer says that it enforces the limit"
+  journalctl --no-pager --unit "${unit}" >/test/daemon.log
+  ! grep -q "${name}" /test/daemon.log || fail "the log of the daemon names a program"
+  ok "the log of the daemon names no program"
+  systemctl stop reporter
+  rm /usr/local/bin/loginctl
+  sed -i '/^VIGIL_FOREGROUND_SOCKET=/d' "${settings}"
+  systemctl restart "${unit}"
 
   # Four at a time, as fast as they are answered, and then more at once than it takes.
   local answers
