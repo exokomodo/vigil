@@ -1,13 +1,17 @@
 //! What `vigil-daemon status` reports about a running daemon: its service, its DNS proxy, its firewall
 //! watchdog and its last heartbeat. Each answer can be "unknown", and is then never shown as healthy.
 
+use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use std::process::Command;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use vigil_core::{ModeratorPublicKey, TYPE_A, build_query, verify_policy_with_unlisted_sites};
+use vigil_core::{
+    CategoryListState, CategoryReport, ModeratorPublicKey, TYPE_A, build_query,
+    verify_policy_with_unlisted_sites,
+};
 
 use crate::state::DaemonState;
 
@@ -34,6 +38,9 @@ pub struct OperationalStatus {
     pub last_heartbeat_ack_at: Option<u64>,
     /// Seconds between that acknowledgment and the time of the report.
     pub last_heartbeat_ack_age_secs: Option<u64>,
+    /// What the daemon found out about the denied categories of the policy in force.
+    #[serde(default)]
+    pub denied_categories: Option<CategoryReport>,
 }
 
 impl OperationalStatus {
@@ -83,7 +90,38 @@ pub fn render_operational_lines(
             policy_version.map_or_else(|| UNKNOWN.to_owned(), |v| v.to_string())
         ),
         format!("Last acknowledged heartbeat: {heartbeat}"),
+        format!(
+            "Denied categories: {}",
+            denied_categories(op.denied_categories.as_ref(), policy_version)
+        ),
     ]
+}
+
+/// What `report` says about the denied categories, if it is about the policy in force.
+fn denied_categories(report: Option<&CategoryReport>, policy_version: Option<u64>) -> String {
+    let current = report.filter(|report| Some(report.policy_version) == policy_version);
+    let Some(report) = current else {
+        return "unknown".to_owned();
+    };
+    let names = |names: &BTreeSet<String>| names.iter().cloned().collect::<Vec<_>>().join(", ");
+    let mut problems = Vec::new();
+    if !report.not_blocked.is_empty() {
+        problems.push(format!("nothing blocks {}", names(&report.not_blocked)));
+    }
+    if let Some(incomplete) = report.incomplete.as_ref().filter(|names| !names.is_empty()) {
+        let names = names(incomplete);
+        problems.push(format!("the list lacks well-known sites for {names}"));
+    }
+    if !problems.is_empty() {
+        return problems.join("; ");
+    }
+    match (report.list, &report.incomplete) {
+        (CategoryListState::NotNamed, _) => "the policy denies none",
+        (CategoryListState::InUse, Some(_)) => "the list has the well-known sites of all",
+        (CategoryListState::InUse, None) => "all have sites in the list",
+        (CategoryListState::Unusable, _) => "unknown, because the list cannot be used",
+    }
+    .to_owned()
 }
 
 /// The active policy version in saved daemon state, verified against the moderator key pinned there.
@@ -225,7 +263,41 @@ mod tests {
             ..OperationalStatus::default()
         };
         op.set_last_heartbeat_ack(Some(1_000), 1_042);
+        op.denied_categories = Some(report(&[], Some(&[])));
         op
+    }
+
+    fn report(not_blocked: &[&str], incomplete: Option<&[&str]>) -> CategoryReport {
+        let set = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+        CategoryReport {
+            policy_version: 7,
+            list: CategoryListState::InUse,
+            not_blocked: set(not_blocked),
+            incomplete: incomplete.map(set),
+        }
+    }
+
+    #[test]
+    fn denied_categories_are_fine_only_if_a_report_on_this_policy_says_so() {
+        let line = |report: &CategoryReport| denied_categories(Some(report), Some(7));
+        let mut lacking = report(&["dating"], Some(&["adult", "gambling"]));
+        assert_eq!(
+            line(&lacking),
+            "nothing blocks dating; the list lacks well-known sites for adult, gambling"
+        );
+        assert_eq!(denied_categories(Some(&lacking), Some(8)), "unknown");
+        assert_eq!(denied_categories(Some(&lacking), None), "unknown");
+        lacking.not_blocked.clear();
+        assert_eq!(
+            line(&lacking),
+            "the list lacks well-known sites for adult, gambling"
+        );
+        assert_eq!(line(&report(&[], None)), "all have sites in the list");
+        let unusable = CategoryReport {
+            list: CategoryListState::Unusable,
+            ..report(&[], None)
+        };
+        assert_eq!(line(&unusable), "unknown, because the list cannot be used");
     }
 
     #[test]
@@ -238,6 +310,7 @@ mod tests {
                 "Firewall watchdog: rules in force",
                 "Policy version: 7",
                 "Last acknowledged heartbeat: 42s ago",
+                "Denied categories: the list has the well-known sites of all",
             ]
         );
     }
@@ -264,6 +337,7 @@ mod tests {
                 "Firewall watchdog: unknown",
                 "Policy version: unknown",
                 "Last acknowledged heartbeat: unknown",
+                "Denied categories: unknown",
             ]
         );
     }
@@ -302,6 +376,7 @@ mod tests {
             "firewall_enforced",
             "last_heartbeat_ack_at",
             "last_heartbeat_ack_age_secs",
+            "denied_categories",
         ] {
             assert!(json[field].is_null(), "{field} should be null");
         }

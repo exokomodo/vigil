@@ -1185,14 +1185,15 @@ impl DaemonAgent {
         if self.categories_reported.as_ref() == Some(&report) {
             return false;
         }
-        let kind = if report.not_blocked.is_empty() {
-            TamperEventKind::CategoriesChecked
-        } else {
+        let kind = if report.has_problem() {
             tracing::warn!(
-                categories = ?report.not_blocked,
-                "the policy denies categories that nothing blocks"
+                not_blocked = ?report.not_blocked,
+                incomplete = ?report.incomplete,
+                "the list blocks nothing, or not all that it should, for denied categories"
             );
             TamperEventKind::CategoryNotBlocked
+        } else {
+            TamperEventKind::CategoriesChecked
         };
         self.pending_events.push(TelemetryEvent {
             event_id: format!("evt_{}", Uuid::new_v4().simple()),

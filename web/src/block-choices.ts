@@ -49,9 +49,10 @@ export function categoryNames(categories: string[]): string[] {
 /** The same report with the categories that nothing blocks in plain words. */
 export function inPlainWords(coverage: CategoryCoverage): CategoryCoverage {
   const { report } = coverage;
-  return report
-    ? { ...coverage, report: { ...report, not_blocked: categoryNames(report.not_blocked) } }
-    : coverage;
+  if (!report) return coverage;
+  const plain = { ...report, not_blocked: categoryNames(report.not_blocked) };
+  if (report.incomplete) plain.incomplete = categoryNames(report.incomplete);
+  return { ...coverage, report: plain };
 }
 
 function listHtml(choice: BlockChoice): string {

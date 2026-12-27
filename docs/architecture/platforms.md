@@ -683,14 +683,19 @@ The daemon looks for both copies again every 15 seconds while it has no usable l
 another digest. An accepted list stays in memory until then, so replacing or removing the file changes nothing
 before the next restart or the next digest.
 
-A denied category blocks nothing if the policy names no list, or if the list has no sites for it. The daemon reports
-these categories by name, as [`CATEGORY_NOT_BLOCKED`](./protocol.md#denied-categories), once for each policy and each
-change of the list, and alerts the ally as `WARN`. It is a notice and does not count against the streak or the score.
-If all have sites, or the list cannot be used, it sends `CATEGORIES_CHECKED`. Having sites does not mean that a list is
-complete. The console shows the ally and the user the latest report of each device, and "unknown" for a device that sent
-none or whose report is about another version of the policy. It adds when the list of that version was uploaded or fetched, or that this
-is unknown because the server does not have it. `vigilctl sign-policy` warns about the same before the policy
-is signed, and compares it with the list that it gets with `--category-list`.
+A denied category blocks nothing if the policy names no list, or if the list has no sites for it. The daemon also
+looks for the well-known sites that `data/list-sources.toml` names for each category (`must_have`), which every
+recommended list has. If one is missing, the list is incomplete for that category. The device goes on using it,
+because the ally signed it. The daemon reports these categories by name, as
+[`CATEGORY_NOT_BLOCKED`](./protocol.md#denied-categories), once for each policy and each change of the list, and
+alerts the ally as `WARN`. It is a notice and does not count against the streak or the score. If all have sites, or
+the list cannot be used, it sends `CATEGORIES_CHECKED`. The well-known sites are few, so having them does not mean
+that a list has every other site. For a category of the ally's own, the daemon knows no sites to look for.
+`vigil-daemon status` shows the same on the device. The console shows the ally and the user the latest report of each
+device, and "unknown" for a device that sent none or whose report is about another version of the policy. It adds when
+the list of that version was uploaded or fetched, or that this is unknown because the server does not have it.
+`vigilctl sign-policy` warns about the same before the policy is signed, and compares it with the list that it gets
+with `--category-list`.
 
 ### Unlisted sites
 

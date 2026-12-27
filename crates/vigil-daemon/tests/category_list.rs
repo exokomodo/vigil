@@ -13,8 +13,8 @@ use common::{T0, UPTIME, World};
 use serde_json::json;
 use tokio::net::UdpSocket;
 use vigil_core::{
-    Blocklist, BlocklistBuilder, DnsMessage, GrantScope, RCODE_NOERROR, RCODE_NXDOMAIN,
-    StarterProfileKind, TYPE_A, build_query, build_starter_policy,
+    Blocklist, BlocklistBuilder, DnsMessage, GrantScope, ListSource, ListSources, RCODE_NOERROR,
+    RCODE_NXDOMAIN, StarterProfileKind, TYPE_A, build_query, build_starter_policy,
 };
 use vigil_daemon::DaemonAgent;
 use vigil_server::db::PolicyRecord;
@@ -22,11 +22,25 @@ use vigil_server::db::PolicyRecord;
 const REPORT: &str = "FIREWALL_RULE_TAMPER";
 
 fn compile(domain: &str) -> (Vec<u8>, String) {
+    compile_all([domain.to_owned()])
+}
+
+fn compile_all(domains: impl IntoIterator<Item = String>) -> (Vec<u8>, String) {
     let mut builder = BlocklistBuilder::new();
-    builder.add_rule(domain, "adult").expect("rule");
+    for domain in domains {
+        builder.add_rule(&domain, "adult").expect("rule");
+    }
     let bytes = builder.build().expect("build");
     let list = Blocklist::parse(bytes.clone()).expect("parse");
     (bytes, list.view().payload_sha256_hex())
+}
+
+/// A list with the well-known adult sites.
+fn compile_well_known() -> (Vec<u8>, String) {
+    let sources = ListSources::bundled().expect("valid").sources.into_iter();
+    let is_adult = |source: &ListSource| source.categories.iter().any(|name| name == "adult");
+    let sites = sources.filter(is_adult).flat_map(|source| source.must_have);
+    compile_all(sites)
 }
 
 fn publish(world: &World, version: u64, digest: Option<&str>) {
@@ -389,9 +403,15 @@ async fn a_denied_category_without_effect_is_reported_once_for_each_policy_and_l
         .view()
         .payload_sha256_hex();
     let (with_adult, good_digest) = compile("adult.test");
+    let complete = compile_well_known();
     let report = |kind: &str, version: u64, list: &str, not_blocked: &[&str]| {
-        let metadata =
+        let mut metadata =
             json!({ "policy_version": version, "list": list, "not_blocked": not_blocked });
+        if list == "in_use" {
+            // The list for version 3 has only a made-up site.
+            let incomplete: &[&str] = if version == 3 { &["adult"] } else { &[] };
+            metadata["incomplete"] = json!(incomplete);
+        }
         (kind.to_owned(), metadata)
     };
 
@@ -425,7 +445,20 @@ async fn a_denied_category_without_effect_is_reported_once_for_each_policy_and_l
     heartbeat(&world, &mut agent, 240).await;
     expected.extend([
         report("CATEGORY_NOT_BLOCKED", 2, "in_use", &["adult"]),
-        report("CATEGORIES_CHECKED", 3, "in_use", &[]),
+        report("CATEGORY_NOT_BLOCKED", 3, "in_use", &[]),
     ]);
+    assert_eq!(category_reports(&world), expected);
+
+    // An incomplete list is reported, and still in use.
+    let dns = listen(&agent).await;
+    assert!(blocked(dns, "adult.test").await);
+
+    fs::write(&world.category_list, complete.0).expect("write");
+    publish(&world, 4, Some(&complete.1));
+    heartbeat(&world, &mut agent, 300).await;
+    agent.checkpoint();
+    agent.checkpoint();
+    heartbeat(&world, &mut agent, 360).await;
+    expected.push(report("CATEGORIES_CHECKED", 4, "in_use", &[]));
     assert_eq!(category_reports(&world), expected);
 }

@@ -200,7 +200,9 @@ const fn event_headline(kind: TamperEventKind) -> &'static str {
         Kind::GatewayWitnessMissing => "Home device silent on the DNS gateway",
         Kind::MdmProfileRemoved => "MDM profile removed",
         Kind::BrowserNotCovered => "A browser is not confirmed to be covered by Vigil",
-        Kind::CategoryNotBlocked => "A category that the policy denies is not blocked",
+        Kind::CategoryNotBlocked => {
+            "A category that the policy denies is not blocked, or not completely"
+        }
         Kind::AppLimitNotEnforced => "A strict app limit was not enforced",
         Kind::DeniedAppOpened => {
             "A denied app was open. The console says which, and what the device did"

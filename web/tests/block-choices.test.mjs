@@ -43,6 +43,8 @@ test("a report keeps everything but the names", () => {
   const coverage = { device_id: "dev_1", reported_at: 1, report, list_uploaded_at: 3 };
   const shown = inPlainWords(coverage);
   assert.deepEqual(shown, { ...coverage, report: { ...report, not_blocked: ["<b>Late</b>"] } });
+  const lacking = inPlainWords({ ...coverage, report: { ...report, incomplete: ["late"] } });
+  assert.deepEqual(lacking.report.incomplete, ["<b>Late</b>"]);
   assert.deepEqual(inPlainWords({ ...coverage, report: null }).report, null);
 });
 

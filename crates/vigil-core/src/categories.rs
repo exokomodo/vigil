@@ -1,10 +1,12 @@
-//! Which denied categories of a policy nothing blocks, because no compiled list has sites for them.
+//! Which denied categories of a policy nothing blocks, because no compiled list has sites for them, and for which the
+//! list lacks well-known sites.
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
 use crate::blocklist::BlocklistRef;
+use crate::list_sources::lacks_well_known_site;
 use crate::policy::PolicyBundle;
 
 /// What a device has to look categories up in.
@@ -30,9 +32,20 @@ pub struct CategoryReport {
     pub list: CategoryListState,
     /// The denied categories that nothing blocks. Empty if the list is unusable.
     pub not_blocked: BTreeSet<String>,
+    /// The other denied categories for which the list lacks at least one well-known site. `None` if that was not
+    /// checked: the device is from before this field, or uses no list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<BTreeSet<String>>,
 }
 
 impl CategoryReport {
+    /// Whether the list blocks nothing, or not all that it should, for a denied category.
+    #[must_use]
+    pub fn has_problem(&self) -> bool {
+        let incomplete = self.incomplete.as_ref();
+        !self.not_blocked.is_empty() || incomplete.is_some_and(|names| !names.is_empty())
+    }
+
     /// Check the denied categories of `policy` against `list`, which is the list that the policy names, or
     /// `None` if it names none or that one cannot be used.
     #[must_use]
@@ -50,15 +63,21 @@ impl CategoryReport {
             }
             CategoryListState::Unusable => true,
         };
+        let denied = categories.deny.iter();
+        let (blocked, not_blocked): (BTreeSet<_>, _) = denied
+            .map(|category| category.trim().to_ascii_lowercase())
+            .partition(|category| is_blocked(category));
+        let in_use = list.filter(|_| state == CategoryListState::InUse);
+        let incomplete = in_use.map(|list| {
+            let mut incomplete = blocked;
+            incomplete.retain(|category| lacks_well_known_site(list, category));
+            incomplete
+        });
         Self {
             policy_version: policy.policy_version,
             list: state,
-            not_blocked: categories
-                .deny
-                .iter()
-                .map(|category| category.trim().to_ascii_lowercase())
-                .filter(|category| !is_blocked(category))
-                .collect(),
+            not_blocked,
+            incomplete,
         }
     }
 }
@@ -66,7 +85,9 @@ impl CategoryReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Blocklist, BlocklistBuilder, StarterProfileKind, build_starter_policy};
+    use crate::{
+        Blocklist, BlocklistBuilder, ListSources, StarterProfileKind, build_starter_policy,
+    };
 
     fn check(deny: &[&str], names_a_list: bool, list: Option<&Blocklist>) -> CategoryReport {
         let mut policy =
@@ -82,10 +103,13 @@ mod tests {
         let mut builder = BlocklistBuilder::new();
         builder.add_rule("bets.test", "gambling").expect("rule");
         let list = Blocklist::parse(builder.build().expect("build")).expect("parse");
+        let set = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
         let report = |list, not_blocked: &[&str]| CategoryReport {
             policy_version: 4,
             list,
-            not_blocked: not_blocked.iter().map(|&name| name.to_owned()).collect(),
+            not_blocked: set(not_blocked),
+            // This list has only a made-up site.
+            incomplete: (list == CategoryListState::InUse).then(|| set(&["gambling"])),
         };
         let denied = [" Gambling ", "Adult", "adult"];
 
@@ -109,5 +133,51 @@ mod tests {
             check(&[], true, None),
             report(CategoryListState::NotNamed, &[])
         );
+    }
+
+    #[test]
+    fn a_list_without_one_well_known_site_of_a_denied_category_is_incomplete() {
+        let sources = ListSources::bundled().expect("valid");
+        // `left_out` is only in another category.
+        let list_without = |left_out: Option<&str>| {
+            let mut builder = BlocklistBuilder::new();
+            builder.add_rule("own.test", "my-own").expect("rule");
+            for source in &sources.sources {
+                for (site, category) in source
+                    .must_have
+                    .iter()
+                    .flat_map(|site| source.categories.iter().map(move |name| (site, name)))
+                {
+                    let is_left_out = Some(site.as_str()) == left_out;
+                    let category = if is_left_out { "my-own" } else { category };
+                    builder.add_rule(site, category).expect("rule");
+                }
+            }
+            Blocklist::parse(builder.build().expect("build")).expect("parse")
+        };
+        let mut denied: Vec<_> = sources
+            .sources
+            .iter()
+            .flat_map(|source| source.categories.iter().map(String::as_str))
+            .collect();
+        denied.push("my-own");
+
+        let complete = check(&denied, true, Some(&list_without(None)));
+        assert_eq!(complete.incomplete, Some(BTreeSet::new()));
+        assert!(!complete.has_problem());
+
+        let lacking = check(&denied, true, Some(&list_without(Some("bet365.com"))));
+        assert_eq!(lacking.incomplete, Some(["gambling".to_owned()].into()));
+        assert!(lacking.not_blocked.is_empty() && lacking.has_problem());
+        let not_denied = check(&["adult"], true, Some(&list_without(Some("bet365.com"))));
+        assert!(!not_denied.has_problem());
+    }
+
+    #[test]
+    fn a_report_from_before_the_check_says_that_nobody_checked() {
+        let old = r#"{"policy_version":4,"list":"in_use","not_blocked":[]}"#;
+        let report: CategoryReport = serde_json::from_str(old).expect("report");
+        assert_eq!(report.incomplete, None);
+        assert_eq!(serde_json::to_string(&report).expect("json"), old);
     }
 }

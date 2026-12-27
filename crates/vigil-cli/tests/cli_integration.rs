@@ -1840,7 +1840,14 @@ fn cli_sign_policy_warns_about_denied_categories_that_nothing_blocks() {
     };
     let (key, list, policy_path) = (path("key.json"), path("lists.blk"), path("policy.json"));
     run(&["keygen", "--out", &key]);
-    fs::write(path("bets.txt"), "bets.test\n").expect("write");
+    // The list has every well-known site, so that only what each case changes is warned about.
+    let sources = vigil_core::ListSources::bundled().expect("valid");
+    let known = sources
+        .sources
+        .iter()
+        .find(|source| source.categories.iter().any(|name| name == "gambling"))
+        .expect("source");
+    fs::write(path("bets.txt"), known.must_have.join("\n")).expect("write");
     let input = format!("gambling={}", path("bets.txt"));
     let (compiled, _) = run(&["compile-lists", "--input", &input, "--out", &list]);
     let (mut policy, _) = run(&["init-policy", "--user-id", "usr_01", "--format", "json"]);
@@ -1872,6 +1879,16 @@ fn cli_sign_policy_warns_about_denied_categories_that_nothing_blocks() {
     ] {
         assert_eq!(sign(deny, digest, &["--category-list", &list]), "");
     }
+    fs::write(path("bets.txt"), known.must_have[1..].join("\n")).expect("write");
+    let own = path("own.blk");
+    let (compiled, _) = run(&["compile-lists", "--input", &input, "--out", &own]);
+    let digest = compiled["payload_sha256"].clone();
+    let warning = sign(both(), digest, &["--category-list", &own]);
+    assert!(warning.contains("no sites for them: adult\n"), "{warning}");
+    assert!(
+        warning.contains("lacks well-known sites for these denied categories: gambling."),
+        "{warning}"
+    );
 
     let asked = sign(serde_json::json!(["Social-Networks"]), Value::Null, &[]);
     assert!(asked.contains("ask first"), "{asked}");

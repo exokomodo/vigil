@@ -342,7 +342,7 @@ pub enum TamperEventKind {
     BrowserNotCovered,
     /// Every known browser has Vigil's settings, or fewer lack them than in the last report.
     BrowsersCovered,
-    /// The policy denies a category that nothing on the device blocks.
+    /// The policy denies a category that nothing on the device blocks, or for which its list lacks well-known sites.
     CategoryNotBlocked,
     /// The denied categories were checked, and none is known to be without effect.
     CategoriesChecked,
