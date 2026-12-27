@@ -64,6 +64,7 @@ import { setupTableScroll } from "./table-scroll.js";
 import { recordTab, tabFromSearch } from "./tab-url.js";
 import { tabForKey } from "./tabs.js";
 import { type WeeklyTimeUse, timeUseNotesHtml, timeUseTableHtml } from "./time-use.js";
+import { setupModeratorReviews, setupUserReviews } from "./weekly-reviews.js";
 
 interface UserSummaryItem {
   id: string;
@@ -386,6 +387,12 @@ const releaseDevice = setupReleaseDevice(answerConsole);
 const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
 const ruleChanges = setupRuleChanges("user", { request: userFetch, setStatus: setUserStatus });
 const modRuleChanges = setupRuleChanges("mod", { request: apiFetch, setStatus });
+const modReviews = setupModeratorReviews({
+  request: apiFetch,
+  setStatus,
+  showWeek: (week, reason) => renderTimeUse("mod-review", week, reason),
+});
+const userReviews = setupUserReviews(userFetch);
 const ownSuggestions = setupOwnSuggestions({ request: userFetch, setStatus: setUserStatus });
 const suggestionAnswers = setupSuggestionAnswers({ request: apiFetch, setStatus });
 const askAccess = setupAskAccess({
@@ -563,6 +570,7 @@ function renderModeratorUnavailable(): void {
   latestModTimeUse++;
   latestModKeyHolders++;
   modRuleChanges.showUnavailable();
+  modReviews.showUnavailable();
   renderKeyHolders("mod", undefined, KEY_HOLDERS_UNKNOWN);
   renderTimeUse("mod", undefined, "The week of time use is unknown, because the console could not load.");
   byId<HTMLTableSectionElement>("devices-tbody").innerHTML = mutedRow(
@@ -626,6 +634,7 @@ function populateModeratorUsers(
     void loadModeratorTimeUse("");
     void loadModeratorKeyHolders("");
     modRuleChanges.showUnavailable();
+    modReviews.showUnavailable();
     return;
   }
   if (users.length === 0) {
@@ -635,6 +644,7 @@ function populateModeratorUsers(
     void loadModeratorTimeUse("");
     void loadModeratorKeyHolders("");
     modRuleChanges.showUnavailable(SELECT_FOR_RULES);
+    void modReviews.show("", false);
     return;
   }
   select.innerHTML = users
@@ -657,6 +667,7 @@ function populateModeratorUsers(
   void loadModeratorTimeUse(selectedId);
   void loadModeratorKeyHolders(selectedId);
   void modRuleChanges.show(selectedId, deviceLabels(moderatorDevices));
+  void modReviews.show(selectedId, selectedUser !== undefined && canModeratorAct(selectedUser.role));
 }
 
 const KEY_HOLDERS_UNKNOWN = "It is not known who still has their key, because it could not be loaded.";
@@ -685,12 +696,12 @@ async function loadModeratorKeyHolders(userId: string): Promise<void> {
 }
 
 // A week of time use, or `undefined` when it is unknown, with the reason.
-function renderTimeUse(view: "mod" | "user", week: WeeklyTimeUse | undefined, reason: string): void {
+function renderTimeUse(view: "mod" | "user" | "mod-review", week: WeeklyTimeUse | undefined, reason: string): void {
   const table = byId<HTMLTableElement>(`${view}-time-use-table`);
   const notes = byId<HTMLDivElement>(`${view}-time-use-notes`);
   if (!week) {
     table.innerHTML = "";
-    notes.innerHTML = mutedText(reason);
+    notes.innerHTML = reason ? mutedText(reason) : "";
     return;
   }
   table.innerHTML = timeUseTableHtml(week, formatDuration, escapeHtml);
@@ -1246,6 +1257,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), summary.recent_check_ins);
   askAccess.show(summary);
   void ruleChanges.show(summary.user_id, label);
+  void userReviews.show(summary.user_id);
   void ownSuggestions.show(summary.user_id);
   renderModeratorViews(summary.moderator_views);
   renderKeyHolders("user", summary.key_checks, KEY_HOLDERS_UNKNOWN, summary.devices);
@@ -1295,6 +1307,7 @@ function renderUserUnavailable(): void {
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), undefined);
   askAccess.showUnavailable();
   ruleChanges.showUnavailable();
+  userReviews.showUnavailable();
   ownSuggestions.showUnavailable();
   renderModeratorViews(undefined);
   renderKeyHolders("user", undefined, KEY_HOLDERS_UNKNOWN);
@@ -1657,6 +1670,7 @@ window.addEventListener("DOMContentLoaded", () => {
     void loadModeratorTimeUse(target.value);
     void loadModeratorKeyHolders(target.value);
     void modRuleChanges.show(target.value, deviceLabels(moderatorDevices));
+    void modReviews.show(target.value, selected !== undefined && canModeratorAct(selected.role));
   });
   byId<HTMLButtonElement>("refresh-btn").addEventListener("click", () => void loadDashboard());
   byId<HTMLButtonElement>("user-refresh-btn").addEventListener(

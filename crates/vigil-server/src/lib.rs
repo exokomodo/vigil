@@ -50,6 +50,7 @@ pub mod time_use;
 pub mod usage;
 mod user_moderators;
 pub mod web;
+pub mod weekly_reviews;
 
 use std::net::SocketAddr;
 use std::sync::Arc;

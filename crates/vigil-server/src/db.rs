@@ -68,10 +68,14 @@ pub use record_views::{ModeratorViews, RecordKind, VIEW_WINDOW_DAYS};
 
 mod usage;
 mod user_sign_in;
+mod weekly_reviews;
 
 pub use usage::{
     DueWeeklyDigest, TimeUseDay, UsageDevice, UsageQuery, UsageSummary, WEEKLY_DIGEST_GIVE_UP_SECS,
     WEEKLY_DIGEST_RETRY_SECS, WeeklyTimeUse,
+};
+pub use weekly_reviews::{
+    ModeratorReview, OwnReview, ReviewState, WEEKS_OF_REVIEWS, WeeklyReview, WeeklyReviews,
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -1585,6 +1589,7 @@ impl Database {
         tx.execute_batch(alert_groups::SCHEMA)?;
         tx.execute_batch(alert_retries::SCHEMA)?;
         tx.execute_batch(backup_watch::SCHEMA)?;
+        tx.execute_batch(weekly_reviews::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {
             step(&tx)?;

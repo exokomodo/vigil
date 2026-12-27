@@ -231,7 +231,7 @@ pub(crate) fn sweep_overdue_after_secs(interval: Duration) -> u64 {
 }
 
 /// Spawn a periodic background tokio task executing [`sweep_deadman_switch`] every `interval`. It also
-/// updates the gap ledger, sends the counts of repeated alerts with [`send_summaries`], sends undelivered alerts again with [`send_again`], sends the weekly digests of [`send_weekly_digests`], cross-checks signals with [`cross_check::sweep`], calls [`prune_usage`], looks at the backups with [`backups::watch`], sends the reminders of [`send_reminders`], records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
+/// updates the gap ledger, sends the counts of repeated alerts with [`send_summaries`], sends undelivered alerts again with [`send_again`], sends the weekly digests of [`send_weekly_digests`], notes which weekly reviews are expected with [`Database::expect_weekly_reviews`](crate::db::Database::expect_weekly_reviews), cross-checks signals with [`cross_check::sweep`], calls [`prune_usage`], looks at the backups with [`backups::watch`], sends the reminders of [`send_reminders`], records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
 /// head of the log when [`Database::sign_log_checkpoint_if_due`](crate::db::Database::sign_log_checkpoint_if_due)
 /// says it is time to.
 ///
@@ -289,6 +289,9 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
             }
             if let Err(err) = send_weekly_digests(&state).await {
                 tracing::error!(error = %err, "weekly digests could not be scheduled");
+            }
+            if let Err(err) = state.db.expect_weekly_reviews(state.clock.now_unix_ts()) {
+                tracing::error!(error = %err, "weekly reviews could not be scheduled");
             }
             if let Err(err) = prune_usage(&state) {
                 tracing::error!(error = %err, "deleting old usage failed");

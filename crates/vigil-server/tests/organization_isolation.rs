@@ -261,6 +261,27 @@ impl Harness {
     }
 }
 
+/// Routes that read something by an ID.
+const READS: [&str; 17] = [
+    "mod/users/{user}/digest",
+    "mod/users/{user}/gaps",
+    "mod/users/{user}/usage",
+    "mod/users/{user}/time-use",
+    "mod/users/{user}/weekly-reviews",
+    "mod/users/{user}/check-ins",
+    "mod/users/{user}/policy-changes",
+    "mod/users/{user}/block-suggestions",
+    "mod/users/{user}/held-passcodes",
+    "mod/users/{user}/key-checks",
+    "mod/users/{user}/moderators",
+    "mod/devices/{dev}",
+    "mod/devices/{dev}/key-holders",
+    "mod/requests/{req}",
+    "mod/mdm/devices/{udid}",
+    "mdm/profile/{dev}",
+    "mdm/enroll-profile/{dev}",
+];
+
 /// Every moderator route that names something by its ID, with a body that the route can read.
 /// `{user}`, `{dev}`, `{req}` and the others stand for the ID.
 fn routes_with_ids() -> Vec<(Method, &'static str, Value)> {
@@ -270,31 +291,18 @@ fn routes_with_ids() -> Vec<(Method, &'static str, Value)> {
     let cosigned = json!({ "envelope": { "payload_jcs": "{}", "signatures": [] } });
     let (get, post) = (Method::GET, Method::POST);
     let none = Value::Null;
-    let mut routes: Vec<(Method, &'static str, Value)> = [
-        "mod/users/{user}/digest",
-        "mod/users/{user}/gaps",
-        "mod/users/{user}/usage",
-        "mod/users/{user}/time-use",
-        "mod/users/{user}/check-ins",
-        "mod/users/{user}/policy-changes",
-        "mod/users/{user}/block-suggestions",
-        "mod/users/{user}/held-passcodes",
-        "mod/users/{user}/key-checks",
-        "mod/users/{user}/moderators",
-        "mod/devices/{dev}",
-        "mod/devices/{dev}/key-holders",
-        "mod/requests/{req}",
-        "mod/mdm/devices/{udid}",
-        "mdm/profile/{dev}",
-        "mdm/enroll-profile/{dev}",
-    ]
-    .into_iter()
-    .map(|path| (get.clone(), path, none.clone()))
-    .collect();
+    let mut routes: Vec<(Method, &'static str, Value)> = READS
+        .into_iter()
+        .map(|path| (get.clone(), path, none.clone()))
+        .collect();
     let posts = [
         (
             "mod/users/{user}/check-ins",
             json!({ "mood": "note", "note": "hello" }),
+        ),
+        (
+            "mod/users/{user}/weekly-reviews",
+            json!({ "to": "2026-01-04", "note": "hello" }),
         ),
         ("mod/users/{user}/login-code", json!({})),
         ("mod/users/{user}/category-lists", none.clone()),

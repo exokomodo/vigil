@@ -148,6 +148,24 @@ const WORDINGS = {
         failed: "The older versions of your rules could not be loaded, so what they changed is unknown.",
         view: "user",
     },
+    mod_weekly_reviews: {
+        failed: "Which weeks you reviewed is unknown, because it could not be loaded.",
+        view: "mod",
+    },
+    sign_weekly_review: {
+        failed: "Your review was not saved.",
+        view: "mod",
+        unsure: "your review was saved",
+        byStatus: {
+            400: "Your review was not saved. Keep the note short, without a signing key, a picture or a file.",
+            403: "Your review was not saved, because your role for this person can only read.",
+            409: "Your review was not saved: you reviewed this week already, or a newer week is over. Press Refresh to see.",
+        },
+    },
+    user_weekly_reviews: {
+        failed: "Who reviewed your week is unknown, because it could not be loaded.",
+        view: "user",
+    },
     load_own_suggestions: {
         failed: "The state of your suggestions is unknown, because they could not be loaded.",
         view: "user",

@@ -54,6 +54,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `journal.rs`, `db/journal.rs` | [Journal backfill](#journal-backfill) and the gaps it explains |
 | `usage.rs`, `db/usage.rs` | Receiving, storing, showing and deleting [usage](#usage) |
 | `time_use.rs` | The [weekly time-use digest](#weekly-time-use-digest): outliers, its text, its routes and its weekly alert |
+| `weekly_reviews.rs`, `db/weekly_reviews.rs` | The [weekly review](#weekly-review) by each moderator, and what the user sees of it |
 | `deadman.rs` | Dead-man's-switch sweep |
 | `gaps.rs` | [Gap ledger](#gap-ledger): what counts as silence, its cause, and the routes that list it |
 | `cross_check.rs`, `db/cross_check.rs` | [Cross-checks](#cross-checks) of a device's signals, and the findings they store |
@@ -152,6 +153,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `key_proofs` | When each signing key was last proven, by key ID |
 | `record_views` | [Which moderator opened which part of a user's record](#who-opened-a-record), by UTC day |
 | `weekly_digests` | Each user's [weekly digest](#weekly-time-use-digest) alert: the week, whether it was sent, the attempts and which channels have it |
+| `weekly_reviews` | [Which moderator was expected to review which week](#weekly-review) of a user, when they did, and their private note |
 
 A database from an earlier version may also have `offline_release_codes`. Nothing reads or changes it any more.
 
@@ -183,6 +185,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User's access requests | `POST /api/v1/user/{user_id}/access-requests` | User session. Not a device request, because a device has `/access-requests`. See [Asking for access](#asking-for-access) |
 | User's suggestions | `GET` and `POST /api/v1/user/{user_id}/block-suggestions` | User session. Not a device request, because a person suggests. See [Suggesting what to block](#suggesting-what-to-block) |
 | What changed in the user's rules | `/api/v1/user/{user_id}/policy-changes` | User session. Not a device request, for the same reason as the gaps. See [What each version changed](#what-each-version-changed) |
+| Reviews of the user's weeks | `/api/v1/user/{user_id}/weekly-reviews` | User session. Not a device request, because it is about people. See [Weekly review](#weekly-review) |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token, in the body. [Limited per source address](#device-and-enrollment-limits) |
 | Device | `/api/v1/heartbeat`, `/events`, `/journal`, `/policy/latest`, `/grants/active`, `/release/sync`, `/access-requests`, `/category-lists/{sha256}` | Signed device request. [Limited per device](#device-and-enrollment-limits) |
@@ -1546,6 +1549,34 @@ In the shipped binary:
 - `GatewayWitness` compares gateway queries with heartbeats and raises `GATEWAY_WITNESS_MISSING`. The
   check and its enrollment function work in tests, but the binary never calls them. The mark that a device was
   reported is stored together with the event, so a failed sweep reports it the next time.
+
+### Weekly review
+
+Each moderator who may act for a user is asked to look at the user's last full week, Monday to Sunday on the user's
+calendar, and to say that they did. The user sees who did, on which day, and who missed a week.
+
+- **Which reviews are expected.** A row in `weekly_reviews` says so. The sweep and each route below add one for the last
+  full week and each moderator who had an [acting role](./trust-and-keys.md#assignment-rules) by the end of it, if the user had an
+  enrolled device in it. A moderator who loses that role is not expected to review the week that is open.
+- **The state of a review** is `open` until the next week is over, then `missed`. A review that was made is `reviewed`, and
+  two triggers keep it from being changed or deleted. A missed week cannot be reviewed later.
+- **A week without a row was not expected or is not known.** If the server was off from the end of one week to the end of
+  the next, nobody could review it, so it is not called missed. The console says so.
+- **Only the moderator's own `POST` makes a review.** Reading a page never does.
+- **`days_with_usage` is the number of days with usage that the server had at the time of the review.** The console says
+  that the rest was unknown. Usage that arrives later does not change it.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/v1/mod/users/{user_id}/weekly-reviews` | Any assignment. Returns the [time use](#weekly-time-use-digest) of the last full week, whether the caller can review it, and their own reviews of the last 8 weeks with their notes. It counts as a view of `time_use` |
+| `POST` on the same path | An acting role, checked again in the transaction. Takes `{"to": "2026-12-20"}`, the last day of the week, and an optional `note`. 409 if that is not the last full week, if no review is expected from the caller, or if they made it |
+| `GET /api/v1/user/{user_id}/weekly-reviews` | The user's own session. Returns the reviews of all moderators for the last 8 weeks, with days and never times |
+
+**The note is for its writer only.** It has at most 500 characters. [Binary data](../no-image-data.md) and anything that
+looks like a signing key are refused, and no error repeats it. No answer to anybody else has it or says that there is one,
+also not to the user and to co-moderators, and neither has an alert, a log or the audit log. `WEEKLY_REVIEW_SIGNED` in the audit log has the
+date only. **It is stored in the clear until #38**, so whoever has the database or a backup
+[can read it](./private-data.md).
 
 ### Query limit
 

@@ -376,6 +376,7 @@ td > .actions { margin-top: 0.5rem; }
 
 .user-id-box { margin-block-start: 1.25rem; padding-block-start: 0.75rem; border-block-start: var(--rule-thin) solid var(--color-rule); }
 .saved-note { margin: 0.75rem 0 0; font-weight: 600; }
+#mod-review-list { margin-block-start: 1.5rem; }
 
 .muted { color: var(--color-text-secondary); font-size: 0.9375rem; }
 code {
