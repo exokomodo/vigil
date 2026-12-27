@@ -175,7 +175,7 @@ pub fn close_warnings(policy: &PolicyBundle) -> Vec<String> {
         "this policy is meant to close every app in apps.deny on computers, also one that runs already. Work that is \
          not saved can be lost. Tell the person whose devices these are before you sign it"
             .to_owned(),
-        "no Vigil client follows apps.close_denied yet, so signing it closes nothing today".to_owned(),
+        "only the Linux client closes denied apps so far".to_owned(),
     ];
     let with_contents = closed_with_contents(apps);
     if !with_contents.is_empty() {

@@ -1,7 +1,8 @@
 //! Closing the apps that `apps.deny` names on computers: which names a policy may turn that on for, and which apps take
 //! others with them.
 //!
-//! An ally turns it on with `apps.close_denied`, so that rules signed before it change nothing. No client follows it yet.
+//! An ally turns it on with `apps.close_denied`, so that rules signed before it change nothing. The Linux daemon
+//! follows it.
 
 use crate::never_closed::{is_name_of, is_never_closed};
 use crate::policy::AppsConfig;
@@ -132,6 +133,22 @@ pub fn check_close_denied(apps: &AppsConfig) -> Result<(), CloseDeniedError> {
     Ok(())
 }
 
+/// Whether a device has to close `app` because `apps` denies it by name. The one rule for that, whatever looks at it.
+///
+/// It is false for a name that must not be closed, also if a signed policy asks for it. [`check_close_denied`] says that
+/// there is one.
+#[must_use]
+pub fn closes_denied_app(apps: &AppsConfig, app: &str) -> bool {
+    let app = app.trim();
+    names_to_close(apps).any(|name| name == app) && !is_never_closed(app) && !is_shared_name(app)
+}
+
+/// Whether `apps` denies an app by name and says that denied apps are closed.
+#[must_use]
+pub fn closes_any_denied_app(apps: &AppsConfig) -> bool {
+    names_to_close(apps).next().is_some()
+}
+
 /// The browsers and launchers that `apps` closes. Everything that runs in one closes with it.
 #[must_use]
 pub fn closed_with_contents(apps: &AppsConfig) -> Vec<&str> {
@@ -164,6 +181,22 @@ mod tests {
     use crate::policy::PolicyBundle;
     use crate::profiles::{StarterProfileKind, build_starter_policy};
     use crate::{PolicyLimitError, check_policy_limits};
+
+    #[test]
+    fn a_device_closes_what_is_named_and_never_a_name_that_must_not_be_closed() {
+        let names = [" game ", "python3", "bash", "systemd", ""];
+        let apps = denying(&names, true).apps;
+        assert!(closes_denied_app(&apps, "game"));
+        for other in ["Game", "game2", "python3", "bash", "systemd", ""] {
+            assert!(!closes_denied_app(&apps, other), "{other}");
+        }
+        assert!(closes_any_denied_app(&apps));
+
+        let off = denying(&names, false).apps;
+        assert!(!closes_denied_app(&off, "game"));
+        assert!(!closes_any_denied_app(&off));
+        assert!(!closes_any_denied_app(&denying(&[""], true).apps));
+    }
 
     fn denying(names: &[&str], close_denied: bool) -> PolicyBundle {
         let mut policy =

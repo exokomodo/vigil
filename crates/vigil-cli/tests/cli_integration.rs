@@ -1320,7 +1320,7 @@ fn cli_signs_closing_denied_apps_and_says_what_that_means() {
     assert!(envelope.contains("close_denied"));
     for part in [
         "Tell the person",
-        "no Vigil client follows apps.close_denied yet",
+        "only the Linux client closes denied apps so far",
     ] {
         assert!(said.contains(part), "{part}");
     }

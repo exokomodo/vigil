@@ -15,6 +15,7 @@ use vigil_core::{
 
 use crate::ally_requests::AllyRequests;
 use crate::app_limits::AppLimitTracker;
+use crate::denied_apps::DeniedApps;
 use crate::journal::{JOURNAL_FILE, Journal};
 use crate::learning_week::LearningWeek;
 use crate::limit_watch::LimitWatch;
@@ -197,6 +198,9 @@ pub struct DaemonState {
     /// Whether strict limits can be enforced, and what was last reported about it.
     #[serde(default)]
     pub limit_watch: LimitWatch,
+    /// What became of the denied apps that were open.
+    #[serde(default)]
+    pub denied_apps: DeniedApps,
     /// The notices that running programs got before they are closed.
     #[serde(default)]
     pub notices: Notices,
@@ -258,6 +262,7 @@ impl DaemonState {
             unknown_sites_reported: None,
             categories_reported: None,
             limit_watch: LimitWatch::default(),
+            denied_apps: DeniedApps::default(),
             notices: Notices::default(),
             ally_requests: AllyRequests::default(),
             warned: Vec::new(),

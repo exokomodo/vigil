@@ -166,7 +166,7 @@ function closingLines(apps) {
         return ["Meant to close denied apps on computers, but the rules deny no app."];
     return [
         `Meant to close these apps on computers, also if they run already: ${apps.join(", ")}. Work that is not saved can be lost, and a browser or a launcher closes with everything in it. Tell the person whose devices these are before you publish the rules.`,
-        "No Vigil client closes apps for this yet, so this changes nothing today.",
+        "Only the Linux client closes apps for this so far.",
     ];
 }
 /** What the moderator is about to publish, one sentence each. */

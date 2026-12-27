@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use vigil_core::{
     AppLimitReport, Decision, DecisionReason, LimitMode, LimitProblemReason, PolicyBundle,
+    closes_any_denied_app,
 };
 
 use crate::app_closing::{can_enforce_all, rules_for_never_closed};
@@ -81,7 +82,9 @@ struct HelperTest {
 #[must_use]
 pub fn has_strict_rules(policy: &PolicyBundle) -> bool {
     let strict = |mode| mode == LimitMode::Strict;
-    !policy.apps.schedules.is_empty() || policy.apps.limits.iter().any(|limit| strict(limit.mode))
+    !policy.apps.schedules.is_empty()
+        || policy.apps.limits.iter().any(|limit| strict(limit.mode))
+        || closes_any_denied_app(&policy.apps)
 }
 
 /// The ID of the limit or curfew that denied an app, as the ally wrote it.

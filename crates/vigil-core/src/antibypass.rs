@@ -350,9 +350,10 @@ pub enum TamperEventKind {
     AppLimitNotEnforced,
     /// The device can enforce the strict limits and curfews of the policy.
     AppLimitsEnforced,
-    /// An app that the policy denies was opened. The metadata says how often today, and what the device did.
+    /// An app that the policy denies was open: somebody opened it, or it ran already when the policy arrived. The
+    /// metadata says how often today, and what the device did.
     DeniedAppOpened,
-    /// An app that the policy denies and closes was opened, and the device could not close it.
+    /// An app that the policy denies and closes was open, and the device could not close it.
     DeniedAppNotClosed,
     /// The phone blocks every installed app that it checks for the policy, or none is installed.
     AppsBlocked,

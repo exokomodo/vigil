@@ -122,7 +122,7 @@ const EVENT_KIND_LABELS = {
     CATEGORIES_CHECKED: "Denied categories checked",
     APP_LIMIT_NOT_ENFORCED: "Strict app limit not enforced",
     APP_LIMITS_ENFORCED: "Strict app limits can be enforced",
-    DENIED_APP_OPENED: "Denied app opened",
+    DENIED_APP_OPENED: "Denied app was open",
     DENIED_APP_NOT_CLOSED: "Denied app could not be closed",
     APPS_BLOCKED: "Blocked apps checked",
     APP_NOT_BLOCKED: "Blocked app can be opened, or not checked",

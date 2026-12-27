@@ -266,7 +266,7 @@ pub struct AppsConfig {
     /// Explicitly denied application IDs.
     pub deny: Vec<String>,
     /// Whether a computer closes the apps in `deny`. Left out when off, so a policy without it serializes as it did
-    /// before the field existed. No client follows it yet. [`crate::check_close_denied`] says for which names an ally
+    /// before the field existed. The Linux daemon follows it. [`crate::check_close_denied`] says for which names an ally
     /// may turn it on.
     #[serde(skip_serializing_if = "is_false")]
     pub close_denied: bool,
