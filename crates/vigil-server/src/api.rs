@@ -55,7 +55,8 @@ use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::mdm;
 use crate::metrics;
 use crate::notify::{
-    AlertDetails, AlertDispatcher, AlertMessage, NoticeKind, build_notifier_from_channel,
+    AlertDetails, AlertDispatcher, AlertMessage, NoticeKind, SEVERAL_DEVICES,
+    build_notifier_from_channel,
 };
 use crate::pauses::PauseSummary;
 use crate::policy_alert::announce_policy;
@@ -909,7 +910,7 @@ async fn ask_to_check_devices(
     let device_id = match device_ids.as_slice() {
         [] => return Ok(()),
         [only] => only.clone(),
-        _ => "several-devices".to_owned(),
+        _ => SEVERAL_DEVICES.to_owned(),
     };
     let alert = AlertMessage::new(
         TelemetrySeverity::Warn,

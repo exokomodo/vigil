@@ -4,6 +4,7 @@
 //! `travel_window` grant raises to [`TRAVEL_GRACE_SECS`], marking overdue devices `missing`,
 //! and dispatching `CRITICAL_DEADMAN` alerts.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,7 +19,7 @@ use crate::backups;
 use crate::cross_check;
 use crate::db::{DbError, DeviceRecord, TamperEventRecord};
 use crate::held_passcodes::send_reminders;
-use crate::notify::{AlertDetails, AlertMessage, SetUpAgainNote};
+use crate::notify::{AlertDetails, AlertMessage, SEVERAL_DEVICES, SetUpAgainNote, StillMissing};
 use crate::time_use::send_weekly_digests;
 use crate::usage::prune_usage;
 
@@ -65,7 +66,8 @@ fn allowed_silence_secs(heartbeat_grace_sec: u64, window_active: bool) -> u64 {
 ///
 /// - Devices in `unenrolled` are skipped, and so are those whose unfinished setup a moderator closed. They
 ///   count again as soon as anything arrives from them.
-/// - Devices already `missing` stay so, and are reported again every [`REMINDER_INTERVAL_SECS`].
+/// - Devices already `missing` stay so, and are reported again every [`REMINDER_INTERVAL_SECS`]. Those of one
+///   user that a moderator marked as set up again share one alert, and each keeps its own event.
 /// - Devices silent for more than `heartbeat_grace_sec` transition to `missing`,
 ///   persist a `CRITICAL_DEADMAN` event to `tamper_events` & `audit_log`,
 ///   and dispatch a `CRITICAL_DEADMAN` alert to all configured notifiers.
@@ -79,17 +81,22 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
     let now = state.clock.now_unix_ts();
     let devices = state.db.list_devices(None)?;
     let mut transitions = Vec::new();
+    let mut marked: BTreeMap<String, Vec<DeviceRecord>> = BTreeMap::new();
 
     for device in devices {
         if device.deadman_state == "unenrolled" || device.is_setup_closed() {
             continue;
         }
 
-        let last_seen = device.last_heartbeat_at.unwrap_or(device.enrolled_at);
-        let elapsed = now.saturating_sub(last_seen);
+        let elapsed = silent_secs(&device, now);
 
         if device.deadman_state == "missing" {
-            if is_reminder_due(state, &device, now)? {
+            if device.standing_mark().is_some() {
+                marked
+                    .entry(device.user_id.clone())
+                    .or_default()
+                    .push(device);
+            } else if is_reminder_due(state, &device, now)? {
                 report_missing(state, &device, now, elapsed, device.heartbeat_grace_sec).await?;
             }
             continue;
@@ -127,7 +134,98 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
         }
     }
 
+    for devices in marked.into_values() {
+        remind_of_marked(state, &devices, now).await?;
+    }
     Ok(transitions)
+}
+
+/// Report the missing devices of one user that moderators marked as set up again. As soon as one is due, all are
+/// reported, in one alert. So a reminder can come earlier than a day after the last one, and never later.
+async fn remind_of_marked(
+    state: &AppState,
+    devices: &[DeviceRecord],
+    now: u64,
+) -> Result<(), DbError> {
+    let mut is_due = false;
+    for device in devices {
+        is_due |= is_reminder_due(state, device, now)?;
+    }
+    if !is_due {
+        return Ok(());
+    }
+    let mut reported = Vec::new();
+    let mut result = Ok(());
+    for device in devices {
+        match store_missing(
+            state,
+            device,
+            now,
+            silent_secs(device, now),
+            device.heartbeat_grace_sec,
+        ) {
+            Ok(true) => reported.push(device),
+            Ok(false) => {}
+            // Those that are stored count as reported today, so their alert has to go out.
+            Err(err) => {
+                result = Err(err);
+                break;
+            }
+        }
+    }
+    match reported.as_slice() {
+        [] => {}
+        [only] => {
+            alert_missing(
+                state,
+                only,
+                now,
+                silent_secs(only, now),
+                only.heartbeat_grace_sec,
+            )
+            .await;
+        }
+        several => {
+            let details = several
+                .iter()
+                .filter_map(|device| {
+                    Some(StillMissing {
+                        device_id: device.id.clone(),
+                        elapsed_sec: silent_secs(device, now),
+                        note: note_of(device, now)?,
+                    })
+                })
+                .collect();
+            let user_id = &several[0].user_id;
+            let alert = AlertMessage::new(
+                TelemetrySeverity::CriticalDeadman,
+                TamperEventKind::CriticalDeadman,
+                SEVERAL_DEVICES,
+                user_id.clone(),
+                now,
+                &AlertDetails::StillMissing(details),
+            );
+            let _ = state
+                .dispatcher
+                .dispatch_for_user(&state.db, user_id, &alert)
+                .await;
+        }
+    }
+    result
+}
+
+/// Seconds since the last heartbeat, or since enrollment.
+fn silent_secs(device: &DeviceRecord, now: u64) -> u64 {
+    now.saturating_sub(device.last_heartbeat_at.unwrap_or(device.enrolled_at))
+}
+
+fn note_of(device: &DeviceRecord, now: u64) -> Option<SetUpAgainNote> {
+    device.standing_mark().map(|mark| SetUpAgainNote {
+        moderator_id: mark.marked_by.clone(),
+        new_device_id: mark.new_device_id.clone(),
+        marked_at: mark.marked_at,
+        now,
+    })
 }
 
 /// Whether it is time to report a `missing` device again. A travel window does not hold this off, because
@@ -146,6 +244,21 @@ async fn report_missing(
     elapsed: u64,
     allowed_secs: u64,
 ) -> Result<bool, DbError> {
+    if !store_missing(state, device, now, elapsed, allowed_secs)? {
+        return Ok(false);
+    }
+    alert_missing(state, device, now, elapsed, allowed_secs).await;
+    Ok(true)
+}
+
+/// The part of [`report_missing`] before the alert.
+fn store_missing(
+    state: &AppState,
+    device: &DeviceRecord,
+    now: u64,
+    elapsed: u64,
+    allowed_secs: u64,
+) -> Result<bool, DbError> {
     let metadata = serde_json::json!({
         "elapsed_sec": elapsed,
         "server_down_sec": state.db.server_down_secs(now.saturating_sub(elapsed), now)?,
@@ -157,7 +270,7 @@ async fn report_missing(
     let metadata_json = serde_json::to_string(&metadata)?;
 
     // The state must not be stored without the event, or the report would be a day late.
-    let marked = state.db.in_transaction(|tx| {
+    state.db.in_transaction(|tx| {
         if !tx.is_still_silent(&device.id, device.last_heartbeat_seq)?
             || !tx.set_device_deadman_state(&device.id, "missing", None)?
         {
@@ -182,11 +295,16 @@ async fn report_missing(
             now,
         )?;
         Ok::<_, DbError>(true)
-    })?;
-    if !marked {
-        return Ok(false);
-    }
+    })
+}
 
+async fn alert_missing(
+    state: &AppState,
+    device: &DeviceRecord,
+    now: u64,
+    elapsed: u64,
+    allowed_secs: u64,
+) {
     let alert = AlertMessage::new(
         TelemetrySeverity::CriticalDeadman,
         TamperEventKind::CriticalDeadman,
@@ -198,23 +316,13 @@ async fn report_missing(
             heartbeat_grace_sec: allowed_secs,
             last_heartbeat_at: device.last_heartbeat_at,
             last_heartbeat_seq: device.last_heartbeat_seq,
-            set_up_again: device
-                .set_up_again
-                .as_ref()
-                .filter(|mark| mark.ended_at.is_none())
-                .map(|mark| SetUpAgainNote {
-                    moderator_id: mark.marked_by.clone(),
-                    new_device_id: mark.new_device_id.clone(),
-                    marked_at: mark.marked_at,
-                    now,
-                }),
+            set_up_again: note_of(device, now),
         },
     );
     let _ = state
         .dispatcher
         .dispatch_for_user(&state.db, &device.user_id, &alert)
         .await;
-    Ok(true)
 }
 
 /// Record that the server runs, then update the gap ledger.

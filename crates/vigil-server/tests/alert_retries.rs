@@ -360,6 +360,58 @@ async fn a_second_silence_does_not_replace_the_first_but_a_reminder_does() {
     assert_eq!(h.to.outcomes(), [pair("ally", true)]);
 }
 
+/// The daily alert that several marked devices share.
+#[tokio::test]
+async fn a_shared_reminder_replaces_the_one_before_it_and_names_each_device_also_when_it_is_late() {
+    let h = harness().await;
+    let db = &h.state.db;
+    for (id, enrolled_at) in [("dev_phone", T0), ("dev_new", MISSED)] {
+        db.create_device(&NewDevice {
+            id,
+            user_id: SAM,
+            name: id,
+            platform: "linux",
+            device_pk_b64: &DeviceKeypair::generate().public_key().to_base64url(),
+            offline_secret: &OfflineSecret::parse_encoded(&(random() + &random())).expect("secret"),
+            protection_tier: "TIER_2_HARDENED",
+            heartbeat_grace_sec: GRACE,
+            enrolled_at,
+        })
+        .expect("device");
+    }
+    h.sweep().await;
+    for old in [LAPTOP, "dev_phone"] {
+        let marked = db.in_transaction(|tx| tx.mark_set_up_again(old, "dev_new", ALLY, MISSED));
+        assert!(marked.expect("mark"));
+    }
+    // So that it is not reported as missing itself.
+    db.set_device_deadman_state("dev_new", "unenrolled", Some(MISSED))
+        .expect("state");
+    h.to.outcomes();
+
+    for _ in 0..2 {
+        h.clock.advance(86_400);
+        h.to.refuse("ally", 1, None);
+        h.sweep().await;
+        assert_eq!(h.to.outcomes().len(), 2);
+    }
+    h.after(60).await;
+    let late = h.to.texts();
+    assert_eq!(late.len(), 1);
+    assert_eq!((&*late[0].0, late[0].1), ("ally", true));
+    assert!(
+        late[0]
+            .2
+            .contains("could not be delivered when it was raised")
+    );
+    for (index, id) in [LAPTOP, "dev_phone"].into_iter().enumerate() {
+        assert!(late[0].2.contains(id), "device {index}");
+    }
+    assert!(!late[0].2.contains("since then"));
+    h.after(3_600).await;
+    assert_eq!(h.to.outcomes(), []);
+}
+
 #[tokio::test]
 async fn nothing_is_sent_again_about_the_silence_of_a_released_device() {
     let h = harness().await;

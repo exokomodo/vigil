@@ -482,6 +482,27 @@ impl Database {
         )?;
         Ok(at.map(from_i64))
     }
+
+    /// The devices of a user that were recorded as missing at `at`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn devices_reported_missing_at(
+        &self,
+        user_id: &str,
+        at: u64,
+    ) -> Result<Vec<String>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut query = conn.prepare(
+            "SELECT DISTINCT d.id FROM devices d JOIN tamper_events e ON e.device_id = d.id
+             WHERE d.user_id = ?1 AND e.kind = 'CRITICAL_DEADMAN' AND e.received_at = ?2
+             ORDER BY d.enrolled_at, d.id",
+        )?;
+        let ids = query.query_map(params![user_id, to_i64(at)], |r| r.get(0))?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    }
 }
 
 fn previous_heartbeat(conn: &Connection, hb: &NewHeartbeat<'_>) -> Result<Previous, DbError> {

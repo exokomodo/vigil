@@ -278,6 +278,8 @@ pub enum AlertDetails {
         /// What a moderator said about it, if one did.
         set_up_again: Option<SetUpAgainNote>,
     },
+    /// Several devices of one user are still silent, and moderators marked each as set up again.
+    StillMissing(Vec<StillMissing>),
     /// A moderator marked a silent device as set up again.
     MarkedSetUpAgain {
         /// Moderator who did.
@@ -381,6 +383,8 @@ pub enum AlertDetails {
         /// For a silent device, whether it sent a heartbeat since then.
         heard_since: Option<bool>,
     },
+    /// As [`Self::Late`], for [`Self::StillMissing`]. It has the IDs of the devices that were silent then.
+    LateMissing(Vec<String>),
     /// Alerts that were not sent one by one, because too many were waiting for the channel.
     NotSentOneByOne {
         /// How many there were.
@@ -420,6 +424,45 @@ pub struct SetUpAgainNote {
     /// When the alert is raised.
     pub now: u64,
 }
+
+/// One device in [`AlertDetails::StillMissing`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StillMissing {
+    /// The silent device.
+    pub device_id: String,
+    /// Seconds since the last heartbeat, or since enrollment.
+    pub elapsed_sec: u64,
+    /// What a moderator said about it.
+    pub note: SetUpAgainNote,
+}
+
+impl StillMissing {
+    fn text(&self) -> String {
+        let note = &self.note;
+        format!(
+            "- {}, silent for {}. {} marked it as set up again as {}, {} ago.",
+            self.device_id,
+            time_between(0, self.elapsed_sec),
+            note.moderator_id,
+            note.new_device_id,
+            time_between(note.marked_at, note.now)
+        )
+    }
+
+    fn metadata(devices: &[Self]) -> serde_json::Value {
+        let each = devices.iter().map(|device| {
+            let about = serde_json::json!({
+                "device_id": device.device_id,
+                "elapsed_sec": device.elapsed_sec,
+            });
+            with_note(about, Some(&device.note))
+        });
+        serde_json::json!({ "devices": each.collect::<Vec<_>>() })
+    }
+}
+
+/// Stands for the device in an alert about more than one.
+pub(crate) const SEVERAL_DEVICES: &str = "several-devices";
 
 impl SetUpAgainNote {
     fn text(&self) -> String {
@@ -483,6 +526,7 @@ impl AlertDetails {
                 }),
                 set_up_again.as_ref(),
             ),
+            Self::StillMissing(devices) => StillMissing::metadata(devices),
             Self::MarkedSetUpAgain {
                 moderator_id,
                 new_device_id,
@@ -556,6 +600,7 @@ impl AlertDetails {
             Self::Late { heard_since } => {
                 serde_json::json!({ "sent_again": true, "heard_since": heard_since })
             }
+            Self::LateMissing(ids) => serde_json::json!({ "sent_again": true, "device_ids": ids }),
             Self::NotSentOneByOne { count } => serde_json::json!({ "alert_count": count }),
             Self::WeeklyTimeUse { from, to, .. } => serde_json::json!({ "from": from, "to": to }),
         }
@@ -660,11 +705,24 @@ impl AlertDetails {
         }
     }
 
-    /// What an alert says about a device that a moderator marked as set up again.
+    /// What an alert says about devices that a moderator marked as set up again.
     fn set_up_again_text(&self) -> Option<String> {
         match self {
             Self::MissedHeartbeat { set_up_again, .. } => {
                 set_up_again.as_ref().map(SetUpAgainNote::text)
+            }
+            Self::LateMissing(ids) => Some(format!(
+                "This alert could not be delivered when it was raised. These devices were silent then:\n{}",
+                ids.join("\n")
+            )),
+            Self::StillMissing(devices) => {
+                let lines: Vec<String> = devices.iter().map(StillMissing::text).collect();
+                Some(format!(
+                    "{} devices of this person are still silent:\n{}\nVigil cannot check whether they were set up \
+                     again.",
+                    devices.len(),
+                    lines.join("\n")
+                ))
             }
             Self::MarkedSetUpAgain {
                 moderator_id,

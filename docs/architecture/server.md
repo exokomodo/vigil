@@ -1161,8 +1161,9 @@ for the user can mark the old entry as set up again, with `POST /api/v1/mod/devi
 `new_device_id`. The server cannot check that both are the same device, and says so wherever it shows the mark.
 
 - **It ends nothing.** The state, the open period in the [gap ledger](#gap-ledger), the triage list, the protection score,
-  and the time and severity of each alert stay as they are. Only the text of the daily alert changes: it names the
-  moderator and the new device by their IDs, and says that Vigil cannot check it.
+  and the severity of each alert stay as they are, and no reminder comes later. The text of the daily alert changes: it names the
+  moderator and the new device by their IDs, and says that Vigil cannot check it. Several marked devices of one user
+  [share it](#a-device-that-stays-missing).
 - **Both entries must fit.** The old one is `missing`. They belong to one user, neither was released or closed, and the new one was enrolled after the
   last heartbeat and the last DNS query of the old one. An entry of another user gets the answer of one that does not exist.
 - **Everyone is told.** All moderators of the user get a `DEVICE_MARKED_SET_UP_AGAIN` alert at `WARN`, the audit log has the
@@ -1291,6 +1292,11 @@ is 900. Daemons from before the gap ledger ignored the policy and always used `-
 `missing` is not the end. While the silence lasts, the sweep stores another `CRITICAL_DEADMAN` event and alerts
 again every 24 hours. A travel window does not hold this off. Only an accepted heartbeat, or the release of the
 device, ends it.
+
+If several missing devices of one user are [marked as set up again](#a-device-that-was-set-up-again), one alert a day names
+all of them, at the same severity. As soon as one is due, all are reported, so a reminder can come early and never late.
+Each device keeps its own event and audit entry. The first alert about a silence is never part of this, because only a
+missing device can be marked. Devices without a mark keep their own alerts.
 
 The event's metadata has `server_down_sec`, the part of the silence in which the server itself was not running.
 The alert does not, so after a long server outage the first sweep can alert for every device. The console shows how
@@ -1543,7 +1549,7 @@ STARTTLS or TLS, and `smtp` for email without encryption. No route can change th
 ### What an alert says
 
 Channels are third-party services, so an alert only says that something happened. It carries the kind,
-the severity, the time, the device ID (`portal` for a check-in and a request to get in touch, `several-devices` for new rules, or for devices to check, that concern more than one), the user ID and a line telling the
+the severity, the time, the device ID (`portal` for a check-in and a request to get in touch, `several-devices` for new rules, devices to check, or missing devices marked as set up again, that concern more than one), the user ID and a line telling the
 moderator to sign in to the console. For an access request, the link to
 [its page](#the-page-for-one-request) follows, if the operator set `--public-address`. The link holds the request ID and
 gives no access. A webhook also gets it as `link`, and a tap on an ntfy push opens it. No other alert has a link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
@@ -1565,6 +1571,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Alert | `metadata` |
 | --- | --- |
 | Missing device | `elapsed_sec`, `heartbeat_grace_sec`, `last_heartbeat_at`, `last_heartbeat_seq`. If it is [marked as set up again](#a-device-that-was-set-up-again), also `set_up_again` with `moderator_id`, `new_device_id` and `marked_at`, and its body says so |
+| Several missing devices that are marked as set up again | `devices`: for each its `device_id`, `elapsed_sec` and `set_up_again` as above. Its body names each |
 | Device marked as set up again | `moderator_id`, `new_device_id` |
 | Sequence problem | `incoming_seq`, `last_heartbeat_seq` |
 | Release that was [reported late](./trust-and-keys.md#what-the-server-records) | `reported_late`, `handed_over_at` |
@@ -1576,7 +1583,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | New device | `platform` from a fixed list, `moderator_id`, `first_device` |
 | New rules | `moderator_id`, `version`, `loosened` as a number, `loosened_device_ids`, `unknown_device_ids` |
 | [Repeated alerts](#repeated-alerts) | `repeated`, `from`, `to`. Its body also says how many there were |
-| Alerts that are [sent again](#alerts-that-are-sent-again) | `sent_again`, and `heard_since` for a missing device. Not what the first attempt had |
+| Alerts that are [sent again](#alerts-that-are-sent-again) | `sent_again`, and `heard_since` for a missing device, or `device_ids` for several. Not what the first attempt had |
 | Alerts that [did not fit](#delivery-and-failures) | `alert_count` |
 | Weekly time-use digest | `from`, `to`. Its body also holds [the summary](#weekly-time-use-digest), and its device is `all-devices` |
 | Reported events, releases, changed release key holders, MDM removal, channel tests, key check-ups and backups | None |
@@ -1640,6 +1647,9 @@ there too, but keep their text. The rules are:
   the alert, so a channel does not get it twice, and a restart does not lose it. For a request to get in touch and a new device, the rows are stored in one
   transaction with the request or the audit entry itself. Only a crash between delivery and
   deletion, or a destination that takes an alert without saying so, can lead to a second copy.
+- **The daily alert about [several missing devices](#a-device-that-stays-missing)** replaces an undelivered one of the
+  same kind for that user. Sent late, it names each device that was silent then. It does not say whether they reported
+  since, and it is sent even if one of them was released.
 - **The wait grows.** The first is a minute, and each further one is twice as long, up to an hour. If the destination
   sends `Retry-After` in seconds, the wait is at least that long, up to an hour. A date in it is not read. The scheduler
   looks at each sweep, so an attempt can come later by one interval.

@@ -446,3 +446,159 @@ fn the_record_of_a_mark_cannot_be_changed() {
     assert_eq!(raw.execute(end, []).expect("end"), 1);
     assert!(raw.execute(end, []).is_err());
 }
+
+const HOUR: u64 = 3_600;
+/// Stands for the device in an alert about more than one.
+const SEVERAL: &str = "several-devices";
+/// Enrolled just after the last report of [`TABLET`].
+const TABLET_NEW: &str = "dev_tablet_new";
+
+impl Harness {
+    fn silence(&self, device_id: &str) -> Vec<AlertMessage> {
+        let mut alerts = self.notifier.snapshot();
+        alerts.retain(|alert| {
+            alert.kind == TamperEventKind::CriticalDeadman && alert.device_id == device_id
+        });
+        alerts
+    }
+
+    /// When each report of the silence of a device was stored.
+    fn reports(&self, device_id: &str) -> Vec<u64> {
+        let events = self.state.db.list_tamper_events_for_user(SAM, 1_000);
+        let mut times: Vec<u64> = events
+            .expect("events")
+            .into_iter()
+            .filter(|event| event.device_id == device_id && event.kind == "CRITICAL_DEADMAN")
+            .map(|event| event.received_at)
+            .collect();
+        times.sort_unstable();
+        times
+    }
+
+    async fn sweep_at(&self, time: u64) {
+        self.clock.set(time);
+        sweep_deadman_switch(&self.state).await.expect("sweep");
+    }
+
+    /// The old entry is reported at [`T1`] and the tablet five hours later. Then both are marked.
+    async fn mark_two_with_reminders_at_different_times(&self) {
+        let db = &self.state.db;
+        db.in_transaction(|tx| {
+            tx.record_heartbeat(&NewHeartbeat {
+                device_id: TABLET,
+                seq: 1,
+                device_unix_ts: T1,
+                received_at: T1,
+                monotonic_uptime_sec: 1,
+                active_policy_version: 0,
+                protection_tier: "TIER_2_HARDENED",
+                health_flags_json: "{}",
+                counters_json: "{}",
+                deadman_state: "healthy",
+                heartbeat_grace_sec: Some(HOUR),
+            })
+        })
+        .expect("heartbeat");
+        add_device(db, (TABLET_NEW, SAM), &DeviceKeypair::generate(), T1 + 1);
+        self.sweep_at(T1).await;
+        assert_eq!(self.mark(OLD, NEW).await.0, StatusCode::OK);
+        // The first alert about a silence comes at once, whatever else is marked.
+        self.sweep_at(T1 + 5 * HOUR).await;
+        assert_eq!(self.silence(TABLET).len(), 1);
+        assert_eq!(self.mark(TABLET, TABLET_NEW).await.0, StatusCode::OK);
+        assert_eq!(self.silence(OLD).len(), 1);
+        assert_eq!(self.silence(SEVERAL).len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn marked_devices_share_one_alert_a_day_that_is_never_late() {
+    let h = harness();
+    h.mark_two_with_reminders_at_different_times().await;
+    h.sweep_at(T1 + DAY - 1).await;
+    assert_eq!(h.silence(SEVERAL).len(), 0);
+
+    for day in 1..=3 {
+        h.sweep_at(T1 + day * DAY - 1).await;
+        assert_eq!(h.silence(SEVERAL).len() as u64, day - 1);
+        h.sweep_at(T1 + day * DAY).await;
+        let mut shared = h.silence(SEVERAL);
+        assert_eq!(shared.len() as u64, day);
+        let alert = shared.pop().expect("alert");
+        assert_eq!(alert.severity, TelemetrySeverity::CriticalDeadman);
+        assert_eq!(alert.user_id, SAM);
+        assert_eq!(alert.title, h.silence(OLD)[0].title);
+        for (index, part) in [OLD, NEW, TABLET, TABLET_NEW, ALLY, "Vigil cannot check"]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(alert.body.contains(part), "part {index} on day {day}");
+        }
+        assert!(!alert.body.contains("Name of"));
+        let named = alert.metadata["devices"].as_array().expect("devices");
+        assert_eq!(named.len(), 2);
+        for device in named {
+            assert!(device["elapsed_sec"].as_u64().expect("seconds") >= day * DAY);
+            assert_eq!(device["set_up_again"]["moderator_id"], ALLY);
+        }
+        // No second alert about the same devices.
+        assert_eq!((h.silence(OLD).len(), h.silence(TABLET).len()), (1, 1));
+    }
+
+    // Each has its own events, never more than a day apart. The tablet's came early once.
+    let days = [1, 2, 3].map(|day| T1 + day * DAY);
+    assert_eq!(h.reports(OLD), [&[T1][..], &days].concat());
+    assert_eq!(h.reports(TABLET), [&[T1 + 5 * HOUR][..], &days].concat());
+    assert_eq!(h.old().deadman_state, "missing");
+}
+
+#[tokio::test]
+async fn a_device_without_a_mark_keeps_its_own_alerts() {
+    let h = harness();
+    h.mark_two_with_reminders_at_different_times().await;
+    // Nothing came from the new entries either, and nobody marked those.
+    assert_eq!(h.reports(NEW), [T1 + 5 * HOUR]);
+    h.sweep_at(T1 + DAY).await;
+    assert_eq!(h.reports(NEW), [T1 + 5 * HOUR]);
+    h.sweep_at(T1 + DAY + 5 * HOUR).await;
+    assert_eq!(h.reports(NEW), [T1 + 5 * HOUR, T1 + DAY + 5 * HOUR]);
+    assert_eq!(h.silence(NEW).len(), 2);
+    assert_eq!(h.silence(SEVERAL).len(), 1);
+}
+
+#[tokio::test]
+async fn a_device_whose_mark_ended_has_its_own_alert_again() {
+    let h = harness();
+    h.mark_two_with_reminders_at_different_times().await;
+    h.sweep_at(T1 + DAY).await;
+    h.clock.set(T1 + DAY + HOUR);
+    assert_eq!(h.old_entry_asks(T1 + DAY + HOUR).await, StatusCode::OK);
+    h.sweep_at(T1 + 2 * DAY).await;
+    assert_eq!(h.silence(SEVERAL).len(), 1);
+    let (old, tablet) = (h.silence(OLD), h.silence(TABLET));
+    assert_eq!((old.len(), tablet.len()), (2, 2));
+    assert!(!old[1].body.contains("set up again"));
+    assert!(tablet[1].body.contains("set up again"));
+}
+
+#[tokio::test]
+async fn devices_of_two_users_never_share_an_alert() {
+    let h = harness();
+    let db = &h.state.db;
+    let theirs = "dev_old_of_alex";
+    add_device(db, (theirs, ALEX), &DeviceKeypair::generate(), T0);
+    db.set_device_deadman_state(theirs, "missing", None)
+        .expect("state");
+    assert!(
+        db.in_transaction(|tx| tx.mark_set_up_again(theirs, OF_ALEX, STRANGER, T1))
+            .expect("mark")
+    );
+    assert_eq!(h.mark(OLD, NEW).await.0, StatusCode::OK);
+    h.sweep_at(T1).await;
+    assert_eq!(h.silence(SEVERAL).len(), 0);
+    for (id, user) in [(OLD, SAM), (theirs, ALEX)] {
+        let alerts = h.silence(id);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].user_id, user);
+    }
+}

@@ -10,7 +10,7 @@ use vigil_core::{ChangeEffect, TelemetrySeverity};
 
 use crate::AppState;
 use crate::db::PolicyRecord;
-use crate::notify::{AlertDetails, AlertMessage, NoticeKind};
+use crate::notify::{AlertDetails, AlertMessage, NoticeKind, SEVERAL_DEVICES};
 use crate::policy_history::{Outcome, PublishedVersion, published_version};
 
 /// What an alert says about a version.
@@ -110,7 +110,7 @@ fn alert(
         .collect();
     let device_id = match devices.first() {
         Some(only) if devices.len() == 1 => (*only).clone(),
-        Some(_) => "several-devices".to_owned(),
+        Some(_) => SEVERAL_DEVICES.to_owned(),
         None => "unknown".to_owned(),
     };
     let details = AlertDetails::NewRules {
