@@ -59,20 +59,54 @@
       font-weight: 600;
       cursor: pointer;
     }
+    :focus-visible { outline: 3px solid #fde68a; outline-offset: 3px; }
+    summary { cursor: pointer; color: var(--muted); }
+    /* The page for a search that people get help for. See src/kind-words.ts. */
+    .kind h1, .kind #kind-text p { color: var(--text); }
+    .kind h1 { font-size: 1.6rem; }
+    .kind #kind-text p { font-size: 1.05rem; }
+    .kind button { min-height: 2.75rem; }
+    label { display: block; margin-bottom: 0.4rem; }
+    textarea {
+      display: block;
+      width: 100%;
+      margin-bottom: 0.75rem;
+      padding: 0.6rem 0.75rem;
+      background: #0b1220;
+      color: var(--text);
+      border: 1px solid var(--muted);
+      border-radius: 6px;
+      font: inherit;
+      resize: vertical;
+    }
   </style>
+  <!-- Before anything is shown, where the browser can wait for it. -->
+  <script type="module" src="dist/blocked.js" blocking="render"></script>
 </head>
 <body>
   <main>
-    <h1>Page Blocked by Vigil</h1>
-    <p>The Vigil extension in this browser did not open this page. It took no screenshot, and kept and sent nothing of what is on the page.</p>
-    <dl>
-      <dt>Website</dt>
-      <dd id="blocked-host">—</dd>
-      <dt>Reason</dt>
-      <dd id="blocked-reason">—</dd>
-      <dt>Matched rule</dt>
-      <dd id="blocked-detail">—</dd>
-    </dl>
+    <h1 id="blocked-title">Page Blocked by Vigil</h1>
+    <div id="kind-text"></div>
+    <p id="blocked-intro">The Vigil extension in this browser did not open this page. It took no screenshot, and kept and sent nothing of what is on the page.</p>
+    <details id="blocked-details" open>
+      <summary>Details</summary>
+      <dl>
+        <dt>Website</dt>
+        <dd id="blocked-host">—</dd>
+        <dt>Reason</dt>
+        <dd id="blocked-reason">—</dd>
+        <dt>Matched rule</dt>
+        <dd id="blocked-detail">—</dd>
+      </dl>
+    </details>
+    <section id="blocked-message" aria-labelledby="blocked-message-title" hidden>
+      <h2 id="blocked-message-title">Write to somebody you trust</h2>
+      <label for="message">A message you could send. Change it as you like.</label>
+      <textarea id="message" rows="2" autocomplete="off" spellcheck="false">I'm having a hard moment. Can you talk?</textarea>
+      <button id="copy-message" type="button">Copy a message</button>
+      <p id="copy-status" role="status"></p>
+      <p>Vigil does not send or keep the message, and does not see whom you write to.</p>
+    </section>
     <section id="blocked-help" aria-labelledby="blocked-help-title" hidden>
       <h2 id="blocked-help-title">If you want to talk to somebody</h2>
       <ul id="blocked-help-places"></ul>
@@ -83,11 +117,10 @@
       <p>The settings of this extension do not block these:</p>
       <ul id="blocked-engines-list"></ul>
     </section>
-    <p>If this page should not be blocked, ask your ally for an exception in Vigil. It reaches this browser only if the extension is connected to Vigil on this computer. Otherwise the settings of the extension have to be changed.</p>
-    <div class="actions">
+    <p id="blocked-exception">If this page should not be blocked, ask your ally for an exception in Vigil. It reaches this browser only if the extension is connected to Vigil on this computer. Otherwise the settings of the extension have to be changed.</p>
+    <div id="blocked-actions" class="actions">
       <button id="go-back" type="button">Go Back</button>
     </div>
   </main>
-  <script type="module" src="dist/blocked.js"></script>
 </body>
 </html>

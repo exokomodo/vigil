@@ -97,6 +97,13 @@ const SETTINGS = {
   block_image_search: true,
 };
 
+/** Presses the button of the block page, once the script that names the website there has also set up the button. */
+async function pressGoBack(tab) {
+  const isReady = `document.getElementById("blocked-host")?.textContent === new URLSearchParams(location.search).get("host")`;
+  await until("the block page is ready", () => tab.eval(isReady));
+  await tab.eval("void document.getElementById('go-back').click()");
+}
+
 const CHECKS = {
   async "a page that no rule names is shown"(browser) {
     await (await browser.open("http://fine.test/")).assertShown("http://fine.test/");
@@ -241,6 +248,64 @@ const CHECKS = {
     await other.assertBlocked("search_query_keyword_deny");
     await until("the block page has run its script", () => other.eval("document.readyState === 'complete'"));
     assert.equal(await other.eval(shownPlaces), "");
+  },
+
+  async "a search that people get help for gets a kind page, with the rule behind Details"(browser) {
+    const text = (selector) => `document.querySelector("${selector}").innerText`;
+    const visible = (selector) => `document.querySelector("${selector}").checkVisibility()`;
+    const tab = await browser.open("http://search.test/find?q=free+bet");
+    await tab.assertBlocked("search_query_keyword_deny");
+    await until("the kind words", async () => (await tab.eval("document.body.className")) === "kind");
+    assert.doesNotMatch(await tab.eval("document.title + document.body.innerText"), /free bet|Page Blocked|cc0-/);
+    assert.equal(await tab.eval(visible("#blocked-detail")), false);
+    await tab.eval("void document.querySelector('summary').click()");
+    await until("the details", () => tab.eval(visible("#blocked-detail")));
+    assert.match(await tab.eval(text("#blocked-detail")), /free bet/);
+    // Whether the browser lets the script copy without a click is its own affair. The page has to say which it was.
+    await tab.eval("void document.getElementById('copy-message').click()");
+    await until("what became of the message", async () => /[Cc]opied|selected/.test(await tab.eval(text("#copy-status"))));
+
+    const address = new URL(await tab.eval("location.href"));
+    const isBefore = `!!(document.getElementById("blocked-message").compareDocumentPosition(
+      document.getElementById("go-back")) & Node.DOCUMENT_POSITION_FOLLOWING)`;
+    for (const [moment, messageFirst] of [["1", false], ["2", false], ["3", true]]) {
+      address.searchParams.set("moment", moment);
+      const page = await browser.open(address.href);
+      await until("the kind words", async () => (await page.eval("document.body.className")) === "kind");
+      assert.equal(await page.eval(isBefore), messageFirst, `moment ${moment}`);
+    }
+
+    const other = await browser.open("http://search.test/find?q=forbidden+words");
+    await other.assertBlocked("search_query_keyword_deny");
+    await until("the rule", async () => /forbidden words/.test(await other.eval(text("#blocked-detail"))));
+    assert.equal(await other.eval(text("h1")), "Page Blocked by Vigil");
+    assert.equal(await other.eval(visible("#blocked-message")), false);
+  },
+
+  async "Go Back leads out of the block page, to the page before the search"(browser) {
+    const tab = await browser.open("http://fine.test/");
+    await tab.assertShown("http://fine.test/");
+    await tab.eval("void document.body.insertAdjacentHTML('beforeend', '<a href=\"http://search.test/find?q=free+bet\">x</a>')");
+    await tab.eval("void document.querySelector('a').click()");
+    await tab.assertBlocked("search_query_keyword_deny");
+    await until("the kind words", async () => (await tab.eval("document.body.className")) === "kind");
+    await pressGoBack(tab);
+    await tab.assertShown("http://fine.test/");
+  },
+
+  async "Go Back leads out of a page that was blocked only after it began to open"(browser) {
+    for (const [path, reason] of [
+      ["/labelled", "adult_label"],
+      ["/to-denied-article", "domain_deny"],
+    ]) {
+      const tab = await browser.open("http://fine.test/");
+      await tab.assertShown("http://fine.test/");
+      await tab.eval(`void document.body.insertAdjacentHTML('beforeend', '<a href="${path}">x</a>')`);
+      await tab.eval("void document.querySelector('a').click()");
+      await tab.assertBlocked(reason);
+      await pressGoBack(tab);
+      await tab.assertShown("http://fine.test/");
+    }
   },
 
   async "a blocked search engine comes with others to use"(browser) {
@@ -408,6 +473,21 @@ const LISTED_CHECKS = {
     await tab.assertBlocked("page_part");
     // Only the document at the new address can tell that the first one led there.
     await (await browser.open("http://known.test/to-part")).assertBlocked("page_part");
+  },
+
+  async "Go Back leads from an unlisted page to the known site before it"(browser) {
+    const tab = await browser.open("http://known.test/");
+    await tab.assertShown("http://known.test/");
+    for (const [path, reason] of [
+      ["http://unlisted.test/", "not_listed"],
+      // Only the document at the new address can tell that the first one led there.
+      ["/to-part", "page_part"],
+    ]) {
+      await tab.eval(`void (location.href = '${path}')`);
+      await tab.assertBlocked(reason);
+      await pressGoBack(tab);
+      await tab.assertShown("http://known.test/");
+    }
   },
 
   async "a step opens from a known site, in its tab, in a new one and by a redirect"(browser) {

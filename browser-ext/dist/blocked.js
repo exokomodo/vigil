@@ -3,6 +3,7 @@
 // Populates `blocked.html` with block metadata via textContent (XSS-safe).
 import { enginesIn } from "./engines.js";
 import { helpFor } from "./help.js";
+import { kindWords } from "./kind-words.js";
 import { describeReason } from "./reason.js";
 const params = new URLSearchParams(window.location.search);
 const hostEl = document.getElementById("blocked-host");
@@ -46,8 +47,71 @@ function showList(section, list, items) {
 const places = helpFor(params.get("reason"), params.get("detail"));
 showList(helpEl, helpListEl, places.map((place) => [linkTo(place), `: ${place.about}`]));
 showList(enginesEl, engineListEl, enginesIn(params.get("engines")).map((engine) => [linkTo(engine)]));
+const words = kindWords(params.get("reason"), params.get("detail"), params.get("moment"));
+if (words) {
+    showKindly(words);
+}
 if (backBtn) {
-    backBtn.addEventListener("click", () => {
-        window.history.back();
-    });
+    backBtn.addEventListener("click", () => void goBack());
+}
+/**
+ * Goes to what the tab showed before the blocked page. The history of the tab often has the blocked page in between,
+ * which would lead here again, so the background script opens the page before it.
+ */
+async function goBack() {
+    try {
+        // A sandboxed frame is not part of the extension, and a frame has a history of its own.
+        if (window === window.top && (await chrome.runtime?.sendMessage({ type: "vigil:go_back" })) === true)
+            return;
+    }
+    catch {
+        // The background script did not answer.
+    }
+    window.history.back();
+}
+/** Puts `words` first, then what can help, and the rule that matched last. */
+function showKindly({ title, text, messageFirst }) {
+    const part = (id) => {
+        const element = document.getElementById(id);
+        return element ? [element] : [];
+    };
+    document.title = title;
+    document.body.classList.add("kind");
+    for (const heading of part("blocked-title"))
+        heading.textContent = title;
+    for (const place of part("kind-text")) {
+        place.append(...text.map((sentence) => {
+            const paragraph = document.createElement("p");
+            paragraph.textContent = sentence;
+            return paragraph;
+        }));
+    }
+    const [actions, message] = [part("blocked-actions"), part("blocked-message")];
+    const [details] = part("blocked-details");
+    details?.removeAttribute("open");
+    details?.append(...part("blocked-intro"));
+    document
+        .querySelector("main")
+        ?.append(...(messageFirst ? [...message, ...actions] : [...actions, ...message]), ...part("blocked-help"), ...part("blocked-exception"), ...part("blocked-details"));
+    for (const section of message)
+        section.hidden = false;
+    document.getElementById("copy-message")?.addEventListener("click", () => void copyMessage());
+}
+/** Puts the message on the clipboard, and nowhere else. */
+async function copyMessage() {
+    const message = document.getElementById("message");
+    const status = document.getElementById("copy-status");
+    if (!(message instanceof HTMLTextAreaElement) || !status) {
+        return;
+    }
+    try {
+        await navigator.clipboard.writeText(message.value);
+        status.textContent = "Copied. You can paste it into any app.";
+    }
+    catch {
+        // A frame of another website may not use the clipboard.
+        message.focus();
+        message.select();
+        status.textContent = "This browser did not copy it. The message is selected, so you can copy it yourself.";
+    }
 }
