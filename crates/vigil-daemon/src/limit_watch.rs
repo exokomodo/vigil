@@ -98,7 +98,8 @@ pub fn limit_that_denied(decision: &Decision) -> Option<&str> {
 
 impl LimitWatch {
     /// Begin again if the policy in force is another one, because its limits are others.
-    pub fn follow_policy(&mut self, policy: &PolicyBundle) {
+    /// `gives_notice` is whether an app that runs can be closed, after a notice.
+    pub fn follow_policy(&mut self, policy: &PolicyBundle, gives_notice: bool) {
         if self.policy_version != policy.policy_version {
             self.policy_version = policy.policy_version;
             self.failed.clear();
@@ -106,11 +107,16 @@ impl LimitWatch {
             self.rules = None;
         }
         self.rules.get_or_insert_with(|| Rules {
-            can_enforce_all: can_enforce_all(&policy.apps),
+            can_enforce_all: can_enforce_all(&policy.apps, gives_notice),
             for_never_closed: rules_for_never_closed(&policy.apps)
                 .map(str::to_owned)
                 .collect(),
         });
+    }
+
+    /// The device can do something else than before, so look at the rules again.
+    pub fn forget_rules(&mut self) {
+        self.rules = None;
     }
 
     /// Start to wait for the foreground at `now`.
@@ -309,7 +315,7 @@ mod tests {
     fn watch() -> LimitWatch {
         let mut watch = LimitWatch::default();
         watch.start(1_000);
-        watch.follow_policy(&policy(1));
+        watch.follow_policy(&policy(1), false);
         watch
     }
 
@@ -359,7 +365,7 @@ mod tests {
         }
         watch.note_test(Err(MISSING));
         assert_eq!(told(&mut watch), NOTHING);
-        watch.follow_policy(&policy(2));
+        watch.follow_policy(&policy(2), false);
         assert!(watch.is_test_due());
         assert_eq!(told(&mut watch), [(None, MISSING)], "about the new policy");
     }
@@ -380,7 +386,7 @@ mod tests {
         assert_eq!(told(&mut watch), NOTHING);
         assert_eq!(watch.told.len(), 2);
 
-        watch.follow_policy(&policy(2));
+        watch.follow_policy(&policy(2), false);
         watch.note_denied(["games"].into_iter());
         assert_eq!(told(&mut watch), NOTHING, "it has just begun to apply");
     }
@@ -411,7 +417,7 @@ mod tests {
         let saved = serde_json::to_string(&watch).expect("json");
         let mut watch: LimitWatch = serde_json::from_str(&saved).expect("state");
         watch.start(0);
-        watch.follow_policy(&policy(1));
+        watch.follow_policy(&policy(1), false);
         assert!(watch.has_reported() && watch.is_test_due());
         assert_eq!(told(&mut watch), NOTHING);
         watch.note_test(Err(MISSING));
@@ -466,14 +472,14 @@ mod tests {
     #[test]
     fn enforced_needs_a_passed_test_and_a_program_seen_in_front() {
         let mut watch = watch();
-        watch.follow_policy(&easy_policy(2));
+        watch.follow_policy(&easy_policy(2), false);
         watch.note_foreground(ForegroundRead::App, 1_010);
         assert!(!is_told_enforced(&mut watch), "nobody asked the helper");
         watch.note_test(Err(MISSING));
         assert!(!is_told_enforced(&mut watch));
 
         let mut watch = super::tests::watch();
-        watch.follow_policy(&easy_policy(2));
+        watch.follow_policy(&easy_policy(2), false);
         watch.note_test(Ok(()));
         assert!(!is_told_enforced(&mut watch), "nothing was read yet");
         watch.note_foreground(ForegroundRead::NoApp, 1_010);
@@ -495,14 +501,15 @@ mod tests {
         assert_eq!(told(&mut watch), [(None, MISSING)]);
         watch.note_test(Ok(()));
         assert!(is_told_enforced(&mut watch));
-        watch.follow_policy(&easy_policy(3));
+        watch.follow_policy(&easy_policy(3), false);
         assert!(is_told_enforced(&mut watch), "about the new policy");
     }
 
     #[test]
     fn a_policy_with_more_than_this_device_can_do_is_never_enforced() {
         type Change = fn(&mut PolicyBundle);
-        let changes: [(&str, Change); 7] = [
+        // Those are possible once notices were set up.
+        let while_it_runs: [(&str, Change); 3] = [
             ("a budget", |p| p.apps.limits.push(limit("budget"))),
             ("blocked hours", |p| {
                 p.apps.limits[0].blocked_schedules = vec![vigil_core::LimitSchedule {
@@ -521,6 +528,8 @@ mod tests {
                     timezone: "UTC".to_owned(),
                 });
             }),
+        ];
+        let never: [(&str, Change); 4] = [
             ("websites", |p| p.apps.limits[0].include_websites = true),
             ("a category that nothing knows", |p| {
                 p.apps.limits[0].apps = vec!["category:social".to_owned()];
@@ -532,17 +541,25 @@ mod tests {
                 p.apps.limits[0].apps = vec!["gnome-shell".to_owned()];
             }),
         ];
-        let says_enforced = |policy: &PolicyBundle| {
+        let says_enforced = |policy: &PolicyBundle, gives_notice| {
             let mut watch = watch();
-            watch.follow_policy(policy);
+            watch.follow_policy(policy, gives_notice);
             watch.note_test(Ok(()));
             watch.note_foreground(ForegroundRead::App, 1_010);
             is_told_enforced(&mut watch)
         };
-        for (what, change) in changes {
+        let changed = |change: Change| {
             let mut policy = easy_policy(2);
             change(&mut policy);
-            assert!(!says_enforced(&policy), "{what}");
+            policy
+        };
+        for (what, change) in while_it_runs {
+            assert!(!says_enforced(&changed(change), false), "{what}");
+            assert!(says_enforced(&changed(change), true), "{what}");
+        }
+        for (what, change) in never {
+            assert!(!says_enforced(&changed(change), false), "{what}");
+            assert!(!says_enforced(&changed(change), true), "{what}");
         }
         let mut policy = easy_policy(2);
         policy.apps.limits[0]
@@ -552,7 +569,7 @@ mod tests {
             mode: LimitMode::Soft,
             ..limit("a warning")
         });
-        assert!(says_enforced(&policy));
+        assert!(says_enforced(&policy, false));
     }
 
     #[test]
@@ -560,7 +577,7 @@ mod tests {
         let mut watch = watch();
         let mut policy = easy_policy(2);
         policy.apps.limits[0].apps.push("kitty".to_owned());
-        watch.follow_policy(&policy);
+        watch.follow_policy(&policy, false);
         watch.note_test(Ok(()));
         let refused = (Some("games".to_owned()), LimitProblemReason::Refused);
         assert_eq!(told(&mut watch), [refused]);
@@ -576,7 +593,7 @@ mod tests {
             id: "chat".to_owned(),
             ..policy.apps.limits[0].clone()
         });
-        watch.follow_policy(&policy);
+        watch.follow_policy(&policy, false);
         watch.note_test(Ok(()));
         watch.note_foreground(ForegroundRead::App, 1_010);
         assert!(is_told_enforced(&mut watch));

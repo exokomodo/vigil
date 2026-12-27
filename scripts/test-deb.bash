@@ -313,6 +313,7 @@ inside() {
   sed -i '/^VIGIL_ENROLLMENT_TOKEN=/d' "${settings}"
   [[ ! -e /run/vigil/browser.sock ]] || fail "the socket for browsers is open without being asked for"
   [[ ! -e /run/vigil/foreground.sock ]] || fail "the socket for Wayland sessions is open without being asked for"
+  [[ ! -e /run/vigil/notices.sock ]] || fail "the socket for notices is open without being asked for"
 
   step "Point the system at the daemon, as the guide says"
   rm -f /etc/resolv.conf

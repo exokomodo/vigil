@@ -152,6 +152,15 @@ impl FrontProcess {
         (!process.has_ended()).then_some(process)
     }
 
+    /// Whether it has the name that it had when it was opened. A program can become another one.
+    #[must_use]
+    pub fn has_same_name(&self) -> bool {
+        let order = self.order.as_ref();
+        let observed = order.and_then(|order| observe(Path::new("/proc"), order.pid));
+        observed.is_some_and(|now| String::from_utf8_lossy(&now.comm) == self.name)
+            && !self.has_ended()
+    }
+
     /// Whether it has ended. Another process may have its number then.
     #[must_use]
     pub fn has_ended(&self) -> bool {

@@ -1,7 +1,8 @@
-//! The part of D-Bus that [`crate::desktop_front`] needs: a name on the session bus, calls to it, and calls from it.
+//! The part of D-Bus that [`crate::desktop_front`] and [`crate::notice_link`] need: a name on the session bus, calls to
+//! it, and calls from it.
 //!
 //! A message is a head, padding and a body. The head says how long everything is, so a message that makes no sense can
-//! be skipped, and the next one still be read. Only calls whose arguments are strings are made and understood.
+//! be skipped, and the next one still be read. Only calls whose argument is a string are understood.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -69,6 +70,71 @@ const fn of_the_bus(member: &str) -> Method<'_> {
         path: BUS_PATH,
         interface: BUS,
         member,
+    }
+}
+
+/// An argument of a call.
+#[derive(Debug, Clone, Copy)]
+pub enum Argument<'a> {
+    /// A string.
+    Text(&'a str),
+    /// A number.
+    Number(u32),
+    /// A number that can be below zero.
+    Signed(i32),
+    /// A list of strings.
+    Texts(&'a [&'a str]),
+    /// Values with names.
+    Named(&'a [(&'a str, Named)]),
+}
+
+/// A value with a name.
+#[derive(Debug, Clone, Copy)]
+pub enum Named {
+    /// A small number.
+    Byte(u8),
+    /// Yes or no.
+    Flag(bool),
+}
+
+impl Argument<'_> {
+    const fn signature(self) -> &'static str {
+        match self {
+            Self::Text(_) => "s",
+            Self::Number(_) => "u",
+            Self::Signed(_) => "i",
+            Self::Texts(_) => "as",
+            Self::Named(_) => "a{sv}",
+        }
+    }
+
+    fn put(self, bytes: &mut Vec<u8>) {
+        match self {
+            Self::Text(text) => put_text(bytes, text),
+            Self::Number(number) => put_number(bytes, number),
+            Self::Signed(number) => put_number(bytes, number.cast_unsigned()),
+            Self::Texts(texts) => put_list(bytes, 4, |bytes| {
+                for text in texts {
+                    put_text(bytes, text);
+                }
+            }),
+            Self::Named(values) => put_list(bytes, 8, |bytes| {
+                for (name, value) in values {
+                    pad(bytes, 8);
+                    put_text(bytes, name);
+                    match *value {
+                        Named::Byte(byte) => {
+                            put_signature(bytes, "y");
+                            bytes.push(byte);
+                        }
+                        Named::Flag(flag) => {
+                            put_signature(bytes, "b");
+                            put_number(bytes, flag.into());
+                        }
+                    }
+                }
+            }),
+        }
     }
 }
 
@@ -190,12 +256,11 @@ impl<S: Read + Write> SessionBus<S> {
             return Err(unexpected("the session bus refuses this account"));
         }
         bus.stream.write_all(b"BEGIN\r\n")?;
-        bus.call(&of_the_bus("Hello"), &[], None)?;
+        bus.call(&of_the_bus("Hello"), &[])?;
 
         let given = bus.call(
             &of_the_bus("RequestName"),
-            &[served.service],
-            Some(TAKE_NAME),
+            &[Argument::Text(served.service), Argument::Number(TAKE_NAME)],
         )?;
         if given.number() != Some(NAME_IS_OURS) {
             return Err(unexpected("the session bus does not give the name"));
@@ -209,7 +274,7 @@ impl<S: Read + Write> SessionBus<S> {
     ///
     /// Returns [`io::Error`] if the bus has hung up. A name that nobody has, or no answer in time, is no error.
     pub fn has_name(&mut self, sender: &str, name: &str) -> io::Result<bool> {
-        match self.call(&of_the_bus("GetNameOwner"), &[name], None) {
+        match self.call(&of_the_bus("GetNameOwner"), &[Argument::Text(name)]) {
             Ok(owner) => Ok(owner.text().as_deref() == Some(sender)),
             // Nobody has it, or a busy bus did not say who does.
             Err(err) if matches!(err.kind(), io::ErrorKind::Other | io::ErrorKind::TimedOut) => {
@@ -226,7 +291,21 @@ impl<S: Read + Write> SessionBus<S> {
     /// Returns [`io::Error`] if there is no answer in time, or if the answer is an error, which is of the kind
     /// [`io::ErrorKind::Other`].
     pub fn ask(&mut self, method: &Method<'_>, texts: &[&str]) -> io::Result<Option<u32>> {
-        self.call(method, texts, None).map(|body| body.number())
+        let texts: Vec<Argument<'_>> = texts.iter().map(|text| Argument::Text(text)).collect();
+        self.ask_with(method, &texts)
+    }
+
+    /// As [`Self::ask`], with arguments of any kind.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ask`].
+    pub fn ask_with(
+        &mut self,
+        method: &Method<'_>,
+        arguments: &[Argument<'_>],
+    ) -> io::Result<Option<u32>> {
+        self.call(method, arguments).map(|body| body.number())
     }
 
     /// Answer `call` with `text`. Unanswered calls add up at the bus until it refuses the caller further ones.
@@ -248,21 +327,13 @@ impl<S: Read + Write> SessionBus<S> {
     }
 
     /// Calls that arrive before the answer are answered and otherwise lost. The callers here call again soon.
-    fn call(
-        &mut self,
-        method: &Method<'_>,
-        texts: &[&str],
-        number: Option<u32>,
-    ) -> io::Result<Body> {
+    fn call(&mut self, method: &Method<'_>, arguments: &[Argument<'_>]) -> io::Result<Body> {
         let mut body = Vec::new();
-        for text in texts {
-            put_text(&mut body, text);
+        let mut signature = String::new();
+        for argument in arguments {
+            argument.put(&mut body);
+            signature += argument.signature();
         }
-        if let Some(number) = number {
-            pad(&mut body, 4);
-            body.extend(number.to_ne_bytes());
-        }
-        let signature = "s".repeat(texts.len()) + if number.is_some() { "u" } else { "" };
         let fields = [
             (PATH, "o", method.path),
             (INTERFACE, "s", method.interface),
@@ -370,7 +441,7 @@ impl<S: Read + Write> SessionBus<S> {
             }
             SIGNAL if fields.sender == BUS && fields.member == "NameLost" => Err(io::Error::new(
                 io::ErrorKind::ConnectionAborted,
-                "another vigil-daemon report-foreground has taken over",
+                "another vigil-daemon has taken over",
             )),
             _ => Ok(None),
         }
@@ -435,6 +506,22 @@ fn message(
 
 fn pad(bytes: &mut Vec<u8>, to: usize) {
     bytes.resize(bytes.len().next_multiple_of(to), 0);
+}
+
+fn put_number(bytes: &mut Vec<u8>, number: u32) {
+    pad(bytes, 4);
+    bytes.extend(number.to_ne_bytes());
+}
+
+/// A list whose elements begin at multiples of `align`. Its length does not count the padding before the first one.
+fn put_list(bytes: &mut Vec<u8>, align: usize, elements: impl FnOnce(&mut Vec<u8>)) {
+    put_number(bytes, 0);
+    let length_at = bytes.len() - 4;
+    pad(bytes, align);
+    let start = bytes.len();
+    elements(bytes);
+    let length = u32::try_from(bytes.len() - start).unwrap_or(u32::MAX);
+    bytes[length_at..length_at + 4].copy_from_slice(&length.to_ne_bytes());
 }
 
 fn put_text(bytes: &mut Vec<u8>, text: &str) {
@@ -583,13 +670,19 @@ pub(crate) mod testing {
             (message[1], serial, fields, message[start..].to_vec())
         }
 
-        /// The next call, which must have only strings and perhaps a number.
+        /// The next call, with those of its arguments that are texts and come before the first list.
         pub fn asked(&mut self) -> Asked {
             let (kind, serial, fields, body) = self.read();
             assert_eq!(kind, CALL);
             let mut reader = Reader::new(&body);
-            let texts = fields.signature.chars().filter(|c| *c == 's');
-            let texts = texts.map(|_| reader.text().expect("text")).collect();
+            let mut texts = Vec::new();
+            for kind in fields.signature.chars().take_while(|kind| *kind != 'a') {
+                if kind == 's' {
+                    texts.push(reader.text().expect("text"));
+                } else {
+                    reader.number().expect("number");
+                }
+            }
             (serial, fields.member, texts)
         }
 
@@ -696,6 +789,30 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::{Peer, connected};
     use super::*;
+
+    #[test]
+    fn arguments_look_as_the_specification_says() {
+        if BYTE_ORDER != b'l' {
+            return;
+        }
+        let put = |argument: Argument<'_>| {
+            // As after a number, so that the padding shows.
+            let mut bytes = vec![9; 4];
+            argument.put(&mut bytes);
+            bytes[4..].to_vec()
+        };
+        assert_eq!(put(Argument::Signed(-1)), [255; 4]);
+        assert_eq!(put(Argument::Texts(&[])), [0; 4]);
+        let texts = put(Argument::Texts(&["a", "bc"]));
+        assert_eq!(texts, b"\x0f\0\0\0\x01\0\0\0a\0\0\0\x02\0\0\0bc\0");
+        let named = [("u", Named::Byte(2)), ("t", Named::Flag(true))];
+        let expected: &[u8] = b"\x20\0\0\0\
+            \x01\0\0\0u\0\x01y\0\x02\0\0\0\0\0\0\
+            \x01\0\0\0t\0\x01b\0\0\0\0\x01\0\0\0";
+        let mut named = put(Argument::Named(&named));
+        assert_eq!(named.split_off(4 + 16 + 16), b"", "two entries");
+        assert_eq!(named, expected);
+    }
 
     const SERVED: Method<'static> = Method {
         service: "org.example.Test",

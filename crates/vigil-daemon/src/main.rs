@@ -31,6 +31,9 @@ use vigil_daemon::learning_week::DEFAULT_LEARNING_SOCKET;
 use vigil_daemon::learning_week::{LearningList, allow_snippet, ask_learning, offer_learning};
 use vigil_daemon::macos::protection_tier_label;
 #[cfg(target_os = "linux")]
+use vigil_daemon::notice_link::{self, serve_notices};
+use vigil_daemon::notices::{DEFAULT_NOTICE_SOCKET, NoticeFor};
+#[cfg(target_os = "linux")]
 use vigil_daemon::session_link::{self, receive_sessions};
 use vigil_daemon::state::{read_saved, uncounted_release};
 use vigil_daemon::status::{
@@ -238,6 +241,12 @@ enum Commands {
         #[arg(long)]
         foreground_socket: Option<PathBuf>,
 
+        /// Socket for the notices that an app will be closed, which `vigil-daemon show-notices` shows. Each account gets only
+        /// what is about its own session. When omitted, `VIGIL_NOTICE_SOCKET` is read from the environment. Without
+        /// either, an app that runs when a strict limit is reached or a curfew begins is not closed.
+        #[arg(long)]
+        notice_socket: Option<PathBuf>,
+
         /// The account of this computer that may read today's screen time with `vigil-daemon usage-today`. When
         /// omitted, `VIGIL_USAGE_ACCOUNT` is read from the environment. Without either, nobody can.
         #[arg(long)]
@@ -288,6 +297,14 @@ enum Commands {
     ReportForeground {
         /// Socket that the daemon got with `--foreground-socket`.
         #[arg(long, default_value = "/run/vigil/foreground.sock")]
+        socket: PathBuf,
+    },
+
+    /// Show in this session when an app is about to be closed, until the session ends. Start it with the session, as the
+    /// user. The app is closed whether this runs or not. Linux only.
+    ShowNotices {
+        /// Socket that the daemon got with `--notice-socket`.
+        #[arg(long, default_value = DEFAULT_NOTICE_SOCKET)]
         socket: PathBuf,
     },
 
@@ -528,6 +545,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             portal_url,
             browser_socket,
             foreground_socket,
+            notice_socket,
             usage_account,
             usage_socket,
             learning_account,
@@ -578,6 +596,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 browser_socket: browser_socket.or_else(|| path_from_env("VIGIL_BROWSER_SOCKET")),
                 foreground_socket: foreground_socket
                     .or_else(|| path_from_env("VIGIL_FOREGROUND_SOCKET")),
+                notice_socket: notice_socket.or_else(|| path_from_env("VIGIL_NOTICE_SOCKET")),
                 usage: usage_account.zip(Some(usage_socket)),
                 learning: learning_account.zip(Some(learning_socket)),
                 closer_socket,
@@ -595,6 +614,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             root,
         } => restore_system(&state_dir, after_stop, &root),
         Commands::ReportForeground { socket } => report_foreground(socket).await,
+        Commands::ShowNotices { socket } => show_notices(socket).await,
         Commands::UsageToday { json, svg, socket } => print_usage_today(json, svg, &socket)
             .await
             .map(|()| ExitCode::SUCCESS),
@@ -738,6 +758,7 @@ struct RunOptions {
     portal_url: Option<String>,
     browser_socket: Option<PathBuf>,
     foreground_socket: Option<PathBuf>,
+    notice_socket: Option<PathBuf>,
     /// The account that may ask with `usage-today`, and the socket for it.
     usage: Option<(String, PathBuf)>,
     /// The same for `learning-week`.
@@ -772,23 +793,17 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         answer_lookups_until_reported(&agent, options.dns_bind).await;
         return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
     }
-    let (bound_dns, _) = agent
-        .dns_proxy()
-        .bind_and_serve(options.dns_bind)
-        .await
-        .map_err(|e| format!("failed to start local DNS proxy: {e}"))?;
-    tracing::info!(
-        device_id = agent.device_id(),
-        dns = %bound_dns,
-        "vigil-daemon active"
-    );
+    serve_dns(&agent, options.dns_bind).await?;
     let links = BrowserLinks::default();
     let browser_link = serve_browsers(options.browser_socket.as_deref(), &agent, &links);
     // Looked for even if the socket could not be opened, because the extension does not work then.
     let links = options.browser_socket.as_ref().map(|_| links);
     let sessions = SessionReports::default();
     let session_link = receive_foreground(options.foreground_socket.as_deref(), &sessions);
-    let usage_link = link_usage(options.usage, options.learning, &agent);
+    let user_links = UserLinks {
+        usage: link_usage(options.usage, options.learning, &agent),
+        notices: link_notices(options.notice_socket.as_deref(), &mut agent),
+    };
     let (status_file, portal_url) = (options.status_file, options.portal_url);
     let write_status = |agent: &DaemonAgent| {
         write_status(status_file.as_deref(), portal_url.as_deref(), agent);
@@ -805,10 +820,11 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
             _ = checkpoints.tick() => {
                 let uptime = started.elapsed().as_secs();
                 let utc_offset_min = checkpoint(&mut agent, uptime, links.as_ref(), &sessions).await;
-                if let Some((today, _)) = &usage_link {
-                    today.send_replace(agent.usage_today(utc_offset_min, uptime, unix_now()));
-                }
+                user_links.publish(&mut agent, utc_offset_min, uptime);
                 closer.continue_with(&mut agent);
+                if let Some(wait) = until_notice_ends(&agent) {
+                    checkpoints.reset_after(wait);
+                }
                 continue;
             }
             Some(progress) = closer.orders.join_next() => {
@@ -845,7 +861,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         };
         if agent.is_released() {
             // The DNS proxy stays, and lets everything through. The report needs it to find the server.
-            drop((browser_link, session_link, usage_link));
+            drop((browser_link, session_link, user_links));
             return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
         }
         next_heartbeat = tokio::time::Instant::now() + delay;
@@ -853,6 +869,18 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     agent.stop();
     tracing::info!("stopping; the state is saved");
     Ok(Ended::Stopped)
+}
+
+async fn serve_dns(agent: &DaemonAgent, address: SocketAddr) -> Result<(), String> {
+    let proxy = agent.dns_proxy();
+    let bound = proxy.bind_and_serve(address).await;
+    let (bound, _) = bound.map_err(|e| format!("failed to start local DNS proxy: {e}"))?;
+    tracing::info!(
+        device_id = agent.device_id(),
+        dns = %bound,
+        "vigil-daemon active"
+    );
+    Ok(())
 }
 
 /// Ask the window of `job` to close, and give it the time to do so. That time runs whether the question arrives or not.
@@ -1055,6 +1083,21 @@ async fn report_foreground(_: PathBuf) -> Result<ExitCode, String> {
     std::future::ready(Err("report-foreground works on Linux only".to_owned())).await
 }
 
+#[cfg(target_os = "linux")]
+async fn show_notices(socket: PathBuf) -> Result<ExitCode, String> {
+    let show = move || notice_link::show_notices(&socket, |name| std::env::var(name).ok());
+    let ended = tokio::task::spawn_blocking(show).await;
+    let ended = ended.map_err(|e| e.to_string())?;
+    ended
+        .map(|()| ExitCode::SUCCESS)
+        .map_err(|e| format!("cannot show notices: {e}"))
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn show_notices(_: PathBuf) -> Result<ExitCode, String> {
+    std::future::ready(Err("show-notices works on Linux only".to_owned())).await
+}
+
 /// The path in the environment variable `name`, if it has one.
 fn path_from_env(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os(name).filter(|path| !path.is_empty());
@@ -1104,6 +1147,59 @@ async fn checkpoint(
 fn computer_up_secs() -> Option<u64> {
     let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
     uptime.split(['.', ' ']).next()?.parse().ok()
+}
+
+/// How long until the next notice is over, if that is before the next look. Then this is when to look again.
+fn until_notice_ends(agent: &DaemonAgent) -> Option<Duration> {
+    let wait = agent.next_notice_ends_in(uptime_ticks()?)?;
+    (wait < CHECKPOINT_INTERVAL).then_some(wait)
+}
+
+/// What programs of the user can ask the daemon.
+struct UserLinks {
+    usage: Option<UsageLink>,
+    notices: Option<NoticeLink>,
+}
+
+impl UserLinks {
+    /// Say what `agent` knows now.
+    fn publish(&self, agent: &mut DaemonAgent, utc_offset_min: Option<i32>, uptime: u64) {
+        if let Some((today, _)) = &self.usage {
+            today.send_replace(agent.usage_today(utc_offset_min, uptime, unix_now()));
+        }
+        if let Some((notices, _)) = &self.notices {
+            notices.send_replace(agent.notices());
+        }
+    }
+}
+
+/// Where to put the notices, and the task that hands them out.
+type NoticeLink = (watch::Sender<Vec<NoticeFor>>, JoinSet<()>);
+
+/// Offer notices at `path` until the returned link is dropped. `agent` closes an app that runs only from here on, because
+/// without the socket nobody could hear of it before.
+#[cfg(target_os = "linux")]
+fn link_notices(path: Option<&Path>, agent: &mut DaemonAgent) -> Option<NoticeLink> {
+    let listener = browser_link::listen(path?);
+    if let Err(err) = &listener {
+        tracing::warn!(
+            error = %err,
+            "no socket for notices; an app that runs when its limit is reached is not closed"
+        );
+    }
+    let (sender, notices) = watch::channel(Vec::new());
+    let mut tasks = JoinSet::new();
+    tasks.spawn(serve_notices(listener.ok()?, notices));
+    agent.give_notices();
+    Some((sender, tasks))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn link_notices(path: Option<&Path>, _: &mut DaemonAgent) -> Option<NoticeLink> {
+    if path.is_some() {
+        tracing::warn!("--notice-socket is not available on this system");
+    }
+    None
 }
 
 /// Where to put what one account can read about today, and the task that answers it.

@@ -441,6 +441,7 @@ field AppId.0: String
 field AppLimit.apps: Vec<String>
 field AppLimit.id: String
 field AppLimitReport.limit_id: Option<String>
+field AppLimitTracker.with_notice: BTreeSet<String>
 field AppSchedule.apps: Vec<String>
 field AppSchedule.block_end_local: String
 field AppSchedule.block_start_local: String
@@ -688,6 +689,9 @@ field GapGrant.grant_id: Option<String>
 field GatewayWitnessFinding.device_id: String
 field GatewayWitnessFinding.user_id: String
 field GatewayWitnessRecord.device_id: String
+field Given.id: String
+field Given.limit_id: String
+field Given.process: Option<FrontProcess>
 field GrantRequest.device_id: String
 field GrantRequest.envelope: serde_json::Value
 field GrantRequest.moderator_pk_b64: String
@@ -901,6 +905,8 @@ field ModeratorViews.display_name: String
 field NextJournalUploadResponse.journal: String
 field NotedName.allow: String
 field NotedName.name: String
+field Notice.id: String
+field Notices.seen: Vec<Seen>
 field OfflineCodeReq.action: String
 field OfflineCodeReq.challenge: String
 field OfflineCodeResp.action: String

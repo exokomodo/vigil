@@ -19,11 +19,18 @@ use vigil_core::{
 use vigil_daemon::DaemonAgent;
 use vigil_daemon::app_closing::{CloseJob, Look, TIME_TO_CLOSE};
 use vigil_daemon::held_process::FrontProcess;
-use vigil_daemon::usage::ForegroundSample;
+use vigil_daemon::notices::{NOTICE_TIME, News, notices_of};
+use vigil_daemon::usage::{ForegroundSample, FrontWindow};
 use vigil_server::clock::ServerClock as _;
 use vigil_server::db::UsageQuery;
 
 const GAME: &str = "supertux";
+
+/// What the user sees without a notice.
+const NO_NOTICE: [u64; 0] = [];
+
+/// The account that uses the computer.
+const PERSON: u32 = 1_000;
 
 /// The look at `T0`, in hundredths of a second since the computer started.
 const START: u64 = 100_000;
@@ -51,8 +58,13 @@ impl Program {
         front.order = Some(CloseOrder {
             pid: self.child.id(),
             start_time: START + self.started * 100,
-            uid: 1000,
+            uid: PERSON,
             comm_b64: "c3VwZXJ0dXg=".to_owned(),
+        });
+        front.window = Some(FrontWindow::Session {
+            account: PERSON,
+            session: "1".to_owned(),
+            class: None,
         });
         front
     }
@@ -75,7 +87,7 @@ struct Device {
     agent: DaemonAgent,
     /// Seconds after `T0`.
     now: u64,
-    _state: tempfile::TempDir,
+    state: tempfile::TempDir,
 }
 
 fn limit() -> AppLimit {
@@ -105,6 +117,37 @@ fn cool_down() -> AppLimit {
     }
 }
 
+/// A curfew that applies nearly all the time.
+fn curfew() -> AppSchedule {
+    let days = [
+        Weekday::Mon,
+        Weekday::Tue,
+        Weekday::Wed,
+        Weekday::Thu,
+        Weekday::Fri,
+        Weekday::Sat,
+        Weekday::Sun,
+    ];
+    AppSchedule {
+        id: "night".to_owned(),
+        apps: vec![GAME.to_owned()],
+        days: days.to_vec(),
+        block_start_local: "00:00".to_owned(),
+        block_end_local: "23:59".to_owned(),
+        timezone: "UTC".to_owned(),
+    }
+}
+
+/// As [`curfew`], but it begins a minute or two after `T0` and lasts six hours.
+fn curfew_that_begins() -> AppSchedule {
+    let minute = (T0 / 60 + 2) % (24 * 60);
+    AppSchedule {
+        block_start_local: format!("{:02}:{:02}", minute / 60, minute % 60),
+        block_end_local: format!("{:02}:{:02}", (minute / 60 + 6) % 24, minute % 60),
+        ..curfew()
+    }
+}
+
 impl Device {
     async fn new(limits: Vec<AppLimit>, curfews: Vec<AppSchedule>) -> Self {
         log_every_test();
@@ -115,11 +158,46 @@ impl Device {
             world,
             agent,
             now: 0,
-            _state: state,
+            state,
         };
         device.agent.note_closer_test(Ok(()));
         device.beat().await;
         device
+    }
+
+    /// A device whose administrator set up a way to show notices.
+    async fn with_notices(limits: Vec<AppLimit>, curfews: Vec<AppSchedule>) -> Self {
+        let mut device = Self::new(limits, curfews).await;
+        device.agent.give_notices();
+        device
+    }
+
+    /// The daemon ends without warning and starts again.
+    async fn restart(&mut self) {
+        // The old one has to be gone before the new one can have its directory.
+        let other = tempfile::tempdir().expect("tempdir");
+        drop(std::mem::replace(
+            &mut self.agent,
+            self.world.enroll(other.path()).await,
+        ));
+        let again = self.world.restart(self.state.path(), T0 + self.now);
+        self.agent = again.await.expect("restart");
+        self.agent.give_notices();
+        self.agent.note_closer_test(Ok(()));
+    }
+
+    /// The seconds that each notice has left which the user can see now.
+    fn notices(&self) -> Vec<u64> {
+        let all = self.agent.notices();
+        let own = notices_of(&all, PERSON, START + self.now * 100);
+        assert_eq!(notices_of(&all, PERSON + 1, START), [], "not for others");
+        own.into_iter()
+            .map(|notice| {
+                let News::Closing { app, secs_left } = notice.news;
+                assert_eq!(app.as_str(), GAME);
+                secs_left
+            })
+            .collect()
     }
 
     async fn beat(&mut self) {
@@ -138,15 +216,50 @@ impl Device {
 
     fn look_with_class(&mut self, program: Option<&Program>, class: Option<&str>) {
         self.now += 15;
-        let id = |name: &str| AppId::try_from(name.to_owned()).expect("app id");
         let other = Program::start("editor", 0);
         let program = program.unwrap_or(&other);
+        self.look_at(program.front(), program.name, class);
+    }
+
+    /// A look, 15 seconds after the last one, that cannot tell what is in front.
+    fn look_at_nothing(&mut self) {
+        self.now += 15;
         self.agent.begin_look(Look {
             uptime: START + self.now * 100,
-            front: Some(program.front()),
+            front: None,
+        });
+        let (uptime, now) = (UPTIME + self.now, T0 + self.now);
+        self.agent
+            .record_usage_beside(None, None, Some(0), uptime, now);
+        self.agent.checkpoint();
+    }
+
+    /// A look, 15 seconds after the last one, at a session that nobody uses.
+    fn look_at_idle(&mut self) {
+        self.now += 15;
+        self.agent.begin_look(Look {
+            uptime: START + self.now * 100,
+            front: None,
         });
         let sample = ForegroundSample {
-            app: Some(id(program.name)),
+            app: None,
+            window_class: None,
+            idle: true,
+            utc_offset_min: 0,
+        };
+        self.agent
+            .record_usage(Some(&sample), UPTIME + self.now, T0 + self.now);
+        self.agent.checkpoint();
+    }
+
+    fn look_at(&mut self, front: FrontProcess, name: &str, class: Option<&str>) {
+        let id = |name: &str| AppId::try_from(name.to_owned()).expect("app id");
+        self.agent.begin_look(Look {
+            uptime: START + self.now * 100,
+            front: Some(front),
+        });
+        let sample = ForegroundSample {
+            app: Some(id(name)),
             window_class: class.map(id),
             idle: false,
             utc_offset_min: 0,
@@ -264,32 +377,332 @@ async fn an_app_past_its_budget_stays_open_and_closes_when_it_is_opened_again() 
     );
 }
 
+/// A device on which `game` has used up its budget and got its notice at the last look.
+async fn with_a_notice_for(game: &Program) -> Device {
+    let mut device = Device::with_notices(vec![budget()], Vec::new()).await;
+    device.looks(3, Some(game));
+    assert_eq!(device.notices(), NO_NOTICE);
+    device.look(Some(game));
+    assert_eq!(device.notices(), [60]);
+    device
+}
+
+#[tokio::test]
+async fn an_app_past_its_budget_gets_one_notice_and_is_closed_after_it() {
+    let mut game = Program::start(GAME, 5);
+    let mut device = with_a_notice_for(&game).await;
+    let enforced = Some((None, None));
+    for left in [45, 30, 15] {
+        device.look(Some(&game));
+        assert!(!device.has_job(), "it has {left} seconds");
+        assert_eq!(device.notices(), [left]);
+        let ends_in = device
+            .agent
+            .next_notice_ends_in(START + device.now * 100)
+            .expect("a notice");
+        assert_eq!(ends_in.as_secs(), left);
+    }
+    assert_eq!(device.shown().await, enforced);
+    device.look(Some(&game));
+    assert_eq!(device.notices(), NO_NOTICE);
+    device.close(&mut game);
+    device.look(None);
+    assert_eq!(
+        device.shown().await,
+        enforced,
+        "a running app is closed too"
+    );
+
+    let mut again = Program::start(GAME, device.now + 1);
+    device.look(Some(&again));
+    assert_eq!(device.notices(), NO_NOTICE, "it was denied when it started");
+    device.close(&mut again);
+    let (events, _) = device.usage().await;
+    let limit = events.iter().filter(|e| e.starts_with("vigil.limit"));
+    assert_eq!(
+        limit.collect::<Vec<_>>(),
+        ["vigil.limit.reached"],
+        "whoever goes by the notice does not go past the limit"
+    );
+}
+
+#[tokio::test]
+async fn an_app_is_closed_after_its_notice_wherever_it_is() {
+    // Behind another window, while nobody can tell what is in front, and after a restart of the daemon.
+    for case in ["behind", "unknown", "restart"] {
+        let mut game = Program::start(GAME, 5);
+        let mut device = with_a_notice_for(&game).await;
+        device.look(None);
+        assert_eq!(device.notices(), [45], "{case}");
+        match case {
+            "behind" => device.looks(2, None),
+            "restart" => {
+                device.look(Some(&game));
+                device.restart().await;
+                device.look(Some(&game));
+                assert_eq!(device.notices(), [15], "the time went on");
+            }
+            _ => {
+                for _ in 0..2 {
+                    device.look_at_nothing();
+                }
+            }
+        }
+        assert!(!device.has_job(), "{case}");
+        if case == "unknown" {
+            device.look_at_nothing();
+        } else {
+            device.look(None);
+        }
+        device.close(&mut game);
+        device.look(None);
+        assert!(!device.has_job(), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_notice_ends_when_the_app_may_run_and_there_is_no_second_one() {
+    let mut game = Program::start(GAME, 5);
+    let mut device = with_a_notice_for(&game).await;
+    let id = device.agent.device_id().to_owned();
+    let mut grant = World::unsigned_grant(&id, "grt_game", GrantScope::AllowApp(GAME.to_owned()));
+    grant.expires_at = T0 + 300;
+    let envelope = sign_grant(&grant, &device.world.moderator).expect("sign");
+    device.world.store_grant(grant, envelope);
+    device.beat().await;
+    while T0 + device.now + 15 < T0 + 300 {
+        device.look(Some(&game));
+        assert_eq!(device.notices(), NO_NOTICE);
+        assert!(!device.has_job(), "it may run");
+    }
+    device.looks(2, Some(&game));
+    assert_eq!(
+        device.notices(),
+        NO_NOTICE,
+        "one for each program and limit"
+    );
+    device.close(&mut game);
+}
+
+#[tokio::test]
+async fn a_curfew_that_begins_gives_a_notice_to_an_app_behind_another_window() {
+    for is_used in [true, false] {
+        let mut game = Program::start(GAME, 5);
+        let mut device = Device::with_notices(Vec::new(), vec![curfew_that_begins()]).await;
+        device.look(Some(&game));
+        device.look(None);
+        assert_eq!(device.notices(), NO_NOTICE, "it may run");
+        if !is_used {
+            for _ in 0..12 {
+                device.look_at_idle();
+                assert_eq!(device.notices(), NO_NOTICE, "nobody would see it");
+                assert!(!device.has_job());
+            }
+            device.look_at_nothing();
+            assert_eq!(device.notices(), NO_NOTICE);
+        }
+        while device.notices().is_empty() {
+            assert!(device.now < 300, "no notice");
+            device.look(None);
+        }
+        assert_eq!(device.notices(), [60]);
+        device.looks(3, None);
+        assert_eq!(device.notices(), [15]);
+        assert!(!device.has_job());
+        device.look(None);
+        device.close(&mut game);
+        device.look(None);
+        assert!(!device.has_job());
+        assert_eq!(device.shown().await, Some((None, None)));
+    }
+}
+
+#[tokio::test]
+async fn each_process_of_an_app_gets_its_notice_when_the_budget_is_used_up() {
+    let mut first = Program::start(GAME, 5);
+    let mut second = Program::start(GAME, 6);
+    let mut device = Device::with_notices(vec![budget()], Vec::new()).await;
+    device.look(Some(&first));
+    device.looks(2, Some(&second));
+    assert_eq!(device.notices(), NO_NOTICE);
+    device.look(Some(&second));
+    assert_eq!(device.notices(), [60, 60]);
+    device.looks(4, Some(&second));
+    device.close(&mut second);
+    device.look(None);
+    device.close(&mut first);
+    device.look(None);
+    assert!(!device.has_job());
+}
+
+#[tokio::test]
+async fn an_app_behind_another_window_gets_no_notice_unless_a_strict_rule_denies_that_it_runs() {
+    let soft = AppLimit {
+        mode: LimitMode::Soft,
+        ..budget()
+    };
+    let for_another = AppSchedule {
+        apps: vec!["org.example.other".to_owned()],
+        ..curfew_that_begins()
+    };
+    let one_open = AppLimit {
+        max_opens_per_day: Some(1),
+        ..cool_down()
+    };
+    for (what, limit, curfews) in [
+        ("another app", soft, vec![for_another]),
+        ("the opens and the cool-down", one_open, Vec::new()),
+    ] {
+        let game = Program::start(GAME, 5);
+        let mut device = Device::with_notices(vec![limit], curfews).await;
+        device.looks(6, Some(&game));
+        for _ in 0..12 {
+            device.look(None);
+            assert_eq!(device.notices(), NO_NOTICE, "{what}");
+            assert!(!device.has_job(), "{what}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_app_behind_another_window_gets_no_notice_if_it_would_not_be_closed_in_front() {
+    for case in ["window", "desktop", "helper", "something else"] {
+        let game = Program::start(GAME, 5);
+        let runtime = Program::start("python3", 5);
+        let mut device = Device::with_notices(Vec::new(), vec![curfew_that_begins()]).await;
+        match case {
+            "window" => device.look_with_class(Some(&runtime), Some(GAME)),
+            "desktop" => {
+                device.now += 15;
+                let mut front = game.front();
+                front.is_above_reader = true;
+                device.look_at(front, GAME, None);
+            }
+            "helper" => {
+                device.look(Some(&game));
+                let missing = Err(LimitProblemReason::HelperMissing);
+                device.agent.note_closer_test(missing);
+            }
+            _ => {
+                device.look(Some(&game));
+                device.now += 15;
+                device.look_at(game.front(), "org.example.other", None);
+            }
+        }
+        for _ in 0..16 {
+            device.look(None);
+            assert_eq!(device.notices(), NO_NOTICE, "{case}");
+            assert!(!device.has_job(), "{case}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_app_that_was_opened_while_denied_gets_no_notice_when_it_goes_behind() {
+    let mut device = Device::with_notices(Vec::new(), vec![curfew()]).await;
+    device.look(None);
+    let game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    assert!(device.has_job(), "it closes at once");
+    device.looks(2, None);
+    assert_eq!(device.notices(), NO_NOTICE);
+    device.look(Some(&game));
+    assert!(device.has_job());
+}
+
+#[tokio::test]
+async fn a_curfew_gives_a_notice_of_its_own() {
+    let mut game = Program::start(GAME, 5);
+    let mut device = Device::with_notices(Vec::new(), vec![curfew()]).await;
+    device.look(Some(&game));
+    assert_eq!(device.notices(), [60]);
+    device.looks(
+        NOTICE_TIME.as_secs().div_ceil(15).try_into().expect("few"),
+        Some(&game),
+    );
+    device.close(&mut game);
+    device.look(None);
+    assert_eq!(device.shown().await, Some((None, None)));
+}
+
+#[tokio::test]
+async fn whoever_comes_back_in_the_cool_down_gets_no_notice_unless_the_budget_is_used_up() {
+    let rule = AppLimit {
+        daily_budget_minutes: Some(1),
+        ..cool_down()
+    };
+    let game = Program::start(GAME, 5);
+    let mut device = Device::with_notices(vec![rule], Vec::new()).await;
+    device.looks(2, Some(&game));
+    device.look(None);
+    device.look(Some(&game));
+    assert_eq!(device.notices(), NO_NOTICE, "it was open all the time");
+    device.look(None);
+    device.look(Some(&game));
+    assert_eq!(device.notices(), [60]);
+}
+
+#[tokio::test]
+async fn there_is_no_notice_for_what_would_not_be_closed() {
+    let game = Program::start(GAME, 5);
+    let still_running = Some(LimitProblemReason::StillRunning);
+    for (is_set_up, helper, expected) in [
+        (false, Ok(()), still_running),
+        (true, Err(LimitProblemReason::HelperMissing), still_running),
+    ] {
+        let mut device = Device::new(vec![budget()], Vec::new()).await;
+        if is_set_up {
+            device.agent.give_notices();
+        }
+        device.agent.note_closer_test(helper);
+        device.looks(12, Some(&game));
+        assert_eq!(device.notices(), NO_NOTICE);
+        assert!(!device.has_job());
+        assert_eq!(device.shown().await.expect("a report").1, expected);
+    }
+
+    let mut device = Device::with_notices(vec![budget()], Vec::new()).await;
+    for _ in 0..12 {
+        device.now += 15;
+        let mut front = game.front();
+        front.is_above_reader = true;
+        device.look_at(front, GAME, None);
+    }
+    assert_eq!(device.notices(), NO_NOTICE);
+    assert!(!device.has_job());
+    let refused = Some(failed(LimitProblemReason::Refused));
+    assert_eq!(device.shown().await, refused);
+}
+
+#[tokio::test]
+async fn after_the_notice_only_the_window_is_asked_if_nothing_else_belongs_to_the_app() {
+    let mut device = Device::with_notices(vec![budget()], Vec::new()).await;
+    let runtime = Program::start("python3", 5);
+    for _ in 0..4 {
+        device.look_with_class(Some(&runtime), Some(GAME));
+    }
+    assert_eq!(device.notices(), [60]);
+    for _ in 0..5 {
+        device.look_with_class(Some(&runtime), None);
+        assert!(!device.has_job(), "nobody knows whether it is still there");
+    }
+    device.look_with_class(Some(&runtime), Some(GAME));
+    assert!(device.job_after_asking().is_none(), "no order follows");
+    device.look_with_class(Some(&runtime), Some(GAME));
+    assert!(!device.has_job());
+    let refused = Some(failed(LimitProblemReason::Refused));
+    assert_eq!(device.shown().await, refused);
+}
+
 #[tokio::test]
 async fn a_curfew_closes_an_app_that_was_opened_in_it_and_a_soft_limit_closes_nothing() {
-    let day = [
-        Weekday::Mon,
-        Weekday::Tue,
-        Weekday::Wed,
-        Weekday::Thu,
-        Weekday::Fri,
-        Weekday::Sat,
-        Weekday::Sun,
-    ];
-    let curfew = AppSchedule {
-        id: "night".to_owned(),
-        apps: vec![GAME.to_owned()],
-        days: day.to_vec(),
-        block_start_local: "00:00".to_owned(),
-        block_end_local: "23:59".to_owned(),
-        timezone: "UTC".to_owned(),
-    };
     let soft = AppLimit {
         mode: LimitMode::Soft,
         max_opens_per_day: Some(1),
         ..budget()
     };
     for (limits, curfews, closes) in [
-        (Vec::new(), vec![curfew], true),
+        (Vec::new(), vec![curfew()], true),
         (vec![soft], Vec::new(), false),
     ] {
         let mut device = Device::new(limits, curfews).await;

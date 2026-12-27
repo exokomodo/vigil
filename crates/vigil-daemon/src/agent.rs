@@ -34,7 +34,7 @@ use vigil_core::{
     verify_policy_with_unlisted_sites,
 };
 
-use crate::app_closing::{AppClosing, CloseJob, Denied, Look, Outcome, Verdict};
+use crate::app_closing::{AppClosing, CloseJob, Denied, Look, Outcome, Verdict, is_about_opening};
 use crate::app_limits::{AppLimitTracker, Moment, unnamed_browser};
 use crate::app_sessions;
 use crate::browser_link::{BrowserGrant, BrowserState};
@@ -52,6 +52,7 @@ use crate::held_process::FrontProcess;
 use crate::journal::{Journal, MAX_JOURNAL_BYTES};
 use crate::learning_week::Gap;
 use crate::limit_watch::{ForegroundRead, LimitWatch, has_strict_rules, limit_that_denied};
+use crate::notices::NoticeFor;
 use crate::outbox::{Batch, Outbox};
 use crate::state::{DaemonState, StateError, StateStore};
 use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
@@ -408,8 +409,11 @@ pub struct DaemonAgent {
     server_reads_categories: bool,
     /// Whether strict limits can be enforced, and what was reported about it.
     limit_watch: LimitWatch,
-    /// Which process may be closed. Not saved: after a restart, whatever runs already stays.
+    /// Which process may be closed. Only the notices are saved: after a restart, whatever runs already counts as one that
+    /// ran before.
     closing: AppClosing,
+    /// Whether a way to show notices was set up.
+    gives_notice: bool,
     /// The look at the screen that the next sample belongs to.
     look: Option<Look>,
     /// Whether the server's last answer said that it reads reports about that.
@@ -546,6 +550,7 @@ impl DaemonAgent {
         agent.categories_reported = state.categories_reported;
         agent.limit_watch = state.limit_watch;
         agent.limit_watch.start(agent.usage_sampled_at);
+        agent.closing = AppClosing::with_notices(state.notices);
         agent.released = released;
         agent.release_not_counted = state.release_not_counted;
         if released {
@@ -808,6 +813,7 @@ impl DaemonAgent {
             server_reads_categories: false,
             limit_watch,
             closing: AppClosing::default(),
+            gives_notice: false,
             look: None,
             server_reads_limits: false,
             journal: None,
@@ -1059,6 +1065,7 @@ impl DaemonAgent {
             .categories_reported
             .clone_from(&self.categories_reported);
         state.limit_watch.clone_from(&self.limit_watch);
+        state.notices.clone_from(self.closing.notices());
         state.released = self.released;
         state.release_not_counted = self.release_not_counted;
         state.stopped_cleanly = stopped_cleanly;
@@ -1141,7 +1148,7 @@ impl DaemonAgent {
         let Some(policy) = policy.filter(|_| !self.released && !self.unenrolled) else {
             return false;
         };
-        self.limit_watch.follow_policy(policy);
+        self.limit_watch.follow_policy(policy, self.gives_notice);
         has_strict_rules(policy)
     }
 
@@ -1159,6 +1166,27 @@ impl DaemonAgent {
     /// Say when the next sample was taken, and which process it found in front. Without this nothing is closed.
     pub fn begin_look(&mut self, look: Look) {
         self.look = Some(look);
+    }
+
+    /// An administrator set up a way to show notices. From here on an app that runs is closed too, after its notice.
+    pub fn give_notices(&mut self) {
+        self.gives_notice = true;
+        self.limit_watch.forget_rules();
+    }
+
+    /// The notices for the user of the session in front.
+    #[must_use]
+    pub fn notices(&self) -> Vec<NoticeFor> {
+        if self.released || self.unenrolled {
+            return Vec::new();
+        }
+        self.closing.notices().to_show()
+    }
+
+    /// How long after `uptime`, on the clock of [`Look`], the next notice will be over.
+    #[must_use]
+    pub fn next_notice_ends_in(&self, uptime: u64) -> Option<Duration> {
+        self.closing.notices().next_end(uptime)
     }
 
     /// The process that the last sample found to close, if any. Whoever takes it has to give the order, and pass the
@@ -1182,9 +1210,15 @@ impl DaemonAgent {
         }
         let at = self.moment_of_look(utc_offset_min, monotonic_secs, wall_unix_ts);
         let (evaluator, single_use) = self.app_evaluators();
-        let Some((_, limit_id)) = self.denied_when_opened(&evaluator, &single_use, &job.app, at)
-        else {
-            self.closing.let_go(&job.app);
+        let denied = if job.had_notice {
+            self.denied_while_running(&evaluator, &single_use, &job.app, at)
+        } else {
+            self.denied_when_opened(&evaluator, &single_use, &job.app, at)
+        };
+        let Some((_, limit_id)) = denied else {
+            if !job.had_notice {
+                self.closing.let_go(&job.app);
+            }
             return None;
         };
         job.limit_id = limit_id;
@@ -1326,6 +1360,7 @@ impl DaemonAgent {
                 let (evaluator, single_use) = self.app_evaluators();
                 let at = self.moment_of_look(utc_offset_min, monotonic_secs, wall_unix_ts);
                 self.note_denials(&evaluator, &single_use, at);
+                self.follow_notices(&evaluator, &single_use, None, false, at);
             } else {
                 // Without the local time nobody knows whether an app was allowed meanwhile.
                 self.closing.forget_denials();
@@ -1496,6 +1531,8 @@ impl DaemonAgent {
         {
             self.app_limits.closed(&job.app);
         }
+        self.app_limits
+            .set_with_notice(self.closing.apps_with_notice());
         let ledger = self.dns_proxy.grant_ledger();
         let denied = app_sessions::follow(
             &mut self.app_limits,
@@ -1512,12 +1549,24 @@ impl DaemonAgent {
         for denied in &denied {
             let of_app = in_front.filter(|(app, _)| **app == denied.app);
             let (app, decision) = (&denied.app, &denied.decision);
-            let Some(limit_id) = rule_that_denied(&evaluator, app, decision) else {
+            let Some(mut limit_id) = rule_that_denied(&evaluator, app, decision) else {
                 continue;
             };
-            let verdict = of_app.map_or(Verdict::RanBefore, |(_, front)| {
-                self.judge(front, app, decision, &limit_id, at)
-            });
+            let mut verdict = Verdict::RanBefore;
+            if let Some((_, front)) = of_app {
+                verdict = self.verdict(front, app, decision, &limit_id);
+                // It was there when the user came back to it. The opens and the cool-down do not close it, but something
+                // else may.
+                if matches!(verdict, Verdict::RanBefore | Verdict::FirstInFront)
+                    && is_about_opening(decision)
+                    && let Some((decision, id)) =
+                        self.denied_while_running(&evaluator, &single_use, app, at)
+                {
+                    verdict = self.verdict(front, app, &decision, &id);
+                    limit_id = id;
+                }
+                self.note_verdict(verdict, app, &limit_id, at);
+            }
             let stays = matches!(verdict, Verdict::RanBefore | Verdict::FirstInFront);
             if stays && !denied.has_opened {
                 ran_on.push(limit_id);
@@ -1525,6 +1574,7 @@ impl DaemonAgent {
         }
         self.limit_watch
             .note_denied(ran_on.iter().map(String::as_str));
+        self.follow_notices(&evaluator, &single_use, in_front, !sample.idle, at);
 
         let Some((app, front)) = in_front else {
             return;
@@ -1540,6 +1590,65 @@ impl DaemonAgent {
         self.closing.note_front(front.0, app, categorize_app(app).0);
     }
 
+    /// Go on with the notices for the apps that ran before they were denied. `is_in_use` is whether the user is there.
+    fn follow_notices(
+        &mut self,
+        evaluator: &PolicyEvaluator,
+        single_use: &PolicyEvaluator,
+        in_front: Option<(&AppId, (&FrontProcess, bool))>,
+        is_in_use: bool,
+        at: Moment,
+    ) {
+        if !self.gives_notice || self.released || self.unenrolled {
+            return;
+        }
+        if let Some((app, (front, by_name))) = in_front {
+            let category = categorize_app(app).0.as_str();
+            let is_covered = evaluator
+                .strict_rule_for(app.as_str(), &[category])
+                .is_some();
+            self.closing.remember(front, app, by_name, is_covered);
+        }
+        let apps = self.closing.notices().apps();
+        let denied: Vec<(AppId, String)> = apps
+            .into_iter()
+            .filter_map(|app| {
+                let (_, limit_id) = self.denied_while_running(evaluator, single_use, &app, at)?;
+                Some((app, limit_id))
+            })
+            .collect();
+        let denied_by = |app: &AppId| {
+            let denied = denied.iter().find(|(denied, _)| denied == app);
+            denied.map(|(_, limit_id)| limit_id.clone())
+        };
+        let front = in_front.map(|(app, (front, _))| (front, app));
+        let can_close = self.limit_watch.helper_works();
+        self.closing
+            .follow_notices(front, can_close, is_in_use, denied_by);
+        // A notice that was given has to outlive the daemon.
+        self.usage_unsaved |= self.closing.take_unsaved();
+    }
+
+    /// Why `app` may not go on, if it runs already, and the limit or curfew that says so. A grant whose use has not begun
+    /// yet lets it run, and this does not begin it.
+    fn denied_while_running(
+        &self,
+        evaluator: &PolicyEvaluator,
+        single_use: &PolicyEvaluator,
+        app: &AppId,
+        at: Moment,
+    ) -> Option<(Decision, String)> {
+        let categories = [categorize_app(app).0.as_str()];
+        let decision = self
+            .app_limits
+            .recheck_running(evaluator, app.as_str(), &categories, at);
+        if has_grant_to_use(single_use, self.dns_proxy.grant_ledger(), app.as_str(), at) {
+            return None;
+        }
+        let limit_id = rule_that_denied(evaluator, app, &decision)?;
+        Some((decision, limit_id))
+    }
+
     /// The process in front opened although `app` might not, and still runs. Close it unless it may have opened by now.
     fn judge_open_again(
         &mut self,
@@ -1551,7 +1660,8 @@ impl DaemonAgent {
     ) {
         match self.denied_when_opened(evaluator, single_use, app, at) {
             Some((decision, limit_id)) => {
-                self.judge(front, app, &decision, &limit_id, at);
+                let verdict = self.verdict(front, app, &decision, &limit_id);
+                self.note_verdict(verdict, app, &limit_id, at);
             }
             None => self.closing.let_go(app),
         }
@@ -1575,30 +1685,32 @@ impl DaemonAgent {
         Some((decision, limit_id))
     }
 
-    /// Find out whether the process in front has to be closed because `decision` denies `app`, and note what already
-    /// speaks against it.
-    fn judge(
+    /// Whether the process in front has to be closed because `decision` denies `app`.
+    fn verdict(
         &mut self,
         (front, by_name): (&FrontProcess, bool),
         app: &AppId,
         decision: &Decision,
         limit_id: &str,
-        at: Moment,
     ) -> Verdict {
         let Some(policy) = &self.active_policy else {
             return Verdict::RanBefore;
         };
-        let category = categorize_app(app).0;
         let denied = Denied {
             app,
-            category,
+            category: categorize_app(app).0,
             by_name,
             decision,
             limit_id,
             apps: &policy.apps,
             can_close: self.limit_watch.helper_works(),
+            gives_notice: self.gives_notice,
         };
-        let verdict = self.closing.judge(front, &denied);
+        self.closing.judge(front, &denied)
+    }
+
+    /// Note what already speaks against closing `app`, or against that it helps.
+    fn note_verdict(&mut self, verdict: Verdict, app: &AppId, limit_id: &str, at: Moment) {
         match verdict {
             Verdict::Refused => {
                 self.limit_watch
@@ -1611,11 +1723,11 @@ impl DaemonAgent {
             Verdict::CloseAgain => {
                 self.limit_watch
                     .note_failed(limit_id, LimitProblemReason::StillRunning);
-                self.app_limits.went_past(app, &[category.as_str()], at);
+                self.app_limits
+                    .went_past(app, &[categorize_app(app).0.as_str()], at);
             }
-            Verdict::RanBefore | Verdict::Close | Verdict::Wait => {}
+            Verdict::RanBefore | Verdict::HasNotice | Verdict::Close | Verdict::Wait => {}
         }
-        verdict
     }
 
     /// Note which apps and categories are denied now, in front or not. A grant whose use has not begun yet lets its app
@@ -1629,9 +1741,7 @@ impl DaemonAgent {
         let Some(policy) = &self.active_policy else {
             return;
         };
-        let uses = self.dns_proxy.grant_ledger().uses();
-        let uses = uses.borrow();
-        let now = at.clock.trusted_now();
+        let ledger = self.dns_proxy.grant_ledger();
         let granted = self.active_grants.iter().filter_map(|g| match &g.scope {
             GrantScope::AllowApp(app) => Some(app.as_str()),
             _ => None,
@@ -1642,9 +1752,8 @@ impl DaemonAgent {
                 let own = AppId::try_from(app.to_owned()).map(|app| categorize_app(&app).0);
                 let category = category.or_else(|| own.ok().map(AppCategory::as_str));
                 let categories: Vec<&str> = category.into_iter().collect();
-                let mut grants = single_use.active_app_grants(app, at.clock);
                 tracker.may_run(evaluator, app, &categories, at)
-                    || grants.any(|grant| uses.of(grant, now) != GrantUse::Spent)
+                    || has_grant_to_use(single_use, ledger, app, at)
             });
     }
 
@@ -2828,6 +2937,20 @@ fn rule_that_denied(
         _ => limit_that_denied(decision),
     };
     id.map(str::to_owned)
+}
+
+/// Whether there is a single-use grant for `app` whose use goes on or has not begun. This does not begin it.
+fn has_grant_to_use(
+    single_use: &PolicyEvaluator,
+    ledger: &GrantLedger,
+    app: &str,
+    at: Moment,
+) -> bool {
+    let uses = ledger.uses();
+    let uses = uses.borrow();
+    let now = at.clock.trusted_now();
+    let mut grants = single_use.active_app_grants(app, at.clock);
+    grants.any(|grant| uses.of(grant, now) != GrantUse::Spent)
 }
 
 /// The first single-use grant for `app` whose use begins or runs, recorded in `ledger`.

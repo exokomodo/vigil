@@ -17,6 +17,7 @@ use crate::app_limits::AppLimitTracker;
 use crate::journal::{JOURNAL_FILE, Journal};
 use crate::learning_week::LearningWeek;
 use crate::limit_watch::LimitWatch;
+use crate::notices::Notices;
 use crate::outbox::Outbox;
 use crate::usage_today::UsageDay;
 
@@ -191,6 +192,9 @@ pub struct DaemonState {
     /// Whether strict limits can be enforced, and what was last reported about it.
     #[serde(default)]
     pub limit_watch: LimitWatch,
+    /// The notices that running programs got before they are closed.
+    #[serde(default)]
+    pub notices: Notices,
     /// Whether a verified release ended enforcement. Only the final report is still to be sent.
     pub released: bool,
     /// Whether the server answered that the report of that release does not count.
@@ -242,6 +246,7 @@ impl DaemonState {
             extension_reported: None,
             categories_reported: None,
             limit_watch: LimitWatch::default(),
+            notices: Notices::default(),
             released: false,
             release_not_counted: false,
             stopped_cleanly: false,

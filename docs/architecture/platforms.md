@@ -276,7 +276,8 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   profiles are such policies.
 - `apps.deny`, curfew schedules and `apps.limits` are evaluated by `PolicyEvaluator::evaluate_app_with_usage`.
   On Linux limits and curfews are **measured, reported and enforced in part**: the daemon
-  [closes an app that is opened although it is denied](#closing-apps-on-linux), and leaves one open that ran before (#262).
+  [closes an app that is opened although it is denied](#closing-apps-on-linux), and one that ran before after a notice, if
+  notices were set up.
   An app in `apps.deny` is not closed. [App limits on Linux](#linux) has the details. The Android app blocks
   [what is blocked at every hour](#blocked-apps-on-android) and nothing else of this section. The Apple shims do not evaluate it.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
@@ -390,9 +391,9 @@ enforced](./protocol.md#whether-app-limits-are-enforced) (`limit_watch.rs`):
 - **`foreground_unknown`** if the daemon has not been able to read for more than five minutes what is in front, or on X11 whose
   window it is. An idle or locked session and the sign-in screen count as read. A helper that works does not hide this.
 - **`still_running`** with the ID of the limit if two samples in a row find an app that goes on past its budget, in its blocked
-  hours or in its curfew. Also if the helper could not end it, if it changed its name three times when it was to be closed, and
+  hours or in its curfew, unless it has a notice. Also if the helper could not end it, if it changed its name three times when it was to be closed, and
   if it was closed three times within five minutes and is back. And at once if the app is denied when it comes to the front
-  and its process, which ran before, is in front as this app for the first time.
+  and its process, which ran before, is in front as this app for the first time, unless it gets a notice.
 - **`refused`** with the ID of the limit if the helper or the daemon refused to close the app. For a limit that names a program
   which is never closed, such as a terminal, the daemon says so at once and not only when the limit is reached.
 - **Each limit has its own entry**, which ends only when an app was closed for that very limit. A passed self-test does not end
@@ -400,10 +401,10 @@ enforced](./protocol.md#whether-app-limits-are-enforced) (`limit_watch.rs`):
 - Each problem is reported once for each policy, also after a restart. The console shows the latest report, so a problem
   that lasts is told again when a later one has ended.
 - **That limits are enforced** is said only if none of these problems is left, the helper passed its self-test, a program was
-  seen in front, and the daemon can do everything that the strict rules of the policy ask for. So far that is true only of a
-  policy whose strict limits have nothing but opens and a cool-down, for named apps or for `category:browsers`. With a strict
-  daily budget, blocked hours or a curfew the console never shows "Enforced", because a running app stays open. If there was
-  no problem either, it shows "Unknown". If one has ended, it goes on showing that one.
+  seen in front, and the daemon can do everything that the strict rules of the policy ask for. That is true only of a
+  policy whose strict limits and curfews are for named apps or for `category:browsers`, and whose strict limits do not include
+  websites. With a strict daily budget, blocked hours or a curfew [notices](#the-notice-before-an-app-closes) have to be set up too, because
+  otherwise a running app stays open. If that is missing and there was no problem either, it shows "Unknown". If one has ended, it goes on showing that one.
 
 - A session starts when a sample finds the app in the foreground, and ends when one finds another app, no app, an
   idle or locked session, or nobody signed in. It then ended when the app was last seen, and the cool-down counts from
@@ -441,15 +442,16 @@ enforced](./protocol.md#whether-app-limits-are-enforced) (`limit_watch.rs`):
 ### Closing apps on Linux
 
 If a strict limit or a curfew denies the app in front, the daemon asks its window to close, and 10 seconds later orders
-[the helper](#the-helper-that-ends-programs) to end its process (`app_closing.rs`). **It closes only an app that was opened
-although it was denied already.** Nothing can warn the user before an app closes yet (#262), so one that runs when its
-budget is used up or its curfew begins stays open, and the ally hears that it did.
+[the helper](#the-helper-that-ends-programs) to end its process (`app_closing.rs`). An app that was opened
+although it was denied already closes at once. One that runs when its budget is used up or its curfew begins gets
+[a notice of 60 seconds](#the-notice-before-an-app-closes) first. **If no notices were set up, that one stays open**, and the ally
+hears that it did.
 
 - **When the process started decides**, by the kernel's clock. For a budget, blocked hours, a curfew and a clock that is not
   trusted, it has to have started after the first look at which the app was denied, without a break since. For the opens and the
   cool-down, it has to have started after an app of the limit was last in front. Coming back to a window that was open all the
   time closes nothing.
-- **In doubt it stays.** That is so for whatever started before the daemon did, during a sleep, or while the foreground was
+- **In doubt it counts as one that ran before.** That is so for whatever started before the daemon did, during a sleep, or while the foreground was
   or the local time was unknown. The daemon also checks that the process in front has not ended meanwhile.
 - **Which process it is** comes from the X server or from the session, never from the window itself. The daemon takes hold of the
   process at once, and decides and orders by what it read then.
@@ -473,9 +475,40 @@ budget is used up or its curfew begins stays open, and the ally hears that it di
 - The log has the number of the process, the ID of the limit and the answer, never the app.
 
 **What it does not do:** it takes up to 15 seconds to notice an app, and gives it 10 seconds to close, so one that is opened again is there for up to half a minute. The user
-is not told why it closed. Only the window with the focus counts, so an app on a second screen is neither measured nor closed
+is not told afterwards why it closed (#529). Only the window with the focus counts, so an app on a second screen is neither measured nor closed
 while another one is in use. A program that runs as root is refused, and nothing closes a website. No soft limit closes
 anything, and an `allow_app` grant for the app or a pause keeps it open.
+
+### The notice before an app closes
+
+With `--notice-socket` or `VIGIL_NOTICE_SOCKET` an app that ran before it was denied is closed too (`notices.rs`). This is an
+option, so that no app closes without a word on a computer where nobody set up a way to say so.
+
+- **60 seconds, once for each process and each limit or curfew.** It is for a daily budget, blocked hours, a curfew and a limit
+  that the device could not count. The opens and the cool-down never close an app that runs. If a grant arrives, the notice goes
+  away. If the grant ends while the app still runs, it closes without a second notice.
+- **The time runs whatever happens.** It is counted by the kernel's clock, goes on during sleep and through a restart of the
+  daemon, and does not depend on whether anybody showed the notice.
+- **Then it is closed** as described above: its window is asked, and 10 seconds later the order follows. That is so too if another
+  window is in front by then, or if nobody can tell what is. A session on Wayland can ask only the window in front, so there
+  another one is not asked. If only the window belongs to the app, it is asked when it is in front again.
+- **It covers what is in front and what was.** The daemon remembers the last 32 processes that were in front as an app which a
+  strict limit or a curfew covers. When such an app is denied, each of them gets its notice, also behind another window. That
+  list is not saved, reported or logged. An app that was not in front since the daemon started, or since the rule covers it,
+  gets its notice when it is next in front. So does one of which only the window belongs to the app.
+- **A first notice behind another window waits for the user.** While the session is idle or locked, while another account
+  uses the screen, or while nobody can tell what is in front, it does not begin.
+- **No notice is given** if the app would not be closed: a program that Vigil never closes, or while the helper does not work.
+- **Use during the notice** counts as time and is not reported as going past the limit.
+
+`vigil-daemon show-notices` runs in the session, as the user, asks every three seconds and shows each notice once, over the
+notifications of the desktop (`notice_link.rs`). An account gets only the notices about its own session, and only while that
+session is the last one seen in front. All others, root included, get an empty list. The answer holds a random ID, the name of
+the app and the seconds left. It does not name the limit. The log names neither the app nor the account. The desktop is asked
+not to keep the notification, but some programs that show them, such as `mako`, keep it in their history.
+
+If the socket cannot be opened, notices count as not set up. The warning five minutes before and a message after an app was
+closed are still missing (#529).
 
 ### What is left of a daily limit
 

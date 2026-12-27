@@ -38,6 +38,12 @@ impl FrontProcess {
         None
     }
 
+    /// Whether it has the name that it had. Nobody can tell.
+    #[must_use]
+    pub const fn has_same_name(&self) -> bool {
+        false
+    }
+
     /// Whether it has ended. Nobody can tell that it has not.
     #[must_use]
     pub const fn has_ended(&self) -> bool {

@@ -407,10 +407,18 @@ mod socket {
         account: u32,
         answer: impl Fn(bool) -> A,
     ) {
+        serve_accounts(listener, |asking| answer(asking == account || asking == 0)).await;
+    }
+
+    /// As [`serve_account`], for all accounts. `answer` gets the one that asks.
+    pub(crate) async fn serve_accounts<A: Serialize>(
+        listener: UnixListener,
+        answer: impl Fn(u32) -> A,
+    ) {
         loop {
             // One after the other. Whoever may not read gets a few bytes, which nobody has to wait for.
             let answered = match listener.accept().await {
-                Ok((stream, _)) => send(stream, account, &answer).await,
+                Ok((stream, _)) => send(stream, &answer).await,
                 Err(err) => {
                     // Often too many open files, which passes.
                     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -425,11 +433,10 @@ mod socket {
 
     async fn send<A: Serialize>(
         mut stream: UnixStream,
-        account: u32,
-        answer: impl Fn(bool) -> A,
+        answer: impl Fn(u32) -> A,
     ) -> io::Result<()> {
         let asking = stream.peer_cred()?.uid();
-        let json = serde_json::to_vec(&answer(asking == account || asking == 0))?;
+        let json = serde_json::to_vec(&answer(asking))?;
         timeout(PATIENCE, stream.write_all(&json)).await?
     }
 
@@ -454,6 +461,8 @@ mod socket {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) use socket::serve_accounts;
 #[cfg(unix)]
 pub use socket::{account_id, ask_usage, offer_usage, serve_usage};
 #[cfg(unix)]

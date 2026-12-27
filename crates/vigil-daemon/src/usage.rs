@@ -81,6 +81,8 @@ pub const CLOSE_WINDOW: &str = "close";
 pub enum FrontWindow {
     /// On an X server.
     X11 {
+        /// The account whose session it is.
+        account: u32,
         /// The address of the server.
         display: String,
         /// The number of the window.
@@ -95,6 +97,16 @@ pub enum FrontWindow {
         /// The class that the window gives itself.
         class: Option<String>,
     },
+}
+
+impl FrontWindow {
+    /// The account whose session the window is in.
+    #[must_use]
+    pub const fn account(&self) -> u32 {
+        match self {
+            Self::X11 { account, .. } | Self::Session { account, .. } => *account,
+        }
+    }
 }
 
 /// The account that sent a report, and the ID of its session.
@@ -187,9 +199,9 @@ impl SessionReports {
     #[must_use]
     pub fn ask_to_close(&self, process: &FrontProcess, pid: u32, until: Instant) -> bool {
         match &process.window {
-            Some(FrontWindow::X11 { display, window }) => {
-                ask_x11_to_close(display, *window, pid).is_some()
-            }
+            Some(FrontWindow::X11 {
+                display, window, ..
+            }) => ask_x11_to_close(display, *window, pid).is_some(),
             Some(FrontWindow::Session {
                 account,
                 session,
@@ -314,6 +326,7 @@ pub fn sample_foreground(
         utc_offset_min,
     };
     process.window = window_number(&window).map(|window| FrontWindow::X11 {
+        account,
         display: display.to_owned(),
         window,
     });
