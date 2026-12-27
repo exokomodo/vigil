@@ -520,7 +520,8 @@ END
   step "Recover from a hang"
   # The process exists but does nothing, so only the watchdog of 30 seconds can notice.
   recovers STOP 60
-  journalctl --no-pager --unit "${unit}" | grep -qi "watchdog timeout" || fail "something else ended it"
+  # Not a pipe: grep -q stops at the first match, and journalctl then fails while it still writes.
+  grep -qi "watchdog timeout" <(journalctl --no-pager --unit "${unit}") || fail "something else ended it"
   ok "the watchdog ended it"
 
   step "Upgrade from a version without the helper that ends programs"
