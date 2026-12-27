@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,8 +15,8 @@ use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{Socket, SocketBuffer, State};
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, Ipv4Address, Ipv6Address};
 use vigil_core::{
-    build_test_client_hello_handshake, build_test_quic_initial_packet,
-    build_test_quic_initial_part, wrap_tls_records,
+    CLASS_IN, DnsMessage, DnsRecord, TYPE_A, build_query, build_test_client_hello_handshake,
+    build_test_quic_initial_packet, build_test_quic_initial_part, wrap_tls_records,
 };
 
 use crate::engine::{Outside, leads_there};
@@ -472,7 +472,7 @@ fn a_greeting_without_a_name_is_asked_about_too() {
 fn on_other_ports_the_app_waits_until_the_server_answers() {
     let (relay, opened) = relay_to(echo(), Limits::default());
     let mut phone = Phone::new(&relay, Trouble::default());
-    let app = phone.connect("[2001:db8::1]:80");
+    let app = phone.connect("[2001:db8::1]:8080");
     let mut asked = None;
     phone.until("a question", |phone| {
         asked = phone.relay.next_question(Duration::ZERO);
@@ -483,7 +483,7 @@ fn on_other_ports_the_app_waits_until_the_server_answers() {
     assert_eq!(opened.load(Ordering::SeqCst), 0);
     let asked = asked.expect("question");
     assert_eq!(asked.site_name, None);
-    assert_eq!(asked.destination.port(), 80);
+    assert_eq!(asked.destination.port(), 8080);
     relay.answer(asked.connection, true);
     assert_eq!(phone.exchange(app, b"GET /"), b"GET /");
 
@@ -492,8 +492,214 @@ fn on_other_ports_the_app_waits_until_the_server_answers() {
     let (relay, _) = relay_to(gone.expect("address"), Limits::default());
     let _questions = allow_all(&relay);
     let mut phone = Phone::new(&relay, Trouble::default());
-    let app = phone.connect("192.0.2.1:80");
+    let app = phone.connect("192.0.2.1:8080");
     phone.until_reset(app);
+}
+
+/// Keeps what each connection sent, and says `first` before that.
+fn listener(first: &'static [u8]) -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&received);
+    let address = server(move |mut stream| {
+        stream.write_all(first).expect("write");
+        let mut buffer = [0; 1_024];
+        while let Ok(length @ 1..) = stream.read(&mut buffer) {
+            let mut kept = kept.lock().expect("lock");
+            kept.extend_from_slice(&buffer[..length]);
+        }
+    });
+    (address, received)
+}
+
+fn next_question(phone: &mut Phone) -> Question {
+    let mut asked = None;
+    phone.until("a question", |phone| {
+        asked = phone.relay.next_question(Duration::ZERO);
+        asked.is_some()
+    });
+    asked.expect("question")
+}
+
+const REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: Example.org\r\n\r\n";
+
+#[test]
+fn the_name_is_decided_on_at_every_port_before_the_server_gets_a_byte() {
+    let hello = greeting(Some("Example.org"));
+    for (destination, first) in [
+        ("192.0.2.1:80", REQUEST),
+        ("192.0.2.1:80", &hello),
+        ("[2001:db8::1]:8443", &hello),
+    ] {
+        for allowed in [true, false] {
+            let (server, received) = listener(b"");
+            let (relay, _) = relay_to(server, Limits::default());
+            let mut phone = Phone::new(&relay, Trouble::default());
+            let app = phone.connect(destination);
+            let asked = next_question(&mut phone);
+            assert_eq!(asked.site_name, None);
+            relay.answer(asked.connection, true);
+            phone.until_state(app, State::Established);
+            let (start, rest) = first.split_at(20);
+            phone.socket(app).send_slice(start).expect("send");
+            phone.run_for(NOT);
+            assert_eq!(relay.next_question(Duration::ZERO), None);
+            phone.socket(app).send_slice(rest).expect("send");
+            let asked = next_question(&mut phone);
+            assert_eq!(asked.site_name.as_deref(), Some("example.org"));
+            phone.run_for(NOT);
+            assert_eq!(received.lock().expect("lock").len(), 0);
+            relay.answer(asked.connection, allowed);
+            if allowed {
+                phone.until("all of it", |_| {
+                    received.lock().expect("lock").len() == first.len()
+                });
+            } else {
+                phone.until_reset(app);
+                phone.run_for(NOT);
+                assert_eq!(received.lock().expect("lock").len(), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_server_that_speaks_first_is_heard_at_once() {
+    let (server, received) = listener(b"220 ready");
+    let (relay, _) = relay_to(server, Limits::default());
+    let questions = allow_all(&relay);
+    let mut phone = Phone::new(&relay, Trouble::default());
+    let app = phone.connect("192.0.2.1:25");
+    let mut heard = Vec::new();
+    phone.until("the server", |phone| {
+        read_all(phone.socket(app), &mut heard);
+        heard == b"220 ready"
+    });
+    phone.socket(app).send_slice(b"EHLO me").expect("send");
+    phone.until("the app", |_| *received.lock().expect("lock") == b"EHLO me");
+    assert_eq!(questions.try_iter().count(), 1);
+}
+
+#[test]
+fn an_unclear_start_ends_the_connection_and_the_server_gets_nothing() {
+    let limits = Limits {
+        greeting: Duration::from_millis(300),
+        ..Limits::default()
+    };
+    let (server, received) = listener(b"");
+    let (relay, _) = relay_to(server, limits);
+    let _questions = allow_all(&relay);
+    let mut phone = Phone::new(&relay, Trouble::default());
+    let hello = greeting(Some("example.org"));
+    let two = b"GET / HTTP/1.1\r\nHost: a.test\r\nHost: b.test\r\n\r\n";
+    let mut long = b"GET /".to_vec();
+    long.resize(20_000, b'a');
+    for (destination, first) in [
+        ("192.0.2.1:80", &two[..]),
+        ("192.0.2.1:80", &REQUEST[..30]),
+        ("192.0.2.1:80", &long),
+        ("192.0.2.1:993", &hello[..60]),
+    ] {
+        for ends in [false, true] {
+            let app = phone.connect(destination);
+            phone.until_state(app, State::Established);
+            phone.socket(app).send_slice(first).expect("send");
+            if ends {
+                phone.socket(app).close();
+            }
+            phone.until_reset(app);
+        }
+    }
+    assert_eq!(received.lock().expect("lock").len(), 0);
+    // One that says nothing waits for the server, and may end.
+    let app = phone.connect("192.0.2.1:80");
+    phone.until_state(app, State::Established);
+    phone.run_for(limits.greeting * 2);
+    assert_eq!(phone.socket(app).state(), State::Established);
+    phone.socket(app).close();
+    phone.until("its end", |phone| phone.relay.status().open == 0);
+}
+
+#[test]
+fn a_change_while_the_name_is_decided_on_asks_again_with_the_name() {
+    let (server, received) = listener(b"");
+    let (relay, _) = relay_to(server, Limits::default());
+    let mut phone = Phone::new(&relay, Trouble::default());
+    let app = phone.connect("192.0.2.1:80");
+    let asked = next_question(&mut phone);
+    relay.answer(asked.connection, true);
+    phone.until_state(app, State::Established);
+    // This one is asked before the name is there, so its answer lets nothing through.
+    relay.recheck();
+    let without = next_question(&mut phone);
+    assert_eq!(without.site_name, None);
+    phone.socket(app).send_slice(REQUEST).expect("send");
+    phone.run_for(NOT);
+    relay.answer(without.connection, true);
+    let with = next_question(&mut phone);
+    assert_eq!(with.site_name.as_deref(), Some("example.org"));
+    phone.run_for(NOT);
+    assert_eq!(received.lock().expect("lock").len(), 0);
+    relay.answer(with.connection, false);
+    phone.until_reset(app);
+}
+
+/// An answer for `name` with one address.
+fn dns_answer(name: &str, address: [u8; 4]) -> DnsMessage {
+    let query = build_query(1, name, TYPE_A).expect("query");
+    let mut answer = DnsMessage::parse(&query).expect("readable");
+    answer.answers.push(DnsRecord {
+        name: name.to_owned(),
+        rtype: TYPE_A,
+        rclass: CLASS_IN,
+        ttl: 60,
+        rdata: address.to_vec(),
+    });
+    answer
+}
+
+#[test]
+fn a_question_has_the_names_of_the_address_and_public_ones_without_are_counted() {
+    let (relay, _) = relay_to(echo(), Limits::default());
+    let mut phone = Phone::new(&relay, Trouble::default());
+    for name in ["a.test", "b.test"] {
+        let answer = dns_answer(name, [192, 0, 2, 1]);
+        relay.remember_names(&answer).expect("readable");
+    }
+    // The memory is not lost with the connections.
+    relay.shared.panic_next.store(true, Ordering::Relaxed);
+    relay.recheck();
+    phone.until("a restart", |phone| phone.relay.status().restarts == 1);
+
+    let mut open = |destination: &str, allowed| {
+        let app = phone.connect(destination);
+        if destination.ends_with(":443") {
+            phone.until_state(app, State::Established);
+            phone.socket(app).send_slice(&greeting(None)).expect("send");
+        }
+        let asked = next_question(&mut phone);
+        relay.answer(asked.connection, allowed);
+        if allowed {
+            phone.until_state(app, State::Established);
+            // The same connection counts once.
+            relay.recheck();
+            let again = next_question(&mut phone);
+            assert_eq!(again.address_names, asked.address_names);
+            relay.answer(again.connection, true);
+            phone.run_for(NOT);
+            phone.socket(app).abort();
+            phone.until("its end", |phone| phone.relay.status().open == 0);
+        } else {
+            phone.until_reset(app);
+        }
+        (asked.address_names, relay.status().unnamed)
+    };
+    let both = vec!["a.test".to_owned(), "b.test".to_owned()];
+    assert_eq!(open("192.0.2.1:25", true), (both.clone(), 0));
+    assert_eq!(open("192.0.2.1:443", true), (both, 0));
+    assert_eq!(open("192.0.2.2:25", false), (vec![], 0));
+    assert_eq!(open("192.0.2.2:25", true), (vec![], 1));
+    assert_eq!(open("192.0.2.2:443", true), (vec![], 2));
+    assert_eq!(open("192.168.1.9:631", true), (vec![], 2));
 }
 
 #[test]
@@ -589,7 +795,7 @@ fn a_lost_end_is_sent_again() {
     let mut phone = Phone::new(&relay, Trouble::default());
     phone.out.lose_fins = 2;
     phone.back.lose_fins = 2;
-    let app = phone.connect("192.0.2.1:80");
+    let app = phone.connect("192.0.2.1:8080");
     let received = phone.exchange(app, b"all of it");
     assert_eq!(received, b"all of it");
     phone.until("the end", |phone| phone.relay.status().open == 0);
@@ -607,7 +813,7 @@ fn each_side_can_stop_sending_before_the_other() {
     let (relay, _) = relay_to(after_the_app, Limits::default());
     let _questions = allow_all(&relay);
     let mut phone = Phone::new(&relay, Trouble::default());
-    let app = phone.connect("192.0.2.1:80");
+    let app = phone.connect("192.0.2.1:8080");
     let received = phone.exchange(app, b"done");
     assert!(received == bytes(200_000), "{} bytes", received.len());
 
@@ -622,7 +828,7 @@ fn each_side_can_stop_sending_before_the_other() {
     let (relay, _) = relay_to(before_the_app, Limits::default());
     let _questions = allow_all(&relay);
     let mut phone = Phone::new(&relay, Trouble::default());
-    let app = phone.connect("192.0.2.1:80");
+    let app = phone.connect("192.0.2.1:8080");
     phone.until_state(app, State::CloseWait);
     phone.socket(app).send_slice(b"still here").expect("send");
     phone.socket(app).close();
@@ -669,7 +875,7 @@ fn a_reset_ends_the_other_side_too() {
     let (relay, _) = relay_to(waits, Limits::default());
     let _questions = allow_all(&relay);
     let mut phone = Phone::new(&relay, Trouble::default());
-    let app = phone.connect("192.0.2.1:80");
+    let app = phone.connect("192.0.2.1:8080");
     phone.until_state(app, State::Established);
     phone.socket(app).send_slice(b"x").expect("send");
     phone.run_for(NOT);
@@ -685,7 +891,7 @@ fn a_reset_ends_the_other_side_too() {
     let (relay, _) = relay_to(resets, Limits::default());
     let _questions = allow_all(&relay);
     let mut phone = Phone::new(&relay, Trouble::default());
-    let app = phone.connect("192.0.2.1:80");
+    let app = phone.connect("192.0.2.1:8080");
     phone.until_state(app, State::Established);
     phone.socket(app).send_slice(b"unread").expect("send");
     phone.until_reset(app);
@@ -777,7 +983,7 @@ fn connections_over_the_limit_are_refused_and_there_is_room_again_later() {
     let (relay, opened) = relay_to(echo(), limits);
     let _questions = allow_all(&relay);
     let mut phone = Phone::new(&relay, Trouble::default());
-    let apps: Vec<_> = (0..60).map(|_| phone.connect("192.0.2.1:80")).collect();
+    let apps: Vec<_> = (0..60).map(|_| phone.connect("192.0.2.1:8080")).collect();
     phone.until("every answer", |phone| {
         apps.iter()
             .all(|&app| phone.socket(app).state() != State::SynSent)
@@ -793,7 +999,7 @@ fn connections_over_the_limit_are_refused_and_there_is_room_again_later() {
         assert_eq!(phone.exchange(app, b"hello"), b"hello");
     }
     phone.until("no connection", |phone| phone.relay.status().open == 0);
-    let app = phone.connect("192.0.2.1:80");
+    let app = phone.connect("192.0.2.1:8080");
     assert_eq!(phone.exchange(app, b"again"), b"again");
 }
 
@@ -950,7 +1156,7 @@ fn after_an_error_inside_all_connections_end_and_new_ones_work() {
     let (relay, _) = relay_to(waits, Limits::default());
     let questions = allow_all(&relay);
     let mut phone = Phone::new(&relay, Trouble::default());
-    let app = phone.connect("192.0.2.1:80");
+    let app = phone.connect("192.0.2.1:8080");
     phone.until_state(app, State::Established);
     relay.shared.panic_next.store(true, Ordering::Relaxed);
     relay.recheck();
@@ -959,7 +1165,7 @@ fn after_an_error_inside_all_connections_end_and_new_ones_work() {
     assert_eq!(relay.status().restarts, 1);
     phone.socket(app).send_slice(b"hello?").expect("send");
     phone.until_reset(app);
-    let app = phone.connect("192.0.2.1:80");
+    let app = phone.connect("192.0.2.1:8080");
     assert_eq!(phone.exchange(app, b"again"), b"again");
     let ids: HashSet<_> = questions.try_iter().map(|q| q.connection).collect();
     assert_eq!(ids.len(), 2, "numbers are not used twice");

@@ -195,6 +195,7 @@ const EVENT_KIND_LABELS: Record<string, string> = {
   APP_NOT_BLOCKED: "Blocked app can be opened, or not checked",
   USAGE_NOT_MEASURED: "Time in apps not measured",
   OTHER_PROFILE_FOUND: "Another user or profile on the phone, or not checked",
+  UNNAMED_CONNECTIONS: "Connections to addresses without a site name, in a day",
   BYPASS_DOH_ATTEMPT: "Encrypted DNS bypass blocked",
   BYPASS_VPN_ATTEMPT: "Unapproved VPN or Tor blocked",
   BYPASS_QUIC_ATTEMPT: "QUIC bypass blocked",

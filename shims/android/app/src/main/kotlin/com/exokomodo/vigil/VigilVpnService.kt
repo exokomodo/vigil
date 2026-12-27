@@ -317,7 +317,6 @@ class VigilVpnService : VpnService() {
         missingPolicyReported.set(false)
         dnsHealth.reset()
         val network = VigilUnderlyingNetwork(this).also { underlying = it }
-        dns = VigilDnsForwarder(decisions, ::snapshot, network::path, dnsHealth, VigilUpstreamFailureReporter::report)
 
         // Otherwise its connections would come back in here.
         if (staysOutside) {
@@ -325,6 +324,14 @@ class VigilVpnService : VpnService() {
         } else {
             VigilFfiErrorReporter.report(this, VigilFfiOperation.RELAY, "Vigil's own traffic goes into the tunnel")
         }
+        dns = VigilDnsForwarder(
+            decisions,
+            ::snapshot,
+            network::path,
+            dnsHealth,
+            VigilUpstreamFailureReporter::report,
+            relay = { relay?.id },
+        )
         VigilRuntimeState.onChange = { relay?.recheck() }
 
         readerThread = Thread({ pumpTunPackets(pfd) }, "vigil-tun-reader").apply {
@@ -360,8 +367,13 @@ class VigilVpnService : VpnService() {
         running.set(false)
         VigilRuntimeState.onChange = {}
         // Before the tunnel goes, because it writes to it.
-        relay?.close()
-        relay = null
+        synchronized(unnamedOfEndedRelays) {
+            relay?.let { ended ->
+                unnamedOfEndedRelays.add(unnamedOf(ended))
+                ended.close()
+            }
+            relay = null
+        }
         runCatching { tunInterface?.close() }
         tunInterface = null
         dns?.close()
@@ -459,6 +471,20 @@ class VigilVpnService : VpnService() {
 
         /** Whether DNS queries get answers. Asks for that itself if need be, so for a thread that may wait. */
         fun dnsAnswers(): Boolean? = live?.dns?.answers()
+
+        private val unnamedOfEndedRelays = mutableListOf<VigilUnnamedCount>()
+
+        /** What went to a public address that no DNS answer named, since the last call. */
+        fun takeUnnamedConnections(): VigilUnnamedCount = synchronized(unnamedOfEndedRelays) {
+            live?.relay?.let { unnamedOfEndedRelays.add(unnamedOf(it)) }
+            unnamedOfEndedRelays.fold(VigilUnnamedCount(), VigilUnnamedCount::plus).also { unnamedOfEndedRelays.clear() }
+        }
+
+        /** 0 if Rust gives an error. The relay's own thread meets the same one and reports it. */
+        private fun unnamedOf(relay: VigilRelay): VigilUnnamedCount =
+            runCatching(relay::takeUnnamed)
+                .onFailure { Log.w("VigilRelay", "connections not counted: ${it.javaClass.simpleName}") }
+                .getOrDefault(VigilUnnamedCount())
 
         /** Whether there is a tunnel and a thread that reads from it. */
         fun isTunnelRunning(): Boolean =

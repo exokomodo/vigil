@@ -131,7 +131,7 @@ class VigilDnsForwarderTest {
         limits: VigilDnsLimits = VigilDnsLimits(deadlineMs = 1_500, perServerMs = 300),
     ): VigilDnsForwarder {
         val decisions = VigilDecisions({ false }, { what, message -> problems += "$what $message" }, { findings += it })
-        return VigilDnsForwarder(decisions, VigilRuntimeState::snapshot, { path }, health, { noAnswer += it }, limits, port)
+        return VigilDnsForwarder(decisions, VigilRuntimeState::snapshot, { path }, health, { noAnswer += it }, { null }, limits, port)
             .also { open += it }
     }
 

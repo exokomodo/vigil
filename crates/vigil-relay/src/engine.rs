@@ -17,7 +17,9 @@ use crate::packet::{Ends, Link, Segment, read_datagram, read_segment};
 use crate::shared::{Question, Shared, Transport};
 use crate::udp::Flows;
 use crate::{Limits, WAKE};
-use vigil_core::{FirstStep, Greeting, MAX_GREETING_BYTES, first_step, read_greeting};
+use vigil_core::{
+    FirstStep, Greeting, MAX_GREETING_BYTES, first_step, is_public, read_first_bytes, read_greeting,
+};
 
 /// The network outside the tunnel. A test has its own.
 pub struct Outside {
@@ -53,7 +55,7 @@ impl Outside {
     }
 }
 
-/// Bytes from the app that may wait for the server. It has to hold a whole greeting.
+/// Bytes from the app that may wait for the server. It has to hold a whole greeting or HTTP head.
 const FROM_APP_BYTES: usize = 32 * 1_024;
 /// Bytes from the server that may wait for the app.
 const TO_APP_BYTES: usize = 64 * 1_024;
@@ -71,8 +73,20 @@ enum Stage {
     Asking,
     /// Allowed. The server has not answered yet.
     Connecting,
-    /// Data flows.
+    /// Data flows. What the app sends has to pass [`FirstBytes`] before.
     Open,
+}
+
+/// What the app sends first, on other ports than 443. The server gets none of it before the name in it was decided on,
+/// but may send something itself, as mail servers do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstBytes {
+    /// Not all there yet. Has how many were read, and when the first one came.
+    Waiting { read: usize, since: Option<Instant> },
+    /// They have a name, and it is being decided on.
+    Asking,
+    /// Everything is passed on.
+    Passed,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -86,6 +100,8 @@ struct Connection {
     /// Something changed after the question was asked, so its answer does not count.
     ask_again: bool,
     site_name: Option<String>,
+    address_names: Vec<String>,
+    first_bytes: FirstBytes,
     server: Option<TcpStream>,
     readable: bool,
     writable: bool,
@@ -322,6 +338,16 @@ impl Engine {
             asked: None,
             ask_again: false,
             site_name: None,
+            address_names: shared.names_of(ends.destination.ip()),
+            // Those on port 443 are read and decided on before there is a server.
+            first_bytes: if step == FirstStep::ReadGreeting {
+                FirstBytes::Passed
+            } else {
+                FirstBytes::Waiting {
+                    read: 0,
+                    since: None,
+                }
+            },
             server: None,
             readable: false,
             writable: false,
@@ -344,9 +370,7 @@ impl Engine {
     fn recheck(&mut self, shared: &Shared) {
         self.recheck_at = Instant::now() + self.limits.recheck_every;
         for (&id, connection) in &mut self.connections {
-            if connection.asked.is_some() {
-                connection.ask_again = true;
-            } else if connection.stage != Stage::Greeting {
+            if connection.stage != Stage::Greeting {
                 connection.ask(id, shared);
             }
         }
@@ -365,13 +389,19 @@ impl Engine {
             connection.ask(id, shared);
             return;
         }
-        let going_on = allowed
-            && (connection.stage != Stage::Asking
-                || connection
-                    .connect_to_server(id, &self.outside, poll)
-                    .is_ok());
-        if !going_on {
+        if !allowed {
             self.reset(id, shared);
+        } else if connection.stage == Stage::Asking {
+            let connected = connection.connect_to_server(id, &self.outside, poll);
+            if connected.is_err() {
+                self.reset(id, shared);
+            } else if connection.address_names.is_empty()
+                && is_public(connection.ends.destination.ip())
+            {
+                shared.counters.unnamed.fetch_add(1, Ordering::Relaxed);
+            }
+        } else if connection.first_bytes == FirstBytes::Asking {
+            connection.first_bytes = FirstBytes::Passed;
         }
     }
 
@@ -475,6 +505,12 @@ impl Limits {
             }
             Stage::Open => connection.last_data + self.idle,
         };
+        let end = match connection.first_bytes {
+            FirstBytes::Waiting {
+                since: Some(since), ..
+            } => end.min(since + self.greeting),
+            _ => end,
+        };
         connection
             .asked
             .map_or(end, |asked| end.min(asked + self.decision))
@@ -487,13 +523,19 @@ impl Connection {
         self.since = Instant::now();
     }
 
+    /// Have it decided on with what is known now. A question that is open already was asked with less.
     fn ask(&mut self, id: usize, shared: &Shared) {
+        if self.asked.is_some() {
+            self.ask_again = true;
+            return;
+        }
         self.asked = Some(Instant::now());
         shared.ask(Question {
             connection: id,
             destination: self.ends.destination,
             transport: Transport::Tcp,
             site_name: self.site_name.clone(),
+            address_names: self.address_names.clone(),
         });
     }
 
@@ -527,9 +569,10 @@ impl Connection {
         if matches!(state, State::Closed | State::TimeWait) {
             // Done, reset by the app, or the app does not answer. Only after a proper end the server gets the rest.
             if self.app_ended && !self.app_done && self.server.is_some() {
-                self.pass_on(socket)?;
+                self.pass_on(id, socket, shared)?;
             }
-            if self.app_done || !self.app_ended {
+            // What was not decided on is lost with the end of the connection.
+            if self.app_done || !self.app_ended || self.first_bytes != FirstBytes::Passed {
                 self.server = None;
             }
             if self.asked.take().is_some() {
@@ -540,8 +583,8 @@ impl Connection {
         match self.stage {
             Stage::Greeting => self.read_greeting(id, socket, shared),
             Stage::Asking => Ok(()),
-            Stage::Connecting => self.finish_connecting(socket),
-            Stage::Open => self.pass_on(socket),
+            Stage::Connecting => self.finish_connecting(id, socket, shared),
+            Stage::Open => self.pass_on(id, socket, shared),
         }
     }
 
@@ -554,9 +597,7 @@ impl Connection {
         let received = socket.recv_queue();
         if received > self.greeting_bytes {
             self.greeting_bytes = received;
-            let mut bytes = vec![0; received.min(MAX_GREETING_BYTES)];
-            let length = socket.peek_slice(&mut bytes).map_err(|_| Failed)?;
-            match read_greeting(&bytes[..length]) {
+            match read_greeting(&waiting_bytes(socket)?) {
                 Greeting::Complete(name) => {
                     self.site_name = name;
                     self.enter(Stage::Asking);
@@ -574,7 +615,55 @@ impl Connection {
         Ok(())
     }
 
-    fn finish_connecting(&mut self, socket: &mut Socket<'_>) -> Result<(), Failed> {
+    /// Read the name in what the app sent first, and have it decided on.
+    fn read_first_bytes(
+        &mut self,
+        id: usize,
+        socket: &mut Socket<'_>,
+        shared: &Shared,
+    ) -> Result<(), Failed> {
+        let FirstBytes::Waiting { read, since } = self.first_bytes else {
+            return Ok(());
+        };
+        let received = socket.recv_queue();
+        if received > read {
+            match read_first_bytes(self.ends.destination.port(), &waiting_bytes(socket)?) {
+                Greeting::Complete(None) => {
+                    // The decision on the address stands.
+                    self.first_bytes = FirstBytes::Passed;
+                    return Ok(());
+                }
+                Greeting::Complete(name) => {
+                    self.site_name = name;
+                    self.first_bytes = FirstBytes::Asking;
+                    self.ask(id, shared);
+                    return Ok(());
+                }
+                Greeting::Unreadable => return Err(Failed),
+                Greeting::Incomplete => {
+                    self.first_bytes = FirstBytes::Waiting {
+                        read: received,
+                        since: since.or_else(|| Some(Instant::now())),
+                    };
+                }
+            }
+        }
+        if self.app_ended {
+            if received > 0 {
+                // The rest never comes.
+                return Err(Failed);
+            }
+            self.first_bytes = FirstBytes::Passed;
+        }
+        Ok(())
+    }
+
+    fn finish_connecting(
+        &mut self,
+        id: usize,
+        socket: &mut Socket<'_>,
+        shared: &Shared,
+    ) -> Result<(), Failed> {
         let server = self.server.as_ref().ok_or(Failed)?;
         if !self.writable {
             return Ok(());
@@ -595,12 +684,19 @@ impl Connection {
         socket.pause_synack(false);
         self.enter(Stage::Open);
         self.last_data = self.since;
-        self.pass_on(socket)
+        self.pass_on(id, socket, shared)
     }
 
-    fn pass_on(&mut self, socket: &mut Socket<'_>) -> Result<(), Failed> {
+    fn pass_on(
+        &mut self,
+        id: usize,
+        socket: &mut Socket<'_>,
+        shared: &Shared,
+    ) -> Result<(), Failed> {
+        self.read_first_bytes(id, socket, shared)?;
+        let passes = self.first_bytes == FirstBytes::Passed;
         let server = self.server.as_mut().ok_or(Failed)?;
-        while self.writable && socket.can_recv() {
+        while passes && self.writable && socket.can_recv() {
             let written = socket
                 .recv(|bytes| match retry(|| server.write(bytes)) {
                     Ok(count) => (count, Ok(count)),
@@ -614,7 +710,7 @@ impl Connection {
                 Err(_) => return Err(Failed),
             }
         }
-        if self.app_ended && !socket.can_recv() && !self.app_done {
+        if passes && self.app_ended && !socket.can_recv() && !self.app_done {
             self.app_done = true;
             // The server may be gone already, which reading shows.
             let _ = server.shutdown(Shutdown::Write);
@@ -640,6 +736,14 @@ impl Connection {
         }
         Ok(())
     }
+}
+
+/// What the app sent and nobody took yet, as far as a name can be in it.
+fn waiting_bytes(socket: &mut Socket<'_>) -> Result<Vec<u8>, Failed> {
+    let mut bytes = vec![0; socket.recv_queue().min(MAX_GREETING_BYTES)];
+    let length = socket.peek_slice(&mut bytes).map_err(|_| Failed)?;
+    bytes.truncate(length);
+    Ok(bytes)
 }
 
 fn retry<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {

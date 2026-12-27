@@ -49,6 +49,11 @@ class VigilRelayTest {
     private val toApp = LinkedBlockingQueue<ByteArray>()
     private val open = mutableListOf<Closeable>()
     private var beginGrantUse: (String) -> Boolean = { false }
+    private val decisions = VigilDecisions(
+        beginGrantUse = { id -> beginGrantUse(id).also { begun += id } },
+        onError = { _, message -> problems += message },
+        onFinding = { findings += it.kind },
+    )
     private lateinit var relay: VigilRelay
 
     /** What an app does with one connection. The way to the relay loses nothing, so this never sends twice. */
@@ -153,11 +158,7 @@ class VigilRelayTest {
         VigilRuntimeState.enforce(VigilRuntimeState.verify(pins, policy, Kat.now), null)
         VigilLiveCounters.handOver { }
         relay = VigilRelay(
-            decisions = VigilDecisions(
-                beginGrantUse = { id -> beginGrantUse(id).also { begun += id } },
-                onError = { _, message -> problems += message },
-                onFinding = { findings += it.kind },
-            ),
+            decisions = decisions,
             snapshot = VigilRuntimeState::snapshot,
             toApps = { packet, length -> toApp += packet.copyOf(length) },
             onError = { trouble += it },
@@ -326,6 +327,60 @@ class VigilRelayTest {
         greet("denied.test").run { until { reset } }
         assertEquals(listOf("gr_once", "gr_once"), begun)
         assertBlocked(0)
+    }
+
+    /** What the DNS forwarder does with an answer that gives this computer's address for [site]. */
+    private fun lookUp(site: String): String {
+        val name = site.split('.').fold(ByteArray(0)) { all, label -> all + label.length.toByte() + label.toByteArray() }
+        val question = name + byteArrayOf(0, 0, 1, 0, 1)
+        fun header(flags: Int, answers: Byte) = byteArrayOf(0, 7, flags.toByte(), 0, 0, 1, 0, answers, 0, 0, 0, 0)
+        val record = byteArrayOf(0xC0.toByte(), 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4) + here.address
+        return decisions.dnsAnswer(
+            VigilRuntimeState.snapshot()!!,
+            query = header(1, 0) + question,
+            packet = header(0x81, 1) + question + record,
+            relay = relay.id,
+        )!!.getString("action")
+    }
+
+    private fun deny(site: String) {
+        val pins = VigilPolicyPins(ally.publicKey, Kat.USER_ID, Kat.deviceId, 1, null)
+        VigilRuntimeState.enforce(VigilRuntimeState.verify(pins, ally.policy(2, deny = site), Kat.now), null)
+    }
+
+    @Test
+    fun aConnectionWithoutANameIsDecidedByTheNamesOfItsAddress() {
+        assertEquals("allow", lookUp("later-denied.test"))
+        val port = serve { it.getInputStream().read() }
+        val before = App(port)
+        before.until { before.connected }
+        assertEquals(VigilUnnamedCount(), relay.takeUnnamed())
+        deny("later-denied.test")
+        before.until { before.reset }
+        assertBlocked(1)
+        val after = App(port)
+        after.until { after.reset }
+        assertBlocked(1)
+    }
+
+    @Test
+    fun theNameInTheFirstBytesIsDecidedOnAtOtherPorts() {
+        val received = LinkedBlockingQueue<Int>()
+        val port = serve { client -> received += runCatching { client.getInputStream().read() }.getOrDefault(-1) }
+        val app = App(port)
+        app.until { app.connected }
+        app.send(ACK, greeting("denied.test"))
+        app.until { app.reset }
+        assertEquals(-1, received.poll(SOON_SECS, TimeUnit.SECONDS))
+        assertBlocked(1)
+    }
+
+    @Test
+    fun connectionsWithoutANameAreHandedOverOnce() {
+        val isPublic = !here.isSiteLocalAddress
+        App(serve { it.getInputStream().read() }).run { until { connected } }
+        assertEquals(VigilUnnamedCount(if (isPublic) 1 else 0, 0), relay.takeUnnamed())
+        assertEquals(VigilUnnamedCount(), relay.takeUnnamed())
     }
 
     @Test

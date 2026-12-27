@@ -40,6 +40,7 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
                         otherProfiles(app).check()
                     }
                 }
+                unnamedConnections(app).check()
                 schedule(app, client(app).run())
             } finally {
                 pending.finish()
@@ -67,6 +68,9 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
 
         @Volatile
         private var otherProfiles: VigilOtherProfiles? = null
+
+        @Volatile
+        private var unnamedConnections: VigilUnnamedConnections? = null
 
         /** Run the client now. */
         fun runNow(context: Context) {
@@ -128,6 +132,15 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
                 VigilTelemetryBridge.queue(app),
                 ::logWarning,
             ).also { otherProfiles = it }
+
+        private fun unnamedConnections(app: Context): VigilUnnamedConnections =
+            unnamedConnections ?: VigilUnnamedConnections(
+                VigilStateStore(File(app.filesDir, "unnamed-connections.json")),
+                VigilVpnService::takeUnnamedConnections,
+                { VigilRuntimeState.snapshot()?.trustedNowUnixSecs },
+                VigilTelemetryBridge.queue(app),
+                ::logWarning,
+            ).also { unnamedConnections = it }
 
         private fun logWarning(message: String) {
             Log.w("VigilClient", message)

@@ -50,6 +50,7 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_check_other_profiles(requestJson: String): Pointer?
     fun vigil_ffi_list_apps_to_check(requestJson: String): Pointer?
     fun vigil_ffi_check_apps(requestJson: String): Pointer?
+    fun vigil_ffi_count_unnamed_connections(requestJson: String): Pointer?
     fun vigil_ffi_verify_grant(requestJson: String): Pointer?
     fun vigil_ffi_begin_grant_use(requestJson: String): Pointer?
     fun vigil_ffi_relay_start(requestJson: String): Pointer?
@@ -124,6 +125,7 @@ object VigilNative {
         grantUsesJson: String? = null,
         packet: ByteArray,
         query: ByteArray? = null,
+        relay: Long? = null,
         listPath: String? = null,
         trustedNow: Long,
         clockTampered: Boolean = false,
@@ -135,6 +137,7 @@ object VigilNative {
             .put("trusted_now", trustedNow)
             .put("clock_tampered", clockTampered)
         req.putOpt("query_b64", query?.let(Base64.getEncoder()::encodeToString))
+        req.putOpt("relay", relay)
         req.putOpt("lists_blk_path", listPath)
         req.putOpt("grant_uses", grantUsesJson?.let(::JSONObject))
         return invokeJson(req.toString()) { lib.vigil_ffi_evaluate_dns_packet(it) }
@@ -321,6 +324,10 @@ object VigilNative {
     fun checkApps(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_check_apps(it) }
 
+    /** Add to the number of connections to addresses that no DNS answer named, and say once a day what to report. */
+    fun countUnnamedConnections(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_count_unnamed_connections(it) }
+
     /** Check that the pinned moderator signed a grant for this device, and that it is not over or used up. */
     fun verifyGrant(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_verify_grant(it) }
@@ -388,6 +395,7 @@ object VigilNative {
             openUdp = data.getLong("open_udp"),
             overLimit = data.getLong("over_limit"),
             undecided = data.getLong("undecided"),
+            unnamed = VigilUnnamedCount(data.getLong("unnamed"), data.getLong("unnamed_udp")),
             restarts = data.getLong("restarts"),
         )
     }

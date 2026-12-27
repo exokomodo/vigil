@@ -27,8 +27,11 @@ internal class VigilRelay(
     /** Addresses that exist only in the tunnel. Nothing is carried to them, and trying them is no finding. */
     tunnelAddresses: List<String>,
 ) : Closeable {
-    private val id = VigilNative.startRelay(mtu, tunnelAddresses)
+    /** The number that Rust knows this relay by. */
+    val id = VigilNative.startRelay(mtu, tunnelAddresses)
+
     private val open = AtomicBoolean(true)
+    private var unnamedTaken = VigilUnnamedCount()
     private val writer = worker("vigil-relay-out") { writePackets(ByteArray(mtu)) }
 
     init {
@@ -46,6 +49,13 @@ internal class VigilRelay(
     }
 
     fun status(): VigilRelayStatus = VigilNative.relayStatus(id)
+
+    /** What went to a public address that no DNS answer named, since the last call. */
+    @Synchronized
+    fun takeUnnamed(): VigilUnnamedCount {
+        val now = status().unnamed
+        return (now - unnamedTaken).also { unnamedTaken = now }
+    }
 
     /** End all connections. Nothing is given to the apps after this. */
     override fun close() {
@@ -117,6 +127,7 @@ internal data class VigilRelayStatus(
     val openUdp: Long = 0,
     val overLimit: Long = 0,
     val undecided: Long = 0,
+    val unnamed: VigilUnnamedCount = VigilUnnamedCount(),
     val restarts: Long = 0,
 ) {
     /** What was refused because of a limit since [before], or `null`. */

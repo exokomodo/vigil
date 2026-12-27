@@ -17,7 +17,7 @@ use crate::Limits;
 use crate::engine::{Outside, take_id};
 use crate::packet::{Datagram, Ends, write_datagram};
 use crate::shared::{Question, Shared, Transport};
-use vigil_core::{FirstStep, Greeting, read_quic_greeting};
+use vigil_core::{FirstStep, Greeting, is_public, read_quic_greeting};
 
 /// What may wait in a flow for its decision. A QUIC greeting needs two datagrams or three. More are dropped.
 const HELD_DATAGRAMS: usize = 16;
@@ -49,8 +49,10 @@ struct Flow {
     ask_again: bool,
     transport: Transport,
     site_name: Option<String>,
-    /// It goes to port 443 and does not start with a greeting that can be read. It is asked about only so that the
-    /// caller can report it, and refused in any case.
+    /// Those that the address had when the flow began.
+    address_names: Vec<String>,
+    /// Its QUIC greeting cannot be read, or it goes to port 443 without one. It is asked about only so that the caller
+    /// can report it, and refused in any case.
     unreadable: bool,
     /// Datagrams of the app that wait for the decision.
     held: Vec<Vec<u8>>,
@@ -72,6 +74,7 @@ impl Flow {
             destination: self.ends.destination,
             transport: self.transport,
             site_name: self.site_name.clone(),
+            address_names: self.address_names.clone(),
         });
     }
 
@@ -84,10 +87,11 @@ impl Flow {
                 self.site_name = name;
             }
             unreadable => {
-                if unreadable.is_some() {
+                let is_quic = unreadable.is_some();
+                if is_quic {
                     self.transport = Transport::Quic;
                 }
-                self.unreadable = step == FirstStep::ReadGreeting;
+                self.unreadable = is_quic || step == FirstStep::ReadGreeting;
             }
         }
         self.stage = Stage::Asking;
@@ -195,6 +199,7 @@ impl Flows {
             ask_again: false,
             transport: Transport::Udp,
             site_name: None,
+            address_names: shared.names_of(ends.destination.ip()),
             unreadable: false,
             held: Vec::new(),
             last_data: now,
@@ -246,6 +251,9 @@ impl Flows {
             }
             let held = self.by_id.get_mut(&id).map(|flow| {
                 flow.stage = Stage::Open;
+                if flow.address_names.is_empty() && is_public(ends.destination.ip()) {
+                    shared.counters.unnamed_udp.fetch_add(1, Ordering::Relaxed);
+                }
                 std::mem::take(&mut flow.held)
             });
             for payload in held.unwrap_or_default() {

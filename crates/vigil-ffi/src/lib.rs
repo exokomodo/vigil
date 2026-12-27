@@ -18,6 +18,7 @@ mod journal;
 mod lists;
 mod other_profiles;
 mod relay;
+mod unnamed_connections;
 
 use std::ffi::{CStr, CString, c_char};
 use std::net::IpAddr;
@@ -184,6 +185,10 @@ struct EvaluateDnsRequest {
     /// has what to give to whoever asked.
     #[serde(default)]
     query_b64: Option<String>,
+    /// The relay of the tunnel that the answer goes into. With it, the relay remembers which addresses an allowed answer
+    /// to `query_b64` gives for the name, before the app gets it.
+    #[serde(default)]
+    relay: Option<u64>,
     #[serde(default)]
     domain_categories: Vec<String>,
     /// Optional compiled binary `lists.blk` artifact encoded as standard base64.
@@ -651,7 +656,21 @@ const SAFESEARCH_TTL: u32 = 60;
 
 fn handle_evaluate_dns(mut req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, String> {
     match req.query_b64.take() {
-        Some(query_b64) => evaluate_dns_answer(req, &query_b64),
+        Some(query_b64) => {
+            let relay = req.relay;
+            let decision = evaluate_dns_answer(req, &query_b64)?;
+            if let (Some(relay), "allow" | "strip_ech", Some(answer)) = (
+                relay,
+                decision.action.as_str(),
+                &decision.response_packet_b64,
+            ) {
+                let answer = BASE64_STANDARD
+                    .decode(answer)
+                    .map_err(|e| format!("invalid base64 DNS packet: {e}"))?;
+                relay::remember_names(relay, &answer)?;
+            }
+            Ok(decision)
+        }
         None => evaluate_dns_packet(req),
     }
 }
