@@ -19,7 +19,10 @@ use crate::clock::ClockHealth;
 use crate::dns::SafeSearchMap;
 use crate::input_check::validate_sha256_hex;
 use crate::list_sources::is_help_site;
-use crate::unlisted_sites::{UnlistedSites, decide_unopened, section_that_is_there, why_open};
+use crate::unlisted_sites::{
+    PageHost, UnlistedSites, decide_unopened, helper_page, is_learning, section_that_is_there,
+    why_open,
+};
 use crate::usage::AppCategory;
 
 /// Verified OS enforcement tier reported by enrolled devices.
@@ -1142,6 +1145,41 @@ impl PolicyEvaluator {
         clock: ClockHealth,
     ) -> Decision {
         self.decide(asked, domain, domain_categories, blocklist, true, clock)
+    }
+
+    /// What a browser may do with `host` as the address of a page, or `None` without `unlisted_sites`, where every host
+    /// that is not blocked opens.
+    ///
+    /// A host is judged as in [`Self::evaluate_domain_requiring_blocklist`]. A helper host is allowed there and opens
+    /// as a page only until `starts_at`, or as a step.
+    #[must_use]
+    pub fn page_host(
+        &self,
+        host: &str,
+        domain_categories: &[&str],
+        blocklist: Option<&BlocklistRef<'_>>,
+        clock: ClockHealth,
+    ) -> Option<PageHost> {
+        let section = self.policy.unlisted_sites.as_ref()?;
+        let decision =
+            self.evaluate_domain_requiring_blocklist(host, domain_categories, blocklist, clock);
+        Some(match decision {
+            Decision::Allow(DecisionReason::HelperHost)
+                if !is_learning(section, self.policy.not_before, clock) =>
+            {
+                helper_page(
+                    section,
+                    &normalize_domain(host),
+                    self.known_sites.as_deref(),
+                )
+            }
+            Decision::Allow(_) => PageHost::Site,
+            Decision::Deny(DecisionReason::NotListed) => PageHost::NotListed,
+            Decision::Deny(
+                DecisionReason::KnownSitesMissing | DecisionReason::BlocklistMissing,
+            ) => PageHost::ListMissing,
+            Decision::Deny(_) => PageHost::Denied,
+        })
     }
 
     /// Whether a client that cannot use the blocklist that the policy names still has to evaluate `asked`,

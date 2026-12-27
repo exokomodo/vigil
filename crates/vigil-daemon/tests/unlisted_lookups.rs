@@ -5,9 +5,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use vigil_core::{
     Blocklist, BlocklistBuilder, CATEGORY_KNOWN_SITE, CATEGORY_PAGE_PART, CLASS_IN, ClockHealth,
-    ClockTamperReason, DnsMessage, DnsRecord, GrantScope, PolicyBundle, RCODE_NXDOMAIN,
-    StarterProfileKind, TYPE_A, TYPE_AAAA, TYPE_HTTPS, UnlistedSites, UnlistedSitesMode,
-    UnlockGrant, build_query, build_starter_policy, extract_alias_targets,
+    ClockTamperReason, DnsMessage, DnsRecord, GrantScope, PageHost, PolicyBundle, RCODE_NXDOMAIN,
+    StarterProfileKind, TYPE_A, TYPE_AAAA, TYPE_HTTPS, TelemetryCounters, UnlistedSites,
+    UnlistedSitesMode, UnlockGrant, build_query, build_starter_policy, extract_alias_targets,
 };
 use vigil_daemon::category_list::PolicyLists;
 use vigil_daemon::{DnsProxy, DnsProxyError, UpstreamResolver};
@@ -181,6 +181,44 @@ async fn only_known_and_approved_sites_open_whatever_is_asked_about_them() {
         &["known.test", "unlisted.test"],
     )
     .await;
+}
+
+#[tokio::test]
+async fn what_a_browser_is_told_about_a_host_fits_its_lookups_and_leaves_no_trace() {
+    let (mut policy, lists) = policy_and_lists();
+    let proxy = proxy(policy.clone(), lists.clone());
+    let mut lasting = single_use("lasting.test");
+    lasting.grant_id = "grt_lasting".to_owned();
+    lasting.single_use = false;
+    proxy.update_grants(vec![single_use("once.test"), lasting]);
+    for (host, expected) in [
+        ("known.test", PageHost::Site),
+        ("approved.test", PageHost::Site),
+        ("lasting.test", PageHost::Site),
+        (SERVER, PageHost::Site),
+        ("img.test", PageHost::Part),
+        ("unlisted.test", PageHost::NotListed),
+        ("adult.test", PageHost::Denied),
+        // The extension itself begins the use of such a grant.
+        ("once.test", PageHost::NotListed),
+    ] {
+        assert_eq!(proxy.page_host(host), Some(expected), "{host}");
+    }
+    let uses = proxy.grant_ledger().uses();
+    assert_eq!(uses.borrow().ends_at("grt_once"), None);
+    let (counters, events) = proxy.drain_telemetry();
+    assert_eq!(counters, TelemetryCounters::default());
+    assert_eq!(events, []);
+
+    proxy.set_lists(PolicyLists::default());
+    assert_eq!(proxy.page_host("known.test"), Some(PageHost::ListMissing));
+    assert_eq!(proxy.page_host(SERVER), Some(PageHost::Site));
+    policy.domains.deny.push(SERVER.to_owned());
+    proxy.update_policy(policy.clone(), Vec::new(), lists.clone());
+    assert_eq!(proxy.page_host(SERVER), Some(PageHost::Denied));
+    policy.unlisted_sites = None;
+    proxy.update_policy(policy, Vec::new(), lists);
+    assert_eq!(proxy.page_host("unlisted.test"), None);
 }
 
 #[tokio::test]

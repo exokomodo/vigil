@@ -12,13 +12,15 @@ use common::{T0, UPTIME, World};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixListener;
-use tokio::process::{Child, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use vigil_core::{
-    GrantScope, ModeratorKeypair, ModeratorPublicKey, SINGLE_USE_SECS, SignedEnvelope, UnlockGrant,
+    GrantScope, ModeratorKeypair, ModeratorPublicKey, SINGLE_USE_SECS, SignedEnvelope,
+    StarterProfileKind, UnlistedSites, UnlistedSitesMode, UnlockGrant, build_starter_policy,
     sign_grant, verify_grant, verify_policy, verify_server_time,
 };
+use vigil_daemon::category_list::PolicyLists;
 use vigil_daemon::extension_watch::BrowserLinks;
 use vigil_daemon::{DaemonAgent, browser_link};
 
@@ -63,6 +65,13 @@ async fn next_message(messages: &mut ChildStdout) -> Value {
     timeout(PATIENCE, read).await.expect("a message in time")
 }
 
+async fn send(to_daemon: &mut ChildStdin, request: &Value) {
+    let request = request.to_string();
+    let length = u32::try_from(request.len()).expect("short");
+    let message = [&length.to_ne_bytes()[..], request.as_bytes()].concat();
+    to_daemon.write_all(&message).await.expect("write");
+}
+
 /// Reads messages until one satisfies `is_wanted`. The time and the grants of one heartbeat may come apart.
 async fn message_where(messages: &mut ChildStdout, is_wanted: impl Fn(&Value) -> bool) -> Value {
     loop {
@@ -105,7 +114,9 @@ async fn the_extension_gets_the_signed_grants_and_the_signed_time() {
     let first = next_message(&mut messages).await;
     assert_eq!(
         first,
-        json!({ "time": null, "grants": [], "policy": null, "uses": {}, "reads_front": true })
+        json!({
+            "time": null, "grants": [], "policy": null, "uses": {}, "reads_front": true, "answers_hosts": true,
+        })
     );
 
     let store = |id: &str, scope: GrantScope, single_use: bool| {
@@ -220,17 +231,84 @@ async fn a_browser_that_names_a_website_is_cut_off() {
     ] {
         let (mut helper, mut messages) = start_helper(&socket);
         next_message(&mut messages).await;
-        let request = json!({ "front": front }).to_string();
-        let length = u32::try_from(request.len()).expect("short");
-        let message = [&length.to_ne_bytes()[..], request.as_bytes()].concat();
         let to_daemon = helper.stdin.as_mut().expect("standard input");
-        to_daemon.write_all(&message).await.expect("write");
+        send(to_daemon, &json!({ "front": front })).await;
         let mut rest = Vec::new();
         let ended = timeout(PATIENCE, messages.read_to_end(&mut rest)).await;
         ended.expect("the end in time").expect("read");
         assert_eq!(rest.len(), 0);
     }
     link.abort();
+}
+
+#[tokio::test]
+async fn the_extension_is_told_what_a_host_is_and_other_browsers_are_not() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let agent = world.enroll(&tmp.path().join("state")).await;
+    let socket = tmp.path().join("browser.sock");
+    let link = serve(browser_link::listen(&socket).expect("listen"), &agent);
+    let (mut helper, mut messages) = start_helper(&socket);
+    let (_other, mut other_messages) = start_helper(&socket);
+    next_message(&mut messages).await;
+    next_message(&mut other_messages).await;
+    let to_daemon = helper.stdin.as_mut().expect("standard input");
+
+    let ask = json!({ "host": "docs.example.test" });
+    send(to_daemon, &ask).await;
+    let unknown = json!({ "host": "docs.example.test", "page": null });
+    assert_eq!(
+        next_message(&mut messages).await,
+        unknown,
+        "no such section"
+    );
+
+    let kind = StarterProfileKind::Standard;
+    let mut policy = build_starter_policy(kind, "pol", "usr", None, T0, 30);
+    policy.categories.deny.clear();
+    policy.domains.allow = vec!["approved.test".to_owned()];
+    policy.domains.deny = vec!["denied.test".to_owned()];
+    policy.unlisted_sites = Some(UnlistedSites {
+        mode: UnlistedSitesMode::ApprovedOnly,
+        list_sha256: "a".repeat(64),
+        starts_at: None,
+        part_hosts: Vec::new(),
+        step_hosts: Vec::new(),
+    });
+    let lists = PolicyLists::default();
+    agent.dns_proxy().update_policy(policy, Vec::new(), lists);
+    // More than wait for the other side at once, and in their order.
+    let expected = [
+        ("approved.test", "site"),
+        ("denied.test", "denied"),
+        ("docs.example.test", "list_missing"),
+    ];
+    for _ in 0..20 {
+        for (host, _) in expected {
+            send(to_daemon, &json!({ "host": host })).await;
+        }
+    }
+    for _ in 0..20 {
+        for (host, page) in expected {
+            let answer = json!({ "host": host, "page": page });
+            assert_eq!(next_message(&mut messages).await, answer);
+        }
+    }
+    // The longest name is answered, and a longer one ends the connection.
+    send(to_daemon, &json!({ "host": "a".repeat(253) })).await;
+    assert_eq!(next_message(&mut messages).await["page"], "list_missing");
+    send(to_daemon, &json!({ "host": "a".repeat(254) })).await;
+    let mut rest = Vec::new();
+    let ended = timeout(PATIENCE, messages.read_to_end(&mut rest)).await;
+    ended.expect("the end in time").expect("read");
+    assert_eq!(rest.len(), 0);
+    // The other browser hears nothing of it.
+    drop(helper);
+    link.abort();
+    let mut rest = Vec::new();
+    let ended = timeout(PATIENCE, other_messages.read_to_end(&mut rest)).await;
+    ended.expect("the end in time").expect("read");
+    assert_eq!(rest.len(), 0);
 }
 
 #[tokio::test]
@@ -271,10 +349,7 @@ async fn a_use_that_the_extension_begins_is_recorded_once_and_reaches_every_brow
         .map(|id| json!({ "use": id, "until": end }));
     let fronts = [json!("video"), Value::Null].map(|front| json!({ "front": front }));
     for request in fronts.iter().chain(&uses) {
-        let request = request.to_string();
-        let length = u32::try_from(request.len()).expect("short");
-        let message = [&length.to_ne_bytes()[..], request.as_bytes()].concat();
-        to_daemon.write_all(&message).await.expect("write");
+        send(&mut to_daemon, request).await;
     }
     let recorded = json!({ "grt_once": end });
     assert_eq!(next_message(&mut messages).await["uses"], recorded);

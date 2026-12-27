@@ -4,9 +4,11 @@
 //! ways, so the daemon speaks the browsers' own format for this: each message is JSON after its length, in four
 //! bytes of the machine's byte order. The extension checks every signature itself, because
 //! somebody can take the place of the daemon or of the helper. A signature does not say that a time is recent.
-//! The extension says two things. One is that the use of a single-use grant has begun. Somebody else who says so only
-//! ends that grant sooner. The other is whether the user looks at the browser, and what the page is for, such as
+//! The extension says three things. One is that the use of a single-use grant has begun. Somebody else who says so only
+//! ends that grant sooner. Another is whether the user looks at the browser, and what the page is for, such as
 //! video. `usage_today`, the usage report and the limits that include websites use that. It does not say which page.
+//! The third is the host of a page that somebody opens, and only under a policy that blocks unlisted sites. The daemon
+//! answers with [`PageHost`](vigil_core::PageHost), and does not keep, count, log or send the host.
 //! Nothing here is secret from the people who use the computer: any local account can connect.
 
 use std::time::Instant;
@@ -135,6 +137,8 @@ impl BrowserState {
             uses: BTreeMap<&'a str, u64>,
             /// That this daemon reads which browser is in front. An older one ends the connection over it.
             reads_front: bool,
+            /// That this daemon answers what a host is. An older one ends the connection over it.
+            answers_hosts: bool,
         }
         let time = self.time.as_ref().map(|time| BrowserTime {
             server_unix_ts: time.server_unix_ts,
@@ -157,12 +161,18 @@ impl BrowserState {
                 policy: self.policy.as_ref(),
                 uses,
                 reads_front: true,
+                answers_hosts: true,
             },
         )?;
-        let length = u32::try_from(message.len() - 4).unwrap_or(u32::MAX);
-        message[..4].copy_from_slice(&length.to_ne_bytes());
-        Ok(message)
+        Ok(with_length(message))
     }
+}
+
+/// Write the length of what follows into the first four bytes of `message`.
+fn with_length(mut message: Vec<u8>) -> Vec<u8> {
+    let length = u32::try_from(message.len() - 4).unwrap_or(u32::MAX);
+    message[..4].copy_from_slice(&length.to_ne_bytes());
+    message
 }
 
 #[cfg(unix)]
@@ -175,15 +185,15 @@ mod socket {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use serde::Deserialize;
+    use serde::{Deserialize, Serialize};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf, UCred};
     use tokio::net::{UnixListener, UnixStream};
-    use tokio::sync::watch;
+    use tokio::sync::{mpsc, watch};
     use tokio::task::JoinSet;
-    use vigil_core::AppCategory;
+    use vigil_core::{AppCategory, PageHost};
 
-    use super::BrowserState;
+    use super::{BrowserState, with_length};
     use crate::dns_proxy::DnsProxy;
     use crate::extension_watch::{BrowserLink, BrowserLinks};
 
@@ -193,6 +203,10 @@ mod socket {
     const MAX_CONNECTIONS_PER_ACCOUNT: usize = 16;
     /// The longest message that the extension may send.
     const MAX_REQUEST_BYTES: u32 = 4096;
+    /// The longest name that a host can have.
+    const MAX_HOST_BYTES: usize = 253;
+    /// How many answers wait for the other side to read. The next question is read when there is room again.
+    const MAX_WAITING_ANSWERS: usize = 16;
     /// How long the other side may take to read a message.
     const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -283,15 +297,22 @@ mod socket {
         link: &BrowserLink,
     ) -> io::Result<()> {
         let (requests, messages) = stream.into_split();
+        let (answer, answers) = mpsc::channel(MAX_WAITING_ANSWERS);
         tokio::select! {
-            ended = send_changes(messages, state, proxy) => ended,
-            ended = take_requests(requests, proxy, link) => ended,
+            ended = send_messages(messages, state, answers, proxy) => ended,
+            ended = take_requests(requests, answer, proxy, link) => ended,
         }
     }
 
-    async fn send_changes(
+    async fn send(messages: &mut OwnedWriteHalf, message: &[u8]) -> io::Result<()> {
+        tokio::time::timeout(WRITE_TIMEOUT, messages.write_all(message)).await?
+    }
+
+    /// Sends the state now and whenever it changes, and `answers` in between.
+    async fn send_messages(
         mut messages: OwnedWriteHalf,
         mut state: watch::Receiver<BrowserState>,
+        mut answers: mpsc::Receiver<Vec<u8>>,
         proxy: &DnsProxy,
     ) -> io::Result<()> {
         let mut uses = proxy.grant_ledger().uses();
@@ -300,10 +321,13 @@ mod socket {
             let latest = state.borrow_and_update().clone();
             let latest_uses = uses.borrow_and_update().clone();
             let message = latest.to_message(&latest_uses)?;
-            tokio::time::timeout(WRITE_TIMEOUT, messages.write_all(&message)).await??;
-            let changed = tokio::select! {
-                changed = state.changed() => changed,
-                changed = uses.changed() => changed,
+            send(&mut messages, &message).await?;
+            let changed = loop {
+                tokio::select! {
+                    changed = state.changed() => break changed,
+                    changed = uses.changed() => break changed,
+                    Some(answer) = answers.recv() => send(&mut messages, &answer).await?,
+                }
             };
             if changed.is_err() {
                 return Ok(());
@@ -328,11 +352,33 @@ mod socket {
             #[serde(deserialize_with = "Option::deserialize")]
             front: Option<AppCategory>,
         },
+        Host {
+            /// The host of a page that somebody opens. It is answered and then forgotten.
+            host: String,
+        },
+    }
+
+    /// What a page at `host` may do. This is not signed, so the extension may only block because of it.
+    #[derive(Serialize)]
+    struct HostAnswer<'a> {
+        host: &'a str,
+        /// `None` if the policy does not block unlisted sites.
+        page: Option<PageHost>,
+    }
+
+    impl HostAnswer<'_> {
+        /// The message with its length before it.
+        fn to_message(&self) -> serde_json::Result<Vec<u8>> {
+            let mut message = vec![0; 4];
+            serde_json::to_writer(&mut message, self)?;
+            Ok(with_length(message))
+        }
     }
 
     /// Runs until the browser hangs up, or sends something else.
     async fn take_requests(
         mut requests: OwnedReadHalf,
+        answers: mpsc::Sender<Vec<u8>>,
         proxy: &DnsProxy,
         link: &BrowserLink,
     ) -> io::Result<()> {
@@ -352,6 +398,16 @@ mod socket {
                     }
                 }
                 BrowserRequest::Front { front } => link.set_front(front, Instant::now()),
+                BrowserRequest::Host { host } if host.len() > MAX_HOST_BYTES => {
+                    return Err(io::Error::other("the name of the host is too long"));
+                }
+                BrowserRequest::Host { host } => {
+                    let page = proxy.page_host(&host);
+                    let answer = HostAnswer { host: &host, page }.to_message()?;
+                    if answers.send(answer).await.is_err() {
+                        return Ok(());
+                    }
+                }
             }
         }
     }

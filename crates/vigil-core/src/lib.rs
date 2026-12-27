@@ -212,8 +212,8 @@ pub use starter_sites::is_starter_site;
 pub use tcp_relay::{FirstStep, Greeting, MAX_GREETING_BYTES, first_step, read_greeting};
 pub use unlisted_sites::{
     CATEGORY_KNOWN_SITE, CATEGORY_PAGE_PART, CATEGORY_PAGE_STEP, CATEGORY_SYSTEM, MAX_HELPER_HOSTS,
-    MAX_LEARNING_SECS, MAX_UNLISTED_SITES_POLICY_BYTES, UnlistedSites, UnlistedSitesError,
-    UnlistedSitesMode, check_unlisted_sites,
+    MAX_LEARNING_SECS, MAX_UNLISTED_SITES_POLICY_BYTES, PageHost, UnlistedSites,
+    UnlistedSitesError, UnlistedSitesMode, check_unlisted_sites,
 };
 pub use url_filter::{
     KeywordList, KeywordListRegistry, ParsedUrl, SEARCH_QUERY_PARAMS, UrlDecisionReason,

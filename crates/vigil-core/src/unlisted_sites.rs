@@ -51,6 +51,28 @@ pub const CATEGORY_SYSTEM: &str = "system";
 /// The categories of hosts that open in both modes, and that nobody should open as a page.
 const HELPER_CATEGORIES: [&str; 3] = [CATEGORY_PAGE_PART, CATEGORY_PAGE_STEP, CATEGORY_SYSTEM];
 
+/// What a browser may do with a host under a policy with [`UnlistedSites`], if it is the address of a page of its own.
+/// What a page loads is up to the DNS filter.
+///
+/// The daemon sends this to the browser extension, by the names in `snake_case`. The extension blocks what it does not
+/// know, so a new variant is safe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageHost {
+    /// It opens.
+    Site,
+    /// It opens only as a step of a site that is open, such as sign-in.
+    Step,
+    /// It delivers parts of other pages or serves programs, and never opens as a page.
+    Part,
+    /// A rule for its name or a denied category blocks it.
+    Denied,
+    /// Nobody listed or approved it.
+    NotListed,
+    /// It is blocked because a list that the policy names cannot be used.
+    ListMissing,
+}
+
 /// What happens to a site that no other rule decides. Without this section it is allowed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnlistedSites {
@@ -178,6 +200,43 @@ pub(crate) fn why_open(
     (is_site && section.mode == UnlistedSitesMode::KnownSites).then_some(DecisionReason::KnownSite)
 }
 
+/// What a page at `name` may do, which is normalized and which [`why_open`] or `SafeSearch` says is a helper host.
+///
+/// What the policy says about the host counts before the list, because the ally signed it for this person. If the list
+/// has it as a step and as something else, it is a part.
+pub(crate) fn helper_page(
+    section: &UnlistedSites,
+    name: &str,
+    known_sites: Option<&Blocklist>,
+) -> PageHost {
+    let names = |hosts: &[String]| hosts.iter().any(|host| host == name);
+    let is_step = if names(&section.part_hosts) {
+        false
+    } else if names(&section.step_hosts) {
+        true
+    } else {
+        known_sites.is_some_and(|list| {
+            let list = list.view();
+            let helper = list.lookup_mask(name) & list.mask_for_categories(HELPER_CATEGORIES);
+            helper != 0 && helper == list.category_bitmask(CATEGORY_PAGE_STEP)
+        })
+    };
+    if is_step {
+        PageHost::Step
+    } else {
+        PageHost::Part
+    }
+}
+
+/// Whether the learning week of `section` runs. `not_before` is that of the policy.
+pub(crate) fn is_learning(section: &UnlistedSites, not_before: u64, clock: ClockHealth) -> bool {
+    // A time before the policy itself is no sign that the learning week still runs.
+    !clock.is_tampered()
+        && section
+            .starts_at
+            .is_some_and(|start| (not_before..start).contains(&clock.trusted_now()))
+}
+
 /// Decide a name that nothing opens: it is blocked, or allowed as long as the learning week of `section` runs.
 /// `not_before` is that of the policy.
 pub(crate) fn decide_unopened(
@@ -186,12 +245,7 @@ pub(crate) fn decide_unopened(
     list_is_missing: bool,
     clock: ClockHealth,
 ) -> Decision {
-    // A time before the policy itself is no sign that the learning week still runs.
-    let is_learning = !clock.is_tampered()
-        && section
-            .starts_at
-            .is_some_and(|start| (not_before..start).contains(&clock.trusted_now()));
-    match (is_learning, list_is_missing) {
+    match (is_learning(section, not_before, clock), list_is_missing) {
         (true, true) => Decision::Allow(DecisionReason::KnownSitesMissing),
         (true, false) => Decision::Allow(DecisionReason::LearningWeek),
         (false, true) => Decision::Deny(DecisionReason::KnownSitesMissing),
@@ -850,6 +904,112 @@ mod decision_tests {
                 assert!(bytes.expect("no list to parse").is_denied());
             }
         }
+    }
+
+    fn page(evaluator: &PolicyEvaluator, name: &str, clock: ClockHealth) -> Option<PageHost> {
+        evaluator.page_host(name, &[], Some(&category_list().view()), clock)
+    }
+
+    #[test]
+    fn a_helper_host_does_not_open_as_a_page_and_a_step_is_told_apart() {
+        let known = list(&[
+            ("known.test", CATEGORY_KNOWN_SITE),
+            ("part.test", CATEGORY_PAGE_PART),
+            ("step.test", CATEGORY_PAGE_STEP),
+            ("updates.test", CATEGORY_SYSTEM),
+            ("both.test", CATEGORY_PAGE_STEP),
+            ("both.test", CATEGORY_PAGE_PART),
+            ("step-and-site.test", CATEGORY_PAGE_STEP),
+            ("step-and-site.test", CATEGORY_KNOWN_SITE),
+            ("part-by-list.test", CATEGORY_PAGE_PART),
+            ("step-by-list.test", CATEGORY_PAGE_STEP),
+        ]);
+        let mut policy = policy(UnlistedSitesMode::KnownSites, Some(STARTS_AT));
+        policy.safesearch.google = SafeSearchLevel::Strict;
+        policy.domains.allow.push("www.google.com".to_owned());
+        let section = policy.unlisted_sites.as_mut().expect("section");
+        section.list_sha256 = known.view().payload_sha256_hex();
+        section.step_hosts.push("part-by-list.test".to_owned());
+        section.part_hosts.push("step-by-list.test".to_owned());
+        let evaluator = evaluator(policy, Some(known));
+        for (name, expected) in [
+            ("known.test", PageHost::Site),
+            ("approved.test", PageHost::Site),
+            ("988lifeline.org", PageHost::Site),
+            ("step.test", PageHost::Step),
+            ("My-Step.test.", PageHost::Step),
+            ("step-and-site.test", PageHost::Step),
+            ("part.test", PageHost::Part),
+            ("my-part.test", PageHost::Part),
+            ("updates.test", PageHost::Part),
+            ("both.test", PageHost::Part),
+            ("forcesafesearch.google.com", PageHost::Part),
+            // The policy counts before the list.
+            ("part-by-list.test", PageHost::Step),
+            ("step-by-list.test", PageHost::Part),
+            ("undecided.test", PageHost::NotListed),
+            ("192.0.2.1", PageHost::NotListed),
+            ("[2001:db8::1]", PageHost::NotListed),
+            ("", PageHost::NotListed),
+            ("denied.test", PageHost::Denied),
+            ("denied-part.test", PageHost::Denied),
+            ("bets.test", PageHost::Denied),
+        ] {
+            assert_eq!(page(&evaluator, name, AFTER), Some(expected), "{name}");
+            assert_eq!(page(&evaluator, name, UNKNOWN), Some(expected), "{name}");
+            // In the learning week only denials block.
+            let learning = match expected {
+                PageHost::Denied => PageHost::Denied,
+                _ => PageHost::Site,
+            };
+            assert_eq!(page(&evaluator, name, BEFORE), Some(learning), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_page_is_blocked_without_a_list_and_nothing_is_said_without_the_section() {
+        let mut policy = policy(UnlistedSitesMode::KnownSites, None);
+        let without_known = evaluator(policy.clone(), None);
+        let without_categories = evaluator(policy.clone(), Some(known_sites()));
+        for name in ["known.test", "my-step.test", "undecided.test"] {
+            let missing = Some(PageHost::ListMissing);
+            assert_eq!(page(&without_known, name, AFTER), missing, "{name}");
+            let judged = without_categories.page_host(name, &[], None, AFTER);
+            assert_eq!(judged, missing, "{name}");
+        }
+        assert_eq!(
+            page(&without_known, "approved.test", AFTER),
+            Some(PageHost::Site)
+        );
+        policy.unlisted_sites = None;
+        let plain = evaluator(policy, None);
+        for name in ["known.test", "approved.test", "denied.test"] {
+            assert_eq!(page(&plain, name, AFTER), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_extension_is_told_the_names_that_it_knows() {
+        let names = [
+            PageHost::Site,
+            PageHost::Step,
+            PageHost::Part,
+            PageHost::Denied,
+            PageHost::NotListed,
+            PageHost::ListMissing,
+        ]
+        .map(|host| serde_json::to_value(host).expect("name"));
+        assert_eq!(
+            names,
+            [
+                "site",
+                "step",
+                "part",
+                "denied",
+                "not_listed",
+                "list_missing"
+            ]
+        );
     }
 
     /// The decision about `answer` in both modes, with `safesearch` strict for Google, off for Bing and moderate for

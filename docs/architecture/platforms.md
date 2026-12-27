@@ -242,10 +242,10 @@ UDP, and with it QUIC, is not carried. Nor are fragments of IP packets and IPv6 
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
 - With `--browser-socket` or `VIGIL_BROWSER_SOCKET`, a local socket for the browser extension (`browser_link.rs`).
   It sends the last time that the server signed, the signed policy in force, the signed `allow_domain` and
-  `pause_filtering` grants, and the ends of the single uses that have begun, whenever they change. It takes two
+  `pause_filtering` grants, and the ends of the single uses that have begun, whenever they change. It takes three
   messages. One is that the use of a single-use grant has begun. Any local account can send it, which only ends that
-  grant sooner. The other is whether the user looks at the browser. It goes into the screen time of today and
-  the app limits below, and nowhere else. Offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
+  grant sooner. Another is whether the user looks at the browser. It goes into the screen time of today and
+  the app limits below, and nowhere else. The third asks [what a host is](#unlisted-sites), and is answered and forgotten. Offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
   copies between the browser and the socket. Any local account can connect and read the policy, with the websites it
   names, and the grants, with their reasons, so it is off until an administrator [turns it
   on](../linux-hardening.md#exceptions-in-the-browser-extension).
@@ -486,9 +486,13 @@ heartbeats name the version and the digest of the policy in force, as for every 
   the engine.
 - **A restart without the server** goes on with the saved policy and lists. An older daemon does not start with such a
   policy. It then answers no lookups, and its silence is reported.
+- **The browser extension can ask what a host is.** The daemon answers over the socket of `--browser-socket` whether it
+  [may open as a page](./protocol.md#what-a-page-may-do). It does not keep, count, log or send the host, and an answer
+  begins no use of a grant.
 
 It covers names that go through the DNS proxy, and not pages. A host that only delivers parts of other sites can be opened
-as a page, because the browser extension does not know this section yet. It keeps the image and video switches that it had.
+as a page, because the browser extension does not know this section yet and does not ask. It keeps the image and video
+switches that it had.
 
 ### What blocking gambling covers
 
