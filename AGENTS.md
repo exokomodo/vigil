@@ -94,6 +94,8 @@ these matter day to day.
 | `make build/licenses` | The licence texts of the compiled-in packages, in `target/`. Run it after a dependency change: [`CONTRIBUTING.md`](CONTRIBUTING.md#licences-of-dependencies) |
 | `make build/deb` | The Debian package of the daemon and `vigilctl`, in `target/deb/`. Needs Node.js |
 | `make test/deb` | Builds that package, then installs, upgrades and removes it in a container. Needs root (`SUDO=sudo`), `debootstrap` and `systemd-nspawn`. Not part of `make test` |
+| `make build/deb/server` | The Debian package of the server, in `target/deb-server/`. Needs Node.js |
+| `make test/deb/server` | Builds that package, then installs, upgrades, removes and purges it in a container. Needs `podman`, with or without root, and a network to build the container. Not part of `make test` |
 | `make build/arch` | The same as a package for Arch Linux, in `target/arch/`. Needs `makepkg` and Node.js |
 | `make test/arch` | Builds that package and tests it in the same way. Needs `podman`, with or without root, and a network to build the container. Not part of `make test` |
 | `make generate` | Recompiles `web/dist/*.js` and `browser-ext/dist/` |
@@ -141,7 +143,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | Swift Package Build | `build/shims/apple`, `build/shims/apple/ios` and `test/unit/shims/apple`, on macOS |
 | Android Shim Build | Checks the Gradle wrapper jar against Gradle's published checksums, then `build/shims/android` and `test/unit/shims/android` |
 | Release Build | The release binaries for macOS, Linux and Windows, and the licence texts of their dependencies |
-| Debian Package | `test/deb` |
+| Debian Package | `test/deb` and `test/deb/server` |
 | Arch Linux Package | `test/arch` |
 | Analyze | CodeQL for Rust, TypeScript and the workflows |
 | Rust Advisories & Licences | `check/licenses` and `check/vuln/rust` |

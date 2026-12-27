@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+
+# On an upgrade the server runs on until postinst has made a backup.
+[ "$1" = remove ] || exit 0
+
+if [ -d /run/systemd/system ]; then
+    deb-systemd-invoke stop vigil-backup.timer vigil-server.service
+fi
+if [ -e /var/lib/vigil-server/vigil.db ]; then
+    cat >&2 <<'EOF'
+vigil-server: the server is stopped. Until one runs again at the same address, no device can report and nobody gets
+an alert. Its database, its key file, the settings and the backups stay. Install the package again to go on.
+EOF
+fi

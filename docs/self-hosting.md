@@ -30,8 +30,9 @@ Decide who runs it:
 - **Two moderators are safer than one.** Vigil cannot reset a moderator's password or replace a lost signing key
   ([Accounts and keys](#accounts-and-keys)).
 
-These things are manual today: there is no installer, no automatic backup, no page in the console to create
-another moderator's account, and no way to change a password. The steps below use the command line for them.
+These things are manual today: there is no page in the console to create another moderator's account, and no way to
+change a password. The steps below use the command line for them. The installation is manual too, unless you use the
+[Debian package](#with-the-debian-package).
 
 ## 1. Install the server
 
@@ -45,7 +46,54 @@ sudo apt-get install -y curl jq openssl sqlite3 gpg git nano build-essential
 Where this page says to change a file, `sudo nano` followed by the file's name opens it. Ctrl-O and Enter save, and
 Ctrl-X closes.
 
+### With the Debian package
+
+On Debian and Ubuntu, a [release](https://github.com/exokomodo/vigil/releases) after 0.2.0 comes with
+`vigil-server_<version>_amd64.deb`. It is not signed, so compare it with the release's `SHA256SUMS`. To build it from
+the source instead, use `make build/deb/server`, which needs Rust, Node.js and `dpkg`.
+
+```sh
+sudo apt install ./vigil-server_<version>_amd64.deb
+sudo nano /etc/vigil-server/server.env
+sudo systemctl enable --now vigil-server vigil-backup.timer
+```
+
+In the second line, replace `vigil.example.org` with your own domain name. Now [save the server's
+keys](#save-the-servers-keys-now), and go on with [HTTPS](#2-put-https-in-front). You can skip the rest of step 1, except
+for `vigilctl`: the package does not have it, and you need it to [practise a restore](#6-practise-a-restore). It is in the
+archive of the release, as [below](#get-the-program).
+
+The package uses the same account and the same places as this page. These steps are different:
+
+| Where this page | With the package |
+| --- | --- |
+| changes options in `/etc/systemd/system/vigil-server.service` | Change `VIGIL_SERVER_OPTIONS` in `/etc/vigil-server/server.env`, then run `sudo systemctl restart vigil-server`. For [alerts by email](#add-the-protected-person-and-an-alert-channel), add `--mail-account-file /etc/vigil-server/mail-account` there |
+| removes the bootstrap token | Run only `sudo rm /etc/vigil-server/bootstrap-token` |
+| [creates a daily backup](#5-back-up) | It is there. The command above turned it on |
+| [upgrades](#upgrade) | Install the new package. It first saves a copy of the database in `/var/backups/vigil-server`, and then starts the new version. If the copy fails, the old version runs on, and the package says what to do. To go back, install the old package and [restore](#restore-for-real) that copy |
+
+**Removing the package deletes no records.** `apt remove` stops the server and keeps everything, so installing the
+package again goes on where it stopped. `apt purge` deletes the settings and the two tokens. It never deletes the database,
+the key file or a backup, and says where they are: `/var/lib/vigil-server` and `/var/backups/vigil-server`. Delete them
+yourself if nobody needs them any more. Files that you put into `/etc/vigil-server` stay too, such as the mail account.
+
+**Moving from an installation by hand.** Install the package. The server keeps running with the old program. Put the options of
+`/etc/systemd/system/vigil-server.service` into `/etc/vigil-server/server.env`, except for `--listen 127.0.0.1:8080`,
+`--db` and the two tokens, which the package sets. Then delete what the package replaces, and start its server:
+
+```sh
+sudo rm /etc/systemd/system/vigil-server.service /usr/local/bin/vigil-server
+sudo rm -f /etc/systemd/system/vigil-backup.service /etc/systemd/system/vigil-backup.timer /usr/local/bin/vigil-backup
+sudo systemctl daemon-reload
+sudo systemctl reenable vigil-server vigil-backup.timer
+sudo systemctl restart vigil-server vigil-backup.timer
+```
+
+This needs the database at `/var/lib/vigil-server/vigil.db`. The package does not back up one that is elsewhere.
+
 ### Get the program
+
+The rest of step 1 is for an installation by hand.
 
 **Build it from source for now.** The latest release, 0.2.0, is too old for this page: it forgets its keys at every
 restart and has none of the options below. The build needs about 2 GB of free
@@ -1197,6 +1245,9 @@ Later that month a household was played through on this page and the [Linux guid
 containers with the same stand-ins: three moderators, a setup that was refused and one that never finished, a request
 and its approval, looser rules, a silent computer and its alerts, a release signed by two people, and an upgrade from a
 build of the day before.
+
+The Debian package came later. `make test/deb/server` installs, upgrades, removes and purges it in a Debian 13 container,
+also with a database of release 0.2.0. Nobody has followed the page with it yet.
 
 **Not tested:**
 
