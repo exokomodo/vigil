@@ -9,7 +9,7 @@ guide describes more than this page, this page reflects what the code does today
 | Linux | Working client: DNS proxy, `nftables`, heartbeats |
 | macOS | Network extension shims, posture checks and profile generators. No complete client |
 | Windows | Rule compiler and policy templates. No native enforcement backend |
-| Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats, time in apps, policy sync, grants, answers to allowed DNS queries, and TCP connections and other UDP of the apps after a decision. Tried in an emulator, except for that UDP, and never on a phone |
+| Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats, time in apps, policy sync, grants, answers to allowed DNS queries, and TCP connections and other UDP of the apps after a decision. Tried in an emulator, and never on a phone |
 | iOS and iPadOS | Screen Time and packet tunnel shims, plus MDM on the server. No enrollment, heartbeat or policy sync |
 | Browser extension | Working URL and search filter, configured by managed browser policy |
 
@@ -256,7 +256,8 @@ address and port outside is a flow, and it is decided on as a whole. No datagram
 Android tries DNS over TLS at the address of its DNS server by itself, which is no way around the filter and is not reported. DNS over TLS to any other address is
 blocked and reported.
 
-Fragments of IP packets and IPv6 packets with extension headers are not carried.
+Fragments of IP packets and IPv6 packets with extension headers are not carried. The Android app
+[reports them](#android).
 
 ## Policy sections by client
 
@@ -1236,9 +1237,21 @@ still checks each query and each answer, and the block for the apps stays. The l
 - The pinned moderator key and server settings cannot be changed. A second attempt is refused and reported.
 - Device Owner locks are applied only when a moderator key is pinned. Without one the app applies none and reports
   it. Only QR provisioning delivers a key, so a device set up with `adb` alone gets no locks.
-- **UDP other than DNS was tried only in the unit tests**, not in an emulator or on a phone (#269). So nobody knows yet how well calls, games
-  and QUIC work. Large datagrams that Android splits into fragments are dropped. Finding devices at home, such as a TV to cast to, does not work,
-  because multicast is dropped.
+- **UDP other than DNS was tried in the emulator** (Android 14), with a small test app, and [not on a phone](https://github.com/exokomodo/vigil/issues/269).
+  - Datagrams went both ways over IPv4 and IPv6, and public STUN servers answered. IPv6 reached only the computer that ran the emulator, because
+    that had no public IPv6. A page loaded over HTTP/3 in a WebView that was told to use QUIC.
+  - A flow went on after 131 seconds without data, from a new port outside. Answers after a pause of 60 seconds arrived.
+  - When Wi-Fi was switched off and on again, two flows with two datagrams a second lost none. After 8 seconds without any network they went on
+    by themselves.
+  - QUIC to a blocked name was dropped on two ports. A new policy that blocked the name of a server ended the open flow to it, and one with
+    `block_quic_for_monitored` stopped QUIC and was reported as `BYPASS_QUIC_ATTEMPT`.
+  - **Nobody has tried a real call or a game**, a browser that picks QUIC by itself, or many flows at once.
+- **A datagram with more than 1,372 bytes over IPv4 or 1,352 over IPv6 does not get out**, because Android splits it into fragments. An answer
+  of more than that is dropped by the relay without a report.
+- Finding devices at home, such as a TV to cast to, does not work, because multicast is dropped.
+- **A packet that the app cannot take apart is dropped and reported** as `FIREWALL_RULE_TAMPER`, the nearest kind, at most once a minute with
+  the number of packets. That covers fragments, IPv6 extension headers, and all that is neither TCP nor UDP, such as a ping. Three kinds are dropped without a report,
+  because Android sends them by itself: ICMPv6, reports about multicast groups (IGMP), and the ICMP message that a UDP answer came for a port that no app has open any more.
 - A new policy, a grant and a use that begins make the app [decide on open connections again](#carrying-connections). The end of a
   grant and a clock that was changed count for them within a minute. Without a policy, all of them end.
 - **When the network changes**, a connection ends when Android takes its old network away, and apps have to connect again. In the

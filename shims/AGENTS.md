@@ -38,8 +38,8 @@ Swift.
   a datagram for an app in Kotlin. A change of the policy, the grants or their uses calls `recheck`, through `VigilRuntimeState.onChange`.
 - **On Android, send a DNS server only `forward_packet_b64`**, and give the app only what Rust returned for the answer.
   Pass the relay of the tunnel along with the answer, so that it knows the names of an address before the app connects.
-- **Report a packet dropped because it cannot be parsed**, through `VigilUnparsedPacketReporter`. On Android, `isIcmpV6` names the one kind that
-  is dropped without a report.
+- **Report a packet dropped because it cannot be parsed**, through `VigilUnparsedPacketReporter`. On Android, `isOrdinaryHousekeeping` names the
+  few kinds that are dropped without a report, because Android sends them by itself.
 - **Bound a report that traffic can repeat with `VigilReportLimiter`.** The first of a kind is sent at once. Later
   ones are counted and sent together, at most once a minute for each kind.
 - **No policy means block, and say so.** A provider without a verified policy drops all traffic and reports it once,

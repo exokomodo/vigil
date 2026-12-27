@@ -18,7 +18,10 @@ internal class VigilIpPacket(
     val payload: ByteArray,
 )
 
-/** The headers of [packet], or `null` when they cannot be taken apart or it is neither TCP nor UDP. */
+/**
+ * The headers of [packet], or `null` when they cannot be taken apart or it is neither TCP nor UDP. A fragment gives
+ * `null` too, because only the first one has ports. Over IPv6 its next header already says so.
+ */
 internal fun parseIpTransport(packet: ByteArray): VigilIpPacket? {
     if (packet.isEmpty()) return null
     val version = (packet[0].toInt() ushr 4) and 0x0F
@@ -33,6 +36,7 @@ internal fun parseIpTransport(packet: ByteArray): VigilIpPacket? {
             if (packet.size < 20) return null
             val ihl = (packet[0].toInt() and 0x0F) * 4
             if (ihl < 20 || packet.size < ihl + 8) return null
+            if (readU16BE(packet, 6) and MORE_FRAGMENTS_OR_OFFSET != 0) return null
             proto = packet[9].toInt() and 0xFF
             srcBytes = packet.copyOfRange(12, 16)
             dstBytes = packet.copyOfRange(16, 20)
@@ -89,11 +93,41 @@ internal fun parseIpTransport(packet: ByteArray): VigilIpPacket? {
 }
 
 /**
+ * Whether [packet] is one that Android itself sends into the tunnel on an ordinary network. It is dropped like all
+ * that [parseIpTransport] cannot take apart, but it is no finding.
+ */
+internal fun isOrdinaryHousekeeping(packet: ByteArray): Boolean {
+    if (packet.isEmpty()) return false
+    return when ((packet[0].toInt() ushr 4) and 0x0F) {
+        4 -> isIpv4Housekeeping(packet)
+        6 -> isIcmpV6(packet)
+        else -> false
+    }
+}
+
+/**
+ * Over IPv4 there are two kinds: IGMP, which reports the multicast groups that apps join, and the ICMP message that a
+ * UDP answer came for a port that no app has open any more. Any other ICMP, such as a ping, is reported.
+ */
+private fun isIpv4Housekeeping(packet: ByteArray): Boolean {
+    if (packet.size < 20 || readU16BE(packet, 6) and MORE_FRAGMENTS_OR_OFFSET != 0) return false
+    val content = (packet[0].toInt() and 0x0F) * 4
+    if (content < 20 || packet.size < content + 8) return false
+    if (packet[9] == IGMP) return true
+
+    // Behind the ICMP header comes the start of the answer: its IP header and its UDP header.
+    val answer = content + 8
+    return packet[9] == ICMP && packet[content] == DESTINATION_UNREACHABLE &&
+        packet[content + 1] == PORT_UNREACHABLE && packet.size >= answer + 28 &&
+        (packet[answer].toInt() ushr 4) and 0x0F == 4 && packet[answer + 9] == UDP
+}
+
+/**
  * Whether [packet] is ICMPv6, which each IPv6 network uses to find routers and neighbors. Android sends it into the
  * tunnel all the time. It can come behind a hop-by-hop header, as reports about multicast groups do.
  */
-internal fun isIcmpV6(packet: ByteArray): Boolean {
-    if (packet.size < 48 || (packet[0].toInt() ushr 4) and 0x0F != 6) return false
+private fun isIcmpV6(packet: ByteArray): Boolean {
+    if (packet.size < 48) return false
     val hasOptions = packet[6] == HOP_BY_HOP
     val protocol = if (hasOptions) packet[40] else packet[6]
     val offset = if (hasOptions) 40 + ((packet[41].toInt() and 0xFF) + 1) * 8 else 40
@@ -135,7 +169,12 @@ internal fun buildUdpReply(query: VigilIpPacket, payload: ByteArray): ByteArray?
     return out
 }
 
+private const val MORE_FRAGMENTS_OR_OFFSET = 0x3FFF
 private const val HOP_BY_HOP: Byte = 0
+private const val ICMP: Byte = 1
+private const val IGMP: Byte = 2
+private const val DESTINATION_UNREACHABLE: Byte = 3
+private const val PORT_UNREACHABLE: Byte = 3
 private const val UDP: Byte = 17
 private const val ICMP_V6: Byte = 58
 

@@ -422,8 +422,8 @@ class VigilVpnService : VpnService() {
 
     private fun handleOutboundIpPacket(packet: ByteArray, tunOut: FileOutputStream) {
         val parsed = parseIpTransport(packet) ?: run {
-            // Dropped, fail closed. ICMPv6 is ordinary on each network with IPv6, so it is no finding.
-            if (!isIcmpV6(packet)) VigilUnparsedPacketReporter.report(this, packet)
+            // Dropped, fail closed. What Android sends by itself on an ordinary network is no finding.
+            if (!isOrdinaryHousekeeping(packet)) VigilUnparsedPacketReporter.report(this, packet)
             return
         }
 

@@ -7,6 +7,7 @@ import java.nio.ByteBuffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -82,8 +83,8 @@ class VigilIpPacketTest {
         val multicastReport = ipv6(0, 58, 0, 5, 2, 0, 0, 1, 0, 143, 0, 0, 0, 0, 0, 0, 0)
         for (packet in listOf(routerSolicitation, multicastReport)) {
             assertNull("nothing forwards it", parseIpTransport(packet))
-            assertTrue(isIcmpV6(packet))
-            for (size in 0 until packet.size) assertFalse(isIcmpV6(packet.copyOf(size)))
+            assertTrue(isOrdinaryHousekeeping(packet))
+            for (size in 0 until packet.size) assertFalse(isOrdinaryHousekeeping(packet.copyOf(size)))
         }
     }
 
@@ -91,8 +92,68 @@ class VigilIpPacketTest {
     fun `other packets that cannot be taken apart are still reported`() {
         val content = intArrayOf(17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         // UDP behind an extension header, a fragment, and a VPN protocol.
-        for (next in listOf(0, 44, 50)) assertFalse(isIcmpV6(ipv6(next, *content)))
+        for (next in listOf(0, 44, 50)) assertFalse(isOrdinaryHousekeeping(ipv6(next, *content)))
         val overIpv4 = buildUdpReply(query("198.18.0.2", "198.18.0.1"), ByteArray(40))!!
-        assertFalse(isIcmpV6(overIpv4.also { it[6] = 58 }))
+        assertFalse(isOrdinaryHousekeeping(overIpv4.also { it[6] = 58 }))
+    }
+
+    @Test
+    fun `a fragment over IPv4 is not taken for a whole packet`() {
+        val whole = buildUdpReply(query("198.18.0.2", "192.0.2.1"), ByteArray(40))!!
+        fun withFlags(first: Int, second: Int) = whole.copyOf().also {
+            it[6] = first.toByte()
+            it[7] = second.toByte()
+        }
+        assertNotNull("may not be split", parseIpTransport(withFlags(0x40, 0)))
+        // The first fragment, one in the middle, and the last one with a small and a large offset.
+        for ((first, second) in listOf(0x20 to 0, 0x20 to 0xAB, 0 to 1, 0x1F to 0)) {
+            val fragment = withFlags(first, second)
+            assertNull(parseIpTransport(fragment))
+            assertFalse("it is reported", isOrdinaryHousekeeping(fragment))
+        }
+    }
+
+    /** What Android sends when [answer] came for a port that no app has open. */
+    private fun portUnreachable(answer: ByteArray): ByteArray =
+        ByteArray(28).also {
+            it[0] = 0x45
+            it[9] = 1
+            it[20] = 3
+            it[21] = 3
+        } + answer
+
+    @Test
+    fun `an answer to a closed UDP port is no finding`() {
+        val late = buildUdpReply(query("198.18.0.2", "192.0.2.1"), ByteArray(0))!!
+        val packet = portUnreachable(late)
+        assertNull("nothing forwards it", parseIpTransport(packet))
+        assertTrue(isOrdinaryHousekeeping(packet))
+        for (size in 0 until packet.size) assertFalse(isOrdinaryHousekeeping(packet.copyOf(size)))
+    }
+
+    @Test
+    fun `other ICMP over IPv4 is still reported`() {
+        val late = buildUdpReply(query("198.18.0.2", "192.0.2.1"), ByteArray(0))!!
+        val packet = portUnreachable(late)
+        // A ping, another reason, an answer that was TCP, a fragment, and a header that is too short.
+        for ((at, value) in listOf(20 to 8, 21 to 1, 37 to 6, 6 to 0x20, 0 to 0x44)) {
+            assertFalse(isOrdinaryHousekeeping(packet.copyOf().also { it[at] = value.toByte() }))
+        }
+    }
+
+    @Test
+    fun `reports about multicast groups over IPv4 are no finding`() {
+        // As Android sends it: with the router alert option.
+        val report = ByteArray(40).also {
+            it[0] = 0x46
+            it[9] = 2
+            it[24] = 0x22
+        }
+        assertNull("nothing forwards it", parseIpTransport(report))
+        assertTrue(isOrdinaryHousekeeping(report))
+        // Cut, a protocol of a VPN, and a fragment.
+        assertFalse(isOrdinaryHousekeeping(report.copyOf(31)))
+        assertFalse(isOrdinaryHousekeeping(report.copyOf().also { it[9] = 47 }))
+        assertFalse(isOrdinaryHousekeeping(report.copyOf().also { it[6] = 0x20 }))
     }
 }
