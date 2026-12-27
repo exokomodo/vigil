@@ -1023,7 +1023,9 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
 
 - `background.ts` checks each top-level navigation, and each address that a page gives itself without loading
   (`history.pushState`). It sends blocked ones to `blocked.html`. It judges nothing before the managed settings are
-  read, also after the browser has stopped and restarted it.
+  read, also after the browser has stopped and restarted it. The source view (`view-source:`) and the reader view of
+  Firefox (`about:reader`) are judged by the address of the page that they show (`page-address.ts`), also after a
+  redirect.
 - `content.ts` hides page elements that match a list of CSS selectors. It also hides each document, in a
   tab or an embedded frame, until `background.ts` has allowed its address, and shows the block page in its place
   otherwise. Right after the browser starts, that can take a few seconds.

@@ -87,7 +87,12 @@ async function startBackground({ unsupported = false, local = {} } = {}) {
       update: (tabId, { url }) => redirects.push({ tabId, url: new URL(url) }),
       sendMessage: (tabId, message, { frameId }) => frameMessages.push({ tabId, frameId, message }),
     },
-    webNavigation: { onBeforeNavigate: event(), onHistoryStateUpdated: event(), onReferenceFragmentUpdated: event() },
+    webNavigation: {
+      onBeforeNavigate: event(),
+      onCommitted: event(),
+      onHistoryStateUpdated: event(),
+      onReferenceFragmentUpdated: event(),
+    },
   };
   globalThis.chrome = chrome;
   starts += 1;
@@ -111,6 +116,10 @@ async function startBackground({ unsupported = false, local = {} } = {}) {
     },
     async navigate(url, frameId = 0) {
       chrome.webNavigation.onBeforeNavigate.fire({ tabId: 7, frameId, url });
+      await settled();
+    },
+    async commit(url, frameId = 0) {
+      chrome.webNavigation.onCommitted.fire({ tabId: 7, frameId, url });
       await settled();
     },
     async changeRoute(url, frameId = 0) {
@@ -165,6 +174,44 @@ test("a search after the # of an address is checked", async () => {
     await settled();
   }
   assert.deepEqual(reasons(browser), ["search_query_keyword_deny"]);
+});
+
+const readerView = (url) => `about:reader?url=${encodeURIComponent(url)}`;
+
+test("the source view and the reader view of a page are checked like the page", async () => {
+  const browser = await startBackground();
+  await browser.answer({ domains_deny: ["managed.example.test"], url_path_deny: ["/r/nsfw"] });
+  for (const view of [(url) => `view-source:${url}`, readerView]) {
+    await browser.navigate(view("https://docs.rs/"));
+    await browser.commit(view("https://docs.rs/"));
+    assert.deepEqual(browser.redirects, []);
+
+    await browser.navigate(view("https://managed.example.test/"));
+    await browser.navigate(view("https://social.example.test/r/nsfw"));
+    assert.deepEqual(reasons(browser), ["domain_deny", "url_path_deny"]);
+    assert.equal(browser.redirects[0].url.searchParams.get("host"), "managed.example.test");
+    browser.redirects.length = 0;
+  }
+});
+
+test("a tab is checked again only when a redirect gave it another address", async () => {
+  const browser = await startBackground();
+  await browser.answer({ domains_deny: ["managed.example.test"] });
+  const denied = "https://managed.example.test/";
+  // Chromium gives the address of the page itself for its source view.
+  for (const view of [denied, `view-source:${denied}`, readerView(denied)]) {
+    await browser.navigate(view);
+    await browser.commit(view);
+    assert.deepEqual(reasons(browser), ["domain_deny"]);
+
+    await browser.navigate("https://docs.rs/");
+    await browser.commit(view);
+    assert.deepEqual(reasons(browser), ["domain_deny", "domain_deny"]);
+    browser.redirects.length = 0;
+  }
+  // An embedded frame asks for itself.
+  await browser.commit(denied, 3);
+  assert.deepEqual(browser.redirects, []);
 });
 
 test("an embedded frame is blocked on its own and leaves the tab alone", async () => {
