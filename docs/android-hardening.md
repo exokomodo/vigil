@@ -13,7 +13,8 @@ This guide walks a **Moderator** and **Protected User** through deploying **Vigi
 | **Always-On VPN Lockdown** | User can disable VPN or toggle "Block connections without VPN" in Settings | Locked via `setAlwaysOnVpnPackage(..., lockdownEnabled = true)` + `DISALLOW_CONFIG_VPN` |
 | **Private DNS (`DoT`) Lock** | User can configure Private DNS (`dns.google`) in Settings | Locked via `DISALLOW_CONFIG_PRIVATE_DNS` |
 | **Uninstall & Sideload Block** | Guarded only by optional `VigilAccessibilityGuard` settings monitor | Hard-blocked by OS via `setUninstallBlocked` + `DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY` |
-| **Safe Mode / ADB / Secondary Users** | User can reboot into Safe Mode, run `adb uninstall`, or create a Guest profile | Hard-blocked via `DISALLOW_SAFE_BOOT`, `DISALLOW_DEBUGGING_FEATURES`, `DISALLOW_ADD_USER` |
+| **Safe Mode / ADB** | User can reboot into Safe Mode or run `adb uninstall` | Hard-blocked via `DISALLOW_SAFE_BOOT`, `DISALLOW_DEBUGGING_FEATURES` |
+| **Additional users and profiles** | User can add users, guests and profiles | [Restricted](./architecture/platforms.md#android) via `DISALLOW_ADD_USER`, `DISALLOW_ADD_PRIVATE_PROFILE` (Android 15+), and what Android itself sets with a Device Owner |
 | **Clock Tampering Defense** | Monotonic drift detector fails closed (`CLOCK_TAMPER`) | `DISALLOW_CONFIG_DATE_TIME` + `setAutoTimeEnabled(true)` + monotonic fail-closed |
 | **Bypass Ceiling** | Safe Mode, force-stop via ADB, or revoking Accessibility/VPN in Settings | Only hardware recovery factory reset; invalidates Keystore key and fires `CRITICAL_DEADMAN` |
 

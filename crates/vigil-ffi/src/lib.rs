@@ -14,6 +14,7 @@
 mod android_usage;
 mod device;
 mod lists;
+mod other_profiles;
 
 use std::ffi::{CStr, CString, c_char};
 use std::net::IpAddr;

@@ -2,7 +2,7 @@
 //
 // Razor-thin Android Tier 2 Device Owner (`DeviceAdminReceiver`) shim.
 // Enforces Always-On Lockdown VPN, Private DNS lock, uninstall block, Safe Mode block,
-// ADB debugging lock, date/time lock, and secondary-user lock per Design 0001 Section 2.4.
+// ADB debugging lock, date/time lock, and locks on additional users and profiles per Design 0001 Section 2.4.
 //
 // This shim only applies locks. It cannot release the device.
 
@@ -13,7 +13,11 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.Process
 import android.os.UserManager
+import android.util.Log
+import java.io.File
 
 class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
 
@@ -54,63 +58,117 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
             UserManager.DISALLOW_CONFIG_VPN,
             UserManager.DISALLOW_CONFIG_DATE_TIME,
             UserManager.DISALLOW_ADD_USER,
+        ) + if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            listOf(UserManager.DISALLOW_ADD_PRIVATE_PROFILE)
+        } else {
+            emptyList()
+        }
+
+        /**
+         * Restrictions that Android sets itself on a phone with a Device Owner. The app sets them only if they are
+         * missing. The SDK has no constant for the second one.
+         */
+        @Suppress("DEPRECATION")
+        private val ANDROID_USER_RESTRICTIONS: List<String> = listOf(
+            UserManager.DISALLOW_ADD_MANAGED_PROFILE,
+            "no_add_clone_profile",
         )
+
+        @Volatile
+        private var keeper: VigilLockKeeper? = null
 
         fun componentName(context: Context): ComponentName =
             ComponentName(context.applicationContext, VigilDeviceAdminReceiver::class.java)
 
         /**
-         * Apply all Tier 2 Device Owner locks idempotently.
-         * Returns `true` when this package is the active Device Owner and all locks succeeded.
+         * Set all Tier 2 Device Owner locks that are missing.
+         * Returns `true` when this package is the active Device Owner and all locks are in place.
          *
-         * Without a pinned moderator key no policy can be verified and nobody can authorize a
-         * release, so no lock is applied and that is reported. Locks already in place are kept.
+         * A lock that cannot be set is reported. Without a pinned moderator key no policy can be verified
+         * and nobody can authorize a release, so no lock is set and that is reported. Locks already in
+         * place are kept.
          */
         fun applyTier2HardeningLocks(context: Context): Boolean {
             val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-            val admin = componentName(context)
             if (!dpm.isDeviceOwnerApp(context.packageName)) {
                 return false
             }
             if (VigilProvisioning.pinnedModeratorPk(context).isNullOrEmpty()) {
-                VigilTelemetryBridge.emit(
-                    context = context,
-                    kind = "FIREWALL_RULE_TAMPER",
-                    severity = "HIGH_TAMPER",
-                    detail = "Device Owner locks were not applied because no moderator key is pinned",
-                )
+                reportLocks(context, "Device Owner locks were not applied because no moderator key is pinned")
                 return false
             }
-
-            // 1. Lock Always-On VPN with lockdownEnabled = true ("Block connections without VPN").
-            dpm.setAlwaysOnVpnPackage(admin, context.packageName, true)
-
-            // 2. Prevent uninstallation of Vigil by the Protected User.
-            dpm.setUninstallBlocked(admin, context.packageName, true)
-
-            // 3. Enforce all Tier 2 OS user restrictions.
-            for (restriction in TIER2_USER_RESTRICTIONS) {
-                dpm.addUserRestriction(admin, restriction)
-            }
-
-            // 4. Enforce automatic network time so wall-clock edits cannot defeat curfews/grants.
-            dpm.setAutoTimeEnabled(admin, true)
-            return true
+            return keeper(context.applicationContext).setMissing(tier2Locks(context, dpm))
         }
 
         /** Whether this app is Device Owner and Android has every lock that [applyTier2HardeningLocks] sets. */
         internal fun areTier2LocksInPlace(context: Context): Boolean {
             val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            return dpm.isDeviceOwnerApp(context.packageName) && tier2Locks(context, dpm).all { it.isInPlace() }
+        }
+
+        /** Whether this app is Device Owner, which Android requires for [countOtherProfiles]. */
+        internal fun isDeviceOwner(context: Context): Boolean =
+            context.getSystemService(DevicePolicyManager::class.java).isDeviceOwnerApp(context.packageName)
+
+        /**
+         * How many users and profiles this phone has besides the user that this app runs in. Throws if Android does
+         * not say.
+         *
+         * The first list has all but the system user and work profiles, and the second has the work profile of this
+         * user. Neither says what they are, and an app that keeps a second copy of its data itself is in none.
+         */
+        internal fun countOtherProfiles(context: Context): Int {
+            val dpm = context.getSystemService(DevicePolicyManager::class.java)
+            val users = context.getSystemService(UserManager::class.java)
+            val all = dpm.getSecondaryUsers(componentName(context)) + users.userProfiles
+            return (all.toSet() - Process.myUserHandle()).size
+        }
+
+        private fun tier2Locks(context: Context, dpm: DevicePolicyManager): List<VigilLock> {
             val admin = componentName(context)
-            if (!dpm.isDeviceOwnerApp(context.packageName)) {
-                return false
+            val users = context.getSystemService(UserManager::class.java)
+            return listOf(
+                // "Block connections without VPN" is on.
+                VigilLock(
+                    "always_on_vpn",
+                    {
+                        dpm.getAlwaysOnVpnPackage(admin) == context.packageName &&
+                            dpm.isAlwaysOnVpnLockdownEnabled(admin)
+                    },
+                    { dpm.setAlwaysOnVpnPackage(admin, context.packageName, true) },
+                ),
+                VigilLock(
+                    "uninstall_blocked",
+                    { dpm.isUninstallBlocked(admin, context.packageName) },
+                    { dpm.setUninstallBlocked(admin, context.packageName, true) },
+                ),
+                // Automatic network time, so that wall-clock edits cannot defeat curfews and grants.
+                VigilLock("auto_time", { dpm.getAutoTimeEnabled(admin) }, { dpm.setAutoTimeEnabled(admin, true) }),
+            ) + TIER2_USER_RESTRICTIONS.map { restriction ->
+                VigilLock(
+                    restriction,
+                    { dpm.getUserRestrictions(admin).getBoolean(restriction) },
+                    { dpm.addUserRestriction(admin, restriction) },
+                )
+            } + ANDROID_USER_RESTRICTIONS.map { restriction ->
+                VigilLock(
+                    restriction,
+                    { users.hasUserRestriction(restriction) },
+                    { dpm.addUserRestriction(admin, restriction) },
+                )
             }
-            val restrictions = dpm.getUserRestrictions(admin)
-            return dpm.getAlwaysOnVpnPackage(admin) == context.packageName &&
-                dpm.isAlwaysOnVpnLockdownEnabled(admin) &&
-                dpm.isUninstallBlocked(admin, context.packageName) &&
-                dpm.getAutoTimeEnabled(admin) &&
-                TIER2_USER_RESTRICTIONS.all { restrictions.getBoolean(it) }
+        }
+
+        @Synchronized
+        private fun keeper(app: Context): VigilLockKeeper =
+            keeper ?: VigilLockKeeper(
+                VigilStateStore(File(app.filesDir, "device-owner-locks.json")),
+                { Log.w("VigilClient", it) },
+            ) { reportLocks(app, it) }.also { keeper = it }
+
+        /** With the nearest kind that `TamperEventKind` knows. */
+        private fun reportLocks(context: Context, detail: String) {
+            VigilTelemetryBridge.emit(context, "FIREWALL_RULE_TAMPER", "HIGH_TAMPER", detail)
         }
 
         // There is no release function here. Releasing the device or dropping a lock requires a

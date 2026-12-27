@@ -369,7 +369,7 @@ applies `TamperEventKind::report_rule` to what it receives:
 | --- | --- |
 | `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CATEGORIES_CHECKED`, `APP_LIMITS_ENFORCED`, `CLEAN_UNENROLL` |
 | `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `BROWSER_NOT_COVERED`, `CATEGORY_NOT_BLOCKED`, `APP_LIMIT_NOT_ENFORCED`, `USAGE_NOT_MEASURED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
-| `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
+| `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `OTHER_PROFILE_FOUND`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
 | Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING`, `JOURNAL_CHAIN_BROKEN`, `CLOSED_SETUP_REPORTED` |
 
 A lower severity is raised to the one in the table, and a higher one is kept. An event ID has to be unique
@@ -448,6 +448,23 @@ reason. The metadata has the reason as `problem` (`UsageProblemReport` in `crate
 
 No event says that it works again. The hours in [`usage`](#usage) do. The app does not ask whether the server knows this kind. An
 older one stores it as an [unknown kind](#events) and alerts.
+
+### Other users and profiles
+
+The Android app reports `OTHER_PROFILE_FOUND` when a phone with Device Owner locks has [a user or profile that Vigil does not
+cover](./platforms.md#android), or when it could not find out. The rule is in `crates/vigil-core/src/other_profiles.rs`. The metadata
+has one field, and no names, types or IDs:
+
+| Field | Values |
+| --- | --- |
+| `other_profiles` | How many there are. **Left out if the device could not find out**, which does not mean none |
+
+It is sent for those at the first check, for each rise, and once when two checks in a row fail. A lower number is not
+reported, but a rise after it is. No event says that a check works again.
+
+Upgrade the server before the app. The app does not ask whether the server knows this kind. An older one stores it as an
+[unknown kind](#events) and alerts, and keeps the heartbeat and the other events. The release 0.2.0 is older than that rule and
+refuses the whole heartbeat.
 
 ### Content findings
 

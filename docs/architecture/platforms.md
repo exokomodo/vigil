@@ -103,6 +103,7 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_plan_android_usage` | Say which of Android's events about apps to read |
 | `vigil_ffi_collect_android_usage` | Count time in apps from those events, and return the usage for the next heartbeat |
 | `vigil_ffi_settle_android_usage` | Take over what the answer to a heartbeat says about its usage |
+| `vigil_ffi_check_other_profiles` | Say whether the number of other users and profiles on an Android phone has to be reported |
 | `vigil_ffi_verify_grant` | Check a signed grant, its device, its time and its use |
 | `vigil_ffi_begin_grant_use` | Begin the use of a grant |
 
@@ -615,14 +616,45 @@ cargo build --release -p vigil-daemon
 **Enforcement.** The Kotlin code is in `shims/android/app/src/main/kotlin/com/exokomodo/vigil/`.
 
 - `VigilDeviceAdminReceiver.kt` applies Device Owner locks: always-on VPN with lockdown, uninstall block,
-  and restrictions on safe boot, debugging, private DNS, VPN settings, clock changes and new users.
+  and restrictions on safe boot, debugging, private DNS, VPN settings, clock changes, and additional users and profiles.
+  `VigilDeviceOwnerLocks.kt` sets those that are missing and reads each one back.
 - `VigilVpnService.kt` reads packets and asks Rust about DNS and connections. `VigilDnsForwarder.kt` gets the answers to allowed DNS queries.
 - `VigilAccessibilityGuard.kt` watches for visits to sensitive settings screens. It does not read
   on-screen content (#57).
 - `VigilProvisioning.kt` saves the settings from a provisioning QR code made by `vigilctl android-qr`.
 - `VigilUsage.kt` and `VigilUsageAccess.kt` measure time in apps.
+- `VigilOtherProfiles.kt` reports users and profiles that Vigil does not cover.
 - `VigilDeviceClient.kt` enrolls the device, sends heartbeats and fetches newer policies. `VigilHeartbeatReceiver.kt` says
   when. `VigilLists.kt` fetches and keeps category lists.
+
+**Additional users and profiles.** The filter and the app work for the user that they were set up for. A phone with the
+locks allows no other users or profiles.
+
+| What | Restriction | Set by |
+| --- | --- | --- |
+| Users and guests | `DISALLOW_ADD_USER` | The app |
+| [Private space](https://developer.android.com/reference/android/os/UserManager#DISALLOW_ADD_PRIVATE_PROFILE), Android 15 and later | `DISALLOW_ADD_PRIVATE_PROFILE` | Android, and the app |
+| [Work profile](https://developer.android.com/reference/android/os/UserManager#DISALLOW_ADD_MANAGED_PROFILE) | `DISALLOW_ADD_MANAGED_PROFILE` | Android, on every phone with a Device Owner |
+| Clone profile | `no_add_clone_profile`, which the SDK does not name | Android, on every phone with a Device Owner |
+
+If one that Android sets is missing, the app tries to set it. When a private space already exists and its restriction is newly set,
+Android deletes that private space with everything in it.
+
+Before each heartbeat the app also counts the users and profiles that exist anyway, and reports
+[`OTHER_PROFILE_FOUND`](./protocol.md#other-users-and-profiles). `VigilOtherProfiles.kt` keeps the last number in a file of its own.
+
+- It counts what `DevicePolicyManager.getSecondaryUsers` and `UserManager.getUserProfiles` list: users, guests, work profiles, clone
+  profiles and the private space. The user that Vigil runs in and Android's own system user do not count.
+- Android gives no type for them. If Android itself makes a profile for another purpose, it counts too.
+- On a phone without Device Owner the app does not count, because Android then does not list them all.
+- **Phone makers have second spaces and app clones of their own. None was tried.** One that is a user or profile of Android
+  should be in the lists. An app that keeps two accounts apart by itself is not. Do not rely on either.
+
+**Keeping the locks.** The app looks at each lock when it starts after a boot or an update and before each heartbeat, and sets what
+is missing. Android ignores some calls without an error, so the app reads each lock again afterwards. One that is not in place
+is reported once as `FIREWALL_RULE_TAMPER`, the nearest kind, with its name. The app keeps trying, and
+`device_owner_or_mdm_active` is false meanwhile.
+One that was in place and is gone is reported the same way, also if the app could set it again.
 
 **Enrollment.** The app needs Android 13, because that is the first version whose Keystore has Ed25519 keys. The device
 key is made there and cannot be read out. A phone that cannot make one pins nothing, gets no locks and reports it. The app
