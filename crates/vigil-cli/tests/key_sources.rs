@@ -417,3 +417,71 @@ mod unix {
         assert!(!fs::metadata("/dev/null").expect("metadata").is_file());
     }
 }
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+
+    /// A keychain of its own, so that the test never touches the one of whoever runs it.
+    struct Keychain(String);
+
+    impl Keychain {
+        fn new(dir: &TempDir) -> Self {
+            let keychain = Self(dir.path("test.keychain-db"));
+            for action in ["create-keychain", "unlock-keychain"] {
+                assert!(keychain.security(&[action, "-p", "test"]).success());
+            }
+            keychain
+        }
+
+        fn security(&self, args: &[&str]) -> std::process::ExitStatus {
+            Command::new("security")
+                .args(args)
+                .arg(&self.0)
+                .status()
+                .expect("run security")
+        }
+    }
+
+    impl Drop for Keychain {
+        fn drop(&mut self) {
+            self.security(&["delete-keychain"]);
+        }
+    }
+
+    /// The recipe in `docs/signing-key-storage.md`, with a keychain named at the end of each command.
+    #[test]
+    fn the_keychain_recipe_stores_a_key_and_refuses_to_replace_it() {
+        let dir = TempDir::new("keychain");
+        let keychain = Keychain::new(&dir);
+        let path = &keychain.0;
+        let load =
+            format!("security find-generic-password -a vigil -s vigil-signing-key -w '{path}'");
+        let store = format!(
+            "sed \"s|^|add-generic-password -a vigil -s vigil-signing-key -w |; s|$| '{path}'|\" | security -i"
+        );
+        let read_back = || {
+            let output = Command::new("/bin/sh").args(["-c", &load]).output();
+            String::from_utf8(output.expect("load").stdout).expect("utf8")
+        };
+
+        let stored = succeed(&["keygen", "--store", &store, "--key-cmd", &load]);
+        let key = read_back();
+        assert_hides(&stored, &key);
+        succeed(&[&GRANT[..], &["--key-cmd", &load]].concat());
+
+        let (_, other) = new_key();
+        let mut again = Command::new("/bin/sh")
+            .args(["-c", &store])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("run store");
+        let mut stdin = again.stdin.take().expect("stdin");
+        stdin
+            .write_all(format!("{other}\n").as_bytes())
+            .expect("write key");
+        drop(stdin);
+        assert!(!again.wait().expect("wait").success());
+        assert_eq!(read_back(), key);
+    }
+}
