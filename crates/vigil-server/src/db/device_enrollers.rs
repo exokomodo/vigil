@@ -4,6 +4,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Database, DbError, DeviceRecord, is_acting_role};
+use crate::notify::AlertMessage;
 
 /// Who enrolled a device, as moderators and the user see it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -60,6 +61,50 @@ impl Database {
                 })
             })
             .collect()
+    }
+
+    /// Write the audit entry of a new device, and that each of `channel_ids` lacks `alert` about it. Both are in one
+    /// transaction, so the alert is sent even if the server stops before it could do so.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on failure. Nothing is stored then.
+    pub fn log_enrollment(
+        &self,
+        details: &serde_json::Value,
+        alert: &AlertMessage,
+        channel_ids: &[String],
+    ) -> Result<(), DbError> {
+        self.in_transaction(|tx| {
+            for channel_id in channel_ids {
+                tx.add_alert_retry(channel_id, alert)?;
+            }
+            tx.append_audit_log(
+                "device",
+                &alert.device_id,
+                "DEVICE_ENROLLED",
+                Some(&alert.device_id),
+                details,
+                alert.timestamp,
+            )
+        })
+    }
+
+    /// Whether `user_id` never had a device other than `device_id`. Released ones and those whose setup was closed
+    /// count too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn is_first_device(&self, user_id: &str, device_id: &str) -> Result<bool, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let is_first = conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM devices WHERE user_id = ?1 AND id <> ?2)",
+            params![user_id, device_id],
+            |r| r.get(0),
+        )?;
+        Ok(is_first)
     }
 
     /// The devices of `user_id` that `moderator_id` enrolled and that were not released, oldest first.

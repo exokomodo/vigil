@@ -169,16 +169,23 @@ impl Harness {
         self.state.db.insert_policy(&record).expect("store");
     }
 
+    /// The alerts so far, without those about a new device, which `new_device_alerts.rs` tests.
+    fn sent(&self) -> Vec<AlertMessage> {
+        let mut alerts = self.notifier.snapshot();
+        alerts.retain(|alert| alert.kind.as_str() != "DEVICE_ENROLLED");
+        alerts
+    }
+
     /// The `count` alerts that were sent, after waiting for them and for any that should not be there.
     async fn alerts(&self, count: usize) -> Vec<AlertMessage> {
         for _ in 0..250 {
-            if self.notifier.snapshot().len() >= count {
+            if self.sent().len() >= count {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let alerts = self.notifier.snapshot();
+        let alerts = self.sent();
         assert_eq!(alerts.len(), count, "{alerts:?}");
         alerts
     }

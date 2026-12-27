@@ -249,6 +249,12 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
         .expect("empty note");
     assert_eq!(empty_note.status(), StatusCode::BAD_REQUEST);
 
+    // The new device was announced, once.
+    let announced = notifier.snapshot();
+    assert_eq!(announced.len(), 1);
+    assert_eq!(announced[0].kind.as_str(), "DEVICE_ENROLLED");
+    notifier.clear();
+
     let strong_ci = http
         .post(format!("{base_url}/api/v1/user/{user_id}/check-ins"))
         .bearer_auth(&user_tok)

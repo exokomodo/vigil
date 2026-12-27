@@ -17,7 +17,7 @@ use crate::notify::{
 
 /// The kinds that are sent again. Others either come again by themselves, are about something that a device
 /// reported, or only wait for somebody in the console.
-pub const RETRIED_KINDS: [AlertKind; 11] = [
+pub const RETRIED_KINDS: [AlertKind; 12] = [
     AlertKind::Event(TamperEventKind::CriticalDeadman),
     AlertKind::Event(TamperEventKind::GatewayWitnessMissing),
     AlertKind::Event(TamperEventKind::MdmProfileRemoved),
@@ -26,6 +26,7 @@ pub const RETRIED_KINDS: [AlertKind; 11] = [
     AlertKind::Notice(NoticeKind::ReleaseSigned),
     AlertKind::Notice(NoticeKind::KeyHolderChangeRequested),
     AlertKind::Notice(NoticeKind::ReleaseKeysChanged),
+    AlertKind::Notice(NoticeKind::DeviceEnrolled),
     AlertKind::Notice(NoticeKind::RulesLoosened),
     AlertKind::Notice(NoticeKind::RulesMayBeLoosened),
     AlertKind::Notice(NoticeKind::AskedToGetInTouch),

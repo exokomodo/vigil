@@ -1074,6 +1074,16 @@ else it names one of them.
 created its enrollment token, and whether they may act for the user now. `moderator` is `null` if the server does not
 know, as for some devices from before `device_moderator_pins` existed. The console shows it in both lists of devices.
 
+**Everyone hears of a new device.** When one is enrolled, every moderator of the user gets a `DEVICE_ENROLLED` alert at
+`WARN`, also a viewer and the one who made the token. It says what kind of device it is, whose token was used, and
+whether it is the first one of this user. The first is called a normal part of setting up Vigil. For any other the alert says
+whom to ask. It does not have the [name of the device](#what-an-alert-says), which is in the console. Which channels
+lack the alert is stored in one transaction with the audit entry, so a server that stops in between sends it later. A
+refused enrollment sends none, and a token works once, so a repeated one sends none either.
+
+The user has no alert channel. Their page, like the dashboard, shows when each device was set up, and calls it new for
+seven days.
+
 When a moderator's role for a user changes to one that may not act, nothing changes on the devices they enrolled. If there
 are any that were not released, all moderators of the user get one `ENROLLED_DEVICES_TO_CHECK` alert at `WARN` with the
 IDs, so that somebody can check that each is still in use. The entry of each device asks for the same in the console, for
@@ -1486,12 +1496,12 @@ moderator to sign in to the console. For an access request, the link to
 gives no access. A webhook also gets it as `link`, and a tap on an ntfy push opens it. No other alert has a link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
 the reason and scope of an access request and the note and mood of a check-in. The [weekly time-use digest](#weekly-time-use-digest) is the
 one exception. Its body holds the whole summary: hours by category, unusual days, limits, silent periods, pauses and
-findings with their evidence. A moderator asks for it by setting a channel to `INFO`. The body of an alert about new rules, or
-about devices to check, also has what its `metadata` says.
+findings with their evidence. A moderator asks for it by setting a channel to `INFO`. The body of an alert about new rules, a new
+device or devices to check also has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `ASKED_TO_GET_IN_TOUCH`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `ENROLLED_DEVICES_TO_CHECK`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console. The same goes for
 `KEY_CHECK_DUE`, which only the holder of the key gets, for `WEEKLY_REVIEW_MISSED`, which only the moderator who missed the week gets, and for the two [about backups](#when-backups-stop).
@@ -1509,6 +1519,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Check-in | `check_in_id` |
 | Request to get in touch | `check_in_id`, `asked_at`. If it arrived five minutes late or more, the body says how late |
 | Enrolled devices to check | `moderator_id`, `device_ids` |
+| New device | `platform` from a fixed list, `moderator_id`, `first_device` |
 | New rules | `moderator_id`, `version`, `loosened` as a number, `loosened_device_ids`, `unknown_device_ids` |
 | [Repeated alerts](#repeated-alerts) | `repeated`, `from`, `to`. Its body also says how many there were |
 | Alerts that are [sent again](#alerts-that-are-sent-again) | `sent_again`, and `heard_since` for a missing device. Not what the first attempt had |
@@ -1566,14 +1577,14 @@ Each delivery runs in a background task. The request or sweep that raised the al
 - a removed MDM profile, and an accepted release,
 - a release or a change of key holders that was asked for, a signed release, and changed key holders,
 - new rules that loosen something, or may do so,
-- a request to get in touch.
+- a request to get in touch, and a new device.
 
 Messages [about backups](#when-backups-stop) and [reminders of key check-ups](./trust-and-keys.md#reminders-of-a-check-up) or of [missed reviews](#reminder-of-a-missed-review) wait
 there too, but keep their text. The rules are:
 
 - **Each channel for itself.** A row in `alert_retries` is stored before the first attempt and deleted when the channel has
-  the alert, so a channel does not get it twice, and a restart does not lose it. For a request to get in touch, the rows are stored in one
-  transaction with the request itself. Only a crash between delivery and
+  the alert, so a channel does not get it twice, and a restart does not lose it. For a request to get in touch and a new device, the rows are stored in one
+  transaction with the request or the audit entry itself. Only a crash between delivery and
   deletion, or a destination that takes an alert without saying so, can lead to a second copy.
 - **The wait grows.** The first is a minute, and each further one is twice as long, up to an hour. If the destination
   sends `Retry-After` in seconds, the wait is at least that long, up to an hour. A date in it is not read. The scheduler
