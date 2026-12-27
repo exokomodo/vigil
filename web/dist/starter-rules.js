@@ -1,6 +1,6 @@
 // Makes the first rules for somebody from a starter profile, and signs them in this browser. Like sign_policy in
 // crates/vigil-core/src/crypto.rs, which both are tested against. Nothing here sends or stores anything.
-import { decodeSigningKey, publicHalf, sha256, signWithSeed } from "./key-text.js";
+import { KEY_PROBLEMS, KeyTextError, decodeSigningKey, publicHalf, sha256, signWithSeed } from "./key-text.js";
 const POLICY_PREFIX = "exokomodo-vigil:policy:v1\n";
 /** Canonical JSON (RFC 8785). JavaScript already writes numbers and strings, and sorts keys, as that asks for. */
 export function canonicalJson(value) {
@@ -72,7 +72,7 @@ export function withList(profile, list) {
     const categories = { ...objectOf(policy.categories), list_bundle_sha256: list.sha256 };
     return { ...profile, policy: { ...policy, categories } };
 }
-function sitesIn(list, category) {
+export function sitesIn(list, category) {
     return Object.hasOwn(list.categories, category) ? (list.categories[category] ?? 0) : 0;
 }
 /** What the list has for a choice, or that it has nothing. */
@@ -109,19 +109,25 @@ export function firstRules(profile, userId, nowSecs, timeZone, random) {
         expires_at: nowSecs + Number(policy.expires_at),
     });
 }
+/** What the signature of rules covers. */
+export async function signedMessage(payload) {
+    const encoder = new TextEncoder();
+    return new Uint8Array([...encoder.encode(POLICY_PREFIX), ...(await sha256(encoder.encode(payload)))]);
+}
+/** Why rules were not signed, without any part of the key. */
+export function signingProblem(err) {
+    return err instanceof KeyTextError
+        ? KEY_PROBLEMS[err.problem]
+        : "This browser cannot work with signing keys. Update it, or use vigilctl sign-policy.";
+}
 /** Signs rules with a key in its text form. Throws `KeyTextError` if that is not a key. */
 export async function signRules(payload, keyText) {
     const seed = await decodeSigningKey(keyText);
     try {
-        const encoder = new TextEncoder();
-        const message = new Uint8Array([
-            ...encoder.encode(POLICY_PREFIX),
-            ...(await sha256(encoder.encode(payload))),
-        ]);
         return {
             payload_jcs: payload,
             moderator_key_id: (await publicHalf(seed)).keyId,
-            signature_ed25519: await signWithSeed(seed, message),
+            signature_ed25519: await signWithSeed(seed, await signedMessage(payload)),
         };
     }
     finally {

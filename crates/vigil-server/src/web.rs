@@ -21,6 +21,9 @@ const APP_JS: &str = include_str!("../../../web/dist/app.js");
 const KEY_SETUP_HTML: &str = include_str!("../../../web/dist/key-setup.html");
 const KEY_SETUP_JS: &str = include_str!("../../../web/dist/key-setup.js");
 const RULES_SETUP_HTML: &str = include_str!("../../../web/dist/rules-setup.html");
+const RULES_RENEW_HTML: &str = include_str!("../../../web/dist/rules-renew.html");
+const RULES_RENEW_JS: &str = include_str!("../../../web/dist/rules-renew.js");
+const RENEW_RULES_JS: &str = include_str!("../../../web/dist/renew-rules.js");
 const RULES_SETUP_JS: &str = include_str!("../../../web/dist/rules-setup.js");
 const STARTER_RULES_JS: &str = include_str!("../../../web/dist/starter-rules.js");
 const MODERATORS_JS: &str = include_str!("../../../web/dist/moderators.js");
@@ -407,7 +410,10 @@ const RULE_CHOICES_PLACE: &str = "[\"RULE_CHOICES\"]";
 /// Where the page for signing the first rules has the list of sites that the server fetched.
 const SITE_LIST_PLACE: &str = "[\"SITE_LIST\"]";
 
-/// The newest list that the server fetched, as the page for signing the first rules gets it.
+/// Where the page for renewing rules has how the older lists differ from the newest.
+const OLDER_LISTS_PLACE: &str = "[\"OLDER_LISTS\"]";
+
+/// The newest list that the server fetched, as the pages for signing rules get it.
 #[derive(Serialize)]
 struct FetchedSiteList {
     /// What rules name to use the list.
@@ -488,6 +494,42 @@ fn rules_setup_page(
         .replace(STARTER_RULES_PLACE, &json_in_page(&profiles)?)
         .replace(RULE_CHOICES_PLACE, &json_in_page(&choices)?)
         .replace(SITE_LIST_PLACE, &json_in_page(&list)?))
+}
+
+/// Serve the page on which a moderator signs their last rules again, with new dates and the newest list of sites.
+///
+/// Like [`rules_setup`] it takes a private key and may send nothing, so what it has to know is in the page.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Internal`] if the database fails, or if something cannot be written as JSON.
+pub async fn rules_renew(State(state): State<Arc<AppState>>) -> Result<Response, ApiError> {
+    let choices = block_choices()?;
+    let list = state.db.newest_fetched_list()?;
+    let list = list.map(|FetchedList { sha256, facts, .. }| FetchedSiteList { sha256, facts });
+    let in_page = |value| json_in_page(value).map_err(|e| ApiError::Internal(e.to_string()));
+    let page = RULES_RENEW_HTML
+        .replace(RULE_CHOICES_PLACE, &in_page(&serde_json::json!(choices))?)
+        .replace(SITE_LIST_PLACE, &in_page(&serde_json::json!(list))?)
+        .replace(
+            OLDER_LISTS_PLACE,
+            &in_page(&serde_json::json!(state.db.fetched_list_changes()?))?,
+        );
+    Ok((
+        [(header::CONTENT_SECURITY_POLICY, KEY_SETUP_CSP)],
+        Html(page),
+    )
+        .into_response())
+}
+
+/// Serve the script of the page for renewing rules.
+pub async fn rules_renew_js() -> Response {
+    script(RULES_RENEW_JS)
+}
+
+/// Serve the module that makes the next version of signed rules.
+pub async fn renew_rules_js() -> Response {
+    script(RENEW_RULES_JS)
 }
 
 /// JSON for a `<script>` element. Nothing in it can end the element.

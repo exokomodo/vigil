@@ -171,12 +171,19 @@ export async function signWithSeed(seed, message) {
     const key = await importSeed(seed);
     return toBase64Url(new Uint8Array(await crypto.subtle.sign("Ed25519", key, new Uint8Array(message))));
 }
+function fromBase64Url(text) {
+    return Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (character) => character.charCodeAt(0));
+}
+/** Whether `signature` over `message` was made with the key that belongs to `publicKey`. Both are base64url. */
+export async function isSignedWith(publicKey, message, signature) {
+    const key = await crypto.subtle.importKey("raw", fromBase64Url(publicKey), "Ed25519", false, ["verify"]);
+    return crypto.subtle.verify("Ed25519", key, fromBase64Url(signature), new Uint8Array(message));
+}
 export async function publicHalf(seed) {
     const publicKey = (await crypto.subtle.exportKey("jwk", await importSeed(seed))).x;
     if (!publicKey)
         throw new Error("this browser did not return the public key");
-    const raw = Uint8Array.from(atob(publicKey.replaceAll("-", "+").replaceAll("_", "/")), (character) => character.charCodeAt(0));
-    const digest = await sha256(raw);
+    const digest = await sha256(fromBase64Url(publicKey));
     return { publicKey, keyId: `modkey_${toBase64Url(digest).slice(0, 16)}` };
 }
 export async function createSigningKey() {

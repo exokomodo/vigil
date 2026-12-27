@@ -47,6 +47,7 @@ async fn every_kind_of_response_has_the_headers() {
         ("/", StatusCode::OK),
         ("/key-setup", StatusCode::OK),
         ("/rules-setup", StatusCode::OK),
+        ("/rules-renew", StatusCode::OK),
         ("/request/req_1", StatusCode::OK),
         ("/operator", StatusCode::OK),
         ("/assets/app.js", StatusCode::OK),

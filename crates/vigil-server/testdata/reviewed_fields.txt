@@ -137,6 +137,8 @@ column enrollment_tokens.expires_at INTEGER clear
 column enrollment_tokens.moderator_id TEXT clear
 column enrollment_tokens.token_hash TEXT clear
 column enrollment_tokens.user_id TEXT clear
+column fetched_list_changes.changes_json TEXT clear
+column fetched_list_changes.list_sha256 TEXT clear
 column fetched_list_texts.list_sha256 TEXT clear
 column fetched_list_texts.text_sha256 TEXT clear
 column fetched_lists.facts_json TEXT clear
@@ -535,6 +537,8 @@ field BypassFinding.reason: String
 field BypassFinding.target: String
 field CategoriesConfig.deny: Vec<String>
 field CategoriesConfig.list_bundle_sha256: Option<String>
+field CategoryChange.examples_added: Vec<String>
+field CategoryChange.examples_removed: Vec<String>
 field CategoryCoverage.device_id: String
 field CategoryReport.not_blocked: BTreeSet<String>
 field ChainStart.chain_id: String

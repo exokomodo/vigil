@@ -2,7 +2,7 @@
 // crates/vigil-core/src/crypto.rs, which both are tested against. Nothing here sends or stores anything.
 
 import type { BlockChoice } from "./block-choices.js";
-import { decodeSigningKey, publicHalf, sha256, signWithSeed } from "./key-text.js";
+import { KEY_PROBLEMS, KeyTextError, decodeSigningKey, publicHalf, sha256, signWithSeed } from "./key-text.js";
 
 /** A starter profile, as `rules_setup` in crates/vigil-server/src/web.rs puts it in the page. */
 export interface StarterRules {
@@ -124,7 +124,7 @@ export function withList(profile: StarterRules, list: SiteList | null): StarterR
   return { ...profile, policy: { ...policy, categories } };
 }
 
-function sitesIn(list: SiteList, category: string): number {
+export function sitesIn(list: SiteList, category: string): number {
   return Object.hasOwn(list.categories, category) ? (list.categories[category] ?? 0) : 0;
 }
 
@@ -171,19 +171,27 @@ export function firstRules(
   });
 }
 
+/** What the signature of rules covers. */
+export async function signedMessage(payload: string): Promise<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new Uint8Array([...encoder.encode(POLICY_PREFIX), ...(await sha256(encoder.encode(payload)))]);
+}
+
+/** Why rules were not signed, without any part of the key. */
+export function signingProblem(err: unknown): string {
+  return err instanceof KeyTextError
+    ? KEY_PROBLEMS[err.problem]
+    : "This browser cannot work with signing keys. Update it, or use vigilctl sign-policy.";
+}
+
 /** Signs rules with a key in its text form. Throws `KeyTextError` if that is not a key. */
 export async function signRules(payload: string, keyText: string): Promise<SignedRules> {
   const seed = await decodeSigningKey(keyText);
   try {
-    const encoder = new TextEncoder();
-    const message = new Uint8Array([
-      ...encoder.encode(POLICY_PREFIX),
-      ...(await sha256(encoder.encode(payload))),
-    ]);
     return {
       payload_jcs: payload,
       moderator_key_id: (await publicHalf(seed)).keyId,
-      signature_ed25519: await signWithSeed(seed, message),
+      signature_ed25519: await signWithSeed(seed, await signedMessage(payload)),
     };
   } finally {
     seed.fill(0);

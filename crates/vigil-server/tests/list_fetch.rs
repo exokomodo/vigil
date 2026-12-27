@@ -240,6 +240,54 @@ async fn one_list_is_made_of_all_sources_and_says_what_is_in_it() {
 }
 
 #[tokio::test]
+async fn the_page_for_renewing_has_what_is_different_from_each_older_list() {
+    let h = Harness::new().await;
+    h.fetch().await;
+    let first = h.newest().sha256;
+    assert!(h.state.db.fetched_list_changes().expect("db").is_empty());
+
+    h.clock.advance(7 * DAY);
+    h.site
+        .text("bets", "bets.test\nb1.test\nb2.test\nnew.test\nnewer.test");
+    h.fetch().await;
+    let second = h.newest().sha256;
+    let changes = h.state.db.fetched_list_changes().expect("db");
+    assert_eq!(changes.keys().collect::<Vec<_>>(), [&first]);
+    let bets = &changes[&first]["gambling"];
+    assert_eq!((bets.before, bets.added, bets.removed), (4, 2, 1));
+    assert_eq!(bets.examples_removed, ["*.b3.test"]);
+    assert_eq!(bets.examples_added.len(), 2);
+    let adult = &changes[&first]["adult"];
+    assert_eq!((adult.before, adult.added, adult.removed), (4, 0, 0));
+    let (_, _, page) = h.get("/rules-renew").await;
+    for shown in [&first, &second, "newer.test"] {
+        assert!(page.contains(shown), "the page lacks a fact");
+    }
+
+    // The older ones are always compared with the newest, and one that is the newest again is not older.
+    h.clock.advance(7 * DAY);
+    h.site.text("bets", BETS);
+    h.fetch().await;
+    assert_eq!(h.newest().sha256, first);
+    let changes = h.state.db.fetched_list_changes().expect("db");
+    assert_eq!(changes.keys().collect::<Vec<_>>(), [&second]);
+    assert_eq!(changes[&second]["gambling"].removed, 2);
+
+    // One that is no longer kept is not compared either.
+    for round in 0..4 {
+        h.clock.advance(7 * DAY);
+        h.site.text("bets", &format!("{BETS}\nround{round}.test"));
+        h.fetch().await;
+    }
+    let changes = h.state.db.fetched_list_changes().expect("db");
+    assert!(!changes.contains_key(&second));
+    assert_eq!(
+        changes.len() + 1,
+        h.state.db.fetched_lists().expect("db").len()
+    );
+}
+
+#[tokio::test]
 async fn a_bad_answer_never_replaces_a_good_list_and_the_other_source_goes_on() {
     let h = Harness::new().await;
     h.fetch().await;

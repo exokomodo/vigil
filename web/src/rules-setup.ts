@@ -1,8 +1,7 @@
 // The page on which an ally chooses and signs the first rules for somebody. It takes the signing key, so it may send
 // nothing: the signed rules leave it as a file that the ally saves, and publishes on the main page.
 
-import { textEl } from "./elements.js";
-import { KEY_PROBLEMS, KeyTextError } from "./key-text.js";
+import { saveRulesLink, textEl } from "./elements.js";
 import { showStatus } from "./status.js";
 import {
   type RuleChoice,
@@ -14,6 +13,7 @@ import {
   isUserId,
   listText,
   signRules,
+  signingProblem,
   userInAddress,
   withChoices,
   withList,
@@ -129,24 +129,14 @@ async function sign(): Promise<void> {
     const signed = await signRules(toSign, key.value);
     // The rules on the page changed while these were signed.
     if (payload !== toSign) return;
-    const link = document.createElement("a");
-    link.href = `data:application/json,${encodeURIComponent(JSON.stringify(signed))}`;
-    link.download = "vigil-rules.signed.json";
-    link.className = "btn btn-primary";
-    link.textContent = "Save the Signed Rules";
-    file.replaceChildren(link);
+    file.replaceChildren(saveRulesLink(signed));
     keyId.textContent = signed.moderator_key_id;
     key.value = "";
     result.hidden = false;
     say("The rules are signed, and your key is no longer on this page. Now save them");
     result.querySelector("h2")?.focus();
   } catch (err) {
-    say(
-      err instanceof KeyTextError
-        ? KEY_PROBLEMS[err.problem]
-        : "This browser cannot work with signing keys. Update it, or use vigilctl sign-policy.",
-      true
-    );
+    say(signingProblem(err), true);
   }
 }
 

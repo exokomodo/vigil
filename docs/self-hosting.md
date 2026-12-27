@@ -664,7 +664,7 @@ A server that is started with `--fetch-lists true` fetches the lists of sites it
 `nsfw.oisd.nl` and `raw.githubusercontent.com`, and passes the lists on to devices, some of them under the GPL. The page
 `/lists` has what that licence asks for. The first fetch starts with the server and takes a minute or
 so. Rules keep the list that they were signed with, so new sites are blocked only once somebody signs rules with a newer
-list. That still needs the steps under [Change or renew the rules](#change-or-renew-the-rules).
+list. See [Change or renew the rules](#change-or-renew-the-rules).
 
 The moderator's computer needs `vigilctl`, from [step 1](#get-the-program). They also need the ID of the protected
 person, which starts with `usr_`. If the key is in a password manager,
@@ -707,7 +707,13 @@ Working?** in the console says whether the device reported, uses the rules and f
 **Rules end 90 days after they were made.** A device keeps the ones it has. A new device cannot join with rules that have
 ended: the server refuses it and says that the moderator has to publish new ones. The enrollment token is not used up, so
 the setup works with the same token once they are published, if the token has not expired by then. The lists of sites also grow old. So the moderator publishes new rules at least every 90 days, better every
-month:
+month.
+
+**Without a terminal**, if only the dates and the list of sites should be new: in the console, under **Publish Signed Rules**,
+follow the link **Renew rules that you signed**. Choose the last signed file, read what is different, enter the key, and
+publish the new file. The list is renewed only on a server with `--fetch-lists true`.
+
+**With `vigilctl`**, also to change something:
 
 1. To change something, edit `rules-next.json` in a text editor. To only renew the rules, leave it as it is.
 2. Fetch the lists again. This also gives the rules the next version, a new ID, and an end 90 days from now:

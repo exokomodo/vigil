@@ -1,9 +1,11 @@
 //! Lists of sites that the server fetched itself. They are the same for everybody, so none belongs to a user.
 
+use std::collections::BTreeMap;
+
 use rusqlite::{OptionalExtension as _, params};
 
 use super::{Database, DbError, from_i64, to_i64};
-use crate::list_fetch::{ListFacts, ListProblem, SourceFacts};
+use crate::list_fetch::{ListChanges, ListFacts, ListProblem, SourceFacts};
 
 /// How long a list is kept after a newer one took its place, so that rules that were signed for it can still be
 /// published. A longer time would make the database, and every copy of it, much larger.
@@ -11,7 +13,8 @@ const KEEP_REPLACED_SECS: u64 = 14 * 86_400;
 
 /// `list_texts` has the lists as their publishers wrote them. `list_sources` has at most one row for each source:
 /// the last good text, and why the last attempt failed if it did. `fetched_lists` has the compiled lists, of which one
-/// has no `replaced_at`, and `fetched_list_texts` what each was made of.
+/// has no `replaced_at`, `fetched_list_texts` what each was made of, and `fetched_list_changes` how the newest differs from
+/// each older one.
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS list_texts (
         sha256   TEXT PRIMARY KEY,
@@ -39,6 +42,11 @@ pub(super) const SCHEMA: &str = "
         list_sha256  TEXT NOT NULL REFERENCES fetched_lists(sha256) ON DELETE CASCADE,
         text_sha256  TEXT NOT NULL REFERENCES list_texts(sha256),
         PRIMARY KEY (list_sha256, text_sha256)
+    );
+
+    CREATE TABLE IF NOT EXISTS fetched_list_changes (
+        list_sha256   TEXT PRIMARY KEY REFERENCES fetched_lists(sha256) ON DELETE CASCADE,
+        changes_json  TEXT NOT NULL
     );
 ";
 
@@ -242,7 +250,28 @@ impl Database {
         .map_err(DbError::from)
     }
 
-    /// Store a list as the newest, and remove those that nobody needs any more: the ones replaced more than two weeks
+    /// How the newest list differs from each older one that is kept, by the digest of the older one. One that could not be
+    /// compared is left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn fetched_list_changes(&self) -> Result<BTreeMap<String, ListChanges>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut query =
+            conn.prepare("SELECT list_sha256, changes_json FROM fetched_list_changes")?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (sha256, changes) = row?;
+            Ok((sha256, serde_json::from_str(&changes)?))
+        })
+        .collect()
+    }
+
+    /// Store a list as the newest, with how it differs from `older` ones, and remove those that nobody needs any more: the ones replaced more than two weeks
     /// ago that no policy in force names, and the texts that belong to no kept list and to no source.
     ///
     /// # Errors
@@ -253,6 +282,7 @@ impl Database {
         sha256: &str,
         list: &[u8],
         facts: &ListFacts,
+        older: &[(String, ListChanges)],
         now: u64,
     ) -> Result<(), DbError> {
         let facts_json = serde_json::to_string(facts)?;
@@ -289,6 +319,14 @@ impl Database {
                    )",
                 params![to_i64(now.saturating_sub(KEEP_REPLACED_SECS))],
             )?;
+            tx.0.execute("DELETE FROM fetched_list_changes", [])?;
+            for (older_sha256, changes) in older {
+                tx.0.execute(
+                    "INSERT INTO fetched_list_changes (list_sha256, changes_json)
+                     SELECT sha256, ?2 FROM fetched_lists WHERE sha256 = ?1",
+                    params![older_sha256, serde_json::to_string(changes)?],
+                )?;
+            }
             tx.0.execute(
                 "DELETE FROM list_texts
                  WHERE sha256 NOT IN (SELECT text_sha256 FROM fetched_list_texts)
