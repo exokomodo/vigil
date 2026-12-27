@@ -234,6 +234,40 @@ async fn a_policy_with_unlisted_sites_is_compared_and_stored() {
 }
 
 #[tokio::test]
+async fn a_policy_that_hides_pictures_needs_the_list_that_it_names() {
+    let h = harness().await;
+    let mut policy = starter(StarterProfileKind::Standard, 1);
+    let digest = "a".repeat(64);
+    // Named without the switch, and not a digest.
+    for (is_on, list, expected) in [
+        (false, digest.as_str(), "does nothing without"),
+        (true, "newest", "known_sites_sha256 must be"),
+    ] {
+        policy.safesearch.hide_unknown_site_images = is_on;
+        policy.safesearch.known_sites_sha256 = Some(list.to_owned());
+        let (status, body) = h.publish(&policy).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.to_string().contains(expected), "{expected}");
+    }
+    policy.safesearch.known_sites_sha256 = Some(digest.clone());
+    let (status, body) = h.publish(&policy).await;
+    assert_eq!(status, StatusCode::CONFLICT, "nobody uploaded the list");
+    assert!(body.to_string().contains("Upload the list"));
+    let stored = h
+        .state
+        .db
+        .in_transaction(|tx| tx.insert_category_list(SAM, &digest, (b"list", 1), MODERATOR, T0));
+    assert!(stored.expect("list"));
+    assert_eq!(h.publish(&policy).await.0, StatusCode::CREATED);
+
+    // Without a list, pictures are hidden on every site that is not approved, and nothing has to be uploaded.
+    policy.policy_id = "pol_without_list".to_owned();
+    policy.policy_version = 2;
+    policy.safesearch.known_sites_sha256 = None;
+    assert_eq!(h.publish(&policy).await.0, StatusCode::CREATED);
+}
+
+#[tokio::test]
 async fn unlisted_sites_are_only_accepted_under_their_own_signature() {
     let file: Value = serde_json::from_str(include_str!(
         "../../vigil-core/testdata/unlisted_sites_kat.json"

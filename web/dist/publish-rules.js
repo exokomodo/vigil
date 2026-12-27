@@ -21,8 +21,8 @@ const LIST_MISSING = "These rules name a list of sites. Choose that file too. Wi
 const LIST_NOT_USED = "These rules name no list of sites, so the devices would not use the one you chose. Put its digest in the rules and sign them again, or take the list out.";
 const NOT_A_LIST = "That is not a list of sites that vigilctl made, so nothing was sent.";
 const OTHER_LIST = "That is not the list that these rules name, so nothing was sent. Choose the list that was made together with them, or put the digest of this one in the rules and sign them again.";
-const KNOWN_SITES_MISSING = "These rules block every site that nobody listed, and name a list of known sites. Choose that file too. Without it, the devices would keep their old rules.";
-const KNOWN_SITES_NOT_USED = "These rules do not block sites that nobody listed, so the devices would not use the list of known sites that you chose. Take it out.";
+const KNOWN_SITES_MISSING = "These rules name a list of known sites. Choose that file too. Without it, the devices would keep their old rules.";
+const KNOWN_SITES_NOT_USED = "These rules name no list of known sites, so the devices would not use the one that you chose. Take it out.";
 function objectOf(value) {
     return typeof value === "object" && value !== null ? Object.fromEntries(Object.entries(value)) : {};
 }
@@ -67,6 +67,8 @@ export function readRules(text, nowSecs) {
     const digest = categories.list_bundle_sha256;
     const domains = objectOf(policy.domains);
     const safesearch = objectOf(policy.safesearch);
+    const hidesPictures = safesearch.hide_unknown_site_images === true;
+    const { known_sites_sha256: pictureList } = safesearch;
     const excluded = objectOf(policy.local_ai).excluded_sites;
     return {
         envelope,
@@ -81,6 +83,9 @@ export function readRules(text, nowSecs) {
         blockedSites: countOf(domains.deny),
         excludedSites: Array.isArray(excluded) ? excluded.map(String) : [],
         searchesOff: ["image", "video"].filter((kind) => safesearch[`block_${kind}_search`] === true),
+        hidesPictures,
+        // The list of the section about unlisted sites counts for the pictures too.
+        knownSites: unlisted?.list ?? (hidesPictures && typeof pictureList === "string" ? pictureList : null),
         unlisted,
     };
 }
@@ -117,7 +122,7 @@ export function listProblem(rules, list) {
     return digestProblem(rules.list, list, LIST_MISSING, LIST_NOT_USED);
 }
 export function knownSitesProblem(rules, list) {
-    return digestProblem(rules.unlisted?.list ?? null, list, KNOWN_SITES_MISSING, KNOWN_SITES_NOT_USED);
+    return digestProblem(rules.knownSites, list, KNOWN_SITES_MISSING, KNOWN_SITES_NOT_USED);
 }
 /** What the moderator has to know about rules that block every site that nobody listed. */
 export function unlistedLines(rules, devices, statuses) {
@@ -141,6 +146,16 @@ export function unlistedLines(rules, devices, statuses) {
     }
     return lines;
 }
+/** What hiding pictures on unknown sites means for the person. */
+function picturesLines(rules) {
+    const where = rules.knownSites === null
+        ? "that you did not approve, because the rules name no list of known sites. That is nearly the whole web"
+        : "that is neither on the list of known sites nor approved by you. Many good sites are not on it, above all small and local ones";
+    return [
+        `Meant to hide pictures on every site ${where}. Text and links stay. Tell the person whose devices these are before you publish the rules.`,
+        "No Vigil client hides these pictures yet, so this changes nothing today.",
+    ];
+}
 /** What the moderator is about to publish, one sentence each. */
 export function summaryLines(rules, users, devices) {
     const user = users.find(({ id }) => id === rules.userId)?.display_name ?? rules.userId;
@@ -158,6 +173,7 @@ export function summaryLines(rules, users, devices) {
         rules.searchesOff.length === 0
             ? "Image and video search stay on."
             : `Turned off: ${rules.searchesOff.join(" and ")} search, in browsers that have Vigil's extension connected.`,
+        ...(rules.hidesPictures ? picturesLines(rules) : []),
         ...(rules.excludedSites.length === 0
             ? []
             : [

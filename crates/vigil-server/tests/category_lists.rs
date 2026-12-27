@@ -7,8 +7,8 @@ use reqwest::Client;
 use serde_json::Value;
 use uuid::Uuid;
 use vigil_core::{
-    BlocklistBuilder, BlocklistRef, DeviceKeypair, ModeratorKeypair, OfflineSecret, ServerKeypair,
-    StarterProfileKind, UnlistedSites, UnlistedSitesMode, build_starter_policy,
+    BlocklistBuilder, BlocklistRef, DeviceKeypair, ModeratorKeypair, OfflineSecret, PolicyBundle,
+    ServerKeypair, StarterProfileKind, UnlistedSites, UnlistedSitesMode, build_starter_policy,
     sign_device_request, sign_policy,
 };
 use vigil_server::clock::ManualServerClock;
@@ -139,17 +139,29 @@ impl Harness {
 
     /// Store a policy that names a category list and perhaps a list of known sites.
     fn store(&self, device_id: Option<&str>, version: u64, digest: &str, known: Option<&str>) {
+        self.store_edited(device_id, version, digest, |policy| {
+            policy.unlisted_sites = known.map(|known| UnlistedSites {
+                mode: UnlistedSitesMode::KnownSites,
+                list_sha256: known.to_owned(),
+                starts_at: None,
+                part_hosts: Vec::new(),
+                step_hosts: Vec::new(),
+            });
+        });
+    }
+
+    fn store_edited(
+        &self,
+        device_id: Option<&str>,
+        version: u64,
+        digest: &str,
+        edit: impl FnOnce(&mut PolicyBundle),
+    ) {
         let mut policy =
             build_starter_policy(StarterProfileKind::Standard, "pol", SAM, None, T0, 10);
         policy.policy_version = version;
         policy.categories.list_bundle_sha256 = Some(digest.to_uppercase());
-        policy.unlisted_sites = known.map(|known| UnlistedSites {
-            mode: UnlistedSitesMode::KnownSites,
-            list_sha256: known.to_owned(),
-            starts_at: None,
-            part_hosts: Vec::new(),
-            step_hosts: Vec::new(),
-        });
+        edit(&mut policy);
         let envelope = sign_policy(&policy, &ModeratorKeypair::generate()).expect("sign");
         self.state
             .db
@@ -288,6 +300,17 @@ async fn both_lists_of_a_policy_in_force_stay() {
     h.publish(3, &bets);
     upload("spare4.test").await;
     assert!(h.has(&bets) && !h.has(&known));
+
+    // The same list stays while rules hide pictures on every site that is not on it.
+    let known = upload("known.test").await;
+    h.store_edited(None, 4, &bets, |policy| {
+        policy.safesearch.hide_unknown_site_images = true;
+        policy.safesearch.known_sites_sha256 = Some(known.clone());
+    });
+    for number in 5..8 {
+        upload(&format!("spare{number}.test")).await;
+    }
+    assert!(h.has(&bets) && h.has(&known));
 }
 
 #[tokio::test]
