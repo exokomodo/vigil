@@ -4,6 +4,9 @@ This page says which versions of Vigil work together, how to move from one relea
 tests check about that. It describes the code as it is, including the upgrade from 0.2.0, which cannot keep devices
 connected.
 
+What a release brings, in plain words, is in its release notes. Those of the next one are
+[a draft for 0.3.0](./releases/0.3.0.md).
+
 ## What is supported
 
 - **One release at a time.** Upgrading from the previous release (`N-1` to `N`) is supported and tested. To skip
@@ -24,8 +27,9 @@ connected.
 | `vigil-server` | Supported and tested | Upgrades the database in place at start, in one transaction. A failed upgrade leaves the database as it was, and the server does not start. Keeps the key file |
 | `vigil-daemon` | Supported, tested for `state.json` | Continues as the same device from `state.json`, enforcing the saved policy before it reaches the server. The [Debian package](./linux-hardening.md#with-the-debian-package), the [Arch Linux package](./linux-hardening.md#with-the-arch-linux-package) and the [Fedora package](./linux-hardening.md#with-the-fedora-package) restart it. `make test/deb`, `make test/arch` and `make test/rpm` test that with one build under two versions, not with the previous release |
 | `vigilctl` | Supported | Signs policies and grants. A policy field that an older client does not know is ignored there, as the wire-format guide says |
-| Browser extension | Not versioned against the server | Reads its settings from managed browser storage, and two switches from the signed policy that the Linux daemon hands over. Never talks to the server |
-| Apple and Android shims | Nothing to upgrade yet | No shim fetches a policy, and only the Android app enrolls. It is not released ([platforms](./architecture/platforms.md)) |
+| Browser extension | Not versioned against the server | Reads its settings from managed browser storage. [Some rules](./architecture/platforms.md#browser-extension) come from the signed policy, which the Linux daemon hands over. Never talks to the server. No package or release contains it |
+| Android app | Not tested | It enrolls and fetches policies, grants and releases, and keeps its state across an update of the app. It is in no release, and nobody has used it on a phone ([platforms](./architecture/platforms.md#android)) |
+| Apple shims | Nothing to upgrade yet | They neither enroll nor fetch a policy ([platforms](./architecture/platforms.md)) |
 
 ## Upgrade order
 
@@ -51,15 +55,29 @@ one sends.
 
 Release 0.2.0 kept neither server keys nor daemon state. Its server made new keys at every start, and its daemon
 enrolled again at every start. Nothing can carry its devices over, so this upgrade is the
-["Lost keys" procedure](./architecture/trust-and-keys.md#lost-keys):
+["Lost keys" procedure](./architecture/trust-and-keys.md#lost-keys). The [release notes](./releases/0.3.0.md#upgrading-from-020)
+have the same upgrade as a plan for a household.
+
+**The 0.2.0 daemon ends at its first heartbeat that fails**, so soon after its server stops. It cannot start again, because its
+enrollment token is used up. If the system resolver points at it, the computer can then look up no names until step 6 is done.
+Its firewall rules stay in the kernel. Download the new daemon before you begin.
 
 1. Back up the database. Start the new `vigil-server` once: it refuses the database and says why.
 2. Run `vigil-server replace-lost-keys --db vigil.db`. It creates the key file and keeps every policy, event,
    heartbeat, check-in and audit entry. Back up the new key file.
 3. Moderators save their alert channels again, because the old settings cannot be decrypted.
-4. Enroll every device again with a new enrollment token. The new daemon receives the policy that was in force and
-   enforces it. A 0.2.0 daemon rejects the new server's answers, because they are signed by a key it was not given.
-   The server still accepts its heartbeats.
+4. Choose the [release key holders](./architecture/trust-and-keys.md#who-can-release-a-device). 0.2.0 had none, and a device
+   learns them only when it enrolls.
+5. If the policy in force has ended, publish a new one. The server
+   [refuses an enrollment](./architecture/server.md#enrollments-that-cannot-finish) with rules that have ended.
+6. Enroll every device again with a new enrollment token. Where the resolver already points at the daemon, first add a
+   line with the address and the name of the server to `/etc/hosts`, such as `203.0.113.7 vigil.example.org`, because
+   the daemon answers lookups only after it has enrolled (#596). Delete the line afterwards. The new daemon receives
+   the policy that was in force and enforces it. A 0.2.0 daemon that still runs rejects the new server's answers, because
+   they are signed by a key it was not given, and ends. The server accepts the heartbeat all the same.
+7. Give each user a sign-in code for the console. 0.2.0 had no sign-in for them.
+
+The old entry of each device stays and is reported as missing every 24 hours. Nothing can end that yet (#594).
 
 ## What the tests check
 
@@ -76,7 +94,8 @@ fixture holds synthetic keys only, and the next heartbeat that the 0.2.0 device 
 | `crates/vigil-server/tests/schema_upgrades.rs` | Database upgrades keep rows and triggers, newer databases are refused, and a failed step rolls back |
 | `crates/vigil-daemon/src/state.rs` | An older `state.json` keeps its identity, counters and unsent events, and a newer one is refused |
 
-They run with `make test` and in CI on every pull request.
+They run with `make test`, and in CI on every pull request that touches the code. `make test/deb/server` and `make test/rpm/server` also
+upgrade the 0.2.0 database, with the packages of the server.
 
 ### After each release
 
@@ -86,4 +105,9 @@ Once release `N` is tagged, it becomes the previous release:
    should also keep the key file and the daemon's `state.json`, and the tests should start from them instead of
    replacing the keys and enrolling again.
 2. Run `make generate/upgrade-fixtures RELEASE=vN` and commit the output.
-3. Point the three `upgrade_from_previous_release.rs` tests at the new fixtures, and update this page.
+3. Point the three `upgrade_from_previous_release.rs` tests at the new fixtures, and `scripts/test-server-deb.bash`, which
+   copies the database of 0.2.0.
+4. Update this page, and the pages that name the last release: `docs/self-hosting.md`, `docs/linux-hardening.md` and
+   `site/index.html`.
+5. Take the draft notice out of the [release notes](./releases/0.3.0.md), and put them into the release on GitHub.
+   `.github/workflows/release.yml` fills that with a list of pull requests only.

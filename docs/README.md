@@ -9,6 +9,7 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 - [Feature inventory](./architecture/features.md)
 - [Developer onboarding](./dev-onboarding.md)
 - [Upgrades and version support](./upgrades.md)
+- [Release notes for 0.3.0](./releases/0.3.0.md), a draft
 
 ## Running a Server
 
