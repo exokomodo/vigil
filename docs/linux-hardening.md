@@ -47,6 +47,7 @@ continue with the [system resolver](#system-resolver). What it installs:
 | --- | --- |
 | `/usr/bin/vigil-daemon`, `/usr/bin/vigilctl` | The programs |
 | `/usr/lib/systemd/system/vigil-daemon.service` | The unit. It is not enabled or started until you do so |
+| `/usr/libexec/vigil-closer`, `vigil-closer.socket` and `vigil-closer@.service` beside the unit above | [A helper that can end programs](./architecture/platforms.md#the-helper-that-ends-programs). It is not used yet, so no app closes. Its socket starts and stops with the daemon, so do not enable it |
 | `/usr/share/polkit-1/rules.d/50-vigil-lockdown.rules` | The Polkit rule. It needs Polkit 0.106 or later, which Ubuntu 22.04 does not have |
 | `/usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com` | An extension for [screen time in GNOME](#screen-time-in-a-wayland-session). It is off until a user turns it on |
 | `/etc/vigil/daemon.env` | The settings, readable by `root` only. Created once and never replaced |
@@ -72,13 +73,15 @@ device:
 - The `_vigil` account always stays. The firewall rules exempt its number, which a later account could otherwise get.
 
 **Moving from an installation by hand.** Delete `/etc/systemd/system/vigil-daemon.service`, which would override the
-packaged unit and start the old binary, along with `/usr/local/bin/vigil-daemon`. Then run
+packaged unit and start the old binary, along with `/usr/local/bin/vigil-daemon`. If they are there, delete
+`vigil-closer.socket` and `vigil-closer@.service` in the same directory and `/usr/local/libexec/vigil-closer` too. Then run
 `sudo systemctl daemon-reload`, `sudo systemctl reenable vigil-daemon.service` and
 `sudo systemctl restart vigil-daemon.service`. The device and `/etc/vigil/daemon.env` carry over.
 
 ### By hand
 
-The unit expects the program at `/usr/local/bin/vigil-daemon`. Create the service account and its state directory.
+The unit expects the program at `/usr/local/bin/vigil-daemon`, and the helper that can end programs at
+`/usr/local/libexec/vigil-closer`. Nothing uses the helper yet, so you can leave it and its two units out. Create the service account and its state directory.
 `vigil-daemon`'s `nftables` table (`inet vigil`) exempts only the `_vigil` UID from direct outbound DNS/DoT blocks so the daemon can forward allowed queries to its configured upstream resolver and send signed heartbeats to `vigil-server`.
 
 ```sh
@@ -96,6 +99,8 @@ Print the bundled hardening templates directly from the compiled binary:
 
 ```sh
 vigil-daemon print-templates --kind systemd | sudo tee /etc/systemd/system/vigil-daemon.service
+vigil-daemon print-templates --kind closer-socket  | sudo tee /etc/systemd/system/vigil-closer.socket
+vigil-daemon print-templates --kind closer-service | sudo tee /etc/systemd/system/vigil-closer@.service
 vigil-daemon print-templates --kind polkit  | sudo tee /etc/polkit-1/rules.d/50-vigil-lockdown.rules
 ```
 
@@ -131,10 +136,10 @@ finish, the log says why and what to do next: `sudo journalctl -u vigil-daemon.s
 
 Key properties enforced by [`vigil-daemon.service`](../crates/vigil-daemon/templates/vigil-daemon.service):
 
-- Runs as `_vigil` with minimal ambient capabilities (`CAP_NET_ADMIN`, `CAP_NET_BIND_SERVICE`) instead of full root.
+- Runs as `_vigil` with minimal ambient capabilities (`CAP_NET_ADMIN`, `CAP_NET_BIND_SERVICE`) instead of full root. It may not end programs of other accounts. Only `vigil-closer` may, which has no other right.
 - `Restart=always`, `RestartSec=2`, and `WatchdogSec=30` automatically recover from crashes, kills and a frozen process, and the daemon emits `DAEMON_KILLED_RESTARTED`. Only a release that enough key holders signed ends it for good.
 - `ProtectSystem=strict`, `NoNewPrivileges=true`, `ProtectHome=true`, and `StateDirectoryMode=0700` isolate device identity keys and anti-rollback state in `/var/lib/vigil`.
-- [`50-vigil-lockdown.rules`](../crates/vigil-daemon/templates/50-vigil-lockdown.rules) blocks non-root users from stopping, restarting, disabling or masking `vigil-daemon.service` and `nftables.service`, overriding NetworkManager DNS, or editing the system clock via `timedatectl`.
+- [`50-vigil-lockdown.rules`](../crates/vigil-daemon/templates/50-vigil-lockdown.rules) blocks non-root users from stopping, restarting, disabling or masking `vigil-daemon.service`, the units of `vigil-closer` and `nftables.service`, overriding NetworkManager DNS, or editing the system clock via `timedatectl`.
 
 Reload and enable the service:
 
@@ -492,7 +497,8 @@ Execute every check below from the **non-`sudo` daily user** account:
 | `/etc/resolv.conf` | The file kept in `/etc/vigil/resolv.conf.before` is back, if the settings are still those of [section 4](#system-resolver) |
 | Browser policies | Removed if they are what this version installs, with or without a search engine. For the Firefox browsers, what an earlier version installed counts too. A Firefox policy from before, kept as `policies.json.before-vigil`, is back |
 | Files of the browser extension | Removed for every browser. The extension itself stays, so remove it in the browser |
-| `/etc/polkit-1/rules.d/50-vigil-lockdown.rules` | Removed |
+| `/etc/polkit-1/rules.d/50-vigil-lockdown.rules` | Removed, also one that an earlier version installed |
+| The socket of `vigil-closer` | Stopped with the daemon |
 | The service, the programs, `/etc/vigil/daemon.env`, a copied category list, and the packaged Polkit rule | They stay, and the output says how to remove them. `sudo apt purge vigil-daemon` removes all of them but the list |
 | The `_vigil` account, empty directories, `nftables.service`, and the group changes of [section 1](#1-threat-posture--account-separation-mandatory-for-tier-2) | They stay. Vigil does not mention them |
 

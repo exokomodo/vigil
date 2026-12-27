@@ -6,9 +6,20 @@ use serde_json::{Map, Value, json};
 /// Hardened `systemd` service unit for `/etc/systemd/system/vigil-daemon.service`.
 pub const SYSTEMD_UNIT_TEMPLATE: &str = include_str!("../templates/vigil-daemon.service");
 
+/// The socket of `vigil-closer`, for `/etc/systemd/system/vigil-closer.socket`.
+pub const CLOSER_SOCKET_TEMPLATE: &str = include_str!("../templates/vigil-closer.socket");
+
+/// The service that runs `vigil-closer` for one order, for `/etc/systemd/system/vigil-closer@.service`.
+pub const CLOSER_SERVICE_TEMPLATE: &str = include_str!("../templates/vigil-closer@.service");
+
 /// Polkit rule denying non-root users from stopping `vigil-daemon` or altering DNS
 /// (`/etc/polkit-1/rules.d/50-vigil-lockdown.rules`).
 pub const POLKIT_RULE_TEMPLATE: &str = include_str!("../templates/50-vigil-lockdown.rules");
+
+/// What [`POLKIT_RULE_TEMPLATE`] was before. Such a file is still Vigil's own.
+pub const EARLIER_POLKIT_RULES: [&str; 1] = [include_str!(
+    "../templates/earlier/50-vigil-lockdown-1.rules"
+)];
 
 /// The managed policy that every Chromium browser starts from: built-in DNS and `DoH` off, `SafeSearch`
 /// on, no proxy, and no private or guest windows, where the extension does not run.
@@ -354,7 +365,9 @@ mod tests {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/templates/earlier");
         let files = std::fs::read_dir(dir).expect("directory");
         let mut files: Vec<String> = files
-            .map(|file| std::fs::read_to_string(file.expect("file").path()).expect("text"))
+            .map(|file| file.expect("file").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .map(|path| std::fs::read_to_string(path).expect("text"))
             .collect();
         let mut listed = EARLIER_FIREFOX_POLICIES.to_vec();
         files.sort_unstable();
@@ -363,6 +376,52 @@ mod tests {
             files, listed,
             "the package and the daemon know the same ones"
         );
+    }
+
+    #[test]
+    fn the_polkit_rule_is_kept_when_it_changes() {
+        use sha2::{Digest as _, Sha256};
+        let known = "53e78ed3b8a7e3e671716c7235a32d5bc30be938b66476124725426177d2aa3e";
+        let digest = Sha256::digest(POLKIT_RULE_TEMPLATE);
+        let now: Vec<String> = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            now.concat(),
+            known,
+            "copy the old 50-vigil-lockdown.rules to templates/earlier/ and add it to EARLIER_POLKIT_RULES, or a \
+             release leaves it in place; then change this hash"
+        );
+        assert!(!EARLIER_POLKIT_RULES.contains(&POLKIT_RULE_TEMPLATE));
+    }
+
+    /// `make test/deb` runs the units. This keeps what that test cannot see.
+    #[test]
+    fn the_helper_that_ends_programs_has_one_right_and_no_option_that_breaks_it() {
+        let settings = |unit: &'static str| {
+            let lines = unit.lines().filter(|line| !line.starts_with('#'));
+            lines.collect::<Vec<_>>()
+        };
+        let service = settings(CLOSER_SERVICE_TEMPLATE);
+        for needed in [
+            "AmbientCapabilities=CAP_KILL",
+            "CapabilityBoundingSet=CAP_KILL",
+            "PrivateNetwork=yes",
+            "NoNewPrivileges=yes",
+            "StartLimitIntervalSec=0",
+        ] {
+            assert!(service.contains(&needed), "{needed}");
+        }
+        for breaks_it in ["PrivateUsers=", "ProtectProc=", "PrivatePIDs="] {
+            let found = service.iter().find(|line| line.starts_with(breaks_it));
+            assert_eq!(found, None);
+        }
+        let socket = settings(CLOSER_SOCKET_TEMPLATE);
+        for needed in ["SocketUser=_vigil", "SocketMode=0600", "Accept=yes"] {
+            assert!(socket.contains(&needed), "{needed}");
+        }
+        // systemd deletes this directory when the daemon stops.
+        assert!(!socket.iter().any(|line| line.contains("/run/vigil/")));
+        assert!(!CLOSER_SOCKET_TEMPLATE.contains("[Install]"));
+        assert!(!SYSTEMD_UNIT_TEMPLATE.contains("Requires=vigil-closer"));
     }
 
     #[test]

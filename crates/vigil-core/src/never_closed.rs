@@ -1,7 +1,7 @@
 //! Programs that Vigil must never close, whatever a limit names.
 //!
-//! Without them a person loses their whole session and everything open in it, or cannot sign in or unlock the screen.
-//! So a wrong name in a limit must not reach them. Nothing closes apps yet (#262).
+//! Without them a person loses their whole session and everything open in it, cannot sign in or unlock the screen, or
+//! cannot use the computer at all because their screen reader is gone. So a wrong name in a limit must not reach them. Nothing closes apps yet (#262).
 
 use crate::sensitive_apps::BASELINE_LOCK_SCREEN_APPS;
 
@@ -12,7 +12,9 @@ const LINUX_PROCESS_NAME_LEN: usize = 15;
 const DESKTOPS: &[&str] = &[
     "awesome",
     "bspwm",
+    "budgie-panel",
     "budgie-wm",
+    "cage",
     "cinnamon",
     "cosmic-comp",
     "cosmic-panel",
@@ -21,6 +23,8 @@ const DESKTOPS: &[&str] = &[
     "enlightenment",
     "fluxbox",
     "gala",
+    "gamescope",
+    "gamescope-wl",
     "gnome-shell",
     "herbstluftwm",
     "hyprland",
@@ -30,21 +34,28 @@ const DESKTOPS: &[&str] = &[
     "kwin_wayland_wrapper",
     "kwin_x11",
     "labwc",
+    "lxqt-panel",
     "marco",
+    "mate-panel",
     "metacity",
     "muffin",
     "mutter",
     "mutter-x11-frames",
+    "nemo-desktop",
     "niri",
     "openbox",
     "phoc",
     "phosh",
     "plasmashell",
+    "qs",
     "qtile",
+    "quickshell",
     "river",
     "sway",
+    "waybar",
     "wayfire",
     "weston",
+    "xfce4-panel",
     "xfdesktop",
     "xfwm4",
     "xmonad",
@@ -86,6 +97,8 @@ const SESSION_MANAGERS: &[&str] = &[
 /// Sign-in screens, and lock screens beside [`BASELINE_LOCK_SCREEN_APPS`].
 const SIGN_IN_AND_LOCK: &[&str] = &[
     "agetty",
+    "cinnamon-screensaver",
+    "cosmic-greeter",
     "gdm",
     "gdm-session-worker",
     "gdm-wayland-session",
@@ -94,10 +107,19 @@ const SIGN_IN_AND_LOCK: &[&str] = &[
     "gtklock",
     "i3lock",
     "kscreenlocker_greet",
+    "lemurs",
     "light-locker",
     "lightdm",
     "login",
+    "ly",
+    "ly-dm",
+    "mate-screensaver",
+    "mate-screensaver-dialog",
     "physlock",
+    "plasma-login-greeter",
+    "plasmalogin",
+    "plasmalogin-greeter",
+    "plasmalogin-helper",
     "sddm",
     "sddm-greeter",
     "sddm-greeter-qt6",
@@ -106,12 +128,103 @@ const SIGN_IN_AND_LOCK: &[&str] = &[
     "sshd",
     "vlock",
     "waylock",
+    "xfce4-screensaver",
+    "xfce4-screensaver-dialog",
     "xscreensaver",
     "xsecurelock",
 ];
 
+/// Screen readers, magnifiers, braille displays and other programs without which somebody cannot use the computer, and
+/// the programs that others type with.
+const ASSISTIVE_AND_INPUT: &[&str] = &[
+    "at-spi-bus-launcher",
+    "at-spi2-registryd",
+    "brltty",
+    "espeakup",
+    "fcitx5",
+    "ibus-daemon",
+    "ibus-ui-gtk3",
+    "ibus-wayland",
+    "ibus-x11",
+    "kmag",
+    "kmousetool",
+    "onboard",
+    "orca",
+    "plasma-keyboard",
+    "speech-dispatcher",
+    "squeekboard",
+    "wvkbd-deskintl",
+    "wvkbd-mobintl",
+    "xbrlapi",
+];
+
+/// What asks for passwords and keeps them.
+const PASSWORD_PROMPTS: &[&str] = &[
+    "budgie-polkit-dialog",
+    "gcr-prompter",
+    "gnome-keyring-daemon",
+    "hyprpolkitagent",
+    "ksecretd",
+    "ksshaskpass",
+    "kwalletd5",
+    "kwalletd6",
+    "lxqt-openssh-askpass",
+    "lxqt-policykit-agent",
+    "pinentry",
+    "pinentry-curses",
+    "pinentry-gnome3",
+    "pinentry-gtk",
+    "pinentry-gtk-2",
+    "pinentry-qt",
+    "pinentry-tty",
+    "polkit-gnome-authentication-agent-1",
+    "polkit-kde-authentication-agent-1",
+    "polkit-mate-authentication-agent-1",
+    "ssh-askpass",
+    "x11-ssh-askpass",
+];
+
+/// Terminals. Whatever runs in one ends with it, and that can be an update of the system.
+const TERMINALS: &[&str] = &[
+    "alacritty",
+    "contour",
+    "cool-retro-term",
+    "cosmic-term",
+    "deepin-terminal",
+    "foot",
+    "footclient",
+    "ghostty",
+    "gnome-terminal",
+    "gnome-terminal-server",
+    "guake",
+    "kgx",
+    "kitty",
+    "kmscon",
+    "konsole",
+    "lxterminal",
+    "mate-terminal",
+    "ptyxis",
+    "ptyxis-agent",
+    "qterminal",
+    "rio",
+    "sakura",
+    "st",
+    "terminator",
+    "terminology",
+    "tilda",
+    "tilix",
+    "urxvt",
+    "urxvtd",
+    "wezterm",
+    "wezterm-gui",
+    "wezterm-mux-server",
+    "xfce4-terminal",
+    "xterm",
+    "yakuake",
+];
+
 /// Vigil's own programs.
-const VIGIL: &[&str] = &["vigil-browser-helper", "vigil-daemon"];
+const VIGIL: &[&str] = &["vigil-browser-helper", "vigil-closer", "vigil-daemon"];
 
 /// Whether the program with this process name must never be closed.
 ///
@@ -128,13 +241,25 @@ pub fn is_never_closed(process_name: &str) -> bool {
         SESSION_MANAGERS,
         SIGN_IN_AND_LOCK,
         BASELINE_LOCK_SCREEN_APPS,
+        ASSISTIVE_AND_INPUT,
+        PASSWORD_PROMPTS,
+        TERMINALS,
         VIGIL,
     ];
     name.is_empty()
-        || lists
-            .into_iter()
-            .flatten()
-            .any(|&listed| name == listed || Some(name.as_str()) == cut_by_linux(listed))
+        || lists.into_iter().flatten().any(|&listed| {
+            is_name_of(&name, listed) || is_name_of(&name, &wrapped_by_nixos(listed))
+        })
+}
+
+/// Whether `name` is `listed`, or what Linux keeps of it.
+fn is_name_of(name: &str, listed: &str) -> bool {
+    name == listed || Some(name) == cut_by_linux(listed)
+}
+
+/// NixOS puts a script in the place of many programs and starts the program itself under this name.
+fn wrapped_by_nixos(name: &str) -> String {
+    format!(".{name}-wrapped")
 }
 
 /// What Linux keeps of a name that is too long for it.
@@ -160,8 +285,59 @@ mod tests {
             "hyprlock",
             "sddm",
             "vigil-daemon",
+            "vigil-closer",
         ] {
             assert!(is_never_closed(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_somebody_needs_to_use_the_computer_is_never_closed() {
+        for name in [
+            "orca",
+            "speech-dispatcher",
+            "at-spi2-registryd",
+            "brltty",
+            "fcitx5",
+            "pinentry-gnome3",
+            "polkit-kde-authentication-agent-1",
+        ] {
+            assert!(is_never_closed(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_is_never_closed() {
+        for name in [
+            "kitty",
+            "foot",
+            "konsole",
+            "gnome-terminal-server",
+            "gnome-terminal-",
+            "xterm",
+        ] {
+            assert!(is_never_closed(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_nixos_wrapped_is_recognised() {
+        for name in [
+            ".Hyprland-wrapped",
+            ".Hyprland-wrapp",
+            ".gnome-shell-wr",
+            ".kscreenlocker_",
+            ".orca-wrapped",
+        ] {
+            assert!(is_never_closed(name), "{name}");
+        }
+        for name in [
+            ".firefox-wrapped",
+            ".steam-wrapped",
+            ".sway",
+            "sway-wrapped",
+        ] {
+            assert!(!is_never_closed(name), "{name}");
         }
     }
 
@@ -202,7 +378,15 @@ mod tests {
 
     #[test]
     fn the_lists_are_written_as_they_are_compared() {
-        for list in [DESKTOPS, SESSION_MANAGERS, SIGN_IN_AND_LOCK, VIGIL] {
+        for list in [
+            DESKTOPS,
+            SESSION_MANAGERS,
+            SIGN_IN_AND_LOCK,
+            ASSISTIVE_AND_INPUT,
+            PASSWORD_PROMPTS,
+            TERMINALS,
+            VIGIL,
+        ] {
             assert!(list.is_sorted(), "{list:?}");
             assert!(list.iter().all(|name| *name == name.to_ascii_lowercase()));
         }

@@ -1,0 +1,49 @@
+# Ends one program and then itself. The only part of Vigil that may end programs of other accounts.
+[Unit]
+Description=Vigil helper that ends one program
+Documentation=https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md
+CollectMode=inactive-or-failed
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/local/libexec/vigil-closer
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+# It waits 10 seconds for the program and 5 more after ending it by force
+RuntimeMaxSec=30
+TimeoutStopSec=5
+
+# An account that exists only while it runs, and the one right to send signals to programs of other accounts
+DynamicUser=yes
+AmbientCapabilities=CAP_KILL
+CapabilityBoundingSet=CAP_KILL
+NoNewPrivileges=yes
+
+# Never add these three. The helper would start and answer, and could end nothing:
+#   PrivateUsers=yes          every signal is refused
+#   ProtectProc=invisible     it cannot read about programs of other accounts. The same goes for noaccess and ptraceable
+#   PrivatePIDs=yes           it finds no program
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@resources @privileged
+UMask=0077

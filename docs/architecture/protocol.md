@@ -133,7 +133,9 @@ every limit covering the app denies.
 `PolicyEvaluator::app_time_left` (`crates/vigil-core/src/app_time.rs`) says how long the app in front may go on: until a
 strict budget is used up, a curfew or blocked hours begin, or a grant ends, whichever counts first. It looks 24 hours
 ahead. `is_never_closed` (`crates/vigil-core/src/never_closed.rs`) lists the desktops, session managers, sign-in and
-lock screens that no limit may close. Both are for a client that closes apps, and no client uses them yet.
+lock screens, assistive programs, input methods, password prompts and terminals that no limit may close. Both are for a client
+that closes apps. So far only [the Linux helper that can end programs](./platforms.md#the-helper-that-ends-programs) uses
+the list, and no client gives it orders.
 
 `evaluate_websites_with_usage` decides about websites. It looks only at the budgets that include them, and of the
 grants only one that pauses filtering lifts them, because the device does not know which website it is.

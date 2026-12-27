@@ -37,6 +37,8 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 ring = "0.17"
 rusqlite = { version = "0.44", features = ["bundled"] }
+# Holds and signals a process without `unsafe`. Only `vigil-closer` needs it.
+rustix = { version = "1.1", default-features = false, features = ["event", "net", "process", "std"] }
 serde = { version = "1.0", features = ["derive"] }
 # Without `float_roundtrip`, a decimal can change when it is read, and the signature over it no longer matches.
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
