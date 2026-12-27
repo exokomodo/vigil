@@ -22,6 +22,7 @@ pub mod destination;
 pub mod device_names;
 pub mod dns_gateway;
 pub mod email_alerts;
+mod excluded_sites;
 pub mod gaps;
 pub mod grant_limits;
 pub mod held_passcodes;

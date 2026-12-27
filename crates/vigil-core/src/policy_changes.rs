@@ -717,6 +717,16 @@ impl Changes {
             excluded_sites,
         } = old;
         self.switch("Content analysis on the device", *enabled, new.enabled);
+        // Also while analysis is off, because the list stays when it is switched on.
+        self.entries(
+            &widest(excluded_sites),
+            &widest(&new.excluded_sites),
+            ChangeEffect::Loosens,
+            [
+                "Content analysis never looks at the site, with every name below it,",
+                "Content analysis may look again, unless Vigil always leaves it out, at the site",
+            ],
+        );
         if !(*enabled && new.enabled) {
             return;
         }
@@ -764,15 +774,6 @@ impl Changes {
             [
                 "Content analysis leaves out the app (or, with a dot at the end, every app that starts with)",
                 "Content analysis no longer leaves out the app (or, with a dot at the end, every app that starts with)",
-            ],
-        );
-        self.entries(
-            &widest(excluded_sites),
-            &widest(&new.excluded_sites),
-            ChangeEffect::Loosens,
-            [
-                "Content analysis never looks at the site, with every name below it,",
-                "Content analysis may look again, unless Vigil always leaves it out, at the site",
             ],
         );
     }
@@ -1517,6 +1518,17 @@ mod tests {
         assert_eq!(
             changes(&with(&["example.com"]), &with(&["a.example.com"])),
             [(Loosens, narrower.to_owned()), (Tightens, again.to_owned())]
+        );
+        let off = |sites: &[&str]| {
+            let mut policy = with(sites);
+            policy.local_ai.enabled = false;
+            policy
+        };
+        let site =
+            "Content analysis never looks at the site, with every name below it, \"example.com\"";
+        assert_eq!(
+            changes(&off(&[]), &off(&["example.com"])),
+            [(Loosens, site.to_owned())]
         );
         for same in [&["example.com", "a.example.com"][..], &["example.com"]] {
             assert_eq!(changes(&with(&["example.com"]), &with(same)), []);

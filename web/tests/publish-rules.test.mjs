@@ -86,6 +86,9 @@ test("the page says in words what is about to be published", () => {
   assert.match(lines, /Image and video search stay on/);
   const searches = rules({ safesearch: { block_image_search: true, block_video_search: true } });
   assert.match(summaryLines(searches, USERS, DEVICES).join(), /Turned off: image and video search, in browsers/);
+  assert.doesNotMatch(summaryLines(searches, USERS, DEVICES).join(), /Content analysis/);
+  const excluded = rules({ local_ai: { excluded_sites: ["example.com", "example.org"] } });
+  assert.match(summaryLines(excluded, USERS, DEVICES).join(), /never looks at these sites: example\.com, example\.org\. No Vigil client/);
   assert.match(summaryLines(rules({ categories: {} }), USERS, DEVICES).join(), /No category of sites is blocked/);
 });
 

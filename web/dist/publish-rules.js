@@ -67,6 +67,7 @@ export function readRules(text, nowSecs) {
     const digest = categories.list_bundle_sha256;
     const domains = objectOf(policy.domains);
     const safesearch = objectOf(policy.safesearch);
+    const excluded = objectOf(policy.local_ai).excluded_sites;
     return {
         envelope,
         userId: user_id,
@@ -78,6 +79,7 @@ export function readRules(text, nowSecs) {
         list: typeof digest === "string" && deny.length > 0 ? digest.trim().toLowerCase() : null,
         allowedSites: countOf(domains.allow),
         blockedSites: countOf(domains.deny),
+        excludedSites: Array.isArray(excluded) ? excluded.map(String) : [],
         searchesOff: ["image", "video"].filter((kind) => safesearch[`block_${kind}_search`] === true),
         unlisted,
     };
@@ -156,6 +158,11 @@ export function summaryLines(rules, users, devices) {
         rules.searchesOff.length === 0
             ? "Image and video search stay on."
             : `Turned off: ${rules.searchesOff.join(" and ")} search, in browsers that have Vigil's extension connected.`,
+        ...(rules.excludedSites.length === 0
+            ? []
+            : [
+                `Content analysis never looks at these sites: ${rules.excludedSites.join(", ")}. No Vigil client analyses pages yet, so nothing uses this list today.`,
+            ]),
     ];
 }
 export const NOT_COMPARED = "Not compared, because this server does not know these settings";

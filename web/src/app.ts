@@ -25,6 +25,7 @@ import { setupReadiness } from "./readiness.js";
 import { type ModeratorViews, recordViewText } from "./record-views.js";
 import { type DeviceEnroller, enrollerHtml } from "./device-enroller.js";
 import { setupLimitsEditor } from "./limits-editor.js";
+import { setupExcludedSites, setupSiteForm } from "./excluded-sites.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
 import {
@@ -402,6 +403,9 @@ const modReviews = setupModeratorReviews({
   showWeek: (week, reason) => renderTimeUse("mod-review", week, reason),
 });
 const userReviews = setupUserReviews(userFetch);
+const excludedSites = setupExcludedSites("user", { request: userFetch });
+const modExcludedSites = setupExcludedSites("mod", { request: apiFetch });
+const siteForm = setupSiteForm({ request: apiFetch, setStatus });
 const ownSuggestions = setupOwnSuggestions({ request: userFetch, setStatus: setUserStatus });
 const suggestionAnswers = setupSuggestionAnswers({ request: apiFetch, setStatus });
 const askConsole: AskConsole = {
@@ -533,6 +537,7 @@ async function loadDashboard(notice?: string): Promise<void> {
       sessionToken = null;
       publishRules.clear();
       limitsEditor.clear();
+      siteForm.clear();
       releaseDevice.clear();
       addDevice.clear();
       moderators.clear();
@@ -586,6 +591,7 @@ function renderModeratorUnavailable(): void {
   latestModKeyHolders++;
   modRuleChanges.showUnavailable();
   modReviews.showUnavailable();
+  modExcludedSites.showUnavailable();
   renderKeyHolders("mod", undefined, KEY_HOLDERS_UNKNOWN);
   renderTimeUse("mod", undefined, "The week of time use is unknown, because the console could not load.");
   byId<HTMLTableSectionElement>("devices-tbody").innerHTML = mutedRow(
@@ -634,6 +640,7 @@ function syncSelectedUserRole(role: string | undefined): void {
   byId<HTMLButtonElement>("mod-login-code-btn").disabled = readOnly;
 }
 
+const SELECT_FOR_SITES = "Select a protected user to see which sites an ally added.";
 const SELECT_FOR_RULES = "Select a protected user to see what changed in their rules.";
 
 function populateModeratorUsers(
@@ -650,6 +657,7 @@ function populateModeratorUsers(
     void loadModeratorKeyHolders("");
     modRuleChanges.showUnavailable();
     modReviews.showUnavailable();
+    modExcludedSites.showUnavailable();
     return;
   }
   if (users.length === 0) {
@@ -660,6 +668,7 @@ function populateModeratorUsers(
     void loadModeratorKeyHolders("");
     modRuleChanges.showUnavailable(SELECT_FOR_RULES);
     void modReviews.show("", false);
+    modExcludedSites.showUnavailable(SELECT_FOR_SITES);
     return;
   }
   select.innerHTML = users
@@ -683,6 +692,7 @@ function populateModeratorUsers(
   void loadModeratorKeyHolders(selectedId);
   void modRuleChanges.show(selectedId, deviceLabels(moderatorDevices));
   void modReviews.show(selectedId, selectedUser !== undefined && canModeratorAct(selectedUser.role));
+  void modExcludedSites.show(selectedId, deviceLabels(moderatorDevices));
 }
 
 const KEY_HOLDERS_UNKNOWN = "It is not known who still has their key, because it could not be loaded.";
@@ -1283,6 +1293,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
   askAppTime.show(summary);
   void ruleChanges.show(summary.user_id, label);
   void userReviews.show(summary.user_id);
+  void excludedSites.show(summary.user_id, label);
   void ownSuggestions.show(summary.user_id);
   renderModeratorViews(summary.moderator_views);
   renderKeyHolders("user", summary.key_checks, KEY_HOLDERS_UNKNOWN, summary.devices);
@@ -1335,6 +1346,7 @@ function renderUserUnavailable(): void {
   askAppTime.showUnavailable();
   ruleChanges.showUnavailable();
   userReviews.showUnavailable();
+  excludedSites.showUnavailable();
   ownSuggestions.showUnavailable();
   renderModeratorViews(undefined);
   renderKeyHolders("user", undefined, KEY_HOLDERS_UNKNOWN);
@@ -1673,6 +1685,7 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(askAccess.form, askAccess.submit);
   onSubmit(askAppTime.form, askAppTime.submit);
   onSubmit(ownSuggestions.form, ownSuggestions.submit);
+  onSubmit(siteForm.form, siteForm.submit);
   onSubmit(publishRules.form, publishRules.submit);
   onSubmit(limitsEditor.form, limitsEditor.submit);
   onSubmit(releaseDevice.form, releaseDevice.submit);
@@ -1701,6 +1714,7 @@ window.addEventListener("DOMContentLoaded", () => {
     void loadModeratorKeyHolders(target.value);
     void modRuleChanges.show(target.value, deviceLabels(moderatorDevices));
     void modReviews.show(target.value, selected !== undefined && canModeratorAct(selected.role));
+    void modExcludedSites.show(target.value, deviceLabels(moderatorDevices));
   });
   byId<HTMLButtonElement>("refresh-btn").addEventListener("click", () => void loadDashboard());
   byId<HTMLButtonElement>("user-refresh-btn").addEventListener(

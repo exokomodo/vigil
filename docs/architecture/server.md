@@ -191,6 +191,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User's suggestions | `GET` and `POST /api/v1/user/{user_id}/block-suggestions` | User session. Not a device request, because a person suggests. See [Suggesting what to block](#suggesting-what-to-block) |
 | What changed in the user's rules | `/api/v1/user/{user_id}/policy-changes` | User session. Not a device request, for the same reason as the gaps. See [What each version changed](#what-each-version-changed) |
 | Reviews of the user's weeks | `/api/v1/user/{user_id}/weekly-reviews` | User session. Not a device request, because it is about people. See [Weekly review](#weekly-review) |
+| Sites that the user's rules leave out of content analysis | `/api/v1/user/{user_id}/excluded-sites` | User session. Not a device request, because a device has the policy. See [Sites left out of content analysis](#sites-left-out-of-content-analysis) |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token, in the body. [Limited per source address](#device-and-enrollment-limits) |
 | Device | `/api/v1/heartbeat`, `/events`, `/journal`, `/policy/latest`, `/grants/active`, `/release/sync`, `/access-requests`, `/category-lists/{sha256}` | Signed device request. [Limited per device](#device-and-enrollment-limits) |
@@ -720,6 +721,19 @@ enrollment. It leaves out released devices and [closed setups](#closing-a-setup-
 All of this is what the device reports. It does not show which sites are blocked. The console asks again every 15 seconds
 while a device is not ready, the page is visible and it was loaded less than about 30 minutes ago. Each answer counts as a
 view of the record.
+
+#### Sites left out of content analysis
+
+`src/excluded_sites.rs` shows and checks
+[`local_ai.excluded_sites`](./protocol.md#sites-that-content-analysis-leaves-out). It changes no policy.
+
+- `GET /api/v1/user/{user_id}/excluded-sites` shows a user the sites, and
+  `GET /api/v1/mod/users/{user_id}/excluded-sites` gives every assigned moderator the same, as a view of the record. The
+  answer has an entry for each latest policy among the user's devices, and names the devices that did not report using it.
+  `sites` is `null` if the policy cannot be read. A user has 30 requests a minute, and each writes
+  `USER_EXCLUDED_SITES_VIEWED`.
+- `POST /api/v1/mod/excluded-sites/check` with `{"sites": […]}` answers for each site with the entry that a policy needs, or
+  with `not_a_website` or `shared_domain`. Any moderator may ask, because it is about no user. Nothing is stored or logged.
 
 #### What each version changed
 
