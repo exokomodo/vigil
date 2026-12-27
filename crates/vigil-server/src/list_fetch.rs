@@ -94,6 +94,54 @@ pub struct ListFacts {
     pub sources: Vec<SourceFacts>,
 }
 
+/// What is different in the newest list for one category, compared with an older list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CategoryChange {
+    /// Sites in the older list.
+    pub before: usize,
+    /// Sites that only the newest list blocks.
+    pub added: usize,
+    /// Sites that only the older list blocks.
+    pub removed: usize,
+    /// Some of those that were added.
+    pub examples_added: Vec<String>,
+    /// Some of those that were removed.
+    pub examples_removed: Vec<String>,
+}
+
+/// What is different in the newest list for each category of either list.
+pub type ListChanges = BTreeMap<String, CategoryChange>;
+
+/// Examples of added and of removed sites for each category.
+const MOST_EXAMPLES: usize = 10;
+
+fn changes(older: &BlocklistRef<'_>, newest: &BlocklistRef<'_>) -> ListChanges {
+    let names = |list: &BlocklistRef<'_>| -> Vec<String> {
+        list.categories()
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect()
+    };
+    let mut changes = ListChanges::new();
+    let removed = older.entries_missing_in(newest).into_iter();
+    let removed = removed.zip(older.examples_missing_in(newest, MOST_EXAMPLES));
+    let counts = older.entries_per_category().into_iter().zip(removed);
+    for (name, (before, (removed, examples_removed))) in names(older).into_iter().zip(counts) {
+        let change = changes.entry(name).or_default();
+        change.before = before;
+        change.removed = removed;
+        change.examples_removed = examples_removed;
+    }
+    let added = newest.entries_missing_in(older).into_iter();
+    let added = added.zip(newest.examples_missing_in(older, MOST_EXAMPLES));
+    for (name, (added, examples_added)) in names(newest).into_iter().zip(added) {
+        let change = changes.entry(name).or_default();
+        change.added = added;
+        change.examples_added = examples_added;
+    }
+    changes
+}
+
 /// One list that went into a compiled one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceFacts {
@@ -338,10 +386,38 @@ impl ListFetcher {
         };
         let sha256 = list.payload_sha256_hex();
         let now = state.clock.now_unix_ts();
-        state.db.store_fetched_list(&sha256, &bytes, &facts, now)?;
+        let older = compare_kept(state, &sha256, &list)?;
+        state
+            .db
+            .store_fetched_list(&sha256, &bytes, &facts, &older, now)?;
         tracing::info!(sha256 = %sha256, entries = list.entry_count(), "compiled a new list of sites");
         Ok(())
     }
+}
+
+/// How `newest` differs from each other list that is kept. One of them is in memory at a time.
+fn compare_kept(
+    state: &AppState,
+    newest_sha256: &str,
+    newest: &BlocklistRef<'_>,
+) -> Result<Vec<(String, ListChanges)>, DbError> {
+    let mut compared = Vec::new();
+    for (kept, _) in state.db.fetched_lists()? {
+        if kept.sha256 == newest_sha256 {
+            continue;
+        }
+        let Some(bytes) = state.db.fetched_list_bytes(&kept.sha256)? else {
+            continue;
+        };
+        match BlocklistRef::parse(&bytes) {
+            Ok(older) => compared.push((kept.sha256, changes(&older, newest))),
+            // The page for renewing rules then says that nobody can tell what changed.
+            Err(err) => {
+                tracing::warn!(sha256 = %kept.sha256, error = %err, "an older list cannot be compared");
+            }
+        }
+    }
+    Ok(compared)
 }
 
 /// A week after a good answer, and a day after a bad one.

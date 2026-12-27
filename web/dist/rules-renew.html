@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Renew rules · Vigil</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <h1>Vigil</h1>
+        <p class="subtitle">Renew rules</p>
+      </div>
+      <a href="/">Back to the console</a>
+    </div>
+  </header>
+
+  <main class="container container-narrow">
+    <div id="renew-status" class="banner banner-info">
+      <div role="status">Loading…</div>
+      <div role="alert"></div>
+    </div>
+    <noscript><p class="banner banner-error">This page needs JavaScript. You can renew rules with <code>vigilctl fetch-lists</code> and <code>vigilctl sign-policy</code> instead.</p></noscript>
+
+    <section class="card">
+      <h2>1. Check and sign</h2>
+      <p>Rules end after 90 days, and their list of sites grows old. Here you sign your last rules again. They get new dates and the newest list on this server. What you chose stays the same.</p>
+      <p>The file and your key stay in this browser. This page cannot send them anywhere. If you do not trust the people who run this server, use <code>vigilctl</code> on your own computer instead, because they control this page.</p>
+      <form id="renew-form" method="post" class="form-stack" hidden>
+        <label>Your last signed rules
+          <input id="renew-file" name="rules" type="file" accept=".json,application/json" autocomplete="off" required />
+        </label>
+        <p class="muted field-note">It is the file that you saved when you signed, such as <code>vigil-rules.signed.json</code>. Choose the newest one. Devices keep the rules that they have if these get no higher version.</p>
+        <div id="renew-loss" class="details-box" hidden>
+          <p><strong>The new list can block less:</strong></p>
+          <ul id="renew-loss-list"></ul>
+          <label class="check"><input id="renew-agree" name="agree" type="checkbox" autocomplete="off" /> I read this and want the new list</label>
+        </div>
+        <div id="renew-summary" aria-live="polite"></div>
+        <p><strong>What you cannot check here:</strong> that every site on the list belongs there, and that the numbers above are true. They come from this server. After you publish the rules, try on the device whether a site that you know is blocked. <a href="/lists" target="_blank" rel="noopener">See where the list comes from</a>.</p>
+        <details class="details-box">
+          <summary>Exactly what you sign</summary>
+          <pre id="renew-exact" class="json-box"></pre>
+        </details>
+        <label>Name of the key, for your password manager
+          <input id="renew-key-name" name="username" type="text" autocomplete="username" />
+        </label>
+        <label>Your signing key
+          <input id="renew-key" name="password" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required />
+        </label>
+        <button type="submit" class="btn btn-primary">Sign These Rules</button>
+      </form>
+    </section>
+
+    <section id="renew-result" class="card" hidden>
+      <h2 tabindex="-1">2. Save and publish</h2>
+      <p id="renew-save"></p>
+      <p>Keep this file. You need it the next time. Then go <a href="/">back to the console</a>. Under <strong>Publish Signed Rules</strong>, choose the file that you saved. The console shows what is different before you publish it. No device uses the rules before that.</p>
+      <p class="muted">Signed with the key <code id="renew-key-id" class="key-text"></code></p>
+    </section>
+  </main>
+
+  <script id="rule-choices" type="application/json">["RULE_CHOICES"]</script>
+  <script id="site-list" type="application/json">["SITE_LIST"]</script>
+  <script id="older-lists" type="application/json">["OLDER_LISTS"]</script>
+  <script type="module" src="/assets/rules-renew.js"></script>
+</body>
+</html>

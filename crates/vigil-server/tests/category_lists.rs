@@ -201,7 +201,7 @@ impl Harness {
             categories: [("gambling".to_owned(), 1)].into(),
             sources: vec![source("new", T0 + 9), source("old", T0 + 1)],
         };
-        db.store_fetched_list(digest, bytes, &facts, T0 + 9)
+        db.store_fetched_list(digest, bytes, &facts, &[], T0 + 9)
             .expect("list");
     }
 

@@ -432,9 +432,10 @@
             </select>
           </label>
           <a id="rules-sign-link" href="/rules-setup">Choose and sign the first rules</a>
+          <a href="/rules-renew">Renew rules that you signed</a>
         </div>
         <h3>Publish Rules</h3>
-        <p class="muted">Later rules are signed on your own computer with <code>vigilctl sign-policy</code>. Both kinds are published here. If they deny categories such as gambling, choose the list of sites that belongs to them too. You see what they loosen and tighten before you publish them.</p>
+        <p class="muted">To change rules, sign them on your own computer with <code>vigilctl sign-policy</code>. All of them are published here. If they deny categories such as gambling, choose the list of sites that belongs to them too. You see what they loosen and tighten before you publish them.</p>
         <form id="rules-form" method="post" class="form-stack">
           <label>Signed rules
             <input id="rules-file" name="rules" type="file" accept=".json,application/json" autocomplete="off" required>

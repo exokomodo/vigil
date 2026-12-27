@@ -210,14 +210,9 @@ impl BlocklistBuilder {
 
     /// The rules as they are written in a list, such as `example.com` and `*.example.com`.
     pub(crate) fn patterns(&self) -> impl Iterator<Item = String> + '_ {
-        self.rules.iter().map(|rule| {
-            let name = readable_name(self.reversed(rule));
-            if rule.kind == ENTRY_KIND_WILDCARD {
-                format!("*.{name}")
-            } else {
-                name
-            }
-        })
+        self.rules
+            .iter()
+            .map(|rule| pattern(self.reversed(rule), rule.kind))
     }
 
     fn reversed(&self, rule: &Rule) -> &[u8] {
@@ -404,6 +399,16 @@ impl BlocklistBuilder {
         let digest: [u8; 32] = Sha256::digest(&out[BLOCKLIST_HEADER_LEN..]).into();
         out[32..BLOCKLIST_HEADER_LEN].copy_from_slice(&digest);
         Ok(out)
+    }
+}
+
+/// A rule as it is written in a list, from its reversed name.
+fn pattern(reversed: &[u8], kind: u8) -> String {
+    let name = readable_name(reversed);
+    if kind == ENTRY_KIND_WILDCARD {
+        format!("*.{name}")
+    } else {
+        name
     }
 }
 
@@ -704,12 +709,47 @@ impl<'a> BlocklistRef<'a> {
     /// counts as blocked if another one covers it, such as `*.example.test` for `www.example.test`.
     #[must_use]
     pub fn entries_missing_in(&self, other: &BlocklistRef<'_>) -> Vec<usize> {
+        self.count_per_category(self.missing_in(other))
+    }
+
+    /// For each of [`Self::categories`], at most `most` of the entries that [`Self::entries_missing_in`] counts, taken
+    /// evenly from the whole list.
+    #[must_use]
+    pub fn examples_missing_in(&self, other: &BlocklistRef<'_>, most: usize) -> Vec<Vec<String>> {
+        let counts = self.entries_missing_in(other);
+        let missing = self.missing_in(other);
+        let mut seen = vec![0; counts.len()];
+        let mut examples = vec![Vec::new(); counts.len()];
+        if most == 0 {
+            return examples;
+        }
+        for index in 0..self.entry_count {
+            let (reversed, kind, categories) = self.entry_key_and_mask(index);
+            let categories = missing(reversed, kind, categories);
+            for (category, count) in counts.iter().enumerate() {
+                if categories & (1 << category) == 0 {
+                    continue;
+                }
+                if usize::is_multiple_of(seen[category], count.div_ceil(most)) {
+                    examples[category].push(pattern(reversed, kind));
+                }
+                seen[category] += 1;
+            }
+        }
+        examples
+    }
+
+    /// Which of the categories of an entry of this list do not block it in `other`.
+    fn missing_in<'b>(
+        &'b self,
+        other: &'b BlocklistRef<'_>,
+    ) -> impl Fn(&[u8], u8, u64) -> u64 + 'b {
         let theirs: Vec<u64> = self
             .categories()
             .iter()
             .map(|category| other.category_bitmask(category))
             .collect();
-        self.count_per_category(|reversed, kind, categories| {
+        move |reversed, kind, categories| {
             let mut found = other.wildcard_mask(reversed);
             if kind == ENTRY_KIND_EXACT {
                 found |= other
@@ -719,7 +759,7 @@ impl<'a> BlocklistRef<'a> {
             let covered = theirs.iter().enumerate();
             let covered = covered.filter(|(_, their)| found & **their != 0);
             covered.fold(categories, |missing, (index, _)| missing & !(1 << index))
-        })
+        }
     }
 
     /// Count the entries by the categories that `counted` returns for the name, the kind and the categories of each.
@@ -1370,6 +1410,17 @@ mod tests {
         assert_eq!(new.entries_per_category(), [2, 2, 1]);
         assert_eq!(new.entries_missing_in(&old), [0, 2, 1]);
         assert_eq!(new.entries_missing_in(&new), [0, 0, 0]);
+
+        let counts = |examples: Vec<Vec<String>>| examples.iter().map(Vec::len).collect::<Vec<_>>();
+        assert_eq!(counts(old.examples_missing_in(&new, 10)), [2, 0]);
+        assert_eq!(counts(old.examples_missing_in(&new, 1)), [1, 0]);
+        assert_eq!(counts(old.examples_missing_in(&new, 0)), [0, 0]);
+        let mut added = new.examples_missing_in(&old, 10);
+        added[1].sort();
+        assert_eq!(
+            added,
+            [vec![], vec!["*.bet.test", "moved.test"], vec!["chat.test"]]
+        );
     }
 
     #[test]

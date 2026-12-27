@@ -150,7 +150,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `block_suggestions` | [What a user asks to have blocked](#suggesting-what-to-block): the choice, a note, and the answer with its reason |
 | `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
 | `category_lists` | [Compiled lists of sites](#category-lists) that a moderator uploaded for a user, by digest |
-| `list_sources`, `list_texts`, `fetched_lists`, `fetched_list_texts` | [Lists of sites that the server fetches](#lists-that-the-server-fetches): the state of each source, the original texts, the compiled lists, and what each was made of. The same for everybody |
+| `list_sources`, `list_texts`, `fetched_lists`, `fetched_list_texts`, `fetched_list_changes` | [Lists of sites that the server fetches](#lists-that-the-server-fetches): the state of each source, the original texts, the compiled lists, what each was made of, and how the newest differs from the older ones. The same for everybody |
 | `held_passcodes` | That a moderator holds a passcode for a device, of which kind, since when, and who takes over. Ended records stay. Never the passcode |
 | `usage_records` | Seconds in one app, or on one website in it, for one device and hour |
 | `usage_hours` | How much of an hour one device could not measure |
@@ -176,7 +176,7 @@ All routes are registered in `build_router` in `api.rs`.
 
 | Group | Routes | Authentication |
 | --- | --- | --- |
-| Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/operator`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
+| Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/rules-renew`, `/operator`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
 | Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles`, `/api/v1/block-choices` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
 | Licences of the lists of sites | `/lists`, `/lists/gpl-3.0.txt`, `/lists/texts/{sha256}` | None, because devices get these lists without anybody signing in. Nothing about a user. The original texts are limited to 30 an hour for each source address |
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
@@ -269,7 +269,7 @@ go only to the server's log, without user content. `tests/rejected_input.rs` che
 | Response | What the policy allows |
 | --- | --- |
 | `/`, `/request/{id}`, `/operator` | Scripts, styles, images, requests and form submissions, all to this server only. No inline script or style |
-| `/key-setup`, `/rules-setup` | Their own scripts and styles, and no requests or form submissions |
+| `/key-setup`, `/rules-setup`, `/rules-renew` | Their own scripts and styles, and no requests or form submissions |
 | `/lists` | Its style, and nothing else |
 | Everything else | Nothing |
 
@@ -312,7 +312,8 @@ publishes that file in the console under **Publish Signed Rules**, where the pag
 - **The ticked boxes decide what is blocked**, and the rest comes from the profile. What the profile blocks, adult content
   and gambling are ticked at the start. Each box says what it covers, what stays open and where it works, and a ticked one
   what to ask the person first.
-- **It makes version 1 only.** Devices refuse a second version 1, so later rules come from `vigilctl`.
+- **It makes version 1 only.** Devices refuse a second version 1. Later versions come from [the page for renewing
+  rules](#page-for-renewing-rules) or, if something has to change, from `vigilctl`.
 - **The rules name the newest list that the server [fetched](#lists-that-the-server-fetches)**, if it has sites for something
   that the rules block. The page shows for each choice how many sites the list has, who publishes them and how old they are.
   It says that the moderator cannot check there whether each site belongs on the list, or whether the server tells the
@@ -322,6 +323,25 @@ publishes that file in the console under **Publish Signed Rules**, where the pag
 
 `web/src/starter-rules.ts` writes and signs the rules, and is tested against `build_starter_policy` and `sign_policy` in
 `vigil-core` with `crates/vigil-server/testdata/starter_rules_kat.json`.
+
+### Page for renewing rules
+
+`/rules-renew` signs the last rules of a moderator again. They choose the file that they saved, read what is different, and
+enter the key. The page has the same content security policy as the one for the first rules: it sends and stores nothing.
+
+- **Only the version, the ID, the dates and the list of sites change.** The new rules last 90 days, and do not begin earlier
+  than the old ones. A file with something in it that the page could not write again exactly, such as a very large number, is
+  refused.
+- **Only the key that signed the old rules can renew them.** The page checks their signature before it signs.
+- **What is different** from the old list is said for each blocked choice, as the number of sites added and removed. Up to ten
+  examples of each are hidden at first, because the names can be explicit. The server compares each list that it keeps
+  with the newest one when it makes that (`fetched_list_changes`), and puts the result in the page.
+- **A separate tick is needed** if a blocked category lost more than a tenth of its sites or has none any more, or if the
+  server does not have the old list and cannot compare. The page is a help and no protection: `vigilctl` signs without it.
+- If the server has fetched no list, or none with sites for what the rules block, they keep the list that they name. A
+  [list of known sites](./protocol.md#unlisted-sites) is never renewed here.
+
+`web/src/renew-rules.ts` makes the rules, and is tested against `vigil-core` with the same file.
 
 ### Organizations
 
@@ -597,7 +617,7 @@ known.
 Password managers can save and fill the moderator sign-in, and save the password of a moderator who is being registered. A signing key that they fill in there is
 [taken out](#key-setup-page). The user's sign-in code is marked
 as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
-takes a signing key (`/key-setup` and `/rules-setup` do), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
+takes a signing key (`/key-setup`, `/rules-setup` and `/rules-renew` do), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
 with a random topic that the page makes, shows once and drops at sign-out, or when a request shows that the session has ended. The settings for a Linux computer
 hold an enrollment token. They are hidden at sign-out, when the dashboard finds that the session has ended, and when the
 token expires. Every form is `method="post"`, so if the script
@@ -833,7 +853,8 @@ that `vigilctl` wrote, up to 64 MiB.
 With `--fetch-lists true` the server fetches the sources in `data/list-sources.toml` itself and compiles all of them into
 one list for everybody. It is off by default (`FETCH_LISTS_BY_DEFAULT` in `list_fetch.rs`). The [page for the first
 rules](#page-for-the-first-rules) puts its digest in the rules, and any enrolled device can get the list under that digest.
-Later rules name a newer list only if somebody signs that with `vigilctl`: no device takes a list without a signature.
+Later rules name a newer list only if somebody signs that, on the [page for renewing](#page-for-renewing-rules) or with
+`vigilctl`: no device takes a list without a signature.
 
 - **Once a week for each source**, and after a day if that failed. Only over HTTPS, from the addresses in that file, and by
   the [rules for alerts](#where-alerts-may-go) about public addresses. `--allow-alert-destination` makes no exception

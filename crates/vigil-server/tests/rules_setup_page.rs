@@ -1,5 +1,5 @@
-//! The page for the first rules: it is served with a policy that lets it send nothing, and it makes and signs the
-//! same rules as vigil-core.
+//! The pages for the first rules and for renewing them: they are served with a policy that lets them send nothing, and
+//! they make and sign the same rules as vigil-core.
 
 use std::sync::Arc;
 
@@ -19,7 +19,11 @@ use vigil_server::list_fetch::{ListFacts, SourceFacts};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
-const SCRIPTS: [&str; 5] = [
+const PAGES: [&str; 2] = ["/rules-setup", "/rules-renew"];
+const SCRIPTS: [&str; 8] = [
+    include_str!("../../../web/dist/rules-renew.js"),
+    include_str!("../../../web/dist/renew-rules.js"),
+    include_str!("../../../web/dist/grant-text.js"),
     include_str!("../../../web/dist/rules-setup.js"),
     include_str!("../../../web/dist/starter-rules.js"),
     include_str!("../../../web/dist/key-text.js"),
@@ -81,7 +85,7 @@ fn store_list(db: &Database) {
         categories: categories.map(|(name, n)| (name.to_owned(), n)).into(),
         sources,
     };
-    db.store_fetched_list(&LIST_DIGEST.repeat(32), b"list", &facts, T0)
+    db.store_fetched_list(&LIST_DIGEST.repeat(32), b"list", &facts, &[], T0)
         .expect("list");
 }
 
@@ -162,7 +166,28 @@ fn known_answers(profiles: &Value, choices: &Value, site_list: &Value) -> Value 
             })
             .collect()
     };
+    // The next version of rules that name an older list.
+    let renewed_at = T0 + 80 * 86_400;
+    let renewed: Vec<Value> = sign_all(Some(true), Some("aa".repeat(32)))
+        .into_iter()
+        .map(|old| {
+            let payload = old["envelope"]["payload_jcs"].as_str().expect("text");
+            let mut policy: PolicyBundle = serde_json::from_str(payload).expect("policy");
+            policy.policy_id = format!("pol_{renewed_at}_{random}");
+            policy.policy_version = 2;
+            policy.issued_at = renewed_at;
+            policy.not_before = renewed_at;
+            policy.expires_at = renewed_at + 90 * 86_400;
+            policy.categories.list_bundle_sha256 = Some(LIST_DIGEST.repeat(32));
+            json!({
+                "old": old["envelope"],
+                "envelope": sign_policy(&policy, &key).expect("signed"),
+            })
+        })
+        .collect();
     json!({
+        "renewed_at": renewed_at,
+        "renewed": renewed,
         "about": "The first rules that the page at /rules-setup signs. The key is public, so never use it.",
         "now": T0,
         "seed_hex": "11".repeat(32),
@@ -217,8 +242,14 @@ async fn the_page_has_the_profiles_and_known_answers_that_its_script_is_tested_w
 }
 
 #[tokio::test]
-async fn the_page_may_load_its_own_files_and_send_nothing() {
-    let (status, headers, _) = send("GET", "/rules-setup").await;
+async fn the_pages_may_load_their_own_files_and_send_nothing() {
+    for path in PAGES {
+        check_sends_nothing(path).await;
+    }
+}
+
+async fn check_sends_nothing(path: &str) {
+    let (status, headers, _) = send("GET", path).await;
     assert_eq!(status, StatusCode::OK);
     let (_, key_setup, _) = send("GET", "/key-setup").await;
     let policy = &headers[header::CONTENT_SECURITY_POLICY];
@@ -227,17 +258,13 @@ async fn the_page_may_load_its_own_files_and_send_nothing() {
     assert!(policy.starts_with("default-src 'none'; script-src 'self'; style-src 'self';"));
     assert!(!policy.contains("connect-src"));
 
-    let (status, _, _) = send("POST", "/rules-setup").await;
+    let (status, _, _) = send("POST", path).await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
 #[tokio::test]
-async fn every_file_the_page_needs_is_served_and_checked_here() {
-    let (_, _, page) = send("GET", "/rules-setup").await;
-    let mut paths: Vec<String> = quoted_after(&page, "src=\"")
-        .chain(quoted_after(&page, "href=\""))
-        .map(str::to_owned)
-        .collect();
+async fn every_file_the_pages_need_is_served_and_checked_here() {
+    let mut paths = PAGES.map(str::to_owned).to_vec();
     let mut next = 0;
     let mut scripts = 0;
     while let Some(path) = paths.get(next).cloned() {
@@ -245,6 +272,13 @@ async fn every_file_the_page_needs_is_served_and_checked_here() {
         let (status, headers, body) = send("GET", &path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         let kind = headers[header::CONTENT_TYPE].to_str().expect("text");
+        if PAGES.contains(&path.as_str()) {
+            for file in quoted_after(&body, "src=\"").chain(quoted_after(&body, "href=\"")) {
+                if !paths.iter().any(|path| path == file) {
+                    paths.push(file.to_owned());
+                }
+            }
+        }
         if !kind.starts_with("application/javascript") {
             continue;
         }
@@ -295,6 +329,14 @@ async fn only_the_key_is_offered_to_a_password_manager() {
         input.contains(&format!("id=\"{id}\""))
             && input.contains(&format!("autocomplete=\"{autocomplete}\""))
     };
+    let (_, _, renew) = send("GET", "/rules-renew").await;
+    assert!(renew.contains("<form id=\"renew-form\" method=\"post\""));
+    assert_eq!(
+        renew.matches("autocomplete=\"current-password\"").count(),
+        1
+    );
+    assert_eq!(renew.matches("type=\"password\"").count(), 1);
+
     assert_eq!(inputs.len(), 3);
     assert!(has(inputs[0], "sign-person", "off"));
     assert!(has(inputs[1], "sign-key-name", "username"));
