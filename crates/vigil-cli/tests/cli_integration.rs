@@ -463,6 +463,11 @@ fn cli_init_policy_and_sign_grant_round_trips() {
         .output()
         .expect("run sign-policy on init-policy output");
     assert!(sign.status.success());
+    let warnings = String::from_utf8_lossy(&sign.stderr);
+    assert!(
+        warnings.contains("hides pictures on every site that is not approved"),
+        "{warnings}"
+    );
 
     let verify = Command::new(vigilctl_bin())
         .args([
