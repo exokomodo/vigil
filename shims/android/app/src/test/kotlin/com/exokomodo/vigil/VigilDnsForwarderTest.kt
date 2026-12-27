@@ -5,6 +5,7 @@ package com.exokomodo.vigil
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.IOException
+import java.net.BindException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -40,7 +41,12 @@ class VigilDnsForwarderTest {
         val address: InetAddress = InetAddress.getByName(address)
         private val listener = ServerSocket(port, 5, this.address)
         val port: Int = listener.localPort
-        private val socket = DatagramSocket(this.port, this.address)
+        private val socket = try {
+            DatagramSocket(this.port, this.address)
+        } catch (e: BindException) {
+            listener.close()
+            throw e
+        }
 
         init {
             thread(isDaemon = true) { runCatching { while (true) serveUdp() } }
@@ -119,12 +125,31 @@ class VigilDnsForwarderTest {
         VigilRuntimeState.enforce(VigilRuntimeState.verify(pins, ally.policy(version, deny = deny), Kat.now), null)
     }
 
+    /**
+     * Have [make] choose free ports until it gets all that it needs. A port that is free for TCP, or at one address, can
+     * be taken for UDP or at another address.
+     */
+    private fun <T> onFreePorts(make: () -> T): T {
+        repeat(50) {
+            try {
+                return make()
+            } catch (_: BindException) {
+                // The next try gets another port.
+            }
+        }
+        return make()
+    }
+
+    /** With a [port], that one or a [BindException]. */
     private fun server(
         address: String = "127.0.0.1",
         port: Int = 0,
         tcp: ((ByteArray) -> ByteArray)? = null,
         udp: (ByteArray) -> List<ByteArray>,
-    ) = DnsServer(address, port, tcp, udp).also { open += it }
+    ): DnsServer {
+        val make = { DnsServer(address, port, tcp, udp) }
+        return (if (port == 0) onFreePorts(make) else make()).also { open += it }
+    }
 
     private fun forwarder(
         port: Int,
@@ -285,8 +310,10 @@ class VigilDnsForwarderTest {
 
     @Test
     fun `a server that does not answer is given up, and the next one is asked`() {
-        val working = server("127.0.0.2") { listOf(answerTo(it, address)) }
-        val silent = server("127.0.0.1", port = working.port) { emptyList() }
+        val (working, silent) = onFreePorts {
+            val working = server("127.0.0.2") { listOf(answerTo(it, address)) }
+            working to server("127.0.0.1", port = working.port) { emptyList() }
+        }
         path = Path(silent.address, working.address)
         forwarder(working.port).ask(dnsQuery("example.org"))
         assertArrayEquals(answerTo(dnsQuery("example.org"), address), reply())
