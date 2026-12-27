@@ -190,7 +190,15 @@ internal class TestFacts : VigilDeviceFacts {
     override fun osVersion() = "14"
     override fun clientVersion() = "0.1.0"
     override fun protectionTier() = "TIER_2_HARDENED"
-    override fun health() = measured
+
+    /** Runs while the health is measured, which can take seconds. */
+    var measuring: () -> Unit = {}
+
+    override fun health(): VigilMeasuredHealth {
+        measuring()
+        return measured
+    }
+
     override fun pause(secs: Long) = pass(secs)
 }
 

@@ -21,7 +21,12 @@ export function readPolicy(managed) {
             return null;
         policy[key] = value;
     }
-    for (const key of ["fail_closed_on_clock_tamper", "block_image_search", "block_video_search"]) {
+    for (const key of [
+        "fail_closed_on_clock_tamper",
+        "block_image_search",
+        "block_video_search",
+        "block_unlisted_sites",
+    ]) {
         const value = managed[key];
         if (value === undefined)
             continue;

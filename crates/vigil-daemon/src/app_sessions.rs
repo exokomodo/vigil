@@ -1,8 +1,8 @@
 //! Which app sessions a sample of the foreground starts, continues and ends.
 //!
 //! A session lasts as long as samples find the app in the foreground, whether the policy allows it or
-//! not. The daemon cannot stop an app, so one that is denied goes on, and its time counts, until a sample
-//! finds something else.
+//! not. One that is denied goes on, and its time counts, until a sample finds something else or it was closed
+//! ([`crate::app_closing`]).
 
 use vigil_core::usage_collect::categorize_app;
 use vigil_core::{AppId, Decision, PolicyEvaluator};
@@ -19,6 +19,17 @@ pub enum SessionAction {
     Start(AppId),
     /// The app is still in the foreground.
     Continue(AppId),
+}
+
+/// An app that is in use although the policy denies it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeniedApp {
+    /// The app.
+    pub app: AppId,
+    /// Why it is denied.
+    pub decision: Decision,
+    /// Whether the last sample did not find it yet.
+    pub has_opened: bool,
 }
 
 /// What `sample` means for the sessions in `open`, in the order to apply it.
@@ -49,8 +60,8 @@ pub fn session_actions(open: &[AppId], sample: Option<&ForegroundSample>) -> Vec
 
 /// Bring the sessions in `tracker` up to date with `sample`, taken `at` a moment `elapsed_secs` after the
 /// one before. As in usage reports, that time belongs to the app that `sample` found. `single_use_grant`
-/// is asked as [`AppLimitTracker::launch`] describes. Returns what now denies an app that was running before, for the
-/// caller to report.
+/// is asked as [`AppLimitTracker::launch`] describes. Returns the apps that are denied, for the caller to close or to
+/// report.
 pub fn follow(
     tracker: &mut AppLimitTracker,
     evaluator: &PolicyEvaluator,
@@ -58,7 +69,7 @@ pub fn follow(
     sample: Option<&ForegroundSample>,
     elapsed_secs: u64,
     at: Moment,
-) -> Vec<Decision> {
+) -> Vec<DeniedApp> {
     let mut denied = Vec::new();
     for action in session_actions(&tracker.open_apps(), sample) {
         match action {
@@ -71,11 +82,22 @@ pub fn follow(
                     tracker.launch_denied(&decision, &app, &categories, at);
                 }
                 tracker.add_time(&app, elapsed_secs, at);
+                if decision.is_denied() {
+                    denied.push(DeniedApp {
+                        app,
+                        decision,
+                        has_opened: true,
+                    });
+                }
             }
             SessionAction::Continue(app) => {
                 tracker.add_time(&app, elapsed_secs, at);
                 let stopped = tracker.recheck(evaluator, &mut single_use_grant, at);
-                denied.extend(stopped.into_iter().map(|(_, decision)| decision));
+                denied.extend(stopped.into_iter().map(|(app, decision)| DeniedApp {
+                    app,
+                    decision,
+                    has_opened: false,
+                }));
             }
         }
     }

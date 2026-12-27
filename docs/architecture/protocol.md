@@ -158,9 +158,9 @@ every limit covering the app denies.
 `PolicyEvaluator::app_time_left` (`crates/vigil-core/src/app_time.rs`) says how long the app in front may go on: until a
 strict budget is used up, a curfew or blocked hours begin, or a grant ends, whichever counts first. It looks 24 hours
 ahead. `is_never_closed` (`crates/vigil-core/src/never_closed.rs`) lists the desktops, session managers, sign-in and
-lock screens, assistive programs, input methods, password prompts and terminals that no limit may close. Both are for a client
-that closes apps. So far only [the Linux helper that can end programs](./platforms.md#the-helper-that-ends-programs) uses
-the list, and no client gives it orders.
+lock screens, assistive programs, input methods, password prompts and terminals that no limit may close. The Linux daemon and
+[its helper that ends programs](./platforms.md#the-helper-that-ends-programs) use the list. No client uses the time left yet,
+which is for a warning before an app closes (#262).
 
 `evaluate_websites_with_usage` decides about websites. It looks only at the budgets that include them, and of the
 grants only one that pauses filtering lifts them, because the device does not know which website it is.
@@ -171,7 +171,7 @@ cool-down.
 
 The Linux daemon applies limits to app sessions (`crates/vigil-daemon/src/app_limits.rs`). Opens and the cool-down
 are checked when an app opens. The daily budget, blocked hours and grants are checked again while it runs. A
-session that is denied goes on, and counts, until the app leaves the foreground. A day starts at local midnight, and a day earlier than the one counted,
+session that is denied goes on, and counts, until the app leaves the foreground or [is closed](./platforms.md#closing-apps-on-linux). A day starts at local midnight, and a day earlier than the one counted,
 as after a change of time zone, keeps the counts. Only time that the server confirmed since the daemon started
 [begins a new day](./platforms.md#app-limits-before-the-server-confirms-the-time). [Platforms](./platforms.md#policy-sections-by-client) says
 what feeds it.
@@ -473,8 +473,8 @@ The daemon sends none before a heartbeat response had `reads_category_reports`, 
 ### Whether app limits are enforced
 
 A device can say whether it enforces the strict [app limits](#app-limits) and curfews of its policy:
-`APP_LIMIT_NOT_ENFORCED` if it could not, and `APP_LIMITS_ENFORCED` once it can. The Linux daemon sends
-the first, and [says when](platforms.md#linux). **No client sends the second yet**, because none closes apps (#262). The metadata of both is an `AppLimitReport` (`crates/vigil-core/src/limit_reports.rs`):
+`APP_LIMIT_NOT_ENFORCED` if it could not, and `APP_LIMITS_ENFORCED` once it can. Only the Linux daemon sends them, and
+[platforms](platforms.md#linux) says when. The metadata of both is an `AppLimitReport` (`crates/vigil-core/src/limit_reports.rs`):
 
 | Field | Values |
 | --- | --- |
@@ -667,7 +667,7 @@ This has effects that are not faults:
 Linux daemon sends it, with time in apps only from X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions ([platforms](./platforms.md#linux)). In other
 sessions it sends the time that a connected browser extension knows of, by category, with the app ID `web-browser`. The
 [Android app](./platforms.md#android) sends time in apps too. iOS, macOS
-and Windows do not send any (#32, #33), no client sends a website (#38), and nothing enforces a limit yet. The Linux daemon also sends
+and Windows do not send any (#32, #33), no client sends a website (#38). The Linux daemon also sends
 two events about [app limits](#app-limits) and curfews. Both name the app and its category, not the limit. For use of websites they name the category only. For
 a browser that only its extension reported the app is `web-browser`:
 

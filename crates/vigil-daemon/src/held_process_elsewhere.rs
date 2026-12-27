@@ -1,5 +1,7 @@
 //! The part of `held_process.rs` that the usage sampler needs, for systems on which nothing says what is in front.
 
+use vigil_core::CloseOrder;
+
 /// The process of the window in front, which nobody knows here.
 #[derive(Debug, Clone)]
 pub struct FrontProcess {
@@ -7,6 +9,22 @@ pub struct FrontProcess {
     pub account: u32,
     /// Its name.
     pub name: String,
+    /// The order that would end it.
+    pub order: Option<CloseOrder>,
+    /// Whether it may have started Vigil's own reader of the foreground.
+    pub is_above_reader: bool,
+}
+
+/// Nothing is closed here, so nobody needs the clock.
+#[must_use]
+pub const fn uptime_ticks() -> Option<u64> {
+    None
+}
+
+/// Nobody can tell that it did not.
+#[must_use]
+pub const fn may_have_started(_pid: u32, _child: u32) -> bool {
+    true
 }
 
 impl FrontProcess {

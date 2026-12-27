@@ -255,14 +255,15 @@ const UNLISTED_REASONS: Readonly<Record<Exclude<PageHost, "site">, UnlistedReaso
 /** Stands for a page outside of tabs, such as one in a side panel. No step opens there. */
 const NO_TAB = -1;
 
-/** Whether the ally signed that only sites open that somebody listed or approved. */
+/** Whether only sites open that somebody listed or approved. The managed settings can say so, and the ally can sign it. */
 async function blocksUnlisted(current: ExtensionPolicy): Promise<boolean> {
-  return (await linkFor(current)?.signedRules(true))?.block_unlisted_sites === true;
+  return current.block_unlisted_sites === true || (await linkFor(current)?.signedRules(true))?.block_unlisted_sites === true;
 }
 
 /**
  * Why `url` may not be the page of the tab `tabId`, under a policy that blocks unlisted sites, or null if it may.
- * Without an answer of the daemon it may not. What a page embeds is not asked about: the DNS filter decides that.
+ * Without an answer of the daemon it may not. What a page embeds is asked about only if its host is made of numbers. The
+ * DNS filter decides about names.
  */
 async function judgeHost(
   url: string,
@@ -401,13 +402,21 @@ function blockPage(host: string, reason: string, detail: string): string {
   return blockedUrl.toString();
 }
 
+/** Whether the host of `url` is an IP address. A browser needs no DNS for one. */
+function hasNumericHost(url: string): boolean {
+  // Browsers write every spelling of an IPv4 address as four decimal numbers.
+  return /^(?:\[.*\]|[\d.]+)$/.test(new URL(url).hostname);
+}
+
 /** What a document that asks for itself is told: the page to show in its place, or how to show it. */
 async function checkDocument(
   url: string,
   isEmbedded: boolean,
   tabId = NO_TAB,
 ): Promise<{ blockedUrl: string | null; hidePictures: boolean }> {
-  const blockedUrl = await (isEmbedded ? blockedUrlFor(url, true) : blockedUrlForPage(url, tabId));
+  const blockedUrl = await (isEmbedded
+    ? blockedUrlFor(url, true, hasNumericHost(url) ? tabId : undefined)
+    : blockedUrlForPage(url, tabId));
   return { blockedUrl, hidePictures: await mustHidePictures(url, true) };
 }
 

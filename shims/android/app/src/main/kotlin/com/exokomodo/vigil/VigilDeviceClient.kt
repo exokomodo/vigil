@@ -84,22 +84,24 @@ internal class VigilMeasuredHealth(
     val lockedDown: Boolean?,
     /** Whether this app is Device Owner and each of its locks is in place. */
     val deviceOwnerLocks: Boolean?,
-    /** Whether the DNS queries of the apps get answers. */
+    /** Whether DNS queries get answers. */
     val dnsAnswers: Boolean?,
 ) {
+    /** Whether all traffic goes through the filter, and the filter has a policy. */
+    fun filters(hasPolicy: Boolean): Boolean? = when {
+        tunnelRunning == false || lockedDown == false || !hasPolicy -> false
+        tunnelRunning == null || lockedDown == null -> null
+        else -> true
+    }
+
     fun toFlags(hasPolicy: Boolean): JSONObject {
-        val filters = when {
-            tunnelRunning == false || lockedDown == false || !hasPolicy -> false
-            tunnelRunning == null || lockedDown == null -> null
-            else -> true
-        }
         val dns = when {
             tunnelRunning == false || !hasPolicy -> false
             tunnelRunning == null -> null
             else -> dnsAnswers
         }
         return JSONObject()
-            .putOpt("network_filter_active", filters)
+            .putOpt("network_filter_active", filters(hasPolicy))
             .putOpt("dns_proxy_active", dns)
             .putOpt("device_owner_or_mdm_active", deviceOwnerLocks)
             .put("local_ai_state", "disabled")
@@ -299,6 +301,15 @@ internal class VigilDeviceClient(
     fun isEndNotCounted(): Boolean = hasEnded() && saved?.optBoolean("end_not_counted") == true
 
     /**
+     * When the server last gave an answer that counts, by trusted time. For any thread. `null` if there was none, if the
+     * state cannot be read, or until the first heartbeat after an update from a version that did not note it.
+     */
+    fun lastContactUnixSecs(): Long? {
+        if (saved == null) enforceStored()
+        return saved?.takeIf { it.has(LAST_CONTACT) }?.getLong(LAST_CONTACT)
+    }
+
+    /**
      * Begin the use of the single-use grant with this ID, because it would open what was just blocked. For the
      * thread of the VPN service, which does not wait for a request that [run] has under way.
      *
@@ -370,6 +381,7 @@ internal class VigilDeviceClient(
             .put("last_seq", 0L)
             .put("grant_uses", JSONObject())
             .put("counters", VigilCounts().toJson())
+            .put(LAST_CONTACT, enrolled.getLong("trusted_now"))
         for (name in listOf("device_id", "user_id", "server_pk_b64", "offline_secret_b64", "device_short_id_hex")) {
             state.put(name, enrolled.getString(name))
         }
@@ -399,6 +411,8 @@ internal class VigilDeviceClient(
 
     /** Returns the seconds until the next heartbeat, or `null` when another one should follow at once. */
     private fun sendHeartbeat(): Long? {
+        // Before the clocks are read, because it can take seconds, which are no wait for the server.
+        val health = facts.health()
         val askedAt = facts.monotonicSecs()
         val wallUnixSecs = facts.wallUnixSecs()
         val reading = VigilRuntimeState.useClock { clock ->
@@ -428,7 +442,7 @@ internal class VigilDeviceClient(
                 JSONObject()
                     .put("last_seq", state().getLong("last_seq"))
                     .put("clock", reading.getJSONObject("clock"))
-                    .put("heartbeat", heartbeat(askedAt, wallUnixSecs, policy, counters() - gone, batch).putOpt("usage", timeInApps))
+                    .put("heartbeat", heartbeat(askedAt, wallUnixSecs, policy, health, counters() - gone, batch).putOpt("usage", timeInApps))
                     .toString(),
             ),
         )
@@ -464,9 +478,13 @@ internal class VigilDeviceClient(
                 val next = it.withTimesOf(answered)
                     .put("grant_uses", answered.getJSONObject("grant_uses"))
                     .put("answer_record", answered.getJSONObject("answer_record"))
-                // The server adds counters up. Those that went out before without an answer that counts go out
-                // once more.
-                if (answered.getBoolean("acknowledged")) next.put("counters", gone.toJson()) else next
+                if (answered.getBoolean("acknowledged")) {
+                    // The server adds counters up. Those that went out before without an answer that counts go out
+                    // once more.
+                    next.put("counters", gone.toJson()).put(LAST_CONTACT, answered.getLong("trusted_now"))
+                } else {
+                    next
+                }
             }
             answered
         }
@@ -849,6 +867,7 @@ internal class VigilDeviceClient(
         monotonicSecs: Long,
         wallUnixSecs: Long,
         policy: VigilVerifiedPolicy?,
+        health: VigilMeasuredHealth,
         counters: VigilCounts,
         batch: VigilEventBatch,
     ): JSONObject =
@@ -863,7 +882,7 @@ internal class VigilDeviceClient(
             .put("os_version", facts.osVersion())
             .put("client_version", facts.clientVersion())
             .put("protection_tier", facts.protectionTier())
-            .put("health_flags", facts.health().toFlags(hasPolicy = policy != null))
+            .put("health_flags", health.toFlags(hasPolicy = policy != null))
             .put("counters_since_last", counters.toJson())
             .put("events", JSONArray(batch.events.map(::eventJson)))
 
@@ -1078,6 +1097,7 @@ internal class VigilDeviceClient(
 
     companion object {
         private const val PLATFORM = "android"
+        private const val LAST_CONTACT = "last_contact_unix_ts"
         private const val POLICY_PATH = "/api/v1/policy/latest"
         private const val GRANTS_PATH = "/api/v1/grants/active"
         private const val RELEASE_PATH = "/api/v1/release/sync"

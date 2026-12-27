@@ -38,7 +38,8 @@ pub async fn receive_sessions(listener: UnixListener, reports: SessionReports) {
             let mut stream = stream.take(MAX_REPORT_BYTES);
             tokio::time::timeout(PATIENCE, stream.read_to_end(&mut json)).await??;
             let report: SessionReport = serde_json::from_slice(&json)?;
-            reports.note(peer.uid(), report, Instant::now());
+            let reader = peer.pid().and_then(|pid| u32::try_from(pid).ok());
+            reports.note(peer.uid(), reader, report, Instant::now());
             Ok(())
         }
     })

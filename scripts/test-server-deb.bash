@@ -254,7 +254,8 @@ inside() {
   systemctl enable "${unit}"
   packages install /test/next.deb
   said "THE SERVER DOES NOT RUN"
-  journalctl --no-pager --unit "${unit}" | grep -q "did not store its keys" || fail "it does not say why"
+  # Not a pipe: grep -q stops at the first match, and journalctl then fails while it still writes.
+  grep -q "did not store its keys" <(journalctl --no-pager --unit "${unit}") || fail "it does not say why"
   [[ $(record "${db}") == "${before}" ]] || fail "the refused database was changed"
   ok "a server that refuses its database is reported, and leaves it alone"
   systemctl stop "${unit}"

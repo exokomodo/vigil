@@ -1,14 +1,16 @@
 //! Whether this device can enforce the strict limits and curfews of its policy, and what the server was told about it.
 //!
-//! Nothing closes apps yet (#262). So this reports why limits are not enforced, and never that they are. That nothing
-//! is known to be wrong is no reason to say so.
+//! That limits are enforced is said only if everything that this policy needs is known to work. That nothing is known to
+//! be wrong is no reason to say so.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use vigil_core::{
     AppLimitReport, Decision, DecisionReason, LimitMode, LimitProblemReason, PolicyBundle,
 };
+
+use crate::app_closing::{can_enforce_all, rules_for_never_closed};
 
 /// How long the foreground may be unknown before that is reported. Signing in takes a while, and so does a restart of
 /// the program that says what is in front.
@@ -25,8 +27,9 @@ const RETRY_INTERVAL_SECS: u64 = 5 * 60;
 pub struct LimitWatch {
     /// The policy that this is about.
     policy_version: u64,
-    /// Limits and curfews past which an app went on running.
-    ran_past: BTreeSet<String>,
+    /// Limits and curfews that failed, and why. Each stays here until an app was closed for that very one.
+    #[serde(default)]
+    failed: BTreeMap<String, LimitProblemReason>,
     /// The reports that the server was told and that still hold. The last one is what the console shows.
     told: Vec<AppLimitReport>,
     /// The limits and curfews that denied a running app at the last look.
@@ -37,8 +40,33 @@ pub struct LimitWatch {
     /// When the foreground was last read, or when the daemon started.
     #[serde(skip)]
     foreground_read_at: u64,
+    /// When a program was last seen in front, and not only that nobody uses the computer.
+    #[serde(skip)]
+    app_read_at: Option<u64>,
     #[serde(skip)]
     now: u64,
+    /// What follows from the rules of the policy, once somebody looked.
+    #[serde(skip)]
+    rules: Option<Rules>,
+}
+
+/// What the rules of a policy ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Rules {
+    can_enforce_all: bool,
+    /// The limits and curfews that name a program which is never closed.
+    for_never_closed: BTreeSet<String>,
+}
+
+/// What a look said about the foreground.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForegroundRead {
+    /// It could not be read, or not whose the window is.
+    No,
+    /// Nobody uses the computer, or no window is in front.
+    NoApp,
+    /// A program is in front.
+    App,
 }
 
 /// The last answer of the helper.
@@ -70,12 +98,19 @@ pub fn limit_that_denied(decision: &Decision) -> Option<&str> {
 
 impl LimitWatch {
     /// Begin again if the policy in force is another one, because its limits are others.
-    pub fn follow_policy(&mut self, version: u64) {
-        if self.policy_version != version {
-            self.policy_version = version;
-            self.ran_past.clear();
+    pub fn follow_policy(&mut self, policy: &PolicyBundle) {
+        if self.policy_version != policy.policy_version {
+            self.policy_version = policy.policy_version;
+            self.failed.clear();
             self.denied.clear();
+            self.rules = None;
         }
+        self.rules.get_or_insert_with(|| Rules {
+            can_enforce_all: can_enforce_all(&policy.apps),
+            for_never_closed: rules_for_never_closed(&policy.apps)
+                .map(str::to_owned)
+                .collect(),
+        });
     }
 
     /// Start to wait for the foreground at `now`.
@@ -84,21 +119,37 @@ impl LimitWatch {
         self.now = now;
     }
 
-    /// Note whether the foreground could be read at `now`. That nobody uses the computer counts as read.
-    pub const fn note_foreground(&mut self, was_read: bool, now: u64) {
+    /// Note what a look at `now` said about the foreground.
+    pub const fn note_foreground(&mut self, read: ForegroundRead, now: u64) {
         self.now = now;
-        if was_read {
-            self.foreground_read_at = now;
+        match read {
+            ForegroundRead::No => return,
+            ForegroundRead::NoApp => {}
+            ForegroundRead::App => self.app_read_at = Some(now),
         }
+        self.foreground_read_at = now;
     }
 
-    /// Note the limits and curfews that deny a running app at this look. One that did so at the last look too was not
-    /// enforced.
+    /// Note the limits and curfews that deny an app at this look which goes on running. One that did so at the last look
+    /// too was not enforced.
     pub fn note_denied<'a>(&mut self, denied: impl Iterator<Item = &'a str>) {
         let denied: BTreeSet<String> = denied.map(str::to_owned).collect();
-        let again = denied.intersection(&self.denied).cloned();
-        self.ran_past.extend(again);
+        for again in denied.intersection(&self.denied) {
+            self.failed
+                .entry(again.clone())
+                .or_insert(LimitProblemReason::StillRunning);
+        }
         self.denied = denied;
+    }
+
+    /// Note that no app was closed for the limit or curfew `id`, and why.
+    pub fn note_failed(&mut self, id: &str, problem: LimitProblemReason) {
+        self.failed.insert(id.to_owned(), problem);
+    }
+
+    /// Note that an app was closed for the limit or curfew `id`. That says nothing about any other one.
+    pub fn note_enforced(&mut self, id: &str) {
+        self.failed.remove(id);
     }
 
     /// Whether the helper has to be asked again: at the start, for each policy, and from time to time.
@@ -132,35 +183,63 @@ impl LimitWatch {
     /// Everything that is known to keep a limit from being enforced. Each limit has its own entry, so that a second one
     /// is not hidden behind the first.
     fn problems(&self) -> Vec<AppLimitReport> {
-        // Before the first answer, not everything is known.
-        let Some(test) = &self.test else {
-            return Vec::new();
-        };
-        let unread_for = self.now.saturating_sub(self.foreground_read_at);
-        let foreground = (unread_for > FOREGROUND_TOLERANCE_SECS)
+        let failed_test = self.test.as_ref().and_then(|test| test.result.err());
+        let foreground = (!self.is_recent(self.foreground_read_at))
             .then_some(LimitProblemReason::ForegroundUnknown);
-        let general = test.result.err().into_iter().chain(foreground);
+        let general = failed_test.into_iter().chain(foreground);
         let general = general.map(|problem| (None, problem));
-        let limits = self.ran_past.iter();
-        let limits = limits.map(|id| (Some(id.clone()), LimitProblemReason::StillRunning));
+        let mut limits = self.failed.clone();
+        for id in self.rules.iter().flat_map(|rules| &rules.for_never_closed) {
+            limits.insert(id.clone(), LimitProblemReason::Refused);
+        }
+        let limits = limits.into_iter().map(|(id, problem)| (Some(id), problem));
         general
             .chain(limits)
-            .map(|(limit_id, problem)| AppLimitReport {
-                policy_version: self.policy_version,
-                limit_id,
-                problem: Some(problem),
-            })
+            .map(|(limit_id, problem)| self.report(limit_id, Some(problem)))
             .collect()
+    }
+
+    const fn report(
+        &self,
+        limit_id: Option<String>,
+        problem: Option<LimitProblemReason>,
+    ) -> AppLimitReport {
+        AppLimitReport {
+            policy_version: self.policy_version,
+            limit_id,
+            problem,
+        }
+    }
+
+    const fn is_recent(&self, at: u64) -> bool {
+        self.now.saturating_sub(at) <= FOREGROUND_TOLERANCE_SECS
+    }
+
+    /// Whether everything that the policy needs is known to work, if there are no [`Self::problems`]. Before it is said
+    /// for the first time, a program has to have been seen in front. Nobody at the computer proves nothing.
+    fn is_enforced(&self) -> bool {
+        self.rules
+            .as_ref()
+            .is_some_and(|rules| rules.can_enforce_all)
+            && (self.told.last() == Some(&self.report(None, None))
+                || self.app_read_at.is_some_and(|at| self.is_recent(at)))
     }
 
     /// The reports that the server has to get now, which count as told from here on.
     ///
     /// The console shows the latest one. So when that problem has ended and another one lasts, the other one is told
-    /// again. When the last problem ends, nothing is told, because limits are not enforced even then.
+    /// again. When the last problem ends, that is told only if the limits are enforced then.
     pub fn take_reports(&mut self) -> Vec<AppLimitReport> {
-        let problems = self.problems();
-        if problems.is_empty() {
+        // Before the first answer of the helper, not everything is known.
+        if self.test.is_none() {
             return Vec::new();
+        }
+        let mut problems = self.problems();
+        if problems.is_empty() {
+            if !self.is_enforced() {
+                return Vec::new();
+            }
+            problems.push(self.report(None, None));
         }
         let latest = self.told.last();
         let latest_holds = latest.is_some_and(|latest| problems.contains(latest));
@@ -190,10 +269,41 @@ mod tests {
     const RAN_ON: LimitProblemReason = LimitProblemReason::StillRunning;
     const NOTHING: Vec<(Option<String>, LimitProblemReason)> = Vec::new();
 
+    fn limit(id: &str) -> AppLimit {
+        AppLimit {
+            id: id.to_owned(),
+            apps: vec!["supertux".to_owned()],
+            daily_budget_minutes: Some(60),
+            blocked_schedules: Vec::new(),
+            max_opens_per_day: None,
+            cool_down_minutes: None,
+            include_websites: false,
+            mode: LimitMode::Strict,
+        }
+    }
+
+    /// A policy with one budget.
+    fn policy(version: u64) -> PolicyBundle {
+        let kind = StarterProfileKind::Standard;
+        let mut policy = build_starter_policy(kind, "pol", "usr", None, 0, 1);
+        policy.policy_version = version;
+        policy.apps.schedules.clear();
+        policy.apps.limits = vec![limit("games")];
+        policy
+    }
+
+    /// A policy that this device can enforce as a whole.
+    fn easy_policy(version: u64) -> PolicyBundle {
+        let mut policy = policy(version);
+        policy.apps.limits[0].daily_budget_minutes = None;
+        policy.apps.limits[0].max_opens_per_day = Some(3);
+        policy
+    }
+
     fn watch() -> LimitWatch {
         let mut watch = LimitWatch::default();
         watch.start(1_000);
-        watch.follow_policy(1);
+        watch.follow_policy(&policy(1));
         watch
     }
 
@@ -214,14 +324,14 @@ mod tests {
     fn a_helper_that_works_says_nothing_about_an_unknown_foreground() {
         let mut watch = watch();
         watch.note_test(Ok(()));
-        watch.note_foreground(false, 1_300);
+        watch.note_foreground(ForegroundRead::No, 1_300);
         assert_eq!(told(&mut watch), NOTHING, "signing in takes a while");
-        watch.note_foreground(false, 1_301);
+        watch.note_foreground(ForegroundRead::No, 1_301);
         assert_eq!(told(&mut watch), [(None, UNKNOWN)]);
         assert_eq!(told(&mut watch), NOTHING, "once");
-        watch.note_foreground(true, 1_400);
+        watch.note_foreground(ForegroundRead::App, 1_400);
         assert_eq!(told(&mut watch), NOTHING, "that is not enforcement");
-        watch.note_foreground(false, 1_700);
+        watch.note_foreground(ForegroundRead::No, 1_700);
         assert_eq!(told(&mut watch), NOTHING, "a short gap");
     }
 
@@ -232,18 +342,18 @@ mod tests {
         assert_eq!(told(&mut watch), NOTHING, "nobody asked the helper yet");
         watch.note_test(Ok(()));
         for (now, due) in [(1_000, false), (4_599, false), (4_600, true)] {
-            watch.note_foreground(true, now);
+            watch.note_foreground(ForegroundRead::App, now);
             assert_eq!(watch.is_test_due(), due, "{now}");
         }
         watch.note_test(Err(MISSING));
         assert_eq!(told(&mut watch), [(None, MISSING)]);
         for (now, due) in [(4_899, false), (4_900, true)] {
-            watch.note_foreground(true, now);
+            watch.note_foreground(ForegroundRead::App, now);
             assert_eq!(watch.is_test_due(), due, "{now}");
         }
         watch.note_test(Err(MISSING));
         assert_eq!(told(&mut watch), NOTHING);
-        watch.follow_policy(2);
+        watch.follow_policy(&policy(2));
         assert!(watch.is_test_due());
         assert_eq!(told(&mut watch), [(None, MISSING)], "about the new policy");
     }
@@ -264,7 +374,7 @@ mod tests {
         assert_eq!(told(&mut watch), NOTHING);
         assert_eq!(watch.told.len(), 2);
 
-        watch.follow_policy(2);
+        watch.follow_policy(&policy(2));
         watch.note_denied(["games"].into_iter());
         assert_eq!(told(&mut watch), NOTHING, "it has just begun to apply");
     }
@@ -295,7 +405,7 @@ mod tests {
         let saved = serde_json::to_string(&watch).expect("json");
         let mut watch: LimitWatch = serde_json::from_str(&saved).expect("state");
         watch.start(0);
-        watch.follow_policy(1);
+        watch.follow_policy(&policy(1));
         assert!(watch.has_reported() && watch.is_test_due());
         assert_eq!(told(&mut watch), NOTHING);
         watch.note_test(Err(MISSING));
@@ -304,18 +414,10 @@ mod tests {
 
     #[test]
     fn only_strict_rules_have_to_be_enforced() {
-        let kind = StarterProfileKind::Standard;
-        let mut policy = build_starter_policy(kind, "pol", "usr", None, 0, 1);
-        policy.apps.schedules.clear();
+        let mut policy = policy(1);
         let limit = |mode| AppLimit {
-            id: "games".to_owned(),
-            apps: vec!["supertux".to_owned()],
-            daily_budget_minutes: Some(60),
-            blocked_schedules: Vec::new(),
-            max_opens_per_day: None,
-            cool_down_minutes: None,
-            include_websites: false,
             mode,
+            ..limit("games")
         };
         policy.apps.limits = vec![limit(LimitMode::Soft)];
         assert!(!has_strict_rules(&policy));
@@ -348,5 +450,139 @@ mod tests {
         assert_eq!(limit_that_denied(&Decision::Allow(limit)), None);
         let other = Decision::Deny(DecisionReason::ExplicitDeny);
         assert_eq!(limit_that_denied(&other), None);
+    }
+
+    fn is_told_enforced(watch: &mut LimitWatch) -> bool {
+        let reports = watch.take_reports();
+        reports.iter().any(|report| report.problem.is_none())
+    }
+
+    #[test]
+    fn enforced_needs_a_passed_test_and_a_program_seen_in_front() {
+        let mut watch = watch();
+        watch.follow_policy(&easy_policy(2));
+        watch.note_foreground(ForegroundRead::App, 1_010);
+        assert!(!is_told_enforced(&mut watch), "nobody asked the helper");
+        watch.note_test(Err(MISSING));
+        assert!(!is_told_enforced(&mut watch));
+
+        let mut watch = super::tests::watch();
+        watch.follow_policy(&easy_policy(2));
+        watch.note_test(Ok(()));
+        assert!(!is_told_enforced(&mut watch), "nothing was read yet");
+        watch.note_foreground(ForegroundRead::NoApp, 1_010);
+        assert!(!is_told_enforced(&mut watch), "nobody used the computer");
+        watch.note_foreground(ForegroundRead::No, 1_020);
+        assert!(!is_told_enforced(&mut watch));
+        watch.note_foreground(ForegroundRead::App, 1_030);
+        assert!(is_told_enforced(&mut watch));
+        assert_eq!(watch.take_reports(), [], "once");
+        // Away from the computer for hours.
+        watch.note_foreground(ForegroundRead::NoApp, 9_000);
+        assert_eq!(watch.take_reports(), []);
+
+        watch.note_foreground(ForegroundRead::No, 9_301);
+        assert_eq!(told(&mut watch), [(None, UNKNOWN)]);
+        watch.note_foreground(ForegroundRead::App, 9_400);
+        assert!(is_told_enforced(&mut watch), "again");
+        watch.note_test(Err(MISSING));
+        assert_eq!(told(&mut watch), [(None, MISSING)]);
+        watch.note_test(Ok(()));
+        assert!(is_told_enforced(&mut watch));
+        watch.follow_policy(&easy_policy(3));
+        assert!(is_told_enforced(&mut watch), "about the new policy");
+    }
+
+    #[test]
+    fn a_policy_with_more_than_this_device_can_do_is_never_enforced() {
+        type Change = fn(&mut PolicyBundle);
+        let changes: [(&str, Change); 7] = [
+            ("a budget", |p| p.apps.limits.push(limit("budget"))),
+            ("blocked hours", |p| {
+                p.apps.limits[0].blocked_schedules = vec![vigil_core::LimitSchedule {
+                    days: vec![Weekday::Mon],
+                    block_start_local: "21:00".to_owned(),
+                    block_end_local: "23:00".to_owned(),
+                }];
+            }),
+            ("a curfew", |p| {
+                p.apps.schedules.push(AppSchedule {
+                    id: "night".to_owned(),
+                    apps: vec!["supertux".to_owned()],
+                    days: vec![Weekday::Mon],
+                    block_start_local: "21:00".to_owned(),
+                    block_end_local: "23:00".to_owned(),
+                    timezone: "UTC".to_owned(),
+                });
+            }),
+            ("websites", |p| p.apps.limits[0].include_websites = true),
+            ("a category that nothing knows", |p| {
+                p.apps.limits[0].apps = vec!["category:social".to_owned()];
+            }),
+            ("a terminal", |p| {
+                p.apps.limits[0].apps.push("kitty".to_owned());
+            }),
+            ("a desktop", |p| {
+                p.apps.limits[0].apps = vec!["gnome-shell".to_owned()];
+            }),
+        ];
+        let says_enforced = |policy: &PolicyBundle| {
+            let mut watch = watch();
+            watch.follow_policy(policy);
+            watch.note_test(Ok(()));
+            watch.note_foreground(ForegroundRead::App, 1_010);
+            is_told_enforced(&mut watch)
+        };
+        for (what, change) in changes {
+            let mut policy = easy_policy(2);
+            change(&mut policy);
+            assert!(!says_enforced(&policy), "{what}");
+        }
+        let mut policy = easy_policy(2);
+        policy.apps.limits[0]
+            .apps
+            .push("category:browsers".to_owned());
+        policy.apps.limits.push(AppLimit {
+            mode: LimitMode::Soft,
+            ..limit("a warning")
+        });
+        assert!(says_enforced(&policy));
+    }
+
+    #[test]
+    fn a_limit_on_a_program_that_is_never_closed_is_reported_before_it_is_reached() {
+        let mut watch = watch();
+        let mut policy = easy_policy(2);
+        policy.apps.limits[0].apps.push("kitty".to_owned());
+        watch.follow_policy(&policy);
+        watch.note_test(Ok(()));
+        let refused = (Some("games".to_owned()), LimitProblemReason::Refused);
+        assert_eq!(told(&mut watch), [refused]);
+        watch.note_enforced("games");
+        assert_eq!(told(&mut watch), NOTHING, "the terminal is still in it");
+    }
+
+    #[test]
+    fn a_limit_is_enforced_again_only_when_that_one_worked() {
+        let mut watch = watch();
+        let mut policy = easy_policy(2);
+        policy.apps.limits.push(AppLimit {
+            id: "chat".to_owned(),
+            ..policy.apps.limits[0].clone()
+        });
+        watch.follow_policy(&policy);
+        watch.note_test(Ok(()));
+        watch.note_foreground(ForegroundRead::App, 1_010);
+        assert!(is_told_enforced(&mut watch));
+        let refused = LimitProblemReason::Refused;
+        watch.note_failed("games", refused);
+        watch.note_failed("chat", RAN_ON);
+        assert_eq!(told(&mut watch).len(), 2, "each has its own entry");
+        watch.note_enforced("chat");
+        watch.note_test(Ok(()));
+        let _ = told(&mut watch);
+        assert!(!is_told_enforced(&mut watch));
+        watch.note_enforced("games");
+        assert!(is_told_enforced(&mut watch));
     }
 }

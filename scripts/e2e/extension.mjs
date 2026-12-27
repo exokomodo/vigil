@@ -5,6 +5,7 @@
 // Every name leads to the web server in this file, so no page comes from the network.
 
 import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -65,6 +66,7 @@ async function writeListedHelper() {
     "login.test": "step",
     "unlisted.test": "not_listed",
     "192.0.2.1": "not_listed",
+    "192.0.2.7": "site",
   };
   const [helper, file] = [join(WORK, "listed-helper"), join(WORK, "listed")];
   await writeFile(file, JSON.stringify({ message, hosts }));
@@ -188,18 +190,22 @@ const CHECKS = {
 
   async "the source view and the reader view of a page are judged like the page"(browser) {
     const views = [(url) => `view-source:${url}`];
-    // Only Firefox has an address for its reader view.
     if (DRIVER === "firefox") views.push((url) => `about:reader?url=${encodeURIComponent(url)}`);
+    else views.push(distilled);
     for (const view of views) {
       await (await browser.open(view("http://denied.test/"))).assertBlocked("domain_deny");
       await (await browser.open(view("http://fine.test/blocked-path/page"))).assertBlocked("url_path_deny");
-      await (await browser.open(view("http://fine.test/to-denied-article"))).assertBlocked("domain_deny");
-      const allowed = "http://fine.test/article";
-      const tab = await browser.open(view(allowed));
+      // The reading mode of Chromium shows nothing after a redirect.
+      if (view !== distilled) {
+        await (await browser.open(view("http://fine.test/to-denied-article"))).assertBlocked("domain_deny");
+      }
+      const page = "http://fine.test/article";
+      const allowed = view(page);
+      const tab = await browser.open(allowed);
       // Nothing says that a view was judged and left alone. One that is opened after it is judged after it.
       await (await browser.open(view("http://denied.test/"))).assertBlocked("domain_deny");
       // In its source view, Chromium gives the address of the page itself.
-      assert.ok([allowed, view(allowed)].includes(await tab.eval("location.href")));
+      assert.ok([page, allowed].includes(await tab.eval("location.href")));
     }
   },
 
@@ -444,6 +450,12 @@ const CHECKS = {
   },
 };
 
+/** The address of the reading mode of Chromium for `url`. */
+function distilled(url) {
+  const hash = createHash("sha256").update(url).digest("hex");
+  return `chrome-distiller://${randomUUID()}_${hash}/?title=page&url=${encodeURIComponent(url)}`;
+}
+
 const LISTED_CHECKS = {
   async "where unlisted sites are blocked, only a known site opens"(browser) {
     await (await browser.open("http://known.test/")).assertShown("http://known.test/");
@@ -490,6 +502,21 @@ const LISTED_CHECKS = {
     }
   },
 
+  async "a frame at an address made of numbers is judged like a page"(browser) {
+    const open = async (page) => {
+      const tab = await browser.open(page);
+      await tab.assertShown(page);
+      return tab;
+    };
+    const allowed = await open("http://known.test/with-known-numbers");
+    const frame = await until("the frame loads", () => allowed.frame("http://192.0.2.7/"));
+    await frame.assertShown("http://192.0.2.7/");
+    const page = "http://known.test/with-unlisted-numbers";
+    const tab = await open(page);
+    await until("the frame shows the block page", () => tab.frame(tab.blockPage));
+    await tab.assertShown(page);
+  },
+
   async "a step opens from a known site, in its tab, in a new one and by a redirect"(browser) {
     const step = "http://login.test/";
     const open = async () => {
@@ -516,6 +543,15 @@ const LISTED_CHECKS = {
     await browser.stopBackground();
     await tab.eval("void (location.href = 'http://login.test/')");
     await tab.assertShown("http://login.test/");
+  },
+};
+
+/** With the managed setting, and without a daemon or a policy. */
+const SILENT_CHECKS = {
+  async "no page opens without an answer when the managed settings block unlisted sites"(browser) {
+    for (const host of ["known.test", "192.0.2.7"]) {
+      await (await browser.open(`http://${host}/`)).assertBlocked("daemon_silent");
+    }
   },
 };
 
@@ -570,6 +606,8 @@ const CONTENTS = new Map([
   ["/article", `<article>${"<p>A sentence about lighthouses, which is long enough to be read.</p>".repeat(20)}</article>`],
   ["/empty", '<input type="search">'],
   ["/labelled-in-body", LABEL],
+  ["/with-known-numbers", '<iframe src="http://192.0.2.7/"></iframe>'],
+  ["/with-unlisted-numbers", '<iframe src="http://192.0.2.1/"></iframe>'],
   ["/with-part", '<iframe src="http://img.cdn.test/"></iframe>'],
   ["/with-other-frame", '<iframe src="http://route.test/"></iframe>'],
 ]);
@@ -601,8 +639,8 @@ const server = createServer(async (request, response) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-async function run(checks, helper) {
-  const browser = await Browser.start(SETTINGS, helper, server.address().port);
+async function run(checks, helper, settings = SETTINGS) {
+  const browser = await Browser.start(settings, helper, server.address().port);
   try {
     for (const [name, check] of Object.entries(checks)) {
       await check(browser).catch((error) => {
@@ -617,7 +655,9 @@ async function run(checks, helper) {
 
 try {
   await run(CHECKS, await writeHelper());
-  await run(LISTED_CHECKS, await writeListedHelper());
+  const listed = await writeListedHelper();
+  await run(LISTED_CHECKS, listed);
+  await run(SILENT_CHECKS, { ...listed, path: "/bin/false" }, { ...SETTINGS, block_unlisted_sites: true });
 } finally {
   server.closeAllConnections();
   server.close();

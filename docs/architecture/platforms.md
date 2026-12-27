@@ -134,7 +134,7 @@ port, and returns a tamper kind. The policy has no setting for TLS connections w
 
 When Rust returns an error, the shims drop the traffic and report it: the first error of a kind of call at once, and
 those that follow as one report a minute with their number. The packet tunnel and the Android VPN service report
-the packets that they drop because they cannot parse them, those of protocols other than TCP and UDP included, in
+the packets that they drop because they cannot parse them, those of protocols other than TCP and UDP included (Android leaves [ICMPv6](#android) out), in
 the same way. The Apple shims bound what Rust flags along with a decision like this too, for each kind.
 
 ### Enrollment, heartbeats and grants through the C ABI
@@ -216,16 +216,16 @@ UDP, and with it QUIC, is not carried. Nor are fragments of IP packets and IPv6 
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
-| `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions, not enforced. [Websites](#linux) are measured in every session, and so are browsers taken together | Android: [apps that are blocked at every hour](#blocked-apps-on-android), with Device Owner. Apple: no | No |
+| `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions. [Enforced in part](#closing-apps-on-linux). [Websites](#linux) are measured in every session, and so are browsers taken together | Android: [apps that are blocked at every hour](#blocked-apps-on-android), with Device Owner. Apple: no | No |
 | `unlisted_sites` | [In DNS](#unlisted-sites), on Linux only. The daemon on macOS and Windows [refuses a policy with it](./protocol.md#unlisted-sites). Nobody can publish one yet | No. Refused | [For pages](#unlisted-sites-in-the-browser), where it is connected to the Linux daemon |
 
 - A policy that denies categories without naming a compiled blocklist blocks nothing by category on any
   client. The Linux daemon [reports that](./protocol.md#denied-categories), and no other client does. The starter
   profiles are such policies.
 - `apps.deny`, curfew schedules and `apps.limits` are evaluated by `PolicyEvaluator::evaluate_app_with_usage`.
-  On Linux they are **measured and reported, but not enforced**: the daemon closes no app (#262), and gives
-  no orders to [the helper that could](#the-helper-that-ends-programs). It does not send the
-  [report about that](./protocol.md#whether-app-limits-are-enforced) yet, so the console shows "Unknown". [App limits on Linux](#linux) has the details. The Android app blocks
+  On Linux limits and curfews are **measured, reported and enforced in part**: the daemon
+  [closes an app that is opened although it is denied](#closing-apps-on-linux), and leaves one open that ran before (#262).
+  An app in `apps.deny` is not closed. [App limits on Linux](#linux) has the details. The Android app blocks
   [what is blocked at every hour](#blocked-apps-on-android) and nothing else of this section. The Apple shims do not evaluate it.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
 - The extension takes its settings from managed browser storage. Only the switches in `safesearch` and `unlisted_sites`
@@ -328,20 +328,30 @@ UDP, and with it QUIC, is not carried. Nor are fragments of IP packets and IPv6 
   on X11 in a container only, with the same stand-in.
 
 **App limits.** Each sample also drives the app sessions (`app_sessions.rs`) that `app_limits.rs` holds against
-`apps.limits` and the curfews. Limits are measured and reported, not enforced.
+`apps.limits` and the curfews. [Closing apps on Linux](#closing-apps-on-linux) says what happens to an app that is denied.
 
 If the policy has a strict limit or a curfew, the daemon tells the ally [why it is not
-enforced](./protocol.md#whether-app-limits-are-enforced) (`limit_watch.rs`). It never says that one is, because nothing
-closes apps yet (#262):
+enforced](./protocol.md#whether-app-limits-are-enforced) (`limit_watch.rs`):
 
 - **`helper_missing`, `no_answer` or `refused`** if [the helper](#the-helper-that-ends-programs) failed its self-test. The daemon asks
   for one at the start, for each new policy and once an hour, or five minutes after a failure.
-- **`foreground_unknown`** if the daemon has not been able to read for more than five minutes what is in front. An idle or
-  locked session and the sign-in screen count as read. A helper that works does not hide this.
-- **`still_running`** with the ID of the limit if two samples in a row find an app in use past its budget or in its curfew. The
-  opens and the cool-down are left out, because every return to a window counts as an open.
+- **`foreground_unknown`** if the daemon has not been able to read for more than five minutes what is in front, or on X11 whose
+  window it is. An idle or locked session and the sign-in screen count as read. A helper that works does not hide this.
+- **`still_running`** with the ID of the limit if two samples in a row find an app that goes on past its budget, in its blocked
+  hours or in its curfew. Also if the helper could not end it, if it changed its name three times when it was to be closed, and
+  if it was closed three times within five minutes and is back. And at once if the app is denied when it comes to the front
+  and its process, which ran before, is in front as this app for the first time.
+- **`refused`** with the ID of the limit if the helper or the daemon refused to close the app. For a limit that names a program
+  which is never closed, such as a terminal, the daemon says so at once and not only when the limit is reached.
+- **Each limit has its own entry**, which ends only when an app was closed for that very limit. A passed self-test does not end
+  it.
 - Each problem is reported once for each policy, also after a restart. The console shows the latest report, so a problem
-  that lasts is told again when a later one has ended. When the last one has ended, the console goes on showing it.
+  that lasts is told again when a later one has ended.
+- **That limits are enforced** is said only if none of these problems is left, the helper passed its self-test, a program was
+  seen in front, and the daemon can do everything that the strict rules of the policy ask for. So far that is true only of a
+  policy whose strict limits have nothing but opens and a cool-down, for named apps or for `category:browsers`. With a strict
+  daily budget, blocked hours or a curfew the console never shows "Enforced", because a running app stays open. If there was
+  no problem either, it shows "Unknown". If one has ended, it goes on showing that one.
 
 - A session starts when a sample finds the app in the foreground, and ends when one finds another app, no app, an
   idle or locked session, or nobody signed in. It then ended when the app was last seen, and the cool-down counts from
@@ -351,7 +361,7 @@ closes apps yet (#262):
   seconds. Sleep, a stalled daemon and a corrected clock add nothing more.
 - An unknown foreground adds no time to an app and ends no session of one. If the same app is there afterwards, also after a restart
   of the daemon, the session goes on and is not another open.
-- A denied app keeps running, so its session goes on too: its time, its open and its end count like any other. The
+- If a denied app is not closed, its session goes on too: its time, its open and its end count like any other. The
   first sample that denies queues `vigil.limit.reached`, once a day for each rule. If the next sample still finds the
   app in use, `vigil.limit.overridden` follows, once a session. A `soft` limit queues both at once. `allow_app`
   grants lift a limit, and the use of a single-use one begins when it is first needed.
@@ -363,7 +373,8 @@ closes apps yet (#262):
   which one. That time is a session of the app `web-browser`. Limits, blocked hours and curfews on `category:browsers`
   apply to it, and each second counts once, whatever the page is for. It ends when the extension stops saying so. Its
   opens are not counted and it starts no cool-down, because nobody saw the browser open or close. Of the grants only a
-  pause lifts these limits. As everywhere, nothing is closed: the events say that a limit was reached and gone past.
+  pause lifts these limits. Nothing is closed here, because no process is known: the events say that a limit was reached and
+  gone past.
 - A limit or curfew that names one browser, such as `firefox`, does not apply there, and no event says so.
   `usage-today` treats that time as [not measured](#what-is-left-of-a-daily-limit) for such a limit. The weekly summary says that such limits do not count this time.
 - Use of an app in `apps.deny` counts as time and queues no event.
@@ -374,6 +385,36 @@ closes apps yet (#262):
   `CLOCK_TAMPER`, as it does after a long sleep. While the clock is not trusted, app time goes on counting. With
   `fail_closed_on_clock_tamper` a limit reached then is reported only once the server has confirmed the time, and
   blocked hours that passed meanwhile are not reported.
+
+### Closing apps on Linux
+
+If a strict limit or a curfew denies the app in front, the daemon orders
+[the helper](#the-helper-that-ends-programs) to end its process (`app_closing.rs`). **It closes only an app that was opened
+although it was denied already.** Nothing can warn the user before an app closes yet (#262), so one that runs when its
+budget is used up or its curfew begins stays open, and the ally hears that it did.
+
+- **When the process started decides**, by the kernel's clock. For a budget, blocked hours, a curfew and a clock that is not
+  trusted, it has to have started after the first look at which the app was denied, without a break since. For the opens and the
+  cool-down, it has to have started after an app of the limit was last in front. Coming back to a window that was open all the
+  time closes nothing.
+- **In doubt it stays.** That is so for whatever started before the daemon did, during a sleep, or while the foreground was
+  or the local time was unknown. The daemon also checks that the process in front has not ended meanwhile.
+- **Which process it is** comes from the X server or from the session, never from the window itself. The daemon takes hold of the
+  process at once, and decides and orders by what it read then.
+- **A process of another name stays.** If only the class of the window belongs to the limited app, the process may have other windows
+  too. The daemon refuses that, as it does for every program that `report-foreground` was started by, which can be the
+  desktop. Both are reported.
+- **An attempt counts as no open** and does not prolong the cool-down. Its time in front counts.
+- **An app that keeps coming back** is closed each time. From the fourth time within five minutes the ally hears that the limit
+  is not enforced, and the use is reported as past the limit.
+- Orders run beside the heartbeats, one at a time, for up to 20 seconds. After one the daemon looks again within two
+  seconds. If the helper refused a process, it is left alone for five minutes.
+- The log has the number of the process, the ID of the limit and the answer, never the app.
+
+**What it does not do:** it takes up to 15 seconds to notice an app, so one that is opened again is there for a moment. The user
+is not told why it closed. Only the window with the focus counts, so an app on a second screen is neither measured nor closed
+while another one is in use. A program that runs as root is refused, and nothing closes a website. No soft limit closes
+anything, and an `allow_app` grant for the app or a pause keeps it open.
 
 ### What is left of a daily limit
 
@@ -400,8 +441,8 @@ the limit events.
 
 ### The helper that ends programs
 
-`vigil-closer` can end one program of a person when the daemon orders it. **Nothing orders it yet, so no app closes**
-(#262). The daemon only asks it for the self-test below, and [tells the ally](#linux) if that fails.
+`vigil-closer` ends one program of a person when the daemon [orders it](#closing-apps-on-linux). The daemon also asks it for
+the self-test below, and [tells the ally](#linux) if that fails.
 
 - **One right.** The [unit](../../crates/vigil-daemon/templates/vigil-closer@.service) gives it `CAP_KILL`, with which it can
   send signals to programs of other accounts. It has no network and an account that exists only while it runs, and it reads
@@ -559,7 +600,11 @@ With such a policy, the extension asks the daemon about the host of every page b
   because the extension keeps the policy.
 - **The answer only blocks.** What the managed settings or the switches of the policy block stays blocked. A grant that the
   extension checked itself opens a page, whatever the daemon says about its host.
-- **What a web page embeds** is left to the DNS proxy. A frame in something else, such as a file on this computer, counts as
+- **The managed setting `block_unlisted_sites`** says the same as the section in the policy, and holds before a policy
+  has arrived. `print-extension-setup` writes it if the policy of the device has the section. No policy turns it off, so
+  [print the file again](../linux-hardening.md#exceptions-in-the-browser-extension) when the ally takes the section out.
+- **What a web page embeds** is left to the DNS proxy, except a frame whose host is an address made of numbers. The
+  extension asks the daemon about that one as about a page. A frame in something else, such as a file on this computer, counts as
   a page.
 - **A page that is open** stays when the policy changes, until it is loaded again. A new address that it gives itself is
   on the same host and is not asked about.
@@ -627,7 +672,7 @@ looked up in December 2026. The list changes often.
 - **A site can be allowed by name, but a single group on it cannot.** Vigil sees the name of a site and not the page. A
   site often needs several names. For Reddit they are `*.reddit.com`, `*.redd.it`, `*.redditstatic.com` and
   `*.redditmedia.com`, and for Discord `*.discord.gg`, `*.discordapp.com`, `*.discordapp.net` and `*.discord.media`.
-- **A time limit is gentler.** One on the category `social` counts the time and warns. It closes nothing yet (#262), and it
+- **A time limit is gentler.** One on the category `social` counts the time and warns. It closes nothing, and it
   counts websites only where the browser extension is connected.
 - **Apps** are not closed (#262, and #319 for phones). One whose servers are on the list may stop working, which nobody
   has measured. Short videos inside YouTube cannot be told apart by the name of the site.
@@ -856,6 +901,7 @@ cargo build --release -p vigil-daemon
 - `VigilUsage.kt` and `VigilUsageAccess.kt` measure time in apps.
 - `VigilKeepRunningService.kt` starts the VPN service again after Android ended the app.
 - `VigilFilterWatch.kt` and `VigilFilterNotice.kt` tell the user when the filter is not running.
+- `VigilStatus.kt` says for the start screen whether the phone is protected and who the ally is.
 - `VigilOtherProfiles.kt` reports users and profiles that Vigil does not cover.
 - `VigilAppBlocks.kt` and `VigilAndroidApps.kt` suspend the apps that the policy blocks at every hour.
 - `VigilDeviceClient.kt` enrolls the device, sends heartbeats and fetches newer policies. `VigilHeartbeatReceiver.kt` says
@@ -896,7 +942,7 @@ decided in `crates/vigil-core/src/app_blocks.rs`:
 | A curfew in `apps.schedules`, or `blocked_schedules` of a strict limit, that leaves no minute of the week open, for a package name | That app | `named` |
 | The same for `category:gambling` | The apps in [`data/gambling-apps.txt`](../../data/gambling-apps.txt) | `gambling` |
 
-[The Android guide](../android-hardening.md#6-block-gambling-apps) shows how to write that. Denying `gambling` in `categories` is about websites, and blocks no app.
+[The Android guide](../android-hardening.md#6-block-gambling-apps) shows how to add that with `vigilctl block`. Denying `gambling` in `categories` is about websites, and blocks no app.
 
 - **The list has 70 well-known names and is not complete.** Each one was looked up in Google Play in December 2026. An app that is
   not on it is not covered, unless the policy names it.
@@ -956,7 +1002,7 @@ the [gap ledger](./server.md#gap-ledger) records that. One below a minute never 
 | Health flag | What the app reports |
 | --- | --- |
 | `network_filter_active` | True if the VPN service reads from its tunnel, has a verified policy, and Android says that the VPN is always on and blocks what goes around it |
-| `dns_proxy_active` | False if there is no tunnel or no policy, or if the last three DNS queries or more got no answer. True if an app got an answer in the last 10 minutes, also "this name is blocked". Left out if no app asked in that time, so the server then shows the device as `unknown` |
+| `dns_proxy_active` | False if there is no tunnel or no policy, or if the last three DNS queries or more got no answer. True if a query got an answer in the last 10 minutes, also "this name is blocked". If no app asked in that time, the app looks up `probe.invalid` itself, which cannot exist and is in no counter. Android keeps the app's own queries out of the tunnel, so that lookup skips the tunnel and tests all that follows. Left out only if the network names no DNS server or if the app cannot tell the time |
 | `device_owner_or_mdm_active` | True if the app is Device Owner and Android has each of the locks |
 | `clock_verified` | Decided by Rust, as on Linux |
 
@@ -1091,8 +1137,17 @@ still checks each query and each answer, and the block for the apps stays. The l
   kind, and the next heartbeat says how many. A new entry more severe than `WARN` is on disk before the call returns. Milder entries, and the count of a
   repeat within the same second, are written asynchronously. What Rust flags with a decision, such as names that are blocked because a list is missing, goes out at once the first
   time. What follows is counted, and one report a minute says how often. What was counted since the last one is lost if Android ends the app.
-- Some reports are false alarms. The VPN service reports each IPv6 packet as one that it cannot parse, and Android's own attempts at DNS
-  over TLS count as attempts to get around the filter.
+- **ICMPv6 is dropped without a report**, because each network with IPv6 uses it to find routers and neighbors. So `ping` over IPv6 gets no
+  answer. A packet that is cut, a fragment and any other protocol than TCP and UDP is still reported as one that the app cannot parse,
+  `ping` over IPv4 among them.
+- Some reports are false alarms: Android's own attempts at DNS over TLS count as attempts to get around the filter.
+- **The start screen says whether the phone is protected**, when it last reached its server, and who the ally is.
+  - "Protected" goes by the measurements behind `network_filter_active` and `device_owner_or_mdm_active`. If one of them is missing, the
+    screen says that it is not known. A DNS server that does not answer does not count, because nothing gets around the filter then.
+  - The last contact is the trusted time of the last answer to a heartbeat that counted, or of the enrollment.
+  - The name of the ally comes from the setup code, if it was made with `vigilctl android-qr --moderator-name`. Nobody can change it later. Below it is
+    the ID of the pinned key. The server cannot change either.
+  - Only the states "not set up" and "not protected" were looked at, in an emulator. Nobody has looked at it on a phone yet.
 - **The user is told when the filter is not running**, on the start screen and in a notification that stays until it runs. That is so when
   there is no tunnel, no policy, or the TCP relay did not start. It appears after 5 seconds, so that a normal start shows nothing. After 3
   minutes it says to restart the phone, and then to tell the ally. The start screen has a button to try again, and lists what does not work with Vigil yet.
@@ -1146,9 +1201,9 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
 
 - `background.ts` checks each top-level navigation, and each address that a page gives itself without loading
   (`history.pushState`). It sends blocked ones to `blocked.html`. It judges nothing before the managed settings are
-  read, also after the browser has stopped and restarted it. The source view (`view-source:`) and the reader view of
-  Firefox (`about:reader`) are judged by the address of the page that they show (`page-address.ts`), also after a
-  redirect.
+  read, also after the browser has stopped and restarted it. The source view (`view-source:`), the reader view of
+  Firefox (`about:reader`) and the reading mode of Chromium and Brave (`chrome-distiller:`) are judged by the address of
+  the page that they show (`page-address.ts`).
 - `content.ts` hides page elements that match a list of CSS selectors. It also hides each document, in a
   tab or an embedded frame, until `background.ts` has allowed its address, and shows the block page in its place
   otherwise. Right after the browser starts, that can take a few seconds.
@@ -1224,7 +1279,7 @@ reimplements `verify_grant`, `verify_policy_with_unlisted_sites` and `verify_ser
 **Known limits today.**
 
 - Settings come from managed browser storage (`managed_schema.json`), and nobody signs those. Only the switches for image
-  and video search come from the signed policy too, and the rule about unlisted sites only from there. The extension does not contact the server or report events. The names of websites, and the time on each,
+  and video search come from the signed policy too, and so does the rule about unlisted sites. The extension does not contact the server or report events. The names of websites, and the time on each,
   never leave the browser (#32) until usage is encrypted so that the operator cannot read it (#38). The Linux daemon
   learns only whether the user looks at the browser, and what the website is for by `data/site-categories.toml`, such as
   video. It counts time in the browser for that category, `browsers` if the website is not in the list. A limit

@@ -2,7 +2,7 @@
 //! accounts, so it is short, has no network and opens no file but four in `/proc`.
 //!
 //! systemd starts it for one connection, with the socket as standard input. It reads one order, answers and ends.
-//! `vigil_core::close_order` has the format and decides what is refused. Nothing sends orders yet (#262).
+//! `vigil_core::close_order` has the format and decides what is refused. The daemon gives the orders (`vigil_daemon::app_closing`).
 
 use std::process::ExitCode;
 

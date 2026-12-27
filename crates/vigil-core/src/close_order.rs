@@ -2,7 +2,7 @@
 //!
 //! The helper has the right to end programs of other accounts, so it checks everything itself and does nothing that
 //! the order does not say. An order names one process by four facts, and all have to match what the kernel says. It has
-//! no field for a command, a signal or a path. The daemon only asks for the self-test yet (#262).
+//! no field for a command, a signal or a path.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
