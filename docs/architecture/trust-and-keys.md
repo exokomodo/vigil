@@ -261,6 +261,9 @@ The rule is the same on a loopback address. The server is meant to sit behind a 
 listening on loopback does not mean that nobody else can reach it. Guesses are not rate limited: a
 random token of the required length cannot be found by guessing.
 
+The first moderator of every further [organization](./server.md#adding-an-organization) registers with a setup token,
+which only an operator can create.
+
 ## Key check-ups
 
 A key that was saved once and never used may be gone when a release needs it. Each moderator is therefore asked to prove

@@ -337,10 +337,10 @@ char *vigil_ffi_verify_grant(const char *request_json);
 char *vigil_ffi_begin_grant_use(const char *request_json);
 
 /*
- * The TCP relay of a VPN tunnel. It takes the TCP packets of the apps, and connects to a server only after
- * vigil_ffi_relay_decide allowed it. `relay` is a number from vigil_ffi_relay_start. With one that is wrong or old, the
+ * The relay of a VPN tunnel. It takes the TCP and UDP packets of the apps, and connects or sends to a server only after
+ * vigil_ffi_relay_decide allowed it. A UDP flow, from one address and port to another, is a connection here too. `relay` is a number from vigil_ffi_relay_start. With one that is wrong or old, the
  * JSON functions give an error with the code "no_relay". All of these may be called from any thread. A tunnel needs three:
- * - one hands each TCP packet from the tunnel to vigil_ffi_relay_packet_from_app;
+ * - one hands each TCP packet, and each UDP packet that is no DNS query, from the tunnel to vigil_ffi_relay_packet_from_app;
  * - one writes what vigil_ffi_relay_next_packet returns to the tunnel;
  * - one gets the connections from vigil_ffi_relay_next_question and has each decided on. Without an answer within
  *   10 seconds, the connection ends.
@@ -348,7 +348,9 @@ char *vigil_ffi_begin_grant_use(const char *request_json);
 
 /**
  * Start a relay. mtu is that of the tunnel, from 1280 to 65535.
- * Request JSON: { mtu }
+ * tunnel_addresses are those that exist only in the tunnel, such as that of its DNS server. The relay refuses connections
+ * to them without a question, so that the system's own attempts at DNS over TLS there are not reported.
+ * Request JSON: { mtu, tunnel_addresses? }
  * Response data: { relay }
  */
 char *vigil_ffi_relay_start(const char *request_json);
@@ -383,10 +385,10 @@ char *vigil_ffi_relay_refuse(const char *request_json);
 char *vigil_ffi_relay_recheck(const char *request_json);
 
 /**
- * What the relay does now, in numbers: open connections, and since the start those that were refused over the limit, those
+ * What the relay does now, in numbers: open TCP connections, UDP flows (those refused lately included), and since the start those that were refused over the limit, those
  * that ended without a decision, and errors inside that ended all connections.
  * Request JSON: { relay }
- * Response data: { open, over_limit, undecided, restarts }
+ * Response data: { open, open_udp, over_limit, undecided, restarts }
  */
 char *vigil_ffi_relay_status(const char *request_json);
 

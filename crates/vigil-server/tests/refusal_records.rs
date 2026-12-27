@@ -1,14 +1,16 @@
 //! Requests that anyone can repeat leave a bounded number of records.
 
-use std::io;
-use std::sync::{Arc, Mutex};
+#[path = "support/test_log.rs"]
+mod test_log;
+
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
+use test_log::TestLog;
 use tower::ServiceExt;
-use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 use vigil_core::{DeviceKeypair, ModeratorKeypair, ServerKeypair};
 use vigil_server::clock::ManualServerClock;
@@ -20,48 +22,11 @@ use vigil_server::{AppState, build_app, generate_master_key};
 const T0: u64 = 1_797_600_000;
 const FURTHER: u64 = 7;
 
-#[derive(Clone, Default)]
-struct LogBuffer(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for LogBuffer {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().expect("log").extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl MakeWriter<'_> for LogBuffer {
-    type Writer = Self;
-
-    fn make_writer(&self) -> Self {
-        self.clone()
-    }
-}
-
-impl LogBuffer {
-    /// Send this thread's log here until the guard is dropped.
-    fn capture(&self) -> tracing::subscriber::DefaultGuard {
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .with_writer(self.clone())
-            .finish();
-        tracing::subscriber::set_default(subscriber)
-    }
-
-    /// The lines that this server logged since the last call.
-    fn take(&self) -> Vec<String> {
-        let bytes = std::mem::take(&mut *self.0.lock().expect("log"));
-        let text = String::from_utf8(bytes).expect("text");
-        text.lines()
-            .filter(|line| line.contains("vigil_server"))
-            .map(str::to_owned)
-            .collect()
-    }
+/// The lines that this server wrote.
+fn lines(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter(|line| line.contains("vigil_server"))
+        .collect()
 }
 
 struct Harness {
@@ -119,56 +84,56 @@ impl Harness {
 
 #[tokio::test]
 async fn refusals_are_logged_a_few_times_and_then_counted() {
+    let log = TestLog::start();
     let h = harness();
-    let log = LogBuffer::default();
-    let _guard = log.capture();
     for _ in 0..RECORDED_PER_WINDOW + FURTHER {
         assert_eq!(h.register().await, StatusCode::UNAUTHORIZED);
         assert_eq!(h.mdm_checkin().await, StatusCode::FORBIDDEN);
     }
-    let lines = log.take();
+    let taken = log.take();
+    let logged = lines(&taken);
     for kind in ["first moderator", "MDM request"] {
-        let logged = lines.iter().filter(|line| line.contains(kind)).count();
-        assert_eq!(logged as u64, RECORDED_PER_WINDOW, "{kind}");
+        let count = logged.iter().filter(|line| line.contains(kind)).count();
+        assert_eq!(count as u64, RECORDED_PER_WINDOW, "{kind}");
     }
 
     let count = format!("count={FURTHER}");
     h.state
         .refusals
         .summarize(&h.state.db, T0 + WINDOW_SECS - 1);
-    assert_eq!(log.take().len(), 0);
+    assert_eq!(lines(&log.take()).len(), 0);
     h.state.refusals.summarize(&h.state.db, T0 + WINDOW_SECS);
-    let lines = log.take();
-    assert_eq!(lines.len(), 2);
-    assert!(lines.iter().all(|line| line.contains(&count)));
+    let taken = log.take();
+    let logged = lines(&taken);
+    assert_eq!(logged.len(), 2);
+    assert!(logged.iter().all(|line| line.contains(&count)));
     h.state
         .refusals
         .summarize(&h.state.db, T0 + 2 * WINDOW_SECS);
-    assert_eq!(log.take().len(), 0);
+    assert_eq!(lines(&log.take()).len(), 0);
 }
 
 #[tokio::test]
 async fn the_next_refusal_after_the_window_records_the_count_and_itself() {
+    let log = TestLog::start();
     let h = harness();
-    let log = LogBuffer::default();
-    let _guard = log.capture();
     for _ in 0..RECORDED_PER_WINDOW + FURTHER {
         h.register().await;
     }
     log.take();
     h.clock.advance(WINDOW_SECS);
     h.register().await;
-    let lines = log.take();
-    assert_eq!(lines.len(), 2);
-    assert!(lines[0].contains(&format!("count={FURTHER}")));
-    assert!(lines[1].contains("missing or invalid bootstrap token"));
+    let taken = log.take();
+    let logged = lines(&taken);
+    assert_eq!(logged.len(), 2);
+    assert!(logged[0].contains(&format!("count={FURTHER}")));
+    assert!(logged[1].contains("missing or invalid bootstrap token"));
 }
 
 #[tokio::test]
 async fn other_public_routes_record_no_refusals() {
+    let log = TestLog::start();
     let h = harness();
-    let log = LogBuffer::default();
-    let _guard = log.capture();
     let login = json!({ "email": random(), "password": random() });
     let code = json!({ "login_code": random() });
     let enrollment = json!({
@@ -191,6 +156,10 @@ async fn other_public_routes_record_no_refusals() {
         assert_eq!(status.as_u16(), expected, "{path}");
     }
     tokio::task::yield_now().await;
-    assert_eq!(log.take().len(), 0);
+    // Passwords are checked in another thread.
+    assert_eq!(lines(&log.with_other_threads()), [""; 0]);
     assert_eq!(h.state.db.list_audit_log(10).expect("audit").len(), 0);
+    // A refusal that is recorded would have been in that log.
+    assert_eq!(h.register().await, StatusCode::UNAUTHORIZED);
+    assert_eq!(lines(&log.with_other_threads()).len(), 1);
 }

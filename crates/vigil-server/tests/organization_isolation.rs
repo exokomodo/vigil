@@ -37,6 +37,7 @@ struct Harness {
     _dir: tempfile::TempDir,
     path: std::path::PathBuf,
     state: Arc<AppState>,
+    clock: Arc<ManualServerClock>,
     app: Router,
     ours: Side,
     theirs: Side,
@@ -172,10 +173,11 @@ fn harness() -> Harness {
         .expect("organization");
     let ours = add_side(&db, DEFAULT_ORGANIZATION, "mod_ours");
     let theirs = add_side(&db, OTHER_ORGANIZATION, "mod_theirs");
+    let clock = Arc::new(ManualServerClock::new(T0));
     let state = Arc::new(AppState::with_components(
         db,
         ServerKeypair::generate(),
-        Arc::new(ManualServerClock::new(T0)),
+        clock.clone(),
         AlertDispatcher::new(),
     ));
     Harness {
@@ -183,6 +185,7 @@ fn harness() -> Harness {
         path,
         app: build_app(Arc::clone(&state)),
         state,
+        clock,
         ours,
         theirs,
     }
@@ -710,4 +713,177 @@ fn audit_entries_carry_the_organization_they_are_about() {
     expected.extend(vec![theirs; 6]);
     expected.push(None);
     assert_eq!(found, expected);
+}
+
+const ORGANIZATIONS: &str = "operator/organizations";
+
+impl Harness {
+    /// A caller with an operator's session.
+    fn operator(&self) -> Side {
+        let session = random();
+        let db = &self.state.db;
+        db.in_transaction(|tx| {
+            tx.insert_operator("opr_robin", "robin", "", T0)?;
+            tx.insert_operator_session(&session, "opr_robin", T0, T0 + 30 * 86_400)
+        })
+        .expect("operator");
+        Side {
+            organization: DEFAULT_ORGANIZATION,
+            moderator: "opr_robin",
+            user: String::new(),
+            session,
+            key: ModeratorKeypair::generate(),
+        }
+    }
+
+    /// Register without a session, with `token` in place of the bootstrap token.
+    async fn register(&self, token: &str, email: &str) -> (StatusCode, Value) {
+        let body = json!({
+            "email": email,
+            "display_name": "First",
+            "password": random(),
+            "signing_pk_b64": ModeratorKeypair::generate().public_key().to_base64url(),
+        });
+        let request = Request::post("/api/v1/mod/register")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("X-Bootstrap-Token", token)
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let response = self.app.clone().oneshot(request).await.expect("response");
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await;
+        (
+            status,
+            serde_json::from_slice(&bytes.expect("body")).expect("json"),
+        )
+    }
+
+    fn actions_seen_by(&self, moderator: &str) -> Vec<String> {
+        let entries = self.state.db.list_audit_log_for_moderator(moderator, 200);
+        let entries = entries.expect("audit").into_iter();
+        entries.map(|entry| entry.action).collect()
+    }
+}
+
+#[tokio::test]
+async fn an_operator_adds_an_organization_that_its_first_moderator_joins_with_a_token() {
+    let h = harness();
+    let operator = h.operator();
+    let name = json!({ "display_name": " Riverside " });
+    let (status, created) = h.post(&operator, ORGANIZATIONS, &name).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().expect("id");
+    let token = created["setup_token"].as_str().expect("token");
+    assert_eq!(created["expires_at"], T0 + 7 * 86_400);
+
+    // The token is stored as a hash only, and the log has neither it nor the name.
+    assert!(!h.rows().iter().any(|row| row.contains(token)));
+    let entry = &h.state.db.list_audit_log(1).expect("audit")[0];
+    assert_eq!(
+        (entry.action.as_str(), entry.details_json.as_str()),
+        ("ORGANIZATION_CREATED", "{}")
+    );
+
+    // A registration that fails does not use the token up.
+    let (status, _) = h.register(token, h.ours.moderator).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, answer) = h.register(token, "first@riverside.example").await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let first = answer["moderator"]["id"].as_str().expect("id");
+    let stored = h.state.db.get_moderator_by_id(first).expect("db");
+    assert_eq!(stored.expect("stored").organization_id, id);
+
+    // It works once, and then gets the answer that an invented one gets.
+    let again = h.register(token, "second@riverside.example").await;
+    assert_eq!(again.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(again, h.register(&random(), "x@riverside.example").await);
+
+    assert!(
+        h.actions_seen_by(first)
+            .contains(&"ORGANIZATION_CREATED".to_owned())
+    );
+    for side in [&h.ours, &h.theirs] {
+        let seen = h.actions_seen_by(side.moderator);
+        assert!(!seen.contains(&"ORGANIZATION_CREATED".to_owned()));
+        assert!(!seen.contains(&"MODERATOR_REGISTERED".to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn a_setup_token_expires() {
+    let h = harness();
+    let operator = h.operator();
+    let name = json!({ "display_name": "Riverside" });
+    let (_, created) = h.post(&operator, ORGANIZATIONS, &name).await;
+    let token = created["setup_token"].as_str().expect("token");
+    h.clock.set(T0 + 7 * 86_400 + 1);
+    let (status, _) = h.register(token, "first@riverside.example").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    h.clock.set(T0 + 7 * 86_400);
+    let (status, _) = h.register(token, "first@riverside.example").await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn a_server_without_a_moderator_gets_its_own_first() {
+    let h = harness();
+    h.open_directly()
+        .execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM moderators;")
+        .expect("no moderators");
+    let operator = h.operator();
+    let name = json!({ "display_name": "Riverside" });
+    let (status, _) = h.post(&operator, ORGANIZATIONS, &name).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn moderators_see_and_rename_only_their_own_organization() {
+    let h = harness();
+    let show = async |side: &Side| {
+        let path = "mod/organization";
+        let (status, text) = h.send(side, &Method::GET, path, &Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        serde_json::from_str::<Value>(&text).expect("json")
+    };
+    let rename = async |side: &Side, name: &str| {
+        let body = json!({ "display_name": name });
+        h.send(side, &Method::PATCH, "mod/organization", &body)
+            .await
+            .0
+    };
+    // A server with one organization has nothing to show.
+    let unnamed = json!({ "id": DEFAULT_ORGANIZATION, "display_name": null });
+    assert_eq!(show(&h.ours).await, unnamed);
+    let other = json!({ "id": OTHER_ORGANIZATION, "display_name": "Other" });
+    assert_eq!(show(&h.theirs).await, other);
+
+    assert_eq!(rename(&h.theirs, " Riverside ").await, StatusCode::OK);
+    assert_eq!(show(&h.theirs).await["display_name"], "Riverside");
+    assert_eq!(show(&h.ours).await, unnamed);
+    let renamed = "ORGANIZATION_RENAMED".to_owned();
+    assert!(h.actions_seen_by(h.theirs.moderator).contains(&renamed));
+    assert!(!h.actions_seen_by(h.ours.moderator).contains(&renamed));
+
+    // Two may have the same name, so a refusal cannot say that there is another.
+    assert_eq!(rename(&h.ours, "Riverside").await, StatusCode::OK);
+    assert_eq!(show(&h.ours).await["display_name"], "Riverside");
+
+    let before = h.rows();
+    let picture = format!("data:image/png;base64,{}", "A".repeat(60));
+    for name in ["", " ", "two\nlines", &"é".repeat(101), &picture] {
+        assert_eq!(
+            rename(&h.ours, name).await,
+            StatusCode::BAD_REQUEST,
+            "{name}"
+        );
+    }
+    let operator = h.operator();
+    assert_eq!(rename(&operator, "Mine").await, StatusCode::UNAUTHORIZED);
+    let (status, _) = h
+        .post(&h.ours, ORGANIZATIONS, &json!({ "display_name": "New" }))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let after = h.rows();
+    assert_eq!(after.len(), before.len() + 2, "the operator and a session");
+    assert!(before.iter().all(|row| after.contains(row)));
 }

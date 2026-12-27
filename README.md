@@ -31,7 +31,7 @@ vigil/
 │   │                          # Layer 3 URL/keyword filter, Apple .mobileconfig & MDM plist builder,
 │   │                          # Layer 4 anti-bypass, offline break-glass & clock-tamper guard
 │   ├── vigil-ffi/             # Minimal JSON-envelope C ABI bridge for Apple Swift & Android Kotlin shims
-│   ├── vigil-relay/           # Carries allowed TCP connections from a VPN tunnel to the internet, for Android
+│   ├── vigil-relay/           # Carries allowed connections from a VPN tunnel to the internet, for Android
 │   ├── vigil-ai/              # On-device classifier library with test scorers and no trained model; no client uses it
 │   ├── vigil-server/          # Single-binary self-hosted control plane (SQLite WAL, Axum REST API,
 │   │                          # built-in Apple MDM server, RFC 8484 DoH gateway, dead-man's-switch scheduler,
@@ -61,7 +61,7 @@ Linux is the only platform with a working device client. This is a summary: the 
 - **Linux:** `vigil-daemon run` enrolls, filters DNS, applies `nftables` rules and sends signed heartbeats. Categories are blocked only with [a compiled list that you supply](./docs/linux-hardening.md#content-categories). App blocks and curfews have no effect.
 - **macOS:** posture status, the hardening bundle and the menu bar app work. Filtering does not: the network extension never receives a policy, and blocks all external traffic without one.
 - **Windows:** no filtering. The rule compiler and policy templates exist, but the native backend is a placeholder that returns an error.
-- **Android, iOS and iPadOS:** no usable client. The Android app can enroll, send heartbeats and fetch new policies and grants, but nobody has tried it on a phone. The Android app answers DNS queries and carries allowed TCP connections, so websites load, but it drops all other UDP, such as calls. No Apple shim can carry connections. The server's Apple MDM support is partial.
+- **Android, iOS and iPadOS:** no usable client. The Android app can enroll, send heartbeats and fetch new policies and grants, but nobody has tried it on a phone. The Android app answers DNS queries and carries allowed TCP connections and UDP, so websites load. Calls and games are untried. No Apple shim can carry connections. The server's Apple MDM support is partial.
 - **Browser extension:** filters URL paths and searches from managed browser settings. From the signed policy it takes only the switches for image and video search, on Linux.
 - **DNS gateway:** answers DNS over HTTPS with one default profile. Per-device profiles, DNS over TLS, WireGuard setup and the gateway witness check are not connected.
 - **On-device AI:** a library that no client uses, without a trained model.

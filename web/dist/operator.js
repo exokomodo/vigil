@@ -4,6 +4,7 @@ import { button, textEl } from "./elements.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { statusLines } from "./operator-status.js";
+import { localTime } from "./readable.js";
 import { serverRequest } from "./server-request.js";
 import { syncModeratorSession } from "./session-forms.js";
 import { showStatus } from "./status.js";
@@ -23,11 +24,20 @@ const nameInput = byId("operator-name");
 const password = byId("operator-password");
 const session = byId("operator-session");
 const fields = byId("operator-fields");
+const organizationForm = byId("organization-form");
+const organizationName = byId("organization-name");
+const created = byId("organization-created");
+const setupToken = byId("organization-token");
 function setStatus(message, isError = false) {
     showStatus(banner, message, isError);
 }
+function forgetSetupToken() {
+    created.hidden = true;
+    setupToken.textContent = "";
+}
 function setSession(token) {
     sessionToken = token;
+    forgetSetupToken();
     if (token === null) {
         sessionStorage.removeItem(TOKEN_KEY);
         fields.replaceChildren();
@@ -84,6 +94,28 @@ async function signIn() {
     }
     await load();
 }
+// The token is shown once and kept nowhere else.
+async function addOrganization() {
+    const token = sessionToken;
+    forgetSetupToken();
+    try {
+        const { setup_token, expires_at } = await serverRequest("/api/v1/operator/organizations", { method: "POST", body: JSON.stringify({ display_name: organizationName.value.trim() }) }, token);
+        if (sessionToken !== token)
+            return;
+        setupToken.textContent = setup_token;
+        byId("organization-expires").textContent = localTime(expires_at);
+        created.hidden = false;
+        organizationForm.reset();
+        setStatus("Added the organization. Its setup token is below");
+    }
+    catch (err) {
+        if (sessionToken !== token)
+            return;
+        if (err instanceof HttpError && err.status === 401)
+            setSession(null);
+        setStatus(reportFailure("add_organization", err), true);
+    }
+}
 // The session ends on the server first. If that fails, the token still works, so the page keeps it.
 async function signOut() {
     try {
@@ -106,6 +138,16 @@ form.addEventListener("submit", (ev) => {
     signingIn = true;
     void signIn().finally(() => {
         signingIn = false;
+    });
+});
+let adding = false;
+organizationForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (adding)
+        return;
+    adding = true;
+    void addOrganization().finally(() => {
+        adding = false;
     });
 });
 byId("operator-actions").append(button("Check Again", load), button("Sign Out", signOut));

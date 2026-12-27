@@ -1,13 +1,16 @@
 //! Input that breaks a rule of the database is refused with a 4xx status in plain words, and an internal
 //! error tells the caller nothing about the database.
 
-use std::io::Write;
-use std::sync::{Arc, Mutex};
+#[path = "support/test_log.rs"]
+mod test_log;
+
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use serde_json::{Value, json};
+use test_log::TestLog;
 use tower::ServiceExt;
 use vigil_core::{
     DeviceKeypair, GrantScope, ModeratorKeypair, OfflineSecret, ServerKeypair, StarterProfileKind,
@@ -264,21 +267,6 @@ async fn an_mdm_command_cannot_be_queued_twice() {
     .await;
 }
 
-/// What the server wrote to its log.
-#[derive(Clone, Default)]
-struct CapturedLog(Arc<Mutex<Vec<u8>>>);
-
-impl Write for CapturedLog {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("log lock").extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[tokio::test]
 async fn an_internal_error_is_explained_in_the_log_and_not_to_the_caller() {
     let dir = tempfile::tempdir().expect("dir");
@@ -292,24 +280,17 @@ async fn an_internal_error_is_explained_in_the_log_and_not_to_the_caller() {
         )
         .expect("break");
 
-    let log = CapturedLog::default();
-    let writer = log.clone();
-    let guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish(),
-    );
+    let log = TestLog::start();
     let user = json!({ "display_name": "Robin Quill", "email": "robin@example.test" });
     let (status, answer) = h.post("users", &user).await;
-    drop(guard);
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         serde_json::from_str::<Value>(&answer).expect("json"),
         json!({ "error": "something went wrong on the server; the details are in its log" })
     );
-    let log = String::from_utf8(log.0.lock().expect("log lock").clone()).expect("utf8");
+    assert!(log.take().contains("the table is broken"));
+    let log = log.with_other_threads();
     assert!(log.contains("the table is broken"), "{log}");
     for content in ["Robin Quill", "robin@example.test"] {
         assert!(!log.contains(content), "{log}");

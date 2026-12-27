@@ -13,8 +13,9 @@ use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::socket::tcp::{Socket, SocketBuffer, State};
 use smoltcp::wire::{HardwareAddress, IpListenEndpoint};
 
-use crate::packet::{Ends, Link, Segment, read_segment};
-use crate::shared::{Question, Shared};
+use crate::packet::{Ends, Link, Segment, read_datagram, read_segment};
+use crate::shared::{Question, Shared, Transport};
+use crate::udp::Flows;
 use crate::{Limits, WAKE};
 use vigil_core::{FirstStep, Greeting, MAX_GREETING_BYTES, first_step, read_greeting};
 
@@ -24,19 +25,30 @@ pub struct Outside {
     pub connect: Box<dyn Fn(SocketAddr) -> io::Result<TcpStream> + Send>,
     /// The phone's own address on the way to this one, or `None` if the network has no way there.
     pub way_to: fn(SocketAddr) -> Option<IpAddr>,
+    /// Addresses that exist only in the tunnel. Android tries DNS over TLS at that of the tunnel's DNS server by itself.
+    pub tunnel: Vec<IpAddr>,
 }
 
 impl Outside {
-    pub fn real() -> Self {
+    pub fn real(tunnel: Vec<IpAddr>) -> Self {
         Self {
             connect: Box::new(TcpStream::connect),
             way_to,
+            tunnel,
+        }
+    }
+
+    pub fn first_step(&self, destination: SocketAddr) -> FirstStep {
+        if self.tunnel.contains(&destination.ip()) {
+            FirstStep::Refuse
+        } else {
+            first_step(destination)
         }
     }
 
     /// Whether a connection of the relay would leave the phone. The apps' own address is that of the tunnel, so a way
     /// from there leads back into it.
-    fn leads_out(&self, ends: Ends) -> bool {
+    pub fn leads_out(&self, ends: Ends) -> bool {
         (self.way_to)(ends.destination).is_some_and(|from| from != ends.app.ip())
     }
 }
@@ -104,6 +116,7 @@ pub struct Engine {
     sockets: SocketSet<'static>,
     connections: HashMap<usize, Connection>,
     by_ends: HashMap<Ends, usize>,
+    flows: Flows,
     next_id: usize,
     recheck_at: Instant,
 }
@@ -131,6 +144,7 @@ impl Engine {
             sockets: SocketSet::new(Vec::new()),
             connections: HashMap::new(),
             by_ends: HashMap::new(),
+            flows: Flows::new(limits),
             next_id,
         }
     }
@@ -161,6 +175,7 @@ impl Engine {
         );
         for event in events.iter() {
             self.note(event);
+            self.flows.note(event);
         }
         let mut link = Link {
             shared,
@@ -172,10 +187,14 @@ impl Engine {
         }
         for (id, allowed) in shared.take_answers() {
             self.answered(id, allowed, poll, shared);
+            let next_id = &mut self.next_id;
+            self.flows
+                .answered(id, allowed, &self.outside, poll, next_id, shared);
         }
         self.receive(&mut link);
         self.advance_all(shared);
         self.send(&mut link);
+        self.flows.receive(shared);
         self.clean_up(shared);
         // A reset leaves the socket only when it is sent.
         self.send(&mut link);
@@ -188,11 +207,12 @@ impl Engine {
     }
 
     fn time_to_next(&mut self, shared: &Shared) -> Option<Duration> {
-        if self.connections.is_empty() {
+        let next_flow = self.flows.next_end(shared);
+        if self.connections.is_empty() && next_flow.is_none() {
             return None;
         }
         let now = Instant::now();
-        let mut next = self.recheck_at;
+        let mut next = next_flow.map_or(self.recheck_at, |end| end.min(self.recheck_at));
         for connection in self.connections.values() {
             // One that is over waits only for room in the queue.
             if !self.is_over(connection) {
@@ -225,6 +245,11 @@ impl Engine {
             && let Some(packet) = link.shared.take_for_relay()
         {
             let Some(segment) = read_segment(&packet) else {
+                if let Some(datagram) = read_datagram(&packet) {
+                    let next_id = &mut self.next_id;
+                    self.flows
+                        .take_from_app(datagram, &self.outside, next_id, link.shared);
+                }
                 continue;
             };
             let new = segment
@@ -260,7 +285,7 @@ impl Engine {
             }
             self.remove(id, shared);
         }
-        let step = first_step(ends.destination);
+        let step = self.outside.first_step(ends.destination);
         if step == FirstStep::Refuse {
             return None;
         }
@@ -287,8 +312,7 @@ impl Engine {
                 port: ends.destination.port(),
             })
             .ok()?;
-        let id = self.next_id;
-        self.next_id = self.next_id.checked_add(1).unwrap_or(WAKE.0 + 1);
+        let id = take_id(&mut self.next_id);
         let now = Instant::now();
         let mut connection = Connection {
             ends,
@@ -326,6 +350,7 @@ impl Engine {
                 connection.ask(id, shared);
             }
         }
+        self.flows.recheck(shared);
     }
 
     fn answered(&mut self, id: usize, allowed: bool, poll: &Poll, shared: &Shared) {
@@ -355,6 +380,7 @@ impl Engine {
         if now >= self.recheck_at {
             self.recheck(shared);
         }
+        self.flows.end_old(shared);
         let mut failed = Vec::new();
         for (&id, connection) in &mut self.connections {
             let socket = self.sockets.get_mut::<Socket>(connection.socket);
@@ -424,6 +450,8 @@ impl Engine {
         }
         let open = self.connections.len();
         shared.counters.open.store(open, Ordering::Relaxed);
+        let flows = self.flows.len();
+        shared.counters.open_udp.store(flows, Ordering::Relaxed);
     }
 
     fn remove(&mut self, id: usize, shared: &Shared) {
@@ -464,6 +492,7 @@ impl Connection {
         shared.ask(Question {
             connection: id,
             destination: self.ends.destination,
+            transport: Transport::Tcp,
             site_name: self.site_name.clone(),
         });
     }
@@ -650,6 +679,13 @@ pub fn leads_there(from: IpAddr, destination: IpAddr) -> bool {
         (IpAddr::V6(from), IpAddr::V6(destination)) => !is_local(from) || is_local(destination),
         _ => true,
     }
+}
+
+/// A number for a connection, a flow or a socket, which nothing else had before.
+pub fn take_id(next: &mut usize) -> usize {
+    let id = *next;
+    *next = id.checked_add(1).unwrap_or(WAKE.0 + 1);
+    id
 }
 
 fn random_seed() -> u64 {

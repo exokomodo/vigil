@@ -54,7 +54,7 @@ pub use key_checks::{AssignedKey, OpenKeyCheck};
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
 pub use operators::OperatorAccount;
-pub use organizations::DEFAULT_ORGANIZATION;
+pub use organizations::{DEFAULT_ORGANIZATION, OrganizationRecord};
 pub use release::{
     CollectedSignatures, KEY_HOLDERS_ACTION, KeyRequest, KeyRequestState, RELEASE_ACTION,
     ReportedKeyHolders, cosigned_kind, is_complete,
@@ -1576,6 +1576,7 @@ impl Database {
         tx.execute_batch(held_passcodes::SCHEMA)?;
         tx.execute_batch(key_checks::SCHEMA)?;
         tx.execute_batch(operators::SCHEMA)?;
+        tx.execute_batch(organizations::SCHEMA)?;
         tx.execute_batch(category_lists::SCHEMA)?;
         tx.execute_batch(closed_setups::SCHEMA)?;
         tx.execute_batch(record_views::SCHEMA)?;
@@ -1885,54 +1886,19 @@ impl Database {
         created_at: u64,
         only_if_first: bool,
     ) -> Result<ModeratorRecord, DbError> {
-        let password_hash = hash_password(password)?;
-        let conn = self.conn.lock().expect("db lock");
-        let inserted = conn.execute(
-            "INSERT INTO moderators (id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at, organization_id)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9
-             WHERE NOT ?8 OR NOT EXISTS (SELECT 1 FROM moderators)",
-            params![
-                id,
-                email.trim().to_ascii_lowercase(),
-                display_name,
-                password_hash,
-                signing_pk_b64,
-                signing_key_id,
-                to_i64(created_at),
-                only_if_first,
-                organization_id
-            ],
-        )
-        .map_err(|err| {
-            insert_error(
-                err,
-                &[
-                    (
-                        "moderators.email",
-                        "a moderator with this email address is already registered",
-                    ),
-                    (
-                        "moderators.signing_key_id",
-                        "a moderator with this signing key is already registered; each moderator needs a key of their own",
-                    ),
-                ],
-            )
-        })?;
-        if inserted == 0 {
-            return Err(DbError::Conflict(
-                "a moderator is already registered".to_owned(),
-            ));
-        }
-        Ok(ModeratorRecord {
+        let moderator = ModeratorRecord {
             id: id.to_owned(),
             email: email.trim().to_ascii_lowercase(),
             display_name: display_name.to_owned(),
-            password_hash,
+            password_hash: hash_password(password)?,
             signing_pk_b64: signing_pk_b64.to_owned(),
             signing_key_id: signing_key_id.to_owned(),
             created_at,
             organization_id: organization_id.to_owned(),
-        })
+        };
+        let conn = self.conn.lock().expect("db lock");
+        insert_moderator(&conn, &moderator, only_if_first)?;
+        Ok(moderator)
     }
 
     /// Fetch a moderator by email.
@@ -3348,8 +3314,8 @@ impl Database {
     /// List the latest audit entries that concern `moderator_id`: what they did themselves, what
     /// happened to their account or alert channels, and everything about a user assigned to them, with
     /// that user's devices, requests, policies, grants and MDM commands. An entry about the server
-    /// itself names nobody and is visible to every moderator, unless it is for one organization. Nothing of
-    /// another organization is listed.
+    /// itself names nobody and is visible to every moderator, unless it is for one organization. One about an
+    /// organization, such as its name, is visible to all its moderators. Nothing of another organization is listed.
     ///
     /// A moderator's client chooses the IDs of policies, grants and MDM commands, so an ID is looked up
     /// only in the table that the action refers to. Otherwise a chosen ID could equal one of another kind.
@@ -3376,6 +3342,7 @@ impl Database {
                  UNION SELECT id FROM access_requests WHERE user_id IN my_users
                  UNION SELECT id FROM quorum_requests WHERE user_id IN my_users
                  UNION SELECT id FROM alert_channels WHERE moderator_id = ?1
+                 UNION SELECT organization_id FROM moderators WHERE id = ?1
              )
              SELECT id, actor_type, actor_id, action, target_id, details_json, created_at
              FROM audit_log
@@ -4668,6 +4635,52 @@ fn master_key_check(master_key: &[u8; 32]) -> String {
     let mut mac = HmacSha256::new_from_slice(master_key).expect("HMAC accepts 32-byte key");
     mac.update(b"exokomodo-vigil:master-key-check-v1");
     sha256_hex(&mac.finalize().into_bytes())
+}
+
+/// Store a moderator, whose email address is in lowercase already. With `only_if_first`, only if there is none.
+fn insert_moderator(
+    conn: &Connection,
+    moderator: &ModeratorRecord,
+    only_if_first: bool,
+) -> Result<(), DbError> {
+    let inserted = conn
+        .execute(
+            "INSERT INTO moderators (id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at, organization_id)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9
+             WHERE NOT ?8 OR NOT EXISTS (SELECT 1 FROM moderators)",
+            params![
+                moderator.id,
+                moderator.email,
+                moderator.display_name,
+                moderator.password_hash,
+                moderator.signing_pk_b64,
+                moderator.signing_key_id,
+                to_i64(moderator.created_at),
+                only_if_first,
+                moderator.organization_id
+            ],
+        )
+        .map_err(|err| {
+            insert_error(
+                err,
+                &[
+                    (
+                        "moderators.email",
+                        "a moderator with this email address is already registered",
+                    ),
+                    (
+                        "moderators.signing_key_id",
+                        "a moderator with this signing key is already registered; each moderator needs a key of their own",
+                    ),
+                ],
+            )
+        })?;
+    if inserted == 0 {
+        return Err(DbError::Conflict(
+            "a moderator is already registered".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn undecryptable_alert_channels(

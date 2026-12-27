@@ -14,10 +14,15 @@ use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{Socket, SocketBuffer, State};
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, Ipv4Address, Ipv6Address};
-use vigil_core::{build_test_client_hello_handshake, wrap_tls_records};
+use vigil_core::{
+    build_test_client_hello_handshake, build_test_quic_initial_packet,
+    build_test_quic_initial_part, wrap_tls_records,
+};
 
 use crate::engine::{Outside, leads_there};
-use crate::{Limits, Question, Relay};
+use crate::{Limits, Question, Relay, Transport};
+
+mod udp;
 
 const SOON: Duration = Duration::from_secs(20);
 const NOT: Duration = Duration::from_millis(150);
@@ -312,6 +317,7 @@ fn relay_to(server: SocketAddr, limits: Limits) -> (Arc<Relay>, Arc<AtomicUsize>
                 };
                 Some(from.parse().expect("address"))
             },
+            tunnel: vec!["198.18.0.1".parse().expect("address")],
         },
     );
     (Arc::new(relay.expect("relay")), opened)
@@ -497,6 +503,8 @@ fn some_destinations_are_refused_without_a_question() {
     let mut phone = Phone::new(&relay, Trouble::default());
     for destination in [
         "192.0.2.1:53",
+        // Android tries DNS over TLS there by itself.
+        "198.18.0.1:853",
         "[2001:db8::1]:53",
         "127.0.0.1:80",
         // The app then tries its other addresses.
@@ -852,6 +860,9 @@ fn packets_that_nobody_would_send_do_no_harm() {
         std::mem::take(&mut phone.out.late)
     };
     assert_eq!(caught.len(), 2);
+    let quic = build_test_quic_initial_packet(Some("example.org"), &[7; 8]);
+    let ends = udp::ends(40_000, "192.0.2.1:443");
+    let caught = [caught, vec![udp::from_app(ends, &quic)]].concat();
     let sent = Cell::new(0);
     let hand_over = |packet: &[u8]| {
         relay.packet_from_app(packet);
@@ -866,7 +877,7 @@ fn packets_that_nobody_would_send_do_no_harm() {
             let length = usize::try_from(dice.next() % 120).expect("small");
             (0..length).map(|_| dice.next().to_le_bytes()[0]).collect()
         } else {
-            caught[usize::from(dice.one_in(2))].clone()
+            caught[usize::try_from(dice.next() % 3).expect("small")].clone()
         };
         if round % 3 != 0 {
             for _ in 0..=dice.next() % 4 {
@@ -901,14 +912,18 @@ fn packets_that_nobody_would_send_do_no_harm() {
 }
 
 fn mend(packet: &mut [u8]) {
-    use smoltcp::wire::{IpProtocol, Ipv4Packet, Ipv6Packet, TcpPacket};
+    use smoltcp::wire::{IpProtocol, Ipv4Packet, Ipv6Packet, TcpPacket, UdpPacket};
     if packet[0] >> 4 == 4 {
         let Ok(mut ip) = Ipv4Packet::new_checked(&mut *packet) else {
             return;
         };
         ip.fill_checksum();
         let (source, destination) = (ip.src_addr().into(), ip.dst_addr().into());
-        if ip.next_header() == IpProtocol::Tcp
+        if ip.next_header() == IpProtocol::Udp {
+            if let Ok(mut udp) = UdpPacket::new_checked(ip.payload_mut()) {
+                udp.fill_checksum(&source, &destination);
+            }
+        } else if ip.next_header() == IpProtocol::Tcp
             && let Ok(mut tcp) = TcpPacket::new_checked(ip.payload_mut())
         {
             tcp.fill_checksum(&source, &destination);

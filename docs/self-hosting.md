@@ -582,6 +582,39 @@ api /api/v1/mod/logout -X POST
 unset TOKEN
 ```
 
+### Add another organization
+
+Skip this unless groups who must not see each other share the server, such as two churches. Each organization has its own
+moderators, people and devices, and none can tell that there are others.
+
+You need an [operator account](./architecture/server.md#operator-accounts). Add the organization at
+`https://vigil.example.org/operator`, or from a computer that has `vigilctl`:
+
+```sh
+vigilctl organization create --server https://vigil.example.org --operator robin \
+  --password-file operator-password --name 'Riverside Church' --setup-token-file setup-token
+```
+
+`--password-file -` reads the password from standard input, for example from a password manager. The setup token works
+once, within 7 days.
+
+The first moderator of the organization registers with that token as [above](#3-register-the-first-moderator), in a `bash`
+terminal, after the same four questions:
+
+```bash
+read -r -s -p 'Setup token: ' SETUP_TOKEN; echo
+jq -n '{email: env.EMAIL, display_name: env.NAME, password: env.PASSWORD,
+        signing_pk_b64: env.PUBLIC_KEY}' |
+  curl -sS --fail-with-body "$SERVER/api/v1/mod/register" \
+    -H 'Content-Type: application/json' \
+    -H @<(printf 'X-Bootstrap-Token: %s\n' "$SETUP_TOKEN") \
+    -d @- | jq
+unset SETUP_TOKEN PASSWORD
+```
+
+They then sign in to the console and add people and moderators of their own. The console shows the name of the
+organization, and any of its moderators can change it there or with `vigilctl organization rename`.
+
 ## 4. Publish the first rules
 
 A device blocks nothing until a moderator has published rules, and shows as `degraded`. **The moderator does this on

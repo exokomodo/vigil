@@ -16,6 +16,7 @@ import { setupHeldPasscodes } from "./held-passcodes.js";
 import { holdersHtml, setupKeyChecks } from "./key-checks.js";
 import { lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
+import { setupOrganization } from "./organization.js";
 import { setupModerators } from "./moderators.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { setupReadiness } from "./readiness.js";
@@ -157,6 +158,14 @@ const askAccess = setupAskAccess({
         }
     },
 });
+const organization = setupOrganization({
+    box: byId("mod-organization"),
+    text: byId("mod-organization-text"),
+    change: byId("mod-organization-change"),
+    input: byId("organization-name"),
+    request: (init) => apiFetch("/api/v1/mod/organization", init),
+    setStatus,
+});
 async function loadProfiles() {
     const grid = byId("profiles-grid");
     try {
@@ -220,6 +229,7 @@ async function loadDashboard(notice) {
         readiness.show(deviceLabels(data.devices));
         void alertChannels.show(data.moderator_id);
         void loadLastBackup();
+        void organization.show();
         void keyChecks.show();
         void suggestionAnswers.show(users);
         void heldPasscodes.load(data.moderator_id, users, distinct);
@@ -239,6 +249,7 @@ async function loadDashboard(notice) {
         moderators.showUnavailable();
         readiness.showUnavailable();
         alertChannels.showUnavailable();
+        organization.clear();
         keyChecks.showUnavailable();
         heldPasscodes.showUnavailable();
         suggestionAnswers.showUnavailable();
@@ -1237,6 +1248,7 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(alertChannels.emailForm, alertChannels.submitEmail);
     onSubmit(alertChannels.codeForm, alertChannels.submitCode);
     onSubmit(keyChecks.form, keyChecks.submit);
+    onSubmit(byId("organization-form"), organization.submit);
     byId("mod-login-code-btn").addEventListener("click", () => void handleCreateLoginCode());
     onSubmit(byId("user-portal-form"), handleUserSummary);
     onSubmit(byId("mod-checkin-form"), handleModCheckIn);
