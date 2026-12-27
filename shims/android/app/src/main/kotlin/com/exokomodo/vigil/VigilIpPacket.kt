@@ -88,6 +88,18 @@ internal fun parseIpTransport(packet: ByteArray): VigilIpPacket? {
     }
 }
 
+/**
+ * Whether [packet] is ICMPv6, which each IPv6 network uses to find routers and neighbors. Android sends it into the
+ * tunnel all the time. It can come behind a hop-by-hop header, as reports about multicast groups do.
+ */
+internal fun isIcmpV6(packet: ByteArray): Boolean {
+    if (packet.size < 48 || (packet[0].toInt() ushr 4) and 0x0F != 6) return false
+    val hasOptions = packet[6] == HOP_BY_HOP
+    val protocol = if (hasOptions) packet[40] else packet[6]
+    val offset = if (hasOptions) 40 + ((packet[41].toInt() and 0xFF) + 1) * 8 else 40
+    return protocol == ICMP_V6 && packet.size >= offset + 8
+}
+
 /** The IP packet that brings [payload] back to the app that sent [query] over UDP, or `null` if it does not fit in one. */
 internal fun buildUdpReply(query: VigilIpPacket, payload: ByteArray): ByteArray? {
     val ipHeader = if (query.version == 4) 20 else 40
@@ -123,7 +135,9 @@ internal fun buildUdpReply(query: VigilIpPacket, payload: ByteArray): ByteArray?
     return out
 }
 
+private const val HOP_BY_HOP: Byte = 0
 private const val UDP: Byte = 17
+private const val ICMP_V6: Byte = 58
 
 private fun internetChecksum(buf: ByteArray, from: Int, to: Int, start: Int = 0): Int {
     var sum = start

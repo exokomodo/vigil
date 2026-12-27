@@ -132,7 +132,7 @@ internal object VigilFindingReporter {
 
 /**
  * Reports that IP packets were dropped because the shim could not take their headers apart. This
- * includes protocols other than TCP and UDP. Rate-bounded by [VigilReportLimiter]. The last packet
+ * includes protocols other than TCP and UDP, except ICMPv6. Rate-bounded by [VigilReportLimiter]. The last packet
  * is described by its IP version and length only.
  */
 internal object VigilUnparsedPacketReporter {
@@ -410,8 +410,8 @@ class VigilVpnService : VpnService() {
 
     private fun handleOutboundIpPacket(packet: ByteArray, tunOut: FileOutputStream) {
         val parsed = parseIpTransport(packet) ?: run {
-            // Dropped, fail closed.
-            VigilUnparsedPacketReporter.report(this, packet)
+            // Dropped, fail closed. ICMPv6 is ordinary on each network with IPv6, so it is no finding.
+            if (!isIcmpV6(packet)) VigilUnparsedPacketReporter.report(this, packet)
             return
         }
 
@@ -455,7 +455,10 @@ class VigilVpnService : VpnService() {
         @Volatile
         private var ended = false
 
-        val dnsHealth = VigilDnsHealth { SystemClock.elapsedRealtime() }
+        private val dnsHealth = VigilDnsHealth { SystemClock.elapsedRealtime() }
+
+        /** Whether DNS queries get answers. Asks for that itself if need be, so for a thread that may wait. */
+        fun dnsAnswers(): Boolean? = live?.dns?.answers()
 
         /** Whether there is a tunnel and a thread that reads from it. */
         fun isTunnelRunning(): Boolean =

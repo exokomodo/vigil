@@ -6,6 +6,7 @@ import java.net.InetAddress
 import java.nio.ByteBuffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,5 +65,34 @@ class VigilIpPacketTest {
         for (size in 0 until whole.size) assertNull(parseIpTransport(whole.copyOf(size)))
         assertNull(parseIpTransport(whole.copyOf().also { it[9] = 1 }))
         assertNull(parseIpTransport(whole.copyOf().also { it[0] = 0x55 }))
+    }
+
+    /** An IPv6 packet with [next] as its first header, and [content] after the IP header. */
+    private fun ipv6(next: Int, vararg content: Int): ByteArray =
+        ByteArray(40).also {
+            it[0] = 0x60
+            it[5] = content.size.toByte()
+            it[6] = next.toByte()
+        } + content.map(Int::toByte)
+
+    @Test
+    fun `the housekeeping of IPv6 is no packet to report`() {
+        val routerSolicitation = ipv6(58, 133, 0, 0, 0, 0, 0, 0, 0)
+        // As Android sends it: behind a hop-by-hop header with the router alert option.
+        val multicastReport = ipv6(0, 58, 0, 5, 2, 0, 0, 1, 0, 143, 0, 0, 0, 0, 0, 0, 0)
+        for (packet in listOf(routerSolicitation, multicastReport)) {
+            assertNull("nothing forwards it", parseIpTransport(packet))
+            assertTrue(isIcmpV6(packet))
+            for (size in 0 until packet.size) assertFalse(isIcmpV6(packet.copyOf(size)))
+        }
+    }
+
+    @Test
+    fun `other packets that cannot be taken apart are still reported`() {
+        val content = intArrayOf(17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        // UDP behind an extension header, a fragment, and a VPN protocol.
+        for (next in listOf(0, 44, 50)) assertFalse(isIcmpV6(ipv6(next, *content)))
+        val overIpv4 = buildUdpReply(query("198.18.0.2", "198.18.0.1"), ByteArray(40))!!
+        assertFalse(isIcmpV6(overIpv4.also { it[6] = 58 }))
     }
 }

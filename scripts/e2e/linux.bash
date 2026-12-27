@@ -83,7 +83,7 @@ direct_dns_is_blocked() {
 step "Set up the networks and the service account"
 mkdir "${work}/bin"
 cp "$1"/{vigil-server,vigilctl,vigil-daemon} "${work}/bin/"
-cp "${scripts}/dns.mjs" "${work}/"
+cp "${scripts}"/{dns,session}.mjs "${work}/"
 chmod 755 "${work}" "${work}/bin"
 PATH="${work}/bin:${PATH}"
 
@@ -141,7 +141,7 @@ second_token=$(curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: applicat
 vigilctl init-policy --profile standard --user-id "${user}" --out policy.toml >/dev/null
 sed -i '/^\[domains\]/,/^\[/ s/^deny = \[\]/deny = ["denied.test", "*.denied.test"]/' policy.toml
 grep -q 'denied.test' policy.toml || fail "the policy template changed, so this script has to"
-printf '\n[[apps.limits]]\nid = "games"\napps = ["quiet-game"]\ndaily_budget_minutes = 30\nmode = "strict"\n' >>policy.toml
+printf '\n[[apps.limits]]\nid = "games"\napps = ["quiet-game"]\nmax_opens_per_day = 1\nmode = "strict"\n' >>policy.toml
 vigilctl sign-policy --policy policy.toml --key moderator.key --out policy.json >/dev/null
 [[ $(api mod/policies -d @policy.json | jq .policy.version) == 1 ]] || fail "the policy was not stored"
 ok "the server stored policy version 1"
@@ -157,7 +157,8 @@ start_daemon() {
     --bounding-set -all,+net_admin,+net_bind_service \
     vigil-daemon run --server-url "${server}" --moderator-pk "$(cat moderator.pub)" --heartbeat-secs 2 \
     --release-holders "$(cat second.pub)" --dns-bind "${proxy}" --upstream-dns "${upstream}:53" --state-dir "${work}/state" \
-    --usage-account nobody --usage-socket "${work}/run/usage.sock" --closer-socket "${work}/run/closer.sock" >>daemon.log 2>&1 &
+    --usage-account nobody --usage-socket "${work}/run/usage.sock" --closer-socket "${work}/run/closer.sock" \
+    --foreground-socket "${work}/run/foreground.sock" >>daemon.log 2>&1 &
   daemon=$!
 }
 device() { api mod/devices | jq -r ".[0].$1"; }
@@ -209,6 +210,12 @@ step "Report that a strict limit is not enforced"
 limits() { api mod/dashboard | jq -e '.limit_enforcement[0].report == {policy_version: 1, problem: "helper_missing"}'; }
 wait_for "the device says that nothing can close an app" 40 limits
 
+# The daemon asks again for the next policy. Nothing here can end programs as systemd starts the real helper to do, which
+# `make test/deb` tests.
+node session.mjs helper "${work}/run/closer.sock" "${work}/orders.log" &
+wait_for "there is a helper now" 5 test -S "${work}/run/closer.sock"
+chown _vigil:_vigil "${work}/run/closer.sock"
+
 step "Deliver a category list through the server"
 echo 'listed.test' >adult.txt
 vigilctl compile-lists --input adult=adult.txt --out lists.blk >lists.json
@@ -248,6 +255,55 @@ wait_for "the account that was named gets the numbers and the state of the prote
 refusal=$(usage_today 65533 2>&1) && fail "another account got them too"
 [[ ${refusal} == *"another account"* ]] || fail "it was not refused: ${refusal}"
 ok "another account is refused"
+
+step "Close an app that is opened too often"
+# A session of the account `nobody` at the screen. What loginctl says of this machine is not asked for.
+cat >"${work}/bin/loginctl" <<'END'
+#!/bin/sh
+case $1 in
+show-seat) echo 1 ;;
+show-session) printf 'Type=wayland\nClass=user\nUser=65534\nActive=yes\nIdleHint=no\nLockedHint=no\n' ;;
+esac
+END
+chmod 755 "${work}/bin/loginctl"
+# Copies of bash that wait, because a copy of `sleep` does not run where one program is all the coreutils.
+mkfifo --mode 666 "${work}/never"
+echo "read -r _ <>'${work}/never'" >"${work}/wait.bash"
+cp /bin/bash "${work}/bin/quiet-game"
+cp /bin/bash "${work}/bin/quiet-editor"
+# Not a function, because $! would be the shell that runs it.
+as_person=(setpriv --reuid 65534 --regid 65534 --clear-groups)
+in_front() { echo "$1" >"${work}/front"; }
+in_front ""
+"${as_person[@]}" node "${work}/session.mjs" report "${work}/run/foreground.sock" "${work}/front" &
+is_running() { [[ $(cut -d " " -f 3 "/proc/$1/stat" 2>/dev/null) == [^Z] ]]; }
+is_closed() { ! is_running "$1"; }
+"${as_person[@]}" quiet-editor "${work}/wait.bash" &
+editor=$!
+"${as_person[@]}" quiet-game "${work}/wait.bash" &
+game=$!
+in_front "${game}"
+enforced() { api mod/dashboard | jq -e '.limit_enforcement[0].report == {policy_version: 2}'; }
+wait_for "the device says that it enforces the limit" 180 enforced
+in_front "${editor}"
+sleep 25 # longer than between two looks, also on a slow machine
+in_front "${game}"
+sleep 25
+is_running "${game}" || fail "an app was closed because somebody came back to its window"
+ok "coming back to the window closes nothing"
+kill "${game}"
+in_front "${editor}"
+sleep 25
+"${as_person[@]}" quiet-game "${work}/wait.bash" &
+game=$!
+in_front "${game}"
+wait_for "the app closes when it is opened again" 90 is_closed "${game}"
+is_running "${editor}" || fail "another app was closed too"
+[[ $(grep -c '"close"' orders.log) == 1 ]] || fail "there was not exactly one order: $(cat orders.log)"
+wait_for "the device still says that it enforces the limit" 5 enforced
+! grep -E 'quiet-(game|editor)' daemon.log || fail "the log names an app"
+ok "there was one order, and the log names no app"
+rm "${work}/bin/loginctl"
 
 step "Survive a killed daemon"
 kill -KILL "${daemon}"

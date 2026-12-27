@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.format.DateUtils
 import android.util.Log
 import android.view.View
 import android.widget.Button
@@ -85,7 +86,8 @@ private fun hasUsageAccess(context: Context): Boolean {
 }
 
 /**
- * The start screen. Says whether the filter runs and what does not work with it.
+ * The start screen. Says whether the phone is protected, when it last reached its server, who the ally is, whether the
+ * filter runs and what does not work with it.
  *
  * It also says what Vigil counts and who sees it, and leads to the setting. Only the user can turn that on: Android has no way
  * for a Device Owner to do it.
@@ -102,6 +104,7 @@ class VigilUsageAccessActivity : Activity() {
     override fun onResume() {
         super.onResume()
         showNow.run()
+        showAlly()
         val allowed = hasUsageAccess(this)
         findViewById<TextView>(R.id.state).setText(if (allowed) R.string.usage_on else R.string.usage_off)
         findViewById<View>(R.id.open_settings).visibility = if (allowed) View.GONE else View.VISIBLE
@@ -118,7 +121,12 @@ class VigilUsageAccessActivity : Activity() {
             val ended = VigilHeartbeatReceiver.hasEnded(this@VigilUsageAccessActivity)
             show(R.id.ended, ended)
             show(R.id.not_ended, !ended)
-            if (ended) showEnd() else showFilter()
+            if (ended) {
+                showEnd()
+            } else {
+                showStatus()
+                showFilter()
+            }
             window.decorView.postDelayed(this, 1_000L)
         }
     }
@@ -129,8 +137,33 @@ class VigilUsageAccessActivity : Activity() {
             VigilHeartbeatReceiver.isEndNotCounted(this) -> R.string.ended_not_counted
             else -> R.string.ended_unreported
         }
-        setNewText(R.id.ended_next, next)
+        setNewText(R.id.ended_next, getString(next))
         show(R.id.remove, next != R.string.ended_unreported)
+    }
+
+    private fun showStatus() {
+        val protection = protectionOf(
+            isSetUp = VigilProvisioning.pinnedModeratorPk(this) != null,
+            // DNS is not asked about here, because that can take seconds.
+            health = VigilAndroidFacts(this).health(dnsAnswers = null),
+            hasPolicy = VigilRuntimeState.policy() != null,
+        )
+        setNewText(R.id.protection, getString(protection.text))
+        val contact = VigilHeartbeatReceiver.lastContactUnixSecs(this)?.let {
+            val format = DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME
+            getString(R.string.status_last_contact, DateUtils.formatDateTime(this, it * 1_000L, format))
+        }
+        setNewText(R.id.last_contact, contact ?: getString(R.string.status_no_contact))
+    }
+
+    /** Only once each time the page comes to the front, because it does not change. */
+    private fun showAlly() {
+        val ally = allyOf(VigilProvisioning.savedSettings(this))
+        show(R.id.ally, ally != null)
+        if (ally == null) return
+        val name = ally.name?.let { getString(R.string.status_ally, it) } ?: getString(R.string.status_ally_unnamed)
+        val key = ally.keyId?.let { getString(R.string.status_ally_key, it) } ?: getString(R.string.status_ally_no_key)
+        setNewText(R.id.ally, "$name\n$key")
     }
 
     private fun showFilter() {
@@ -141,7 +174,7 @@ class VigilUsageAccessActivity : Activity() {
             VigilFilterState.STUCK -> R.string.filter_stuck
             VigilFilterState.NOT_SET_UP -> R.string.filter_not_set_up
         }
-        setNewText(R.id.filter_state, text)
+        setNewText(R.id.filter_state, getString(text))
         show(R.id.try_again, state == VigilFilterState.STARTING || state == VigilFilterState.STUCK)
     }
 
@@ -150,9 +183,9 @@ class VigilUsageAccessActivity : Activity() {
     }
 
     /** Only a new text, or a screen reader would read it out each time. */
-    private fun setNewText(view: Int, text: Int) {
+    private fun setNewText(view: Int, text: String) {
         val shown = findViewById<TextView>(view)
-        if (shown.text != getString(text)) shown.setText(text)
+        if (shown.text.toString() != text) shown.text = text
     }
 
     /** Android's page about this app, which has the button to remove it. */

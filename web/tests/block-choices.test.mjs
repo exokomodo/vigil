@@ -62,6 +62,14 @@ test("a choice that is a switch needs no list and names its setting", () => {
   assert.ok(!html.includes("No list yet"));
 });
 
+test("a choice about apps needs no list of sites and does not look like one about websites", () => {
+  const apps = { ...CHOICES[0], id: "gambling-apps", categories: [], app_category: "gambling", has_list: false };
+  const html = blockChoicesHtml([apps]);
+  assert.match(html, /No list needed.*has to be named/);
+  assert.match(html, /<code>category:gambling<\/code>/);
+  assert.doesNotMatch(html, /No list yet|extension/);
+});
+
 test("a question to settle first is shown and escaped, and only where there is one", () => {
   const asking = { ...CHOICES[0], ask_first: "Is <b>one</b> needed?" };
   const [first, second] = blockChoicesHtml([asking, CHOICES[1]]).split("</article>");

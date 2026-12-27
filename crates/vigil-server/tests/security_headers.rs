@@ -47,6 +47,7 @@ async fn every_kind_of_response_has_the_headers() {
         ("/", StatusCode::OK),
         ("/key-setup", StatusCode::OK),
         ("/request/req_1", StatusCode::OK),
+        ("/operator", StatusCode::OK),
         ("/assets/app.js", StatusCode::OK),
         ("/assets/styles.css", StatusCode::OK),
         ("/assets/favicon.svg", StatusCode::OK),
@@ -84,6 +85,7 @@ async fn the_console_may_use_this_server_only() {
             "/request/req_1",
             include_str!("../../../web/dist/request-page.js"),
         ),
+        ("/operator", include_str!("../../../web/dist/operator.js")),
     ] {
         let (_, headers, page) = get(path).await;
         assert_eq!(
@@ -110,13 +112,15 @@ async fn the_console_may_use_this_server_only() {
 
 // The text on the page comes from the person who asks, and the page holds the moderator's session.
 #[test]
-fn the_page_for_one_request_never_reads_text_as_html() {
+fn the_pages_for_one_request_and_for_operators_never_read_text_as_html() {
     for script in [
         include_str!("../../../web/dist/request-page.js"),
         include_str!("../../../web/dist/request-details.js"),
         include_str!("../../../web/dist/grant-pickup.js"),
         include_str!("../../../web/dist/approve-panel.js"),
         include_str!("../../../web/dist/elements.js"),
+        include_str!("../../../web/dist/operator.js"),
+        include_str!("../../../web/dist/operator-status.js"),
     ] {
         for name in [
             "innerHTML",

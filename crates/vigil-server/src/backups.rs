@@ -188,9 +188,9 @@ enum BackupState {
     NotSetUp,
 }
 
-/// Answer of `GET /api/v1/mod/last-backup`.
+/// Answer of `GET /api/v1/mod/last-backup`, and part of what an operator sees.
 #[derive(Debug, Serialize)]
-struct LastBackupResp {
+pub(crate) struct LastBackupResp {
     state: BackupState,
     /// Absent unless the state is `recent` or `old`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -200,7 +200,7 @@ struct LastBackupResp {
 }
 
 impl LastBackupResp {
-    fn new(last: LastBackup, now: u64) -> Self {
+    pub(crate) fn new(last: LastBackup, now: u64) -> Self {
         let (state, made_at) = match last {
             LastBackup::MadeAt(at) if now.saturating_sub(at) > OLD_AFTER_SECS => {
                 (BackupState::Old, Some(at))

@@ -4,8 +4,10 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::app_blocks::blocks_app_category;
 use crate::list_sources::ListSources;
-use crate::policy::SafeSearchConfig;
+use crate::policy::{PolicyBundle, SafeSearchConfig};
+use crate::usage::AppCategory;
 
 const BUNDLED_BLOCK_CHOICES_TOML: &str = include_str!("../../../data/block-choices.toml");
 
@@ -43,6 +45,9 @@ pub struct BlockChoice {
     /// The setting that this choice turns on, if it is not about categories. It needs no list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch: Option<SearchSwitch>,
+    /// The kind of app that this choice blocks at every hour, if it is about apps. It needs no list of sites.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_category: Option<AppCategory>,
     /// What it blocks, if a list has sites for it.
     pub covers: String,
     /// What it does not block.
@@ -80,22 +85,21 @@ impl BlockChoices {
         self.choices.iter().find(|choice| choice.id == id)
     }
 
-    /// The choices with a question to settle before a policy that denies `categories` is signed.
+    /// The choices in `policy` with a question to settle before it is signed.
     pub fn to_ask_about<'a>(
         &'a self,
-        categories: &'a [String],
+        policy: &'a PolicyBundle,
     ) -> impl Iterator<Item = (&'a BlockChoice, &'a str)> {
         let is_denied = |category: &String| {
-            let mut denied = categories.iter();
+            let mut denied = policy.categories.deny.iter();
             denied.any(|denied| denied.trim().eq_ignore_ascii_case(category))
         };
         self.choices.iter().filter_map(move |choice| {
             let question = choice.ask_first.as_deref()?;
-            choice
-                .categories
-                .iter()
-                .any(is_denied)
-                .then_some((choice, question))
+            let blocks_apps = choice
+                .app_category
+                .is_some_and(|category| blocks_app_category(policy, category));
+            (blocks_apps || choice.categories.iter().any(is_denied)).then_some((choice, question))
         })
     }
 
@@ -128,6 +132,7 @@ impl BlockChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_blocks::block_app_category;
     use crate::profiles::{StarterProfileKind, build_starter_policy, starter_profile_catalog};
 
     fn choices() -> BlockChoices {
@@ -145,7 +150,7 @@ mod tests {
         for choice in &choices {
             assert_eq!(
                 choice.categories.is_empty(),
-                choice.switch.is_some(),
+                choice.switch.is_some() || choice.app_category.is_some(),
                 "{}",
                 choice.id
             );
@@ -195,8 +200,10 @@ mod tests {
     fn blocking_social_networks_or_trading_asks_first() {
         let choices = choices();
         let asked = |categories: &[&str]| {
-            let categories: Vec<String> = categories.iter().map(|&c| c.to_owned()).collect();
-            let asked = choices.to_ask_about(&categories);
+            let mut policy =
+                build_starter_policy(StarterProfileKind::Standard, "pol", "usr", None, 0, 1);
+            policy.categories.deny = categories.iter().map(|&c| c.to_owned()).collect();
+            let asked = choices.to_ask_about(&policy);
             asked
                 .map(|(choice, question)| (choice.id.clone(), question.to_owned()))
                 .collect::<Vec<_>>()
@@ -211,6 +218,26 @@ mod tests {
         assert_eq!(trading.len(), 1);
         assert_eq!(trading[0].0, "high-risk-trading");
         assert!(trading[0].1.contains("Take the money out first"));
+    }
+
+    #[test]
+    fn blocking_apps_asks_first_and_is_offered_only_for_what_a_phone_blocks() {
+        let choices = choices();
+        let about_apps: Vec<(&str, AppCategory)> = choices
+            .choices
+            .iter()
+            .filter_map(|choice| Some((choice.id.as_str(), choice.app_category?)))
+            .collect();
+        assert_eq!(about_apps, [("gambling-apps", AppCategory::Gambling)]);
+
+        let mut policy =
+            build_starter_policy(StarterProfileKind::Standard, "pol", "usr", None, 0, 1);
+        assert_eq!(choices.to_ask_about(&policy).count(), 0);
+        block_app_category(&mut policy, AppCategory::Gambling);
+        let asked: Vec<_> = choices.to_ask_about(&policy).collect();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].0.id, "gambling-apps");
+        assert!(asked[0].1.contains("open bets"));
     }
 
     #[test]

@@ -19,12 +19,14 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file,
 `VIGIL_SERVER_KEYS` the contents of the key file, and `VIGIL_MAIL_ACCOUNT` those of the mail account file.
 
-Two commands do their work and exit instead of starting the server. Both take `--db` and `--key-file`, and
+These commands do their work and exit instead of starting the server. All take `--db` and `--key-file`, and
 refuse a database that no server has used:
 
 | Command | Does |
 | --- | --- |
 | `assign-primary --user <id> --moderator <id>` | [Gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator) |
+| `create-operator --name <name> --password-file <path>` | [Creates an account](#operator-accounts) that sees how the server is doing, and writes its password to a new file |
+| `remove-operator --name <name>` | Removes that account and ends its sessions |
 | `replace-lost-keys` | [Moves the database to other keys](./trust-and-keys.md#lost-keys) |
 
 The server serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It runs as one
@@ -66,6 +68,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `category_lists.rs`, `db/category_lists.rs` | [Compiled lists of sites](#category-lists), from a moderator to devices |
 | `held_passcodes.rs`, `db/held_passcodes.rs` | Who holds a passcode for a device, handover and reminders |
 | `key_checks.rs`, `db/key_checks.rs` | [Key check-ups](#key-check-up-routes): challenges, answers and who holds which key |
+| `operators.rs`, `db/operators.rs` | [Accounts of the people who run the server](#operator-accounts), and what they see |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
 | `mdm.rs` | Apple MDM check-in and commands |
 | `mdm_signature.rs` | Verification of the `Mdm-Signature` CMS signature on Apple MDM requests |
@@ -140,6 +143,8 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `usage_hours` | How much of an hour one device could not measure |
 | `usage_events` | Limits reached or overridden, and sessions after a block |
 | `usage_status` | When each device last reported usage, and how much of it was refused |
+| `operators` | [Operator accounts](#operator-accounts): name and Argon2id password hash |
+| `operator_sessions` | SHA-256 hashes of their session tokens, with expiry |
 | `key_check_challenges` | The open [key check-up](./trust-and-keys.md#key-check-ups) of each moderator, at most one. Answering it removes it |
 | `key_proofs` | When each signing key was last proven, by key ID |
 | `record_views` | [Which moderator opened which part of a user's record](#who-opened-a-record), by UTC day |
@@ -156,13 +161,15 @@ All routes are registered in `build_router` in `api.rs`.
 
 | Group | Routes | Authentication |
 | --- | --- | --- |
-| Console | `/`, `/request/{id}`, `/key-setup`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
+| Console | `/`, `/request/{id}`, `/key-setup`, `/operator`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
 | Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles`, `/api/v1/block-choices` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
 | Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session, [in a header](#where-the-cookie-is-enough) except on two routes |
 | Age of the last backup | `/api/v1/mod/last-backup` | Moderator session, in a header. No assignment, because it is about the server and not about a user. See [Age of the last backup](#age-of-the-last-backup) |
+| Operator sign-in | `/api/v1/operator/login` | Name and password of an [operator account](#operator-accounts) |
+| Operator | `/api/v1/operator/status`, `/api/v1/operator/logout` | Operator session, as `Authorization: Bearer` only. No other route accepts it |
 | Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session, in a header |
 | Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID, and `Mdm-Signature` by the identity certificate pinned to the secret. See [Apple MDM](#apple-mdm) |
 | DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit) |
@@ -244,7 +251,7 @@ go only to the server's log, without user content. `tests/rejected_input.rs` che
 
 | Response | What the policy allows |
 | --- | --- |
-| `/`, `/request/{id}` | Scripts, styles, images, requests and form submissions, all to this server only. No inline script or style |
+| `/`, `/request/{id}`, `/operator` | Scripts, styles, images, requests and form submissions, all to this server only. No inline script or style |
 | `/key-setup` | Its own script and style, and no requests or form submissions |
 | Everything else | Nothing |
 
@@ -297,6 +304,7 @@ These are still shared by the whole server:
 - the answer to a device request with a bad signature, which says whether the device exists. Its ID is random
 - the limit on codes sent to one email address, which protects the inbox
 - [the age of the last backup](#age-of-the-last-backup), the alert when backups stop, and the operator's metrics
+- [operator accounts](#operator-accounts). Moderators of every organization see that one was created or removed
 
 `tests/organization_isolation.rs` calls every moderator route that takes an ID with one of another organization. A new
 route of that kind belongs in its list.
@@ -716,7 +724,40 @@ limited per user to 30 summary requests a minute and 10 check-ins an hour, and b
 log. The gaps route accepts only the session, has a limit of 30 requests a minute and writes to the audit log
 too. The [access request](#asking-for-access) and [suggestion](#suggesting-what-to-block) routes accept only the session as well.
 
-A separate operator role is planned in #39.
+### Operator accounts
+
+Whoever runs the server can have an account that shows how the server is doing. It is not a moderator account, and nobody
+who has one of those gets it. Only a command on the machine itself creates one:
+
+```sh
+vigil-server create-operator --db vigil.db --name robin --password-file operator-password
+```
+
+It writes a random password to a new file that only its owner can read, says where the file is, and stores the hash. The
+password is not printed, because the output of a command can end up in a log that is kept. If the file exists or cannot be
+written, no account is created, and without an account no file stays. Delete the file after signing in. A lost password cannot be changed: run `remove-operator`, which also
+ends the sessions, and create the account again. The server can keep running for both.
+
+The operator signs in at `/operator`. `GET /api/v1/operator/status` returns the server's version, start and time, the
+[check states](#health-and-metrics), the time of the last sweep, the size of the database, the counts of delivered, failed,
+dropped and waiting alerts, and the [age of the last backup](#age-of-the-last-backup). What is not known is null or
+`unknown`. It names no user, device or moderator and does not count them. Free disk space is not in it.
+
+- **Accounts and sessions have their own tables.** The code that checks a moderator's, a user's or a device's credentials
+  never looks there, and the other way round. `tests/operator_accounts.rs` takes every API route from the source and
+  checks that an operator's session gets the same answer as an invented one. `tests/moderator_roles.rs` does so
+  with a complete body for each moderator route.
+- **An account belongs to the whole server** and to no [organization](#organizations). It shows nothing about one, not
+  even its name or how many there are, and a new field must not either.
+- **A session lasts 12 hours** and counts only in the `Authorization` header. Signing out ends all sessions of the account.
+- **Failed sign-ins are limited** per name, like those of [moderators](#moderator-sessions).
+- **Moderators can see that an account was created or removed** (`OPERATOR_CREATED`, `OPERATOR_REMOVED`), because these
+  audit entries have no target. The entries for signing in and out are about the operator and are shown to no moderator.
+
+**An operator has no access to records through Vigil. This does not mean that they cannot read them.** Whoever controls
+the machine can [open the database](./private-data.md). An account is therefore useful for somebody who looks after the
+server without being a moderator, and no protection from whoever can run commands on it. Invitations, a list of moderator
+accounts and the rest of the role are planned in #39.
 
 ### What outlasts a role
 
@@ -1690,7 +1731,7 @@ that someone asks.
 Only the first is not a warning in the console. The server's log says why no copy is known, once for each reason. The path of
 the directory is there and in no answer.
 
-**Moderators see this, and users do not.** A user can do nothing about a backup, while a moderator can speak to whoever runs the
+**Moderators and [operators](#operator-accounts) see this, and users do not.** A user can do nothing about a backup, while a moderator can speak to whoever runs the
 server. It would also tell a user who is under pressure when the record could be lost for good. The health routes need no
 session, so they leave it out too, and an old backup does not make the server unready.
 

@@ -169,6 +169,19 @@ test("the steps name exactly what to change in the rules", () => {
   assert.equal(newRulesCommand({ ...BYPASS, id: "a b" }, "usr_1"), null);
 });
 
+test("the steps for apps run one command and go on with the file that it writes", () => {
+  const apps = { ...BYPASS, id: "gambling-apps", categories: [], app_category: "gambling", has_list: false };
+  const change = changeStep(apps);
+  assert.equal(change.code, "vigilctl block gambling-apps --policy policy.toml --out policy-apps.toml");
+  assert.match(change.text, /--app com\.example\.bets/);
+  const [fetch, sign] = publishSteps(apps);
+  assert.match(fetch.code, /--policy policy-apps\.toml --policy-out policy-next\.json/);
+  assert.match(fetch.text, /sign policy-apps\.toml without/);
+  assert.doesNotMatch(fetch.text, /nothing blocks it|raise policy_version by one yourself/);
+  assert.match(sign.code, /--policy policy-next\.json/);
+  assert.match(newRulesCommand(apps, "usr_1"), /--block gambling-apps --out policy-apps\.toml$/);
+});
+
 test("a choice without a list says that nothing blocks it yet", () => {
   const text = (choice) => publishSteps(choice)[0].text;
   assert.match(text({ ...BYPASS, has_list: false }), /nothing blocks it/);

@@ -328,11 +328,20 @@ fn category_list() -> Vec<u8> {
 }
 
 async fn send(h: &Harness, moderator: Option<&str>, call: &Call) -> StatusCode {
+    let session = moderator.map(|id| ("Authorization", bearer(&h.moderators[id].session)));
+    send_with(h, session.as_slice(), call).await
+}
+
+fn bearer(session: &str) -> String {
+    format!("Bearer {session}")
+}
+
+async fn send_with(h: &Harness, headers: &[(&str, String)], call: &Call) -> StatusCode {
     let mut request = h
         .http
         .request(call.method.clone(), format!("{}{}", h.base_url, call.path));
-    if let Some(id) = moderator {
-        request = request.bearer_auth(&h.moderators[id].session);
+    for (name, value) in headers {
+        request = request.header(*name, value);
     }
     if call.path.ends_with("/category-lists") {
         request = request.body(category_list());
@@ -734,7 +743,7 @@ fn matches_route(route: &str, path: &str) -> bool {
 }
 
 #[tokio::test]
-async fn every_moderator_route_refuses_anonymous_callers() {
+async fn every_moderator_route_refuses_anonymous_callers_and_operators() {
     let h = harness().await;
     let mut calls = acting_calls(&h, ACTING[0].0);
     calls.extend(reading_calls());
@@ -747,10 +756,25 @@ async fn every_moderator_route_refuses_anonymous_callers() {
             "no call covers {route}"
         );
     }
+    let operator = random();
+    let stored = h.state.db.in_transaction(|tx| {
+        tx.insert_operator("opr_1", "robin", &random(), T0)?;
+        tx.insert_operator_session(&operator, "opr_1", T0, T0 + 86_400)
+    });
+    stored.expect("operator session");
+    let signed_in = h.state.db.authenticate_operator_session(&operator, T0);
+    assert_eq!(signed_in.expect("session").as_deref(), Some("opr_1"));
+    let in_every_place = [
+        ("Authorization", bearer(&operator)),
+        ("X-Moderator-Token", operator.clone()),
+        ("Cookie", format!("vigil_session={operator}")),
+    ];
     for call in &calls {
-        let status = send(&h, None, call).await;
-        let (method, path) = (&call.method, &call.path);
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        for headers in [&[][..], &in_every_place] {
+            let status = send_with(&h, headers, call).await;
+            let (method, path) = (&call.method, &call.path);
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        }
     }
     assert_nothing_changed(&h);
 }

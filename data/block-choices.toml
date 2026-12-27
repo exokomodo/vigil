@@ -8,6 +8,7 @@
 # `ask_first` is a question for the ally and the user to settle before the rules are signed.
 #
 # A choice with a `switch` turns on that setting in `safesearch` instead, and needs no list.
+# One with an `app_category` blocks apps of that kind all day on every day, with a curfew in `apps.schedules`.
 
 schema_version = 1
 license = "CC0-1.0"
@@ -24,7 +25,15 @@ id = "gambling"
 name = "Gambling and sports betting"
 categories = ["gambling"]
 covers = "Websites for sports betting, casinos, poker, lotteries, bingo and paid fantasy sports."
-leaves_open = "Betting apps, games with paid chances, trading sites and apps, and bets made in a chat or in person. Searches for a place to bet as well, unless the browser extension is set to block them."
+leaves_open = "Betting apps, which are a choice of their own. Games with paid chances, trading sites and apps, and bets made in a chat or in person. Searches for a place to bet as well, unless the browser extension is set to block them."
+
+[[choices]]
+id = "gambling-apps"
+name = "Gambling apps on Android phones"
+app_category = "gambling"
+covers = "About 70 well-known betting apps, at every hour, on Android phones where Vigil is Device Owner. The app stays on the phone and cannot be opened. One that is installed later is blocked too."
+leaves_open = "Every betting app that is not on Vigil's short list, unless the rules name it. Apps on iPhones and computers. Betting websites, which are a choice of their own."
+ask_first = "Is there money or are there open bets in one of these apps? They cannot be reached there while the app is blocked. Take the money out first, or agree on how to reach it."
 
 [[choices]]
 id = "filter-bypass"

@@ -36,6 +36,9 @@ function listHtml(choice) {
     if (choice.switch) {
         return `<span class="badge badge-ok">No list needed</span> Vigil's browser extension blocks this.`;
     }
+    if (choice.app_category) {
+        return `<span class="badge badge-ok">No list needed</span> Vigil brings a short list of apps. An app that is not on it has to be named.`;
+    }
     return choice.has_list
         ? `<span class="badge badge-ok">List available</span>`
         : `<span class="badge badge-warn">No list yet</span> Nothing blocks this until somebody makes a list for it.`;
@@ -45,6 +48,8 @@ export function askFirstHtml(choice) {
     return choice.ask_first ? `<p><strong>Ask first:</strong> ${escapeHtml(choice.ask_first)}</p>` : "";
 }
 function nameInRules(choice) {
+    if (choice.app_category)
+        return `category:${choice.app_category}`;
     return choice.switch ? `safesearch.${choice.switch}` : choice.categories.join(", ");
 }
 /** What can be blocked, for people who do not know the names of categories. */

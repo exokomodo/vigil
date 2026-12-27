@@ -2,6 +2,17 @@
 <!-- Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution). -->
 <resources>
     <string name="vigil_device_admin_description">Enforces Vigil Tier 2 Device Owner Always-On VPN lockdown, Private DNS lock, and tamper accountability.</string>
+    <string name="status_title">Status</string>
+    <string name="status_protected">Protected. The filter and all of Vigil\'s locks are in place.</string>
+    <string name="status_not_protected">Not protected. The filter or a lock is missing. If this stays, tell your ally.</string>
+    <string name="status_unknown">Not known. Android does not say whether the filter and all locks are in place.</string>
+    <string name="status_not_set_up">Not protected. Vigil is not set up on this phone.</string>
+    <string name="status_last_contact">Last contact with your Vigil server: %1$s</string>
+    <string name="status_no_contact">No contact with your Vigil server is known yet.</string>
+    <string name="status_ally">Your ally: %1$s</string>
+    <string name="status_ally_unnamed">Your ally: the setup code gave no name.</string>
+    <string name="status_ally_key">ID of their key: %1$s</string>
+    <string name="status_ally_no_key">The ID of their key is not known.</string>
     <string name="filter_title">Filter</string>
     <string name="filter_no_internet">No internet right now</string>
     <string name="filter_working">Running. If a page or an app still does not open, check Wi-Fi and mobile data, or see the list below.</string>

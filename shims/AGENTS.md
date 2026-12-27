@@ -37,7 +37,8 @@ Swift.
 - **On Android, all TCP, and all UDP other than DNS, goes through `VigilRelay`**, whose decisions are made and applied in Rust. Never open a connection or send
   a datagram for an app in Kotlin. A change of the policy, the grants or their uses calls `recheck`, through `VigilRuntimeState.onChange`.
 - **On Android, send a DNS server only `forward_packet_b64`**, and give the app only what Rust returned for the answer.
-- **Report a packet dropped because it cannot be parsed**, through `VigilUnparsedPacketReporter`.
+- **Report a packet dropped because it cannot be parsed**, through `VigilUnparsedPacketReporter`. On Android, `isIcmpV6` names the one kind that
+  is dropped without a report.
 - **Bound a report that traffic can repeat with `VigilReportLimiter`.** The first of a kind is sent at once. Later
   ones are counted and sent together, at most once a minute for each kind.
 - **No policy means block, and say so.** A provider without a verified policy drops all traffic and reports it once,
@@ -108,7 +109,7 @@ make build/shims/android       # needs JDK 17, ANDROID_HOME with an NDK, and the
 make test/unit/shims/android   # needs JDK 17 and ANDROID_HOME
 ```
 
-- **Keep Android out of `VigilDeviceClient.kt`, `VigilAppBlocks.kt`, `VigilDecisions.kt`, `VigilDeviceOwnerLocks.kt`, `VigilDnsForwarder.kt`, `VigilFilterWatch.kt`, `VigilOtherProfiles.kt`, `VigilRelay.kt`, `VigilUsage.kt` and `VigilIpPacket.kt`.** The client takes the key, the server, the clocks and the health through
+- **Keep Android out of `VigilDeviceClient.kt`, `VigilAppBlocks.kt`, `VigilDecisions.kt`, `VigilDeviceOwnerLocks.kt`, `VigilDnsForwarder.kt`, `VigilFilterWatch.kt`, `VigilOtherProfiles.kt`, `VigilRelay.kt`, `VigilStatus.kt`, `VigilUsage.kt` and `VigilIpPacket.kt`.** The client takes the key, the server, the clocks and the health through
   interfaces, so the unit tests run it on a computer against the real `vigil-ffi`. What only Android can answer goes in
   `VigilHeartbeatReceiver.kt`, `VigilKeystoreKey.kt`, `VigilUsageAccess.kt`, `VigilAndroidApps.kt`, `VigilFilterNotice.kt`, `VigilAndroidRelease.kt` or one of the services, which no test covers.
 - **Change the stored state only through `change` in `VigilDeviceClient`.** The VPN service begins uses of grants while a

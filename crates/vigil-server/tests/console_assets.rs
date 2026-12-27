@@ -52,7 +52,8 @@ fn quoted_after<'a>(text: &'a str, start: &'a str) -> impl Iterator<Item = &'a s
 async fn every_file_of_the_console_comes_from_this_server() {
     let (_, _, console) = get("/").await;
     let (_, _, request_page) = get("/request/req_1").await;
-    let mut paths: Vec<String> = [&console, &request_page]
+    let (_, _, operator_page) = get("/operator").await;
+    let mut paths: Vec<String> = [&console, &request_page, &operator_page]
         .into_iter()
         .flat_map(|page| quoted_after(page, "src=\"").chain(quoted_after(page, "href=\"")))
         .map(str::to_owned)
@@ -79,6 +80,7 @@ async fn every_file_of_the_console_comes_from_this_server() {
     }
     assert!(paths.contains(&"/assets/passcode.js".to_owned()));
     assert!(paths.contains(&"/assets/request-details.js".to_owned()));
+    assert!(paths.contains(&"/assets/operator-status.js".to_owned()));
 }
 
 #[tokio::test]

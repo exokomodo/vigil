@@ -3,6 +3,7 @@
 **Today the operator can read nearly everything that the server stores.** The operator is whoever runs the machine,
 or can open the database file or a backup of it. Only offline secrets and the settings of alert channels are encrypted,
 and [with a key that the server has](./trust-and-keys.md#server-key-and-master-key).
+An [operator account](./server.md#operator-accounts) shows none of it, and takes nothing away from whoever has the machine.
 
 [#38](https://github.com/exokomodo/vigil/issues/38) plans to change that: devices and browsers would lock private data so that only the user and
 their moderators can open it. **None of it is built.** This page is the plan for what will be locked and what will

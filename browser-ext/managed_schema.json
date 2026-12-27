@@ -55,6 +55,10 @@
       "type": "boolean",
       "description": "Block video search on the search engines the extension knows."
     },
+    "block_unlisted_sites": {
+      "type": "boolean",
+      "description": "Open only sites that the Vigil daemon on this computer says may open, whatever the signed policy says. Without an answer nothing opens. For a device whose signed policy blocks unlisted sites."
+    },
     "dom_safe_mode_selectors": {
       "type": "array",
       "items": { "type": "string" },

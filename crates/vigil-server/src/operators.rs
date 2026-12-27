@@ -1,0 +1,328 @@
+//! Accounts for the people who run the server, and the only thing they can see: how the server is doing.
+//!
+//! An operator is not a moderator (#39). Their accounts and sessions are in tables of their own, so a route for
+//! moderators, users or devices cannot accept an operator's session even if it forgets a check, and the other way
+//! round. No route here may show anything about a user, name a moderator, assign anybody or change a password.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::api::{ApiError, extract_bearer_token, generate_random_token};
+use crate::backups::LastBackupResp;
+use crate::db::{Database, DbError, OperatorAccount, hash_password};
+use crate::keys::create_private_file;
+use crate::login::{SIGN_IN_LIMIT, SignInOutcome};
+use crate::metrics::{Readiness, readiness};
+use crate::rate_limit::RateLimit;
+
+/// How long an operator stays signed in (12 hours).
+const SESSION_TTL_SECS: u64 = 12 * 3_600;
+
+/// Longest sign-in name.
+const MAX_NAME_LEN: usize = 64;
+
+/// Audit entries of one kind that failed sign-ins to one account may cause.
+const LOGIN_AUDIT_LIMIT: RateLimit = RateLimit {
+    max_requests: 1,
+    window_secs: SIGN_IN_LIMIT.window_secs,
+};
+
+/// Why an operator account was not created. There is no account then.
+#[derive(Debug, thiserror::Error)]
+pub enum CreateOperatorError {
+    /// The file for the password is there already, or could not be written.
+    #[error("no account was created, because {} cannot be created: {source}", path.display())]
+    PasswordFile {
+        /// The file that was named.
+        path: PathBuf,
+        /// What went wrong.
+        source: std::io::Error,
+    },
+
+    /// The name cannot be used, or the database failed.
+    #[error(transparent)]
+    Db(#[from] DbError),
+}
+
+/// Create an operator who signs in with `name` and a random password, and return the ID of the account
+/// (`opr_...`). The password goes only into a new file that its owner alone can read. The database has its hash.
+///
+/// Only the command on the machine itself calls this. Whoever can run it can read the database anyway, so the
+/// account gives them nothing that they did not have.
+///
+/// # Errors
+///
+/// Returns [`CreateOperatorError::PasswordFile`] if the file exists or cannot be written, and
+/// [`CreateOperatorError::Db`] with [`DbError::Conflict`] if the name cannot be used or is taken, or with another
+/// [`DbError`] on failure.
+pub fn create_operator(
+    db: &Database,
+    name: &str,
+    password_file: &Path,
+    now: u64,
+) -> Result<String, CreateOperatorError> {
+    let is_allowed = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+    if name.is_empty() || name.len() > MAX_NAME_LEN || !name.chars().all(is_allowed) {
+        return Err(DbError::Conflict(format!(
+            "the name must be 1 to {MAX_NAME_LEN} letters, digits, dots, hyphens or underscores"
+        ))
+        .into());
+    }
+    let id = format!("opr_{}", Uuid::new_v4().simple());
+    let password = generate_random_token();
+    let password_hash = hash_password(&password)?;
+    // Before the account, so that there is never one whose password nobody has.
+    create_private_file(password_file, &format!("{password}\n")).map_err(|source| {
+        CreateOperatorError::PasswordFile {
+            path: password_file.to_owned(),
+            source,
+        }
+    })?;
+    let stored = db.in_transaction(|tx| {
+        tx.insert_operator(&id, name, &password_hash, now)?;
+        record_account_change(tx, "OPERATOR_CREATED", &id, now)
+    });
+    if let Err(err) = stored {
+        if let Err(left) = std::fs::remove_file(password_file) {
+            tracing::warn!(error = %left, "could not remove the file of an account that was not created");
+        }
+        return Err(err.into());
+    }
+    Ok(id)
+}
+
+/// Remove the operator who signs in with `name`, and end their sessions. Returns the ID of the account.
+///
+/// # Errors
+///
+/// Returns [`DbError::NotFound`] if there is no such operator, or another [`DbError`] on failure.
+pub fn remove_operator(db: &Database, name: &str, now: u64) -> Result<String, DbError> {
+    db.in_transaction(|tx| {
+        let id = tx
+            .delete_operator(name)?
+            .ok_or_else(|| DbError::NotFound("no operator has this name".to_owned()))?;
+        record_account_change(tx, "OPERATOR_REMOVED", &id, now)?;
+        Ok(id)
+    })
+}
+
+/// The entry has no target, which makes it one about the server itself: every moderator can see it.
+fn record_account_change(
+    tx: &crate::db::WriteTransaction<'_>,
+    action: &str,
+    operator_id: &str,
+    now: u64,
+) -> Result<(), DbError> {
+    tx.append_audit_log(
+        "operator",
+        "vigil-server",
+        action,
+        None,
+        &serde_json::json!({ "operator_id": operator_id }),
+        now,
+    )?;
+    Ok(())
+}
+
+pub(crate) fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/v1/operator/login", post(login))
+        .route("/api/v1/operator/logout", post(logout))
+        .route("/api/v1/operator/status", get(status))
+}
+
+/// Require an operator's session in the `Authorization` header, and return the ID of the operator. No cookie holds
+/// one, so another page cannot make a browser send it.
+fn authenticate_operator(state: &AppState, headers: &HeaderMap) -> Result<String, ApiError> {
+    let token = extract_bearer_token(headers)
+        .ok_or_else(|| ApiError::Unauthorized("missing operator session token".to_owned()))?;
+    state
+        .db
+        .authenticate_operator_session(&token, state.clock.now_unix_ts())?
+        .ok_or_else(|| ApiError::Unauthorized("invalid or expired operator session".to_owned()))
+}
+
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Deserialize)]
+struct OperatorLoginReq {
+    name: String,
+    password: String,
+}
+
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Serialize)]
+struct OperatorLoginResp {
+    token: String,
+    expires_at: u64,
+}
+
+async fn login(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<OperatorLoginReq>,
+) -> Result<Json<OperatorLoginResp>, ApiError> {
+    let now = state.clock.now_unix_ts();
+    let found = state.db.get_operator(&req.name)?;
+    let outcome = state
+        .password_checker
+        .attempt(
+            state.clock.as_ref(),
+            // Counted apart from a moderator whose email address is the same text.
+            &format!("operator {}", req.name),
+            req.password,
+            found
+                .as_ref()
+                .map(|operator| operator.password_hash.as_str()),
+        )
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let operator = match (outcome, found) {
+        (SignInOutcome::Accepted, Some(operator)) => operator,
+        (SignInOutcome::Limited, found) => {
+            record_refused_login(&state, found, "OPERATOR_LOGIN_LIMITED", now);
+            return Err(ApiError::TooManyRequests(format!(
+                "too many failed sign-ins for this name; try again within {} minutes",
+                SIGN_IN_LIMIT.window_secs / 60
+            )));
+        }
+        (_, found) => {
+            record_refused_login(&state, found, "OPERATOR_LOGIN_FAILED", now);
+            return Err(ApiError::Unauthorized(
+                "invalid name or password".to_owned(),
+            ));
+        }
+    };
+
+    let expires_at = now.saturating_add(SESSION_TTL_SECS);
+    let token = generate_random_token();
+    state.db.in_transaction(|tx| {
+        tx.insert_operator_session(&token, &operator.id, now, expires_at)?;
+        tx.append_audit_log(
+            "operator",
+            &operator.id,
+            "OPERATOR_LOGIN",
+            Some(&operator.id),
+            &serde_json::json!({ "expires_at": expires_at }),
+            now,
+        )?;
+        Ok::<_, DbError>(())
+    })?;
+    Ok(Json(OperatorLoginResp { token, expires_at }))
+}
+
+/// Record a refused sign-in to an existing account, at most once per window for each `action`. The write happens in
+/// the background, so the answer takes no longer than for a name without an account.
+fn record_refused_login(
+    state: &Arc<AppState>,
+    operator: Option<OperatorAccount>,
+    action: &'static str,
+    now: u64,
+) {
+    let Some(OperatorAccount { id, .. }) = operator else {
+        return;
+    };
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        if !state
+            .rate_limiter
+            .allow(action, &id, LOGIN_AUDIT_LIMIT, now)
+        {
+            return;
+        }
+        let details = serde_json::json!({ "window_secs": LOGIN_AUDIT_LIMIT.window_secs });
+        let recorded = state.db.append_audit_log(
+            "unauthenticated",
+            "unknown",
+            action,
+            Some(&id),
+            &details,
+            now,
+        );
+        if let Err(err) = recorded {
+            tracing::error!(operator_id = id, error = %err, "failed to record a refused sign-in");
+        }
+    });
+}
+
+#[derive(Debug, Serialize)]
+struct OperatorLogoutResp {
+    sessions_ended: usize,
+}
+
+/// End every session of the signed-in operator, so that one forgotten on another computer ends too.
+async fn logout(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<OperatorLogoutResp>, ApiError> {
+    let operator_id = authenticate_operator(&state, &headers)?;
+    let sessions_ended = state.db.in_transaction(|tx| {
+        let ended = tx.end_operator_sessions(&operator_id)?;
+        tx.append_audit_log(
+            "operator",
+            &operator_id,
+            "OPERATOR_LOGOUT",
+            Some(&operator_id),
+            &serde_json::json!({ "sessions_ended": ended }),
+            state.clock.now_unix_ts(),
+        )?;
+        Ok::<_, DbError>(ended)
+    })?;
+    Ok(Json(OperatorLogoutResp { sessions_ended }))
+}
+
+/// Alert deliveries since the server started, over all channels. Never says whose.
+#[derive(Debug, Serialize)]
+struct AlertCounts {
+    delivered: u64,
+    failed: u64,
+    dropped: u64,
+    waiting: usize,
+}
+
+/// Everything that an operator can see. States, counts, sizes and times of the server itself. A new field must not
+/// be about a user, a device or a moderator, not even as a number.
+#[derive(Debug, Serialize)]
+struct ServerStatusResp {
+    version: &'static str,
+    server_unix_ts: u64,
+    started_at: u64,
+    checks: Readiness,
+    /// Null before the first sweep.
+    last_sweep_at: Option<u64>,
+    database_bytes: u64,
+    alerts: AlertCounts,
+    last_backup: LastBackupResp,
+}
+
+/// Not recorded as a view, because it shows no record.
+async fn status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<ServerStatusResp>, ApiError> {
+    authenticate_operator(&state, &headers)?;
+    let last_backup = state.last_backup().await;
+    let now = state.clock.now_unix_ts();
+    let deliveries = state.dispatcher.delivery_stats();
+    Ok(Json(ServerStatusResp {
+        version: env!("CARGO_PKG_VERSION"),
+        server_unix_ts: now,
+        started_at: state.metrics.started_at(),
+        checks: readiness(&state),
+        last_sweep_at: state.metrics.last_sweep_at(),
+        database_bytes: state.db.size_bytes()?,
+        alerts: AlertCounts {
+            delivered: deliveries.delivered,
+            failed: deliveries.failed,
+            dropped: deliveries.dropped,
+            waiting: deliveries.waiting,
+        },
+        last_backup: LastBackupResp::new(last_backup, now),
+    }))
+}

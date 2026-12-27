@@ -19,6 +19,7 @@
 //! - The files that set that extension up in a browser (`extension_setup`);
 //! - Whether a browser runs without it (`extension_watch`);
 //! - Which app sessions a sample of the foreground starts, continues and ends (`app_sessions`);
+//! - Which process may be closed because its app is denied (`app_closing`);
 //! - The compiled list behind the policy's denied categories (`category_list`);
 //! - The check whether people on the device can become root (`health`);
 //! - The socket over which a Wayland session says what is in front (`session_link`), and how it finds out (`wayland`,
@@ -31,6 +32,7 @@
 //! - Hardened `systemd`, Polkit, and managed browser policy templates (`templates`).
 
 pub mod agent;
+pub mod app_closing;
 pub mod app_limits;
 pub mod app_sessions;
 pub mod browser_link;

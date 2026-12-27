@@ -47,7 +47,7 @@ continue with the [system resolver](#system-resolver). What it installs:
 | --- | --- |
 | `/usr/bin/vigil-daemon`, `/usr/bin/vigilctl` | The programs |
 | `/usr/lib/systemd/system/vigil-daemon.service` | The unit. It is not enabled or started until you do so |
-| `/usr/libexec/vigil-closer`, `vigil-closer.socket` and `vigil-closer@.service` beside the unit above | [A helper that can end programs](./architecture/platforms.md#the-helper-that-ends-programs). It is not used yet, so no app closes. Its socket starts and stops with the daemon, so do not enable it |
+| `/usr/libexec/vigil-closer`, `vigil-closer.socket` and `vigil-closer@.service` beside the unit above | [A helper that can end programs](./architecture/platforms.md#the-helper-that-ends-programs). The daemon [closes apps](./architecture/platforms.md#closing-apps-on-linux) with it. Its socket starts and stops with the daemon, so do not enable it |
 | `/usr/share/polkit-1/rules.d/50-vigil-lockdown.rules` | The Polkit rule. It needs Polkit 0.106 or later, which Ubuntu 22.04 does not have |
 | `/usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com` | An extension for [screen time in GNOME](#screen-time-in-a-wayland-session). It is off until a user turns it on |
 | `/etc/vigil/daemon.env` | The settings, readable by `root` only. Created once and never replaced |
@@ -144,7 +144,7 @@ anything by itself, an upgrade restarts the daemon, and removing it does not rel
 ### By hand
 
 The unit expects the program at `/usr/local/bin/vigil-daemon`, and the helper that can end programs at
-`/usr/local/libexec/vigil-closer`. The helper closes no app yet. Without it and its two units, the console says for a policy with strict limits that a part of Vigil is missing. Create the service account and its state directory.
+`/usr/local/libexec/vigil-closer`. The daemon closes apps with it that a strict limit denies. Without it and its two units, the console says for a policy with strict limits that a part of Vigil is missing. Create the service account and its state directory.
 `vigil-daemon`'s `nftables` table (`inet vigil`) exempts only the `_vigil` UID from direct outbound DNS/DoT blocks so the daemon can forward allowed queries to its configured upstream resolver and send signed heartbeats to `vigil-server`.
 
 ```sh
@@ -238,7 +238,7 @@ If you set the DNS server in `systemd-resolved` or NetworkManager instead, write
    vigilctl fetch-lists --policy policy.toml --policy-out policy-next.json --out lists.blk
    ```
 
-   `vigilctl block-choices` says in plain words what a policy can block. `vigilctl init-policy --block gambling` writes a starter policy that also blocks gambling and sports betting. In a policy that you have already, add `gambling` to `categories.deny`. [Which lists these are](#recommended-lists) is below. To make a list of your own, use a text file with one domain per line. `*.example.test` covers `example.test` and everything below it, and `example.test` covers only that name:
+   `vigilctl block-choices` says in plain words what a policy can block. `vigilctl init-policy --block gambling` writes a starter policy that also blocks gambling and sports betting. `vigilctl block gambling --policy policy.toml --out policy-new.toml` adds it to a policy that you have already. [Which lists these are](#recommended-lists) is below. To make a list of your own, use a text file with one domain per line. `*.example.test` covers `example.test` and everything below it, and `example.test` covers only that name:
 
    ```sh
    vigilctl compile-lists --input adult=adult.txt --input gambling=gambling.txt --out lists.blk
@@ -402,6 +402,7 @@ The [browser extension](./architecture/platforms.md#browser-extension) blocks pa
 From then on the Moderator is told when one of these browsers [runs without the extension](./architecture/platforms.md#browsers-without-the-extension), so set up every one that is installed, or remove it.
 
 - **Image and video search** can be turned off in the signed policy: `vigilctl init-policy --block image-search --block video-search`, or `block_image_search = true` and `block_video_search = true` under `[safesearch]` in a policy that you have already. The connected extension applies them without a change to the browser's settings. Update Vigil and the extension first, because older ones ignore them. The `strict` starter profile turns both on.
+- **When the ally starts or stops blocking unlisted sites**, print the settings file again for every browser. It has `block_unlisted_sites` while the policy of the device has that section, and the extension then opens nothing without an answer from Vigil. Nobody can sign such a policy yet.
 - **Other rules for the extension** (`domains_deny` and the others in `managed_schema.json`) belong in the same settings file, beside the keys.
 - **Other extensions can lose their helper programs** in the Chromium browsers, because `NativeMessagingUserLevelHosts` allows only those that an administrator installed. The browser integration of some password managers is one. An administrator can copy its file from the user's `NativeMessagingHosts` directory to the one that holds `org.exokomodo.vigil.json`. Do not take the setting out.
 - **Without the package**, install `vigil-browser-helper` from the release archive and pass its path with `--helper-path`.

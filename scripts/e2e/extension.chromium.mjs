@@ -49,6 +49,8 @@ export class Browser {
         // The browser runs in a namespace of the test, where its own sandbox cannot start.
         "--no-sandbox",
         "--no-first-run",
+        // The reading mode, which some browsers built on Chromium have without this.
+        "--enable-dom-distiller",
         "--disable-gpu",
         "--disable-background-networking",
         // Nobody clicks in this test.
