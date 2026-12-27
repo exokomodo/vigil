@@ -70,6 +70,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `grant_limits.rs` | Re-export of the grant limits in `vigil-core` |
 | `refusals.rs` | Bounded records of refused requests |
 | `category_lists.rs`, `db/category_lists.rs` | [Compiled lists of sites](#category-lists), from a moderator to devices |
+| `db/unlisted_sites.rs` | [Which devices can block unlisted sites](#rules-that-block-unlisted-sites), and whether they use the rules that say so |
 | `held_passcodes.rs`, `db/held_passcodes.rs` | Who holds a passcode for a device, handover and reminders |
 | `key_checks.rs`, `db/key_checks.rs` | [Key check-ups](#key-check-up-routes): challenges, answers and who holds which key |
 | `operators.rs`, `db/operators.rs` | [Accounts of the people who run the server](#operator-accounts), and what they see |
@@ -107,6 +108,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `enrollment_tokens` | Hashes of single-use device enrollment tokens |
 | `devices` | Public key, encrypted offline secret, tier, last heartbeat, state |
 | `device_moderator_pins` | Which moderator's key each device was given to pin at enrollment |
+| `device_policy_reports` | Whether each device is known to [block unlisted sites](#rules-that-block-unlisted-sites), and the digest of the policy that its last heartbeat named |
 | `policies` | Every published signed policy version |
 | `unlock_grants` | Signed grants |
 | `access_requests` | Exceptions requested for a device, by the device or by its user, and their outcome |
@@ -220,8 +222,7 @@ access request or a check-in (`DEVICE_FORM_BODY_LIMIT`). `tests/device_route_lim
   `vigil-core`). It answers with 409 and says what the moderator has to do. The first refusal of each user and reason in an
   hour is recorded as `ENROLLMENT_REFUSED`, [with the number of the others](#repeated-refusals).
 - **Rules with [`unlisted_sites`](./protocol.md#unlisted-sites)**, unless the request has `"enforces_unlisted_sites": true`.
-  The device would refuse the rules and filter almost nothing. Only the Linux daemon sends that, and no route stores such
-  rules yet. This is answered and recorded like the first case, and holds for `ios` and `macos` too, because MDM alone cannot
+  The device would refuse the rules and filter almost nothing. Only the Linux daemon sends that. This is answered and recorded like the first case, and holds for `ios` and `macos` too, because MDM alone cannot
   block every site that nobody listed.
 - **A request that cannot be read**, such as a wrong `offline_ikm_b64`, gets 400.
 
@@ -643,8 +644,8 @@ and no route can assign a moderator to a user who has none with an acting role.
 `POST /api/v1/mod/policies` returns 403 for a policy that names a device of another user, and 400 for one
 whose [app limits](./protocol.md#app-limits) or
 [sites left out of content analysis](./protocol.md#sites-that-content-analysis-leaves-out) are outside the bounds or
-whose `categories.list_bundle_sha256` is not a SHA-256 digest. This route and the next also return 400 for a policy with
-[`unlisted_sites`](./protocol.md#unlisted-sites), which only the Linux daemon can enforce yet, and for one whose version is
+whose `categories.list_bundle_sha256` is not a SHA-256 digest. This route and the next also return 400 for a policy whose
+[`unlisted_sites`](./protocol.md#unlisted-sites) is outside its bounds, and for one whose version is
 [far above the last](./protocol.md#anti-rollback).
 
 `POST /api/v1/mod/policies/compare` says what a new policy loosens and tightens, for a moderator who may publish it. It
@@ -653,6 +654,36 @@ its moderator has not published. The answer has one comparison for each latest p
 because a policy for all devices with a higher version also replaces the ones for a single device. It names the devices that
 did not report using that latest policy, those that keep it because the new version is not higher, and those that take
 policies from another moderator's key. It shows what a stored policy says, so it counts as a view of the record. The console names the server as the source; `vigilctl compare-policies` does the same without it.
+
+#### Rules that block unlisted sites
+
+`POST /api/v1/mod/policies` answers 409, and names the devices, if a policy with
+[`unlisted_sites`](./protocol.md#unlisted-sites) would reach a device that is not known to enforce it. Such a device would
+refuse the policy and keep the older one. Released devices, closed setups and devices that take another moderator's key do
+not count. A policy for a user without devices is stored, because a device that cannot enforce it is
+[refused when it enrolls](#enrollments-that-cannot-finish).
+
+It also answers 409 if nobody uploaded the list that `list_sha256` names for this user. Upload the list first, as the
+console does.
+
+A device is known to enforce the section if it said so when it enrolled, or if it enrolled as `linux` and an accepted
+heartbeat came from a release after 0.2.0. Both are what the device says about itself. A build between releases has the
+number of the last one, so a device that was updated to such a build, and enrolled before, has to enroll again.
+
+`unlisted_sites` on `/api/v1/mod/dashboard` and in a user's summary has an entry for each device that was neither released
+nor closed:
+
+| Field | Meaning |
+| --- | --- |
+| `enforces` | Whether the device is known to enforce the section |
+| `rules` | `null` if the latest rules for the device do not have it. Otherwise their version, `mode` and `starts_at` |
+| `rules.in_use` | Whether the last heartbeat named the digest of exactly these rules. `null` if it named none. Text that is no digest is not stored |
+| `rules.list_uploaded_at` | When the list of known sites was uploaded. `null` if the server does not have it |
+| `rules_unreadable` | Whether the server could not read the latest rules |
+
+The console shows "Blocked", "Learning", "Older rules" or "Unknown" from it. It cannot say "Blocked" for a device that is
+missing. Whoever runs the server can read the approved sites, which are in `domains.allow`. `vigilctl sign-policy` and
+the console say so before the policy is signed and published.
 
 #### Who is there for a user
 

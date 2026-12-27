@@ -10,7 +10,9 @@
 mod common;
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{ALLY, Link, T0, UPTIME, USER, World};
@@ -20,6 +22,8 @@ use vigil_core::{
     StarterProfileKind, TYPE_A, UnlistedSites, UnlistedSitesMode, build_query,
     build_starter_policy, sign_policy, verify_policy,
 };
+use vigil_daemon::extension_watch::ExtensionLook;
+use vigil_daemon::learning_week::LearningList;
 use vigil_daemon::status::saved_policy_version;
 use vigil_daemon::{DaemonAgent, StateStore};
 
@@ -416,4 +420,111 @@ async fn an_older_daemon_cannot_start_with_the_saved_policy_and_changes_nothing(
     let agent = world.restart(tmp.path(), T0 + 60).await.expect("restart");
     assert_blocks_the_rest(&agent).await;
     assert!(opens(&agent, "known.test").await);
+}
+
+/// Everything that is written to it.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().expect("log").extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The files directly in `dir` that contain one of `names`.
+fn files_with(dir: &Path, names: &[&str]) -> Vec<String> {
+    let files = fs::read_dir(dir)
+        .expect("directory")
+        .map(|file| file.expect("file"));
+    let holds = |file: &fs::DirEntry| {
+        let bytes = fs::read(file.path()).expect("read");
+        let text = String::from_utf8_lossy(&bytes);
+        names.iter().any(|name| text.contains(name))
+    };
+    let files = files.filter(holds);
+    files
+        .map(|file| file.file_name().into_string().expect("name"))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_names_of_a_learning_week_stay_in_a_file_of_their_own_and_end_with_the_policy() {
+    const NAMES: [&str; 2] = ["opened-site", "looked-up-name"];
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+
+    let (state, server) = (
+        tempfile::tempdir().expect("state"),
+        tempfile::tempdir().expect("server"),
+    );
+    let world = World::on_disk(&server.path().join("vigil.db"), &server.path().join("keys")).await;
+    let sites = known("known.test");
+    upload(&world, &sites);
+    let mut learning = policy(1, None, Some(&sites));
+    learning.unlisted_sites.as_mut().expect("section").starts_at = Some(T0 + 86_400);
+    world.store_policy(&learning, &world.moderator);
+
+    let mut agent = world.enroll(state.path()).await;
+    for uptime in [60, 120] {
+        agent.follow_learning_week(None, Some(&ExtensionLook::default()));
+        assert!(opens(&agent, "looked-up-name.test").await);
+        assert!(!opens(&agent, "denied.test").await);
+        let _ = agent.dns_proxy().page_host("opened-site.test");
+        agent.checkpoint();
+        heartbeat(&world, &mut agent, UPTIME + uptime).await;
+    }
+    agent.stop();
+    drop(agent);
+    assert_eq!(files_with(state.path(), &NAMES), ["learning-week.json"]);
+
+    // They are there after a restart.
+    let mut agent = world
+        .restart(state.path(), T0 + 180)
+        .await
+        .expect("restart");
+    let week = agent.dns_proxy().learning().week().expect("week");
+    let list = LearningList::new(&week, false);
+    assert_eq!(list.sites[0].name, "opened-site.test");
+    assert_eq!(list.lookups[0].name, "looked-up-name.test");
+    heartbeat(&world, &mut agent, 60).await;
+
+    publish(&world, 2, None, None);
+    heartbeat(&world, &mut agent, 120).await;
+    deliver(&mut agent).await;
+    assert_eq!(agent.active_policy_version(), 2);
+    assert!(agent.dns_proxy().learning().week().is_none());
+    assert_eq!(files_with(state.path(), &NAMES), [""; 0]);
+    assert_eq!(files_with(server.path(), &NAMES), [""; 0]);
+    let log = String::from_utf8(log.0.lock().expect("log").clone()).expect("text");
+    assert!(
+        log.contains("vigil") && !NAMES.iter().any(|name| log.contains(name)),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+async fn a_release_deletes_the_notes_of_the_learning_week() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let mut learning = policy(1, None, Some(&known("known.test")));
+    learning.unlisted_sites.as_mut().expect("section").starts_at = Some(T0 + 86_400);
+    world.store_policy(&learning, &world.moderator);
+    let mut agent = world.enroll(tmp.path()).await;
+    let file = tmp.path().join("learning-week.json");
+    assert!(file.exists());
+    world.release(agent.device_id());
+    heartbeat(&world, &mut agent, UPTIME + 60).await;
+    assert!(agent.is_released());
+    assert!(agent.dns_proxy().learning().week().is_none() && !file.exists());
 }

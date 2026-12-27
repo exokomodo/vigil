@@ -137,6 +137,11 @@ impl Harness {
     }
 
     async fn heartbeat(&self, seq: u64) -> StatusCode {
+        self.heartbeat_from("0.2.0", "", seq).await
+    }
+
+    /// A heartbeat from a daemon with this version, which names this digest of its policy.
+    async fn heartbeat_from(&self, client_version: &str, digest: &str, seq: u64) -> StatusCode {
         let now = self.clock.now_unix_ts();
         let payload = HeartbeatPayload {
             device_id: self.device.clone(),
@@ -144,10 +149,10 @@ impl Harness {
             device_unix_ts: now,
             monotonic_uptime_sec: 100 + seq,
             active_policy_version: 0,
-            active_policy_sha256: String::new(),
+            active_policy_sha256: digest.to_owned(),
             platform: "linux".to_owned(),
             os_version: "6.12".to_owned(),
-            client_version: "0.2.0".to_owned(),
+            client_version: client_version.to_owned(),
             protection_tier: ProtectionTier::Tier2Hardened,
             health_flags: HealthFlags::healthy(),
             counters_since_last: TelemetryCounters::default(),
@@ -628,20 +633,195 @@ async fn counters_dates_and_a_restored_backup_are_not_too_far() {
     assert_eq!(restored.latest_version().await, Some(20_261_226_143_001));
 }
 
-/// No route stores a policy with `unlisted_sites` yet, so these are written to the database.
-#[tokio::test]
-async fn a_device_that_cannot_block_unlisted_sites_does_not_use_up_its_token() {
-    let h = harness().await;
-    let mut listed = policy(2, None);
+fn listed(version: u64, device_id: Option<&str>) -> PolicyBundle {
+    let mut listed = policy(version, device_id);
     listed.unlisted_sites = Some(UnlistedSites {
         mode: UnlistedSitesMode::ApprovedOnly,
         list_sha256: "a".repeat(64),
-        starts_at: None,
+        starts_at: Some(T0 + 7 * 86_400),
         part_hosts: Vec::new(),
         step_hosts: Vec::new(),
     });
+    listed
+}
+
+impl Harness {
+    /// The server has the list that [`listed`] names.
+    fn has_known_sites(&self) {
+        let digest = "a".repeat(64);
+        let stored = self
+            .state
+            .db
+            .in_transaction(|tx| tx.insert_category_list(SAM, &digest, (b"list", 1), PINNED, T0));
+        assert!(stored.expect("list"));
+    }
+
+    /// What the dashboard says about unlisted sites on the enrolled device.
+    async fn unlisted_status(&self) -> Value {
+        let url = format!("{}/api/v1/mod/dashboard", self.base);
+        let request = self.http.get(url).bearer_auth(&self.pinned_session);
+        let body: Value = request
+            .send()
+            .await
+            .expect("send")
+            .json()
+            .await
+            .expect("json");
+        let found = body["unlisted_sites"].as_array().expect("list");
+        let status = found
+            .iter()
+            .find(|s| s["device_id"] == self.device.as_str());
+        status.expect("device").clone()
+    }
+
+    /// Try to publish, and return the answer too.
+    async fn publish_text(&self, envelope: &Value) -> (StatusCode, String) {
+        let url = format!("{}/api/v1/mod/policies", self.base);
+        let request = self.http.post(url).bearer_auth(&self.pinned_session);
+        let response = request.json(envelope).send().await.expect("send");
+        (response.status(), response.text().await.expect("text"))
+    }
+}
+
+#[tokio::test]
+async fn rules_about_unlisted_sites_are_only_for_devices_that_can_enforce_them() {
+    let h = harness().await;
+    let mine = Some(h.device.as_str());
+    let signed = |policy: &PolicyBundle| {
+        serde_json::to_value(sign_policy(policy, &h.pinned).expect("sign")).expect("json")
+    };
+    // Neither a device that said nothing nor one from before the section gets such rules.
+    for version in ["0.2.0", "", "later"] {
+        for device in [None, mine] {
+            let (status, body) = h.publish_text(&signed(&listed(1, device))).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{version}: {body}");
+            assert!(
+                body.contains(&h.device) && body.contains("laptop"),
+                "{body}"
+            );
+        }
+        h.clock.advance(1);
+        let seq = h.clock.now_unix_ts() - T0;
+        assert_eq!(h.heartbeat_from(version, "", seq).await, StatusCode::OK);
+    }
+    let status = h.unlisted_status().await;
+    assert_eq!(status["enforces"], false);
+    assert!(status["rules"].is_null() && status["rules_unreadable"] == false);
+    assert_eq!(h.latest_version().await, None, "nothing was stored");
+
+    // An update is seen in a heartbeat, and only an accepted one counts.
+    assert_eq!(
+        h.heartbeat_from("0.3.0", "", 1).await,
+        StatusCode::CONFLICT,
+        "replayed"
+    );
+    assert_eq!(h.unlisted_status().await["enforces"], false);
+    assert_eq!(h.heartbeat_from("0.3.0", "", 10).await, StatusCode::OK);
+    let rules = listed(1, None);
+    let (status, body) = h.publish_text(&signed(&rules)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("Upload the list"), "{body}");
+    h.has_known_sites();
+    let (status, body) = h.publish_text(&signed(&rules)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(h.latest_version().await, Some(1));
+
+    // The device goes by the older rules until its heartbeat names the new ones.
+    let state = h.unlisted_status().await;
+    assert_eq!(
+        state["rules"],
+        json!({
+            "policy_version": 1,
+            "mode": "approved_only",
+            "starts_at": T0 + 7 * 86_400,
+            "in_use": null,
+            "list_uploaded_at": T0,
+        })
+    );
+    let digest = h.state.db.get_latest_policy(SAM, mine).expect("db");
+    let digest = digest.expect("policy").payload_sha256;
+    for (seq, named, in_use) in [
+        (11, "b".repeat(64), json!(false)),
+        (12, digest.to_uppercase(), json!(true)),
+        (13, "https://site.example/".to_owned(), json!(null)),
+        (14, format!("{digest}0"), json!(null)),
+    ] {
+        assert_eq!(h.heartbeat_from("0.3.0", &named, seq).await, StatusCode::OK);
+        assert_eq!(
+            h.unlisted_status().await["rules"]["in_use"],
+            in_use,
+            "{named}"
+        );
+    }
+
+    // Rules for one device do not wait for the others, and a released device holds up nobody.
+    h.add_device("dev_phone", T0, 3_600);
+    let refused = h.publish(true, &listed(2, None)).await;
+    assert_eq!(refused, StatusCode::CONFLICT);
+    let refused = h.publish(true, &listed(2, Some("dev_phone"))).await;
+    assert_eq!(refused, StatusCode::CONFLICT);
+    let own = listed(2, mine);
+    assert_eq!(h.publish(true, &own).await, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn rules_about_unlisted_sites_need_the_right_signature_and_role() {
+    let h = harness().await;
+    assert_eq!(h.heartbeat_from("0.3.0", "", 1).await, StatusCode::OK);
+    let rules = listed(1, None);
+    h.has_known_sites();
+    let stranger = sign_policy(&rules, &ModeratorKeypair::generate()).expect("sign");
+    let (status, _) = h
+        .publish_text(&serde_json::to_value(stranger).expect("json"))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // The other moderator's own key is right for them, and no device takes it.
+    assert_eq!(h.publish(false, &rules).await, StatusCode::CONFLICT);
+    let db = &h.state.db;
+    db.create_user("usr_other", "usr_other", None, T0)
+        .expect("user");
+    let mut foreign = rules.clone();
+    foreign.user_id = "usr_other".to_owned();
+    assert_eq!(h.publish(true, &foreign).await, StatusCode::FORBIDDEN);
+    let unknown = listed(1, Some("dev_unknown"));
+    assert_eq!(h.publish(true, &unknown).await, StatusCode::FORBIDDEN);
+
+    db.create_moderator("mod_viewer", "v", "v", "v", "v", "v", T0)
+        .expect("moderator");
+    db.assign_moderator("mod_viewer", SAM, "viewer", T0)
+        .expect("assign");
+    let session = random();
+    db.create_moderator_session(&session, "mod_viewer", T0, T0 + 60)
+        .expect("session");
+    for session in [Some(session), None] {
+        let request = h
+            .http
+            .post(format!("{}/api/v1/mod/policies/compare", h.base));
+        let request = request.json(&json!({ "policy": rules }));
+        let is_viewer = session.is_some();
+        let request = match session {
+            Some(session) => request.bearer_auth(session),
+            None => request,
+        };
+        let status = request.send().await.expect("send").status();
+        let expected = if is_viewer {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::UNAUTHORIZED
+        };
+        assert_eq!(status, expected);
+    }
+    assert_eq!(h.latest_version().await, None);
+    assert_eq!(h.publish(true, &rules).await, StatusCode::CREATED);
+}
+
+/// The device of the harness cannot enforce such rules, so they are written to the database.
+#[tokio::test]
+async fn a_device_that_cannot_block_unlisted_sites_does_not_use_up_its_token() {
+    let h = harness().await;
+    let listed = listed(2, None);
     let refused = h.publish(true, &listed).await;
-    assert_eq!(refused, StatusCode::BAD_REQUEST);
+    assert_eq!(refused, StatusCode::CONFLICT);
     let db = &h.state.db;
     let token = |moderator: &str| {
         let token = random();
@@ -678,6 +858,11 @@ async fn a_device_that_cannot_block_unlisted_sites_does_not_use_up_its_token() {
     assert_eq!(status, StatusCode::CREATED);
     let payload = body["initial_policy"]["payload_jcs"].as_str();
     assert!(payload.expect("policy").contains("unlisted_sites"));
+    let enrolled = db.list_devices_for_user(SAM).expect("devices");
+    let status = db.unlisted_sites_status(&enrolled).expect("status");
+    for found in status {
+        assert_eq!(found.enforces, found.device_id != h.device);
+    }
     let (status, _) = h.enroll(&first, Some(json!(true))).await;
     assert_eq!(status, StatusCode::CONFLICT, "the token is used up");
 

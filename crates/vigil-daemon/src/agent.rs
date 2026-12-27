@@ -587,6 +587,12 @@ impl DaemonAgent {
             }
             result => result?,
         };
+        if let Some(store) = &self.store {
+            let now = self.clock.high_water_unix_ts();
+            self.dns_proxy
+                .learning()
+                .resume(store, &verified.policy, now);
+        }
         if let Err(err) = self.adopt_policy(envelope, verified) {
             // The watchdog reports this with the first heartbeat, and keeps trying.
             tracing::error!(error = %err, "could not load the firewall rules");
@@ -841,6 +847,10 @@ impl DaemonAgent {
         self.remove_unused_lists(&verified.policy);
         self.pending_events.extend(events);
         self.dns_proxy
+            .learning()
+            .follow_policy(&verified.policy, now);
+        self.save_learning_week(false);
+        self.dns_proxy
             .update_policy(verified.policy.clone(), self.active_grants.clone(), lists);
         self.active_policy_sha256 = verified.payload_sha256_hex;
         let user_id = verified.policy.user_id.clone();
@@ -853,6 +863,30 @@ impl DaemonAgent {
         self.policy_envelope = Some(envelope);
         self.save(false);
         Ok(firewall?)
+    }
+
+    /// Bring the notes of the learning week up to date on the disk, or remove them there. Whatever fails is tried again.
+    fn save_learning_week(&self, is_last: bool) {
+        let now = self.clock.high_water_unix_ts();
+        let learning = self.dns_proxy.learning();
+        if let Err(err) = learning.save(self.store.as_deref(), now, is_last) {
+            tracing::warn!(error = %err, "could not save the notes of the learning week");
+        }
+    }
+
+    /// Look for reasons why the notes of the learning week can lack something, before each [`Self::checkpoint`].
+    /// `computer_up_secs` is how long the computer has been on, if that is known. `look` is `None` if the daemon has no
+    /// socket for the browser extension.
+    pub fn follow_learning_week(
+        &self,
+        computer_up_secs: Option<u64>,
+        look: Option<&ExtensionLook>,
+    ) {
+        let lacks_extension = look.is_none_or(ExtensionLook::lacks_extension);
+        let now = self.clock.high_water_unix_ts();
+        self.dns_proxy
+            .learning()
+            .follow(computer_up_secs, lacks_extension, now);
     }
 
     /// Remove the delivered lists that `policy` does not use, once all of its own are here.
@@ -1174,6 +1208,7 @@ impl DaemonAgent {
             self.usage_unsaved = false;
             self.save(false);
         }
+        self.save_learning_week(false);
     }
 
     /// Count the time since the last sample, by the monotonic clock at `monotonic_secs`, for what
@@ -1602,6 +1637,7 @@ impl DaemonAgent {
     pub fn stop(&mut self) {
         self.collect_telemetry();
         self.save(true);
+        self.save_learning_week(true);
     }
 
     /// Whether a verified release ended enforcement, now or before a restart.
@@ -2585,6 +2621,8 @@ impl DaemonAgent {
     fn end_enforcement(&mut self) -> Result<(), DaemonError> {
         self.firewall.clean_teardown()?;
         self.dns_proxy.stop_filtering();
+        self.dns_proxy.learning().forget();
+        self.save_learning_week(true);
         self.unenrolled = true;
         Ok(())
     }

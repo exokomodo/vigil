@@ -10,6 +10,7 @@ use vigil_core::{
     UnlistedSitesMode, UnlockGrant, build_query, build_starter_policy, extract_alias_targets,
 };
 use vigil_daemon::category_list::PolicyLists;
+use vigil_daemon::learning_week::{Gap, LearningList, NotedName};
 use vigil_daemon::{DnsProxy, DnsProxyError, UpstreamResolver};
 
 const NOW: u64 = 1_797_600_000;
@@ -365,4 +366,90 @@ async fn the_first_week_ends_at_its_time_and_when_the_clock_is_not_trusted() {
         proxy.set_clock_health(before);
         assert!(opens(&proxy, "unlisted.test").await);
     }
+}
+
+#[tokio::test]
+async fn the_learning_week_notes_only_what_blocking_would_change() {
+    let (mut policy, lists) = policy_and_lists();
+    policy.unlisted_sites.as_mut().expect("section").starts_at = Some(NOW + 1_000);
+    let clock = |trusted_now| ClockHealth::Verified { trusted_now };
+    let proxy =
+        DnsProxy::new(policy.clone(), clock(NOW + 60), Arc::new(Aliases)).with_server_host(SERVER);
+    let start = |lists| {
+        proxy.learning().follow_policy(&policy, NOW + 60);
+        proxy.update_policy(policy.clone(), Vec::new(), lists);
+    };
+    start(lists);
+    // Known bad sites stay blocked, also behind an alias, and SafeSearch stays on.
+    assert_opens(
+        &proxy,
+        &[
+            "looked-up.test",
+            "to-cdn.example",
+            "known.test",
+            "approved.test",
+            "img.test",
+            SERVER,
+        ],
+        &[
+            "denied.test",
+            "adult.test",
+            "to-denied.example",
+            "dns.google",
+        ],
+    )
+    .await;
+    let safe = ask(&proxy, SEARCH, TYPE_A).await;
+    assert_eq!(
+        extract_alias_targets(&safe).expect("targets"),
+        [SEARCH_ANSWER]
+    );
+    for host in [
+        "opened.test",
+        "known.test",
+        "img.test",
+        "denied.test",
+        SERVER,
+    ] {
+        let _ = proxy.page_host(host);
+    }
+
+    let list = |proxy: &DnsProxy| LearningList::new(&proxy.learning().week().expect("week"), true);
+    let names = |noted: &[NotedName]| {
+        noted
+            .iter()
+            .map(|noted| noted.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let found = list(&proxy);
+    // A part can only be opened later if the ally approves it.
+    assert_eq!(names(&found.sites), ["img.test", "opened.test"]);
+    assert_eq!(
+        names(&found.lookups),
+        ["looked-up.test", "to-cdn.example", SEARCH]
+    );
+    assert!(found.complete);
+
+    // Nobody can tell without the list, and a clock that is not trusted ends the week.
+    start(PolicyLists {
+        known_sites: None,
+        ..policy_and_lists().1
+    });
+    assert_opens(&proxy, &["cannot-tell.test"], &[]).await;
+    proxy.set_clock_health(ClockHealth::Tampered {
+        trusted_now: NOW + 70,
+        detected_wall_ts: NOW,
+        reason: ClockTamperReason::WallClockMovedBackwards,
+    });
+    assert_opens(&proxy, &[], &["cannot-tell.test"]).await;
+    // The week is over.
+    proxy.set_clock_health(clock(NOW + 1_000));
+    assert_opens(&proxy, &[], &["late.test"]).await;
+    let _ = proxy.page_host("late.test");
+    let after = list(&proxy);
+    assert_eq!(
+        (&after.sites, &after.lookups),
+        (&found.sites, &found.lookups)
+    );
+    assert_eq!(after.gaps, [Gap::ListMissing, Gap::ClockNotTrusted].into());
 }

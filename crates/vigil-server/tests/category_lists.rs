@@ -137,8 +137,7 @@ impl Harness {
         self.store(device_id, version, digest, None);
     }
 
-    /// Store a policy that names a category list and perhaps a list of known sites. No route accepts the second kind
-    /// yet.
+    /// Store a policy that names a category list and perhaps a list of known sites.
     fn store(&self, device_id: Option<&str>, version: u64, digest: &str, known: Option<&str>) {
         let mut policy =
             build_starter_policy(StarterProfileKind::Standard, "pol", SAM, None, T0, 10);

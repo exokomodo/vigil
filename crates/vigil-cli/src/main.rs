@@ -28,8 +28,8 @@ use vigil_core::{
     blocked_help_site, build_starter_policy, check_grant_limits, check_policy_limits,
     check_policy_version_step, compute_response_code, denied_exact_names, denied_help_sites,
     keep_help_sites_open, moderator_key_json, moderator_key_text, parse_moderator_key,
-    refuse_unlisted_sites, render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum,
-    validate_device_id, validate_https_url, validate_sha256_hex, validate_web_url, verify_policy,
+    render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum, validate_device_id,
+    validate_https_url, validate_sha256_hex, validate_web_url, verify_policy_with_unlisted_sites,
 };
 use zeroize::Zeroizing;
 
@@ -220,6 +220,10 @@ enum Commands {
         #[arg(long)]
         category_list: Option<PathBuf>,
 
+        /// The compiled list that `unlisted_sites` names. A warning says if it is another one, or holds no known sites.
+        #[arg(long)]
+        known_sites: Option<PathBuf>,
+
         /// The policy that this one replaces, signed or not. What the new one loosens and tightens is printed
         /// before it is signed.
         #[arg(long)]
@@ -329,7 +333,8 @@ enum Commands {
     /// Download the recommended lists of sites, check them and compile them into one `lists.blk`.
     FetchLists(fetch_lists::FetchLists),
 
-    /// Compile the list of known sites, for rules that block every site that nobody listed. No policy can use it yet.
+    /// Compile the list of known sites, for rules that block every site that nobody listed. Its digest goes into
+    /// `unlisted_sites.list_sha256`.
     CompileKnownSites(known_sites::CompileKnownSites),
 
     /// Verify a compiled `lists.blk` artifact's magic, SHA-256 payload digest, and optional lookup.
@@ -557,12 +562,14 @@ fn run(cli: Cli) -> Result<(), String> {
             policy,
             key,
             category_list,
+            known_sites,
             replaces,
             out,
         } => cmd_sign_policy(
             &policy,
             &key,
             category_list.as_deref(),
+            known_sites.as_deref(),
             replaces.as_deref(),
             out.as_deref(),
         ),
@@ -919,6 +926,7 @@ fn cmd_sign_policy(
     policy_path: &Path,
     key: &KeySource,
     category_list: Option<&Path>,
+    known_sites: Option<&Path>,
     replaces: Option<&Path>,
     out: Option<&Path>,
 ) -> Result<(), String> {
@@ -938,8 +946,6 @@ fn cmd_sign_policy(
         validate_sha256_hex(digest)
             .map_err(|e| format!("invalid categories.list_bundle_sha256: {e}"))?;
     }
-    refuse_unlisted_sites(policy)
-        .map_err(|e| format!("not signed: {e}, and neither can any device"))?;
     check_policy_limits(policy).map_err(|e| {
         format!("the server will not accept this policy: {e}. Fix the limit and sign again")
     })?;
@@ -954,6 +960,9 @@ fn cmd_sign_policy(
         format!("the server will not accept this policy: {e}{hint}")
     })?;
     if let Some(warning) = category_warning(policy, category_list)? {
+        eprintln!("warning: {warning}");
+    }
+    for warning in known_sites::warnings(policy, known_sites)? {
         eprintln!("warning: {warning}");
     }
     block_choices::ask_first(policy)?;
@@ -1019,7 +1028,7 @@ fn cmd_verify_policy(
     let public_key = load_public_key(pubkey_arg)?;
     let mut guard = PolicyVersionGuard::new(min_version.unwrap_or(0), None);
     // Whom the policy is for is part of the output, for the reader to judge.
-    let named = verify_policy(&envelope, &public_key)
+    let named = verify_policy_with_unlisted_sites(&envelope, &public_key)
         .map_err(|e| format!("policy verification failed: {e}"))?
         .policy;
     let target = PolicyTarget {
@@ -1027,7 +1036,7 @@ fn cmd_verify_policy(
         device_id: named.device_id.as_deref(),
     };
     let verified = guard
-        .verify_and_apply(&envelope, &public_key, target, now)
+        .verify_and_apply_with_unlisted_sites(&envelope, &public_key, target, now)
         .map_err(|e| format!("policy verification failed: {e}"))?;
 
     let summary = VerifySummary {

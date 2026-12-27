@@ -29,6 +29,7 @@
 //! - Samples of the foreground app and idle state, for usage reports (`usage`);
 //! - Pictures of that time for a desktop bar (`usage_chart`);
 //! - Today's time by category, for the user's own desktop (`usage_today`);
+//! - What a policy will block after its learning week, for the user to go through with their ally (`learning_week`);
 //! - Hardened `systemd`, Polkit, and managed browser policy templates (`templates`).
 
 pub mod agent;
@@ -54,6 +55,7 @@ pub mod held_process;
 #[path = "held_process_elsewhere.rs"]
 pub mod held_process;
 pub mod journal;
+pub mod learning_week;
 pub mod limit_watch;
 pub mod macos;
 pub mod outbox;

@@ -68,9 +68,14 @@ mod record_views;
 
 pub use record_views::{ModeratorViews, RecordKind, VIEW_WINDOW_DAYS};
 
+mod unlisted_sites;
 mod usage;
 mod user_sign_in;
 mod weekly_reviews;
+
+pub use unlisted_sites::{
+    UnlistedSitesRules, UnlistedSitesStatus, version_enforces_unlisted_sites,
+};
 
 pub use usage::{
     DueWeeklyDigest, TimeUseDay, UsageDevice, UsageQuery, UsageSummary, WEEKLY_DIGEST_GIVE_UP_SECS,
@@ -1593,6 +1598,7 @@ impl Database {
         tx.execute_batch(alert_retries::SCHEMA)?;
         tx.execute_batch(backup_watch::SCHEMA)?;
         tx.execute_batch(weekly_reviews::SCHEMA)?;
+        tx.execute_batch(unlisted_sites::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {
             step(&tx)?;

@@ -10,9 +10,10 @@ use std::thread;
 
 use serde_json::Value;
 use vigil_core::{
-    AppCategory, Challenge, CosignedEnvelope, GrantScope, KeyCheckChallenge, ModeratorKeypair,
-    ModeratorPublicKey, OfflineAction, OfflineSecret, OfflineVerifier, PolicyBundle,
-    ReleaseKeyHolders, SignedEnvelope, blocks_app_category, verify_grant, verify_key_holder_change,
+    AppCategory, BlocklistBuilder, BlocklistRef, Challenge, CosignedEnvelope, GrantScope,
+    KeyCheckChallenge, ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret,
+    OfflineVerifier, PolicyBundle, ReleaseKeyHolders, SignedEnvelope, blocks_app_category,
+    verify_grant, verify_key_holder_change, verify_policy, verify_policy_with_unlisted_sites,
     verify_release,
 };
 
@@ -1126,11 +1127,32 @@ fn cli_makes_no_release_with_one_signature() {
 }
 
 #[test]
-fn cli_compares_unlisted_sites_but_does_not_sign_them() {
+fn cli_signs_unlisted_sites_and_says_what_that_means() {
     let dir = unique_temp_dir("unlisted-sites");
     let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
-    let [key, plain, listed] = ["key.json", "plain.toml", "listed.toml"].map(path);
-    run_ok(&["keygen", "--out", &key]);
+    let names = [
+        "key.json",
+        "plain.toml",
+        "listed.toml",
+        "known.blk",
+        "bets.blk",
+        "signed.json",
+        "public",
+    ];
+    let [key, plain, listed, known, bets, signed, public] = names.map(path);
+    run_ok(&["keygen", "--out", &key, "--pub-out", &public]);
+    let mut digests = Vec::new();
+    for (file, category) in [(&known, "known-site"), (&bets, "gambling")] {
+        let mut builder = BlocklistBuilder::new();
+        builder.add_rule("shop.example", category).expect("rule");
+        let bytes = builder.build().expect("list");
+        digests.push(
+            BlocklistRef::parse(&bytes)
+                .expect("list")
+                .payload_sha256_hex(),
+        );
+        fs::write(file, bytes).expect("write list");
+    }
     let base = r#"
 policy_id = "pol_listed"
 policy_version = 1
@@ -1139,15 +1161,66 @@ issued_at = 1797532800
 not_before = 1797532800
 expires_at = 1800124800
 "#;
-    let digest = "a".repeat(64);
-    let section = format!("[unlisted_sites]\nmode = \"known_sites\"\nlist_sha256 = \"{digest}\"\n");
+    let write = |digest: &str, more: &str| {
+        let section = format!(
+            "{base}[unlisted_sites]\nmode = \"known_sites\"\nlist_sha256 = \"{digest}\"\n{more}"
+        );
+        fs::write(&listed, section).expect("write policy");
+    };
+    let sign = |more: &[&str]| {
+        let mut args = vec![
+            "sign-policy",
+            "--policy",
+            &listed,
+            "--key",
+            &key,
+            "--out",
+            &signed,
+        ];
+        args.extend(more);
+        run_shown(&args).1
+    };
     fs::write(&plain, base).expect("write policy");
-    fs::write(&listed, format!("{base}{section}")).expect("write policy");
     run_ok(&["sign-policy", "--policy", &plain, "--key", &key]);
-    assert_refused(
-        &["sign-policy", "--policy", &listed, "--key", &key],
-        "unlisted_sites",
+
+    write(&digests[0], "");
+    let said = sign(&["--known-sites", &known]);
+    for part in [
+        "Only the Linux daemon",
+        "whoever runs the server can read",
+        "starts as soon as",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(
+        !said.contains("--known-sites") && !said.contains("another list"),
+        "{said}"
     );
+    let shown = run_ok(&["verify-policy", "--envelope", &signed, "--pubkey", &public]);
+    assert!(shown.contains("pol_listed"), "{shown}");
+    let envelope = fs::read_to_string(&signed).expect("signed");
+    let envelope: SignedEnvelope = serde_json::from_str(&envelope).expect("envelope");
+    let pinned = ModeratorPublicKey::from_base64url(&fs::read_to_string(&public).expect("key"));
+    let pinned = pinned.expect("key");
+    assert!(verify_policy_with_unlisted_sites(&envelope, &pinned).is_ok());
+    assert!(
+        verify_policy(&envelope, &pinned).is_err(),
+        "an older client would accept it"
+    );
+
+    assert!(sign(&[]).contains("Pass the list with --known-sites"));
+    assert!(sign(&["--known-sites", &bets]).contains(&digests[1]));
+    write(&digests[1], "starts_at = 1798137600\n");
+    let said = sign(&["--known-sites", &bets]);
+    assert!(
+        said.contains("starts 168 hours after") && said.contains("no known sites"),
+        "{said}"
+    );
+    write(&digests[0], "starts_at = 1799000000\n");
+    let refused = ["sign-policy", "--policy", &listed, "--key", &key];
+    assert_refused(&refused, "14 days");
+    write(&digests[0], "");
+
     let changes = run_ok(&["compare-policies", "--old", &listed, "--new", &plain]);
     let loosened = changes.split("loosens:").nth(1).expect("loosens");
     assert!(

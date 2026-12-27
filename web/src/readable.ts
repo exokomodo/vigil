@@ -92,6 +92,24 @@ export interface CategoryCoverage {
   list_uploaded_at: number | null;
 }
 
+/** Whether a device can block every site that nobody listed, and whether it uses the rules that say so. */
+export interface UnlistedSitesStatus {
+  device_id: string;
+  // Whether the device is known to be able to.
+  enforces: boolean;
+  // `null` if the latest rules for it do not block unlisted sites.
+  rules: {
+    policy_version: number;
+    mode: string;
+    starts_at: number | null;
+    // `null` if the last heartbeat did not say which rules are in use.
+    in_use: boolean | null;
+    // `null` if the server does not have the list of known sites.
+    list_uploaded_at: number | null;
+  } | null;
+  rules_unreadable: boolean;
+}
+
 export interface LimitEnforcement {
   device_id: string;
   reported_at: number;
@@ -487,6 +505,44 @@ export function categoryCoverageHtml(
     return `<div>Denied categories: unknown, because the device cannot use the list that the policy names. Until it can, it blocks every site that no other rule allows, except places to get help, ${when}</div>`;
   }
   return `<div>Denied categories: unknown, ${when}</div>`;
+}
+
+export const UNLISTED_MODES: Record<string, string> = {
+  known_sites: "Only known sites and those that the ally approved open",
+  approved_only: "Only sites that the ally approved open",
+};
+
+/** Whether sites that nobody listed are blocked on the device. Whatever is not known is said to be unknown. */
+export function unlistedSitesHtml(
+  status: UnlistedSitesStatus | undefined,
+  device: { deadman_state: string },
+  format: TimeFormat = {},
+  nowSecs = Date.now() / 1000
+): string {
+  const line = (badge: string, word: string, text: string): string =>
+    `<div>Unlisted sites <span class="badge ${badge}">${word}</span> ${text}</div>`;
+  if (!status) return line("badge-warn", "Unknown", "The server did not say whether they are blocked.");
+  const { enforces, rules } = status;
+  if (status.rules_unreadable) return line("badge-warn", "Unknown", "The server could not read the rules.");
+  if (!rules) {
+    const able = enforces ? "This device could block them." : "It is not known that this device could block them.";
+    return `<div class="muted">Unlisted sites: open, because the rules do not block them. ${able}</div>`;
+  }
+  const mode = Object.hasOwn(UNLISTED_MODES, rules.mode) ? UNLISTED_MODES[rules.mode] : `Mode: ${rules.mode}`;
+  const age = listAgeHtml(rules.list_uploaded_at, nowSecs, format);
+  const say = (badge: string, word: string, text: string): string =>
+    line(badge, word, `${text} ${escapeHtml(mode)} with version ${rules.policy_version} of the rules.${age}`);
+  if (rules.in_use === false) {
+    return say("badge-warn", "Older rules", "This device still uses other rules than the latest ones.");
+  }
+  if (rules.in_use === null) return say("badge-warn", "Unknown", "The device has not said which rules it uses.");
+  if (device.deadman_state === "missing") {
+    return say("badge-warn", "Unknown", "The device is silent. Before that it used the latest rules.");
+  }
+  if (rules.starts_at !== null && rules.starts_at > nowSecs) {
+    return say("badge-info", "Learning", `They open until ${timeHtml(rules.starts_at, format)}, when blocking starts.`);
+  }
+  return say("badge-ok", "Blocked", "The device uses the latest rules.");
 }
 
 /**
