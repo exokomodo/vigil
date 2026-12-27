@@ -4,9 +4,15 @@
 import { type RequestedAccess } from "./grant-text.js";
 import { escapeHtml, localTime, scopeWordsHtml, timeHtml } from "./readable.js";
 
+export interface AllowedScope {
+  type: string;
+  value?: string;
+}
+
 export interface GrantedAccess {
   // What the approval allowed, or null if the server cannot read it.
-  scope: { type: string; value?: string } | null;
+  scope: AllowedScope | null;
+  not_before: number;
   expires_at: number;
   // When the device first fetched the grant, and when it reported that it does not apply it.
   fetched_at: number | null;
@@ -22,6 +28,11 @@ export interface Pickup {
   label: string;
   tone: "badge-ok" | "badge-info" | "badge-warn" | "badge-bad";
   text: string;
+}
+
+/** The scope as the functions that put it into words take it. */
+export function scopeCode({ type, value }: AllowedScope): string {
+  return value === undefined ? type : `${type}:${value}`;
 }
 
 type PickupState = "refused" | "fetched" | "unknown" | "not_yet";
@@ -104,7 +115,7 @@ export function runningApprovalsHtml(
       const allowed =
         scope === null
           ? "<strong>It is unknown what was allowed</strong>"
-          : scopeWordsHtml(scope.value === undefined ? scope.type : `${scope.type}:${scope.value}`);
+          : scopeWordsHtml(scopeCode(scope));
       return `
       <div class="card-row">
         <div>

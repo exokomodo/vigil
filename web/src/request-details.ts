@@ -1,7 +1,7 @@
 // Puts one access request and its answer into words. Names, sites and reasons come from the person who asks,
 // so the page shows everything here as plain text.
 
-import { type GrantedAccess, pickup } from "./grant-pickup.js";
+import { type GrantedAccess, pickup, scopeCode } from "./grant-pickup.js";
 import { type RequestedAccess, readScope, wholeSiteName } from "./grant-text.js";
 import { localTime, scopeText } from "./readable.js";
 
@@ -56,8 +56,7 @@ export function askedFor(requested: string): AskedFor {
 
 function grantedText(granted: GrantedAccess): string {
   if (granted.scope === null) return "It is unknown what was allowed.";
-  const { type, value } = granted.scope;
-  const { name, reach } = askedFor(value === undefined ? type : `${type}:${value}`);
+  const { name, reach } = askedFor(scopeCode(granted.scope));
   return `Allowed: ${name}. ${reach}`;
 }
 

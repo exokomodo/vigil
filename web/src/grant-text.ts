@@ -165,6 +165,20 @@ function singleNameOf(granted: unknown, asked: GrantScope): string | null {
   return !name.includes("*") && (name === site || name.endsWith(`.${site}`)) ? name : null;
 }
 
+/** How what was granted compares with what was asked for, or null if Vigil cannot read the request. */
+export function compareWithAsked(
+  granted: { type: string; value?: string },
+  requested: string
+): "same" | "less" | "other" | null {
+  const asked = readScope(requested);
+  if (asked === null) return null;
+  if (allowsWhatWasAsked(granted, asked)) return "same";
+  const site = wholeSiteName(asked)?.toLowerCase();
+  if (!site || granted.type !== "allow_domain") return "other";
+  const name = granted.value?.toLowerCase().replace(/^\*\./, "") ?? "";
+  return name === site || name.endsWith(`.${site}`) ? "less" : "other";
+}
+
 export function checkGrant(text: string, request: RequestedAccess, nowSecs: number): GrantCheck {
   if (text.trim() === "") return { problem: "empty" };
   if (holdsPrivateKey(text)) return { problem: "private_key" };

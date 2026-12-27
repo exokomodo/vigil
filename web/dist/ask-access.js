@@ -1,7 +1,8 @@
 // The part of the user view in which someone asks their ally for access to a site and sees what became of
 // earlier requests. The server decides who is asking from the session.
 import { HttpError, reportFailure } from "./failure-messages.js";
-import { pickup } from "./grant-pickup.js";
+import { pickup, scopeCode } from "./grant-pickup.js";
+import { compareWithAsked } from "./grant-text.js";
 import { deviceLabels, escapeHtml, formatDuration, scopeText, isSetupClosed, scopeWordsHtml, supportCodesHtml, timeHtml, } from "./readable.js";
 const STATUSES = {
     pending: ["Waiting for an answer", "badge-info"],
@@ -34,6 +35,28 @@ function statusBadgeHtml(status) {
     const [label, tone] = Object.hasOwn(STATUSES, status) ? STATUSES[status] : [status, "badge-bad"];
     return `<span class="badge ${tone}">${escapeHtml(label)}</span>`;
 }
+const APPROVED_SCOPE = {
+    less: "Your ally approved less than you asked for:",
+    other: "Your ally approved something other than what you asked for:",
+    unread: "Vigil cannot tell whether this is what you asked for. Your ally approved:",
+};
+// The row says what was asked for, so whatever differs from that has to be said.
+function differenceHtml(request, { scope, not_before, expires_at }) {
+    const notes = [];
+    if (scope === null) {
+        notes.push("It is unknown what your ally approved.");
+    }
+    else {
+        const extent = compareWithAsked(scope, request.requested_scope) ?? "unread";
+        if (extent !== "same")
+            notes.push(`${APPROVED_SCOPE[extent]} ${scopeWordsHtml(scopeCode(scope))}.`);
+    }
+    const seconds = expires_at - not_before;
+    if (seconds < request.requested_ttl_s) {
+        notes.push(`Your ally approved a shorter time than you asked for: <strong>${formatDuration(Math.max(seconds, 0))}</strong>.`);
+    }
+    return notes.length === 0 ? "" : `<p>${notes.join(" ")}</p>`;
+}
 // "Approved" alone reads as if the site were open, and the device may not even know of the approval.
 function approvalHtml(request, devices, nowSecs) {
     if (request.status !== "approved")
@@ -44,7 +67,7 @@ function approvalHtml(request, devices, nowSecs) {
     const { label, tone, text } = pickup(request.granted, device?.last_heartbeat_at, nowSecs, "user");
     const { expires_at } = request.granted;
     const until = expires_at <= nowSecs ? "This approval ended" : "Approved until";
-    return `<p><span class="badge ${tone}">${label}</span> ${until} ${timeHtml(expires_at)}. ${escapeHtml(text)}</p>`;
+    return `${differenceHtml(request, request.granted)}<p><span class="badge ${tone}">${label}</span> ${until} ${timeHtml(expires_at)}. ${escapeHtml(text)}</p>`;
 }
 export function requestsHtml(requests, devices, nowSecs) {
     if (requests.length === 0)
