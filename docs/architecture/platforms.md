@@ -88,13 +88,16 @@ The image is a small one that Google makes for tests. The phone is told to trust
 Limits of these labels:
 
 - The client reports its own tier. The server does not verify it.
-- `vigil-daemon run` always reports `TIER_2_HARDENED`, whatever it finds. On Linux, the separate
-  [health flag](./protocol.md#health-flags) `device_owner_or_mdm_active` says whether it could confirm that
-  nobody who uses the device can become root. On other platforms that flag is always false.
+- `vigil-daemon run` looks at the account files and the `sudo` rules before each heartbeat (`health.rs`). It reports
+  `TIER_2_HARDENED` only if it could confirm that nobody who uses the computer can become root. If somebody can, or if it
+  could not tell, it reports `TIER_1_STANDARD`. The [health flag](./protocol.md#health-flags)
+  `device_owner_or_mdm_active` says which of the two it is. The daemon may not read the `sudo` rules, so
+  **a computer with `sudo` never gets the higher tier**. macOS and Windows never get it either.
+- The Android app works out its tier from the state of Device Owner. No other client sends one.
+- The server [tells the allies](./server.md#a-lower-protection-tier) when a device reports a lower tier than before.
 - `min_protection_tier` in the policy and `expected_tier` in the enrollment token are stored, but
   nothing compares them with the reported tier.
-- `vigil-daemon status` on macOS and `inspectDeviceOwnerPosture` on Android do work out a tier from
-  the OS, but neither result is sent to the server.
+- `vigil-daemon status` on macOS works out a tier from the OS, which is not sent to the server.
 
 No tier can stop someone with root, administrator or physical access. The dead-man's switch exists for
 that case: removal shows up as silence.

@@ -40,6 +40,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `access_requests.rs` | [Requests for an exception](#asking-for-access), from a device or its user |
 | `request_page.rs`, `db/assigned_request.rs` | One request, for [the page that an alert links to](#the-page-for-one-request) |
 | `closed_setups.rs`, `db/closed_setups.rs` | [Closing a setup that never finished](#closing-a-setup-that-never-finished), and opening it again |
+| `tier_falls.rs` | [A lower protection tier](#a-lower-protection-tier) than in the last report |
 | `db/grant_uses.rs` | [Whether an approval for one use was used](#approvals-for-one-use) |
 | `db/grant_pickups.rs` | [Whether a device has a grant](#whether-the-device-has-the-grant), and when to ask it for the next heartbeat soon |
 | `public_address.rs` | The address that links in alerts start with |
@@ -1205,6 +1206,19 @@ During an active travel window, `travel` replaces `healthy` and no other state. 
 the sweep both apply this rule through `state_for_travel_window` in `deadman.rs`, so `degraded` and
 `tamper_suspected` stay visible while a device travels.
 
+#### A lower protection tier
+
+Every heartbeat carries the [protection tier](./platforms.md#protection-tiers) that the device worked out. The server compares
+it with the one before, and the first with the one at enrollment. If it is lower, `tier_falls.rs` records a
+`PROTECTION_TIER_LOWERED` event at `WARN` with both tiers, and alerts the moderators. A device cannot send this event itself.
+A device that names no tier at enrollment gets `TIER_1_STANDARD`.
+
+A Linux client from before it measured the tier always said `TIER_2_HARDENED`. After the update, its first heartbeat can be such a
+fall, although nothing changed on the computer.
+
+The triage list says what is missing for the higher tier. For a Linux computer that is one of two things: somebody has
+administrator rights, or may have them, or Vigil could not check. Clients from before the change said the same for both.
+
 Any accepted heartbeat sets the state to `healthy`, `travel`, `degraded` or `unknown` again, unless an event in it sets
 `tamper_suspected` or `unenrolled`. After a window ends, `travel` remains until the next heartbeat, or until a
 sweep finds the device overdue. What the health flags mean is described in
@@ -1665,6 +1679,7 @@ Each delivery runs in a background task. The request or sweep that raised the al
 
 - a missing device, and a home device that is silent on the DNS gateway,
 - a removed MDM profile, and an accepted release,
+- a [lower protection tier](#a-lower-protection-tier),
 - a release or a change of key holders that was asked for, a signed release, and changed key holders,
 - new rules that loosen something, or may do so,
 - a request to get in touch, and a new device.

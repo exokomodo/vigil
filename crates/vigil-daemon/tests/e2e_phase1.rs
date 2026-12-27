@@ -365,7 +365,7 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
             device_name: "linux-thinkpad".to_owned(),
             platform: "linux".to_owned(),
             os_version: "6.12".to_owned(),
-            protection_tier: ProtectionTier::Tier2Hardened,
+            etc: std::path::PathBuf::new(),
             pinned_moderator_pk: mod_kp.public_key().clone(),
             release_holders: cosigned::holders(&[&mod_kp, &second_kp], 2),
             nft_config: NftablesConfig::default(),

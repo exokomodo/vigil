@@ -142,6 +142,7 @@ const EVENT_KIND_LABELS = {
     LOCAL_AI_FLAGGED: "On-device content finding",
     JOURNAL_CHAIN_BROKEN: "Offline journal did not verify",
     CLOSED_SETUP_REPORTED: "Heard from after its setup was closed",
+    PROTECTION_TIER_LOWERED: "Protection can, or may, be removed more easily than before",
 };
 const SCOPE_LABELS = {
     pause_filtering: "Pause filtering",

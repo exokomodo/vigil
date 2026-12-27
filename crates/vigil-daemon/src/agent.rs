@@ -29,11 +29,11 @@ use vigil_core::{
     GrantUse, GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse, JournalRecord,
     LimitKind, LimitProblemReason, ModeratorPublicKey, OfflineAction, OfflineError, OfflineSecret,
     OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget, PolicyVersionGuard,
-    ProtectionTier, ReleaseKeyHolders, ServerPublicKey, SignedEnvelope, TamperEventKind,
-    TelemetryCounters, TelemetryEvent, TelemetrySeverity, UnlockGrant, UsageAggregator,
-    UsageReport, UseReports, VerifiedHeartbeatAnswer, VerifiedPolicy, check_device_grant,
-    check_release_holders, closes_denied_app, device_short_id, heartbeat_may_be_recorded,
-    records_use, sign_device_request, sign_heartbeat, verify_heartbeat_answer, verify_policy,
+    ReleaseKeyHolders, ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters,
+    TelemetryEvent, TelemetrySeverity, UnlockGrant, UsageAggregator, UsageReport, UseReports,
+    VerifiedHeartbeatAnswer, VerifiedPolicy, check_device_grant, check_release_holders,
+    closes_denied_app, device_short_id, heartbeat_may_be_recorded, records_use,
+    sign_device_request, sign_heartbeat, verify_heartbeat_answer, verify_policy,
     verify_policy_with_unlisted_sites,
 };
 
@@ -52,7 +52,7 @@ use crate::dns_proxy::{DnsProxy, UpstreamResolver};
 use crate::extension_watch::{ExtensionFindings, ExtensionLook, ExtensionWatch};
 use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, NftablesConfig};
 use crate::grant_ledger::GrantLedger;
-use crate::health::people_lack_root;
+use crate::health::{people_lack_root, protection_tier};
 use crate::held_process::FrontProcess;
 use crate::journal::{Journal, MAX_JOURNAL_BYTES};
 use crate::learning_week::Gap;
@@ -216,8 +216,8 @@ pub struct EnrollOptions {
     pub platform: String,
     /// OS version string.
     pub os_version: String,
-    /// Reported OS protection tier.
-    pub protection_tier: ProtectionTier,
+    /// The directory of the account files and `sudo` rules, `/etc`, from which the protection tier follows.
+    pub etc: PathBuf,
     /// Pinned Moderator Ed25519 public key (out-of-band from QR/token).
     pub pinned_moderator_pk: ModeratorPublicKey,
     /// The keys that can release the device, and how many it takes. The pinned moderator is one of them.
@@ -331,7 +331,7 @@ pub struct DaemonAgent {
     user_id: Option<String>,
     platform: String,
     os_version: String,
-    protection_tier: ProtectionTier,
+    etc: PathBuf,
     device_keypair: DeviceKeypair,
     pinned_moderator_pk: ModeratorPublicKey,
     release_holders: ReleaseKeyHolders,
@@ -671,7 +671,7 @@ impl DaemonAgent {
             opts.device_name.clone(),
             opts.platform.clone(),
             device_keypair.public_key(),
-            opts.protection_tier,
+            protection_tier(people_lack_root(&opts.etc)),
         );
         let body = if ENFORCES_UNLISTED_SITES {
             body.enforcing_unlisted_sites()
@@ -791,7 +791,7 @@ impl DaemonAgent {
             http: http_client(),
             platform: opts.platform,
             os_version: opts.os_version,
-            protection_tier: opts.protection_tier,
+            etc: opts.etc,
             device_keypair: identity.device_keypair,
             pinned_moderator_pk: opts.pinned_moderator_pk,
             release_holders: opts.release_holders,
@@ -2520,7 +2520,7 @@ impl DaemonAgent {
             platform: self.platform.clone(),
             os_version: self.os_version.clone(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
-            protection_tier: self.protection_tier,
+            protection_tier: protection_tier(health_flags.device_owner_or_mdm_active),
             health_flags,
             counters_since_last: self.pending_events.counters_to_send(),
             events: batch.events.clone(),
@@ -2817,13 +2817,14 @@ impl DaemonAgent {
 
     /// Probe what this device enforces at this moment.
     ///
-    /// Whatever cannot be measured is false, and the server treats the device as degraded. Leaving a flag
-    /// out would say "unknown", but servers up to 0.2.0 refuse such a heartbeat.
+    /// Whatever cannot be measured is false, and the server treats the device as degraded. Only
+    /// `device_owner_or_mdm_active` is left out then, which says "unknown". It does not count for that, and the ally is
+    /// told which of the two it is.
     async fn measure_health(&mut self) -> HealthFlags {
         HealthFlags {
             dns_proxy_active: Some(self.dns_proxy.answers_queries().await),
             network_filter_active: Some(self.firewall_enforced()),
-            device_owner_or_mdm_active: Some(people_lack_root()),
+            device_owner_or_mdm_active: people_lack_root(&self.etc),
             // After a restart, the time is only what the wall clock says until the server confirms it.
             clock_verified: Some(self.clock.is_verified()),
             local_ai_state: Some(ContentAnalysisState::Disabled.into()),

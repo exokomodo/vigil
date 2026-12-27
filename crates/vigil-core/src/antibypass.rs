@@ -379,6 +379,8 @@ pub enum TamperEventKind {
     JournalChainBroken,
     /// A device was heard from after a moderator closed the entry of its unfinished setup.
     ClosedSetupReported,
+    /// The protection tier of a device is lower than in its last report, so its protection is easier to remove.
+    ProtectionTierLowered,
 }
 
 impl TamperEventKind {
@@ -420,6 +422,7 @@ impl TamperEventKind {
             Self::LocalAiFlagged => "LOCAL_AI_FLAGGED",
             Self::JournalChainBroken => "JOURNAL_CHAIN_BROKEN",
             Self::ClosedSetupReported => "CLOSED_SETUP_REPORTED",
+            Self::ProtectionTierLowered => "PROTECTION_TIER_LOWERED",
         }
     }
 
@@ -466,7 +469,9 @@ impl TamperEventKind {
             Self::GatewayWitnessMissing | Self::JournalChainBroken => {
                 (false, TelemetrySeverity::HighTamper)
             }
-            Self::ClosedSetupReported => (false, TelemetrySeverity::Warn),
+            Self::ClosedSetupReported | Self::ProtectionTierLowered => {
+                (false, TelemetrySeverity::Warn)
+            }
             Self::CriticalDeadman => (false, TelemetrySeverity::CriticalDeadman),
         };
         EventReportRule {
@@ -1089,12 +1094,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_server_reports_that_a_device_was_silent() {
+    fn some_kinds_are_for_the_server_to_find() {
         for kind in [
             TamperEventKind::CriticalDeadman,
             TamperEventKind::GatewayWitnessMissing,
             TamperEventKind::JournalChainBroken,
             TamperEventKind::ClosedSetupReported,
+            TamperEventKind::ProtectionTierLowered,
         ] {
             assert!(!kind.report_rule().device_may_report);
         }

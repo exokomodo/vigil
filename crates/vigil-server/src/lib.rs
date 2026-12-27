@@ -50,6 +50,7 @@ pub mod release;
 pub mod reported;
 mod request_page;
 pub mod set_up_again;
+mod tier_falls;
 pub mod time_use;
 pub mod usage;
 mod user_moderators;

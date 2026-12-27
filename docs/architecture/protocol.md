@@ -597,7 +597,7 @@ applies `TamperEventKind::report_rule` to what it receives:
 | `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CATEGORIES_CHECKED`, `APP_LIMITS_ENFORCED`, `DENIED_APP_OPENED`, `APPS_BLOCKED`, `UNNAMED_CONNECTIONS`, `CLEAN_UNENROLL` |
 | `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `BROWSER_NOT_COVERED`, `CATEGORY_NOT_BLOCKED`, `APP_LIMIT_NOT_ENFORCED`, `APP_NOT_BLOCKED`, `USAGE_NOT_MEASURED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
 | `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `OTHER_PROFILE_FOUND`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `DENIED_APP_NOT_CLOSED`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
-| Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING`, `JOURNAL_CHAIN_BROKEN`, `CLOSED_SETUP_REPORTED` |
+| Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING`, `JOURNAL_CHAIN_BROKEN`, `CLOSED_SETUP_REPORTED`, `PROTECTION_TIER_LOWERED` |
 
 A lower severity is raised to the one in the table, and a higher one is kept. An event ID has to be unique
 for the device. Sending the same event again under its ID is safe, and is how a client should retry. Metadata must
@@ -887,7 +887,7 @@ The Linux daemon measures each flag just before it sends the heartbeat:
 | --- | --- |
 | `dns_proxy_active` | The proxy answered a query that the daemon sent to its address |
 | `network_filter_active` | The live `nftables` table [equals the expected one](./platforms.md#linux), after any repair |
-| `device_owner_or_mdm_active` | No account of a person is in a group that leads to root, and no `sudo` rule names one |
+| `device_owner_or_mdm_active` | No account of a person is in a group that leads to root, and no `sudo` rule names one. Left out if nobody was found and something could not be read. The [tier](./platforms.md#protection-tiers) follows from it |
 | `clock_verified` | The server confirmed the time since the daemon started, and `ClockGuard` found no tampering |
 
 `local_ai_state` is the state of content analysis: `running`, `paused_battery`, `paused_thermal`, `disabled` or
@@ -897,14 +897,15 @@ is `healthy`. The field has always been text, so old and new versions verify eac
 not know a state accepts the heartbeat and stores `unrecognized`. Every state but `running`, and a heartbeat without
 the field, goes into the [gap ledger](./server.md#content-analysis).
 
-**The daemon reports a flag that it could not measure as false** instead of leaving it out, because a
+**The daemon reports any other flag that it could not measure as false** instead of leaving it out, because a
 device that wrongly looks healthy hides a problem, and one that wrongly looks degraded only prompts a question.
 This has effects that are not faults:
 
 - A device without a policy has no firewall rules and is `degraded`.
 - After a restart the first heartbeat says `clock_verified: false`. The next one follows a second later.
-- `/etc/sudoers` is readable by root only. A daemon that runs as `_vigil` therefore reports
-  `device_owner_or_mdm_active: false` wherever `sudo` is installed. The flag does not affect the state.
+- `/etc/sudoers` is readable by root only. A daemon that runs as `_vigil` therefore leaves
+  `device_owner_or_mdm_active` out wherever `sudo` is installed, unless it finds somebody with administrator rights in
+  another file. The flag does not affect the state.
 
 ### Usage
 
