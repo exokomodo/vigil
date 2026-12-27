@@ -62,8 +62,9 @@ struct KeyProof {
     due_at: Option<u64>,
 }
 
-fn key_proof(state: &AppState, key_id: &str) -> Result<KeyProof, ApiError> {
-    let last_proven_at = state.db.key_proven_at(key_id)?;
+/// The proof of a key, as somebody who looks at `user_id` may see it, or its own holder without a user.
+fn key_proof(state: &AppState, key_id: &str, user_id: Option<&str>) -> Result<KeyProof, ApiError> {
+    let last_proven_at = state.db.key_proven_at(key_id, user_id)?;
     Ok(KeyProof {
         key_id: key_id.to_owned(),
         state: KeyCheckState::at(last_proven_at, state.clock.now_unix_ts()),
@@ -127,7 +128,7 @@ pub(crate) fn key_holders_of(
             Ok(KeyHolder {
                 display_name: holder.map(|m| m.display_name.clone()),
                 device_ids,
-                proof: key_proof(state, &key_id)?,
+                proof: key_proof(state, &key_id, Some(user_id))?,
             })
         })
         .collect::<Result<_, ApiError>>()?;
@@ -159,7 +160,7 @@ async fn mod_own_key_check(
     headers: HeaderMap,
 ) -> Result<Json<KeyProof>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    Ok(Json(key_proof(&state, &moderator.signing_key_id)?))
+    Ok(Json(key_proof(&state, &moderator.signing_key_id, None)?))
 }
 
 #[derive(Debug, Serialize)]
@@ -260,7 +261,7 @@ async fn mod_answer_key_check(
         Ok(result.err())
     })?;
     match refused {
-        None => Ok(Json(key_proof(&state, key.key_id())?)),
+        None => Ok(Json(key_proof(&state, key.key_id(), None)?)),
         Some(e @ KeyCheckError::OutsideValidity { .. }) => Err(ApiError::Conflict(e.to_string())),
         Some(e) => Err(ApiError::BadRequest(e.to_string())),
     }

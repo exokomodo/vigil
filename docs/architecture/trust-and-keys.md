@@ -114,7 +114,7 @@ exits. It deletes nothing. Start the server as usual afterwards, and then:
 Passwords, sessions, login codes, enrollment tokens and MDM enrollment secrets keep working, because the
 server stores only hashes of them.
 
-The replacement is written to the audit log as `SERVER_KEYS_REPLACED`, with the IDs of the channels and
+The replacement is written to the audit log of each organization as `SERVER_KEYS_REPLACED`, with the IDs of the channels and
 devices. If the original keys turn up later, put them back and run the command again. That undoes it for every
 channel that was not saved and every device that was not enrolled in the meantime.
 

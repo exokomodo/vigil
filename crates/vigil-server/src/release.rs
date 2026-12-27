@@ -21,8 +21,8 @@ use vigil_core::{
 use crate::AppState;
 use crate::api::{
     ApiError, authenticate_device_request, authenticate_moderator, ensure_may_still_act,
-    ensure_moderator_assigned, ensure_moderator_signing_role, moderator_may_act, record_view,
-    requested_ttl,
+    ensure_moderator_assigned, ensure_moderator_signing_role, find_device, is_own_user,
+    moderator_may_act, record_view, requested_ttl,
 };
 use crate::db::{
     DeviceRecord, KEY_HOLDERS_ACTION, ModeratorRecord, QuorumApprovalRecord, QuorumRequestRecord,
@@ -175,10 +175,7 @@ fn device_to_act_on(
     moderator: &ModeratorRecord,
     device_id: &str,
 ) -> Result<DeviceRecord, ApiError> {
-    let device = state
-        .db
-        .get_device(device_id)?
-        .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
+    let device = find_device(state, moderator, device_id)?;
     ensure_moderator_signing_role(state, &moderator.id, &device.user_id)?;
     if device.unenrolled_at.is_some() {
         return Err(ApiError::Conflict(format!(
@@ -334,10 +331,14 @@ async fn mod_approve_quorum(
     Json(req): Json<ApproveReq>,
 ) -> Result<Json<QuorumActionResp>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
+    let not_found = || ApiError::NotFound(format!("quorum request {quorum_id} not found"));
     let quorum = state
         .db
         .get_quorum_request(&quorum_id)?
-        .ok_or_else(|| ApiError::NotFound(format!("quorum request {quorum_id} not found")))?;
+        .ok_or_else(not_found)?;
+    if !is_own_user(&state, &moderator, &quorum.user_id)? {
+        return Err(not_found());
+    }
     let device = device_to_act_on(&state, &moderator, &quorum.device_id)?;
 
     let now = state.clock.now_unix_ts();
@@ -564,10 +565,7 @@ async fn mod_key_holders(
     Path(device_id): Path<String>,
 ) -> Result<Json<ReleaseKeyStatus>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    let device = state
-        .db
-        .get_device(&device_id)?
-        .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
+    let device = find_device(&state, &moderator, &device_id)?;
     ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
     let status = release_key_status(&state, &device.id)?;
     record_view(

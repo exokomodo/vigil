@@ -308,7 +308,7 @@ async fn an_answer_counts_once() {
     h.ask(PRIMARY).await;
     let replayed = h.answer(PRIMARY, &signature).await;
     assert_eq!(replayed, StatusCode::BAD_REQUEST);
-    let proven_at = h.state.db.key_proven_at(h.key(PRIMARY).key_id());
+    let proven_at = h.state.db.key_proven_at(h.key(PRIMARY).key_id(), None);
     assert_eq!(proven_at.expect("db"), Some(T0));
 }
 

@@ -330,3 +330,112 @@ fn usage_from_version_2_is_kept_and_then_told_apart_by_category() {
         [expected("finance", 300), expected("health", 500)].join(", ")
     );
 }
+
+#[test]
+fn everything_from_version_4_joins_the_default_organization() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    old_database(&path, key);
+    let conn = Connection::open(&path).expect("open");
+    let t0 = i64::try_from(T0).expect("time");
+    conn.pragma_update(None, "foreign_keys", false)
+        .expect("foreign keys");
+    // The five tables as version 4 had them. The rows of `users` are not in the order of their IDs.
+    conn.execute_batch(&format!(
+        "DROP TRIGGER moderator_assignments_within_organization;
+         DROP TRIGGER moderator_assignments_never_moved;
+         DROP TRIGGER moderators_keep_organization;
+         DROP TRIGGER devices_keep_organization;
+         DROP TRIGGER devices_in_organization_of_owner;
+         DROP TRIGGER policies_keep_organization;
+         DROP TRIGGER policies_in_organization_of_owner;
+         DROP TRIGGER alert_channels_keep_organization;
+         DROP TRIGGER alert_channels_in_organization_of_owner;
+         DROP TABLE users;
+         CREATE TABLE users (
+             id              TEXT PRIMARY KEY,
+             display_name    TEXT NOT NULL,
+             email           TEXT UNIQUE,
+             status          TEXT NOT NULL DEFAULT 'active',
+             created_at      INTEGER NOT NULL
+         );
+         INSERT INTO users VALUES ('{SAM}', 'Sam', 'sam@vigil.example', 'active', {t0});
+         INSERT INTO users VALUES ('usr_alex', 'Alex', NULL, 'paused', {t0} + 1);
+         ALTER TABLE moderators DROP COLUMN organization_id;
+         ALTER TABLE devices DROP COLUMN organization_id;
+         ALTER TABLE policies DROP COLUMN organization_id;
+         ALTER TABLE alert_channels DROP COLUMN organization_id;
+         ALTER TABLE audit_log DROP COLUMN organization_id;
+         DROP TABLE organizations;
+         INSERT INTO moderator_assignments VALUES ('{MOD}', '{SAM}', 'primary', {t0});
+         INSERT INTO audit_log (actor_type, actor_id, action, details_json, created_at)
+         VALUES ('operator', 'vigil-server', 'SERVER_KEYS_REPLACED', '{{}}', {t0});"
+    ))
+    .expect("version 4");
+    let before = counts(&conn);
+    drop(conn);
+
+    let db = Database::open(&path, key).expect("upgrade");
+    let users: Vec<_> = db
+        .list_users()
+        .expect("users")
+        .into_iter()
+        .map(|u| (u.id, u.display_name, u.email, u.status, u.created_at))
+        .collect();
+    let row = |id: &str, name: &str, email: Option<&str>, status: &str, at| {
+        (
+            id.to_owned(),
+            name.to_owned(),
+            email.map(str::to_owned),
+            status.to_owned(),
+            at,
+        )
+    };
+    assert_eq!(
+        users,
+        [
+            row(SAM, "Sam", Some("sam@vigil.example"), "active", T0),
+            row("usr_alex", "Alex", None, "paused", T0 + 1),
+        ]
+    );
+    assert_eq!(db.list_users_for_moderator(MOD).expect("list").len(), 1);
+    let entries = db.list_audit_log_for_moderator(MOD, 10).expect("audit");
+    assert!(entries.iter().any(|e| e.action == "SERVER_KEYS_REPLACED"));
+
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(counts(&conn), before);
+    for table in [
+        "moderators",
+        "users",
+        "devices",
+        "policies",
+        "alert_channels",
+        "audit_log",
+    ] {
+        let elsewhere: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE organization_id IS NOT 'org_default'"),
+                [],
+                |r| r.get(0),
+            )
+            .expect(table);
+        assert_eq!(elsewhere, 0, "{table}");
+    }
+    let broken = conn
+        .prepare("PRAGMA foreign_key_check")
+        .expect("check")
+        .exists([])
+        .expect("check");
+    assert!(!broken);
+
+    // References are enforced again after the upgrade.
+    assert!(
+        db.create_user_session("token", "usr_nobody", T0, T0)
+            .is_err()
+    );
+    assert!(
+        db.assign_moderator(MOD, "usr_nobody", "backup", T0)
+            .is_err()
+    );
+}

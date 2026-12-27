@@ -14,7 +14,7 @@ use vigil_core::{TamperEventKind, TelemetrySeverity};
 use crate::AppState;
 use crate::api::{
     ApiError, authenticate_moderator, ensure_may_still_act, ensure_moderator_signing_role,
-    new_event_id, send_alerts,
+    find_device, new_event_id, send_alerts,
 };
 use crate::db::{DbError, DeviceRecord, TamperEventRecord};
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind};
@@ -35,8 +35,7 @@ pub async fn mod_close_setup(
     Path(device_id): Path<String>,
 ) -> Result<Json<DeviceRecord>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    let not_found = || ApiError::NotFound(format!("device {device_id} not found"));
-    let device = state.db.get_device(&device_id)?.ok_or_else(not_found)?;
+    let device = find_device(&state, &moderator, &device_id)?;
     ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
 
     let now = state.clock.now_unix_ts();
@@ -64,7 +63,7 @@ pub async fn mod_close_setup(
         &AlertDetails::None,
     );
     send_alerts(&state, &device.user_id, &[alert]).await;
-    let closed = state.db.get_device(&device.id)?.ok_or_else(not_found)?;
+    let closed = find_device(&state, &moderator, &device.id)?;
     Ok(Json(closed))
 }
 

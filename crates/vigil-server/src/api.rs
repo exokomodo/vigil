@@ -33,10 +33,10 @@ use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AppBlockStatus,
     AssignedUserRecord, AssignmentRefusal, AuditLogRecord, BrowserCoverage, CategoryCoverage,
-    CheckInRecord, Database, DbError, DeviceEnroller, DeviceEventOutcome, DeviceRecord,
-    LimitEnforcement, ModeratorAssignment, ModeratorRecord, ModeratorViews, NewDevice,
-    NewHeartbeat, PolicyRecord, RecordKind, RefusedGrant, TamperEventRecord, TriageItem,
-    UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction, is_acting_role,
+    CheckInRecord, DbError, DeviceEnroller, DeviceEventOutcome, DeviceRecord, LimitEnforcement,
+    ModeratorAssignment, ModeratorRecord, ModeratorViews, NewDevice, NewHeartbeat, PolicyRecord,
+    RecordKind, RefusedGrant, TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord,
+    WindowSummary, WriteTransaction, is_acting_role,
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::DestinationError;
@@ -506,7 +506,7 @@ async fn mod_register(
         authenticate_bootstrap(&state, &headers)?;
         None
     } else {
-        Some(authenticate_moderator(&state, &headers)?.id)
+        Some(authenticate_moderator(&state, &headers)?)
     };
 
     check_new_password(&req.password, &req.email)
@@ -516,25 +516,33 @@ async fn mod_register(
     let now = state.clock.now_unix_ts();
     let mod_id = format!("mod_{}", Uuid::new_v4().simple());
 
-    let create = if is_first {
-        Database::create_first_moderator
-    } else {
-        Database::create_moderator
-    };
-    let moderator = create(
-        &state.db,
-        &mod_id,
-        &req.email,
-        &req.display_name,
-        &req.password,
-        &pubkey.to_base64url(),
-        pubkey.key_id(),
-        now,
-    )?;
+    let public_key = pubkey.to_base64url();
+    // Whoever is registered by a moderator joins that moderator's organization.
+    let moderator = match &registered_by {
+        None => state.db.create_first_moderator(
+            &mod_id,
+            &req.email,
+            &req.display_name,
+            &req.password,
+            &public_key,
+            pubkey.key_id(),
+            now,
+        ),
+        Some(caller) => state.db.create_moderator_in(
+            &caller.organization_id,
+            &mod_id,
+            &req.email,
+            &req.display_name,
+            &req.password,
+            &public_key,
+            pubkey.key_id(),
+            now,
+        ),
+    }?;
 
     state.db.append_audit_log(
         "moderator",
-        registered_by.as_deref().unwrap_or(&mod_id),
+        registered_by.as_ref().map_or(&mod_id, |caller| &caller.id),
         "MODERATOR_REGISTERED",
         Some(&mod_id),
         &serde_json::json!({ "key_id": moderator.signing_key_id }),
@@ -809,8 +817,11 @@ async fn mod_assign_user(
             .db
             .change_assignment(&caller.id, &req.moderator_id, &req.user_id, &req.role, now);
     if let Err(DbError::AssignmentRefused(refusal)) = &changed {
-        // The rules are checked first, so the caller may have named anyone.
-        let target = state.db.get_moderator_by_id(&req.moderator_id)?;
+        // The rules are checked first, so the caller may have named anyone, also in another organization.
+        let target = state
+            .db
+            .get_moderator_by_id(&req.moderator_id)?
+            .filter(|target| target.organization_id == caller.organization_id);
         state.db.append_audit_log(
             "moderator",
             &caller.id,
@@ -1281,10 +1292,7 @@ async fn mod_get_device(
     Path(device_id): Path<String>,
 ) -> Result<Json<DeviceRecord>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    let device = state
-        .db
-        .get_device(&device_id)?
-        .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
+    let device = find_device(&state, &moderator, &device_id)?;
     ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
     record_view(
         &state,
@@ -1309,10 +1317,7 @@ async fn mod_mdm_profile(
     Query(query): Query<MdmProfileQuery>,
 ) -> Result<Response, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    let device = state
-        .db
-        .get_device(&device_id)?
-        .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
+    let device = find_device(&state, &moderator, &device_id)?;
     ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
 
     let team_id = query
@@ -1398,10 +1403,14 @@ async fn mod_resolve_request(
     Json(req): Json<ResolveRequestReq>,
 ) -> Result<Json<ResolveRequestResp>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
+    let not_found = || ApiError::NotFound(format!("access request {request_id} not found"));
     let access_req = state
         .db
         .get_access_request(&request_id)?
-        .ok_or_else(|| ApiError::NotFound(format!("access request {request_id} not found")))?;
+        .ok_or_else(not_found)?;
+    if !is_own_user(&state, &moderator, &access_req.user_id)? {
+        return Err(not_found());
+    }
     ensure_moderator_signing_role(&state, &moderator.id, &access_req.user_id)?;
 
     let now = state.clock.now_unix_ts();
@@ -1471,10 +1480,7 @@ async fn mod_issue_grant(
     Json(envelope): Json<SignedEnvelope>,
 ) -> Result<(StatusCode, Json<UnlockGrantRecord>), ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    let device = state
-        .db
-        .get_device(&device_id)?
-        .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
+    let device = find_device(&state, &moderator, &device_id)?;
     ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
 
     let now = state.clock.now_unix_ts();
@@ -1515,10 +1521,7 @@ async fn mod_offline_code(
     Json(req): Json<OfflineCodeReq>,
 ) -> Result<Json<OfflineCodeResp>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    let device = state
-        .db
-        .get_device(&device_id)?
-        .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
+    let device = find_device(&state, &moderator, &device_id)?;
     ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
 
     let challenge = Challenge::parse(&req.challenge)
@@ -3266,6 +3269,31 @@ pub(crate) fn record_view(
 ) -> Result<(), ApiError> {
     let now = state.clock.now_unix_ts();
     Ok(state.db.record_view(moderator_id, user_id, kind, now)?)
+}
+
+/// The device, if it belongs to the moderator's organization. One of another organization gets the answer for a
+/// device that does not exist. The caller still has to check the assignment to the device's user.
+pub(crate) fn find_device(
+    state: &AppState,
+    moderator: &ModeratorRecord,
+    device_id: &str,
+) -> Result<DeviceRecord, ApiError> {
+    state
+        .db
+        .device_in_organization(&moderator.organization_id, device_id)?
+        .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))
+}
+
+/// Whether the user belongs to the moderator's organization. A route that finds a user through another ID
+/// answers as if that ID did not exist if this is false.
+pub(crate) fn is_own_user(
+    state: &AppState,
+    moderator: &ModeratorRecord,
+    user_id: &str,
+) -> Result<bool, ApiError> {
+    Ok(state
+        .db
+        .is_user_in_organization(&moderator.organization_id, user_id)?)
 }
 
 /// Require any assignment to `user_id`. This permits reading that user's data and nothing else: a

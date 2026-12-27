@@ -17,7 +17,7 @@ use vigil_core::TelemetrySeverity;
 use crate::AppState;
 use crate::api::{
     ApiError, authenticate_moderator, ensure_moderator_assigned, ensure_moderator_signing_role,
-    moderator_may_act, record_view,
+    find_device, moderator_may_act, record_view,
 };
 use crate::db::{
     DbError, DeviceRecord, HeldPasscodeRecord, ModeratorAssignment, RecordKind, WriteTransaction,
@@ -107,10 +107,7 @@ impl Caller {
         kind: &str,
     ) -> Result<Self, ApiError> {
         let moderator = authenticate_moderator(state, headers)?;
-        let device = state
-            .db
-            .get_device(device_id)?
-            .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
+        let device = find_device(state, &moderator, device_id)?;
         ensure_moderator_signing_role(state, &moderator.id, &device.user_id)?;
         let assignment = state
             .db

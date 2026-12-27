@@ -118,18 +118,27 @@ impl WriteTransaction<'_> {
 }
 
 impl Database {
-    /// When a key was last proven. `None` if it never was.
+    /// When a key was last proven. `None` if it never was. For somebody who looks at `user_id`, a key of
+    /// another organization counts as one that this server does not know.
     ///
     /// # Errors
     ///
     /// Returns [`DbError::Sqlite`] on failure.
     #[allow(clippy::missing_panics_doc)]
-    pub fn key_proven_at(&self, moderator_key_id: &str) -> Result<Option<u64>, DbError> {
+    pub fn key_proven_at(
+        &self,
+        moderator_key_id: &str,
+        user_id: Option<&str>,
+    ) -> Result<Option<u64>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         let proven_at: Option<i64> = conn
             .query_row(
-                "SELECT proven_at FROM key_proofs WHERE moderator_key_id = ?1",
-                params![moderator_key_id],
+                "SELECT proven_at FROM key_proofs
+                 WHERE moderator_key_id = ?1 AND (?2 IS NULL OR EXISTS (
+                     SELECT 1 FROM moderators m JOIN users u ON u.organization_id = m.organization_id
+                     WHERE m.signing_key_id = ?1 AND u.id = ?2
+                 ))",
+                params![moderator_key_id, user_id],
                 |r| r.get(0),
             )
             .optional()?;

@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::api::{
     ApiError, MAX_NAME_CHARS, authenticate_moderator, ensure_may_still_act,
-    ensure_moderator_signing_role, refuse_binary_data,
+    ensure_moderator_signing_role, find_device, refuse_binary_data,
 };
 use crate::db::DeviceRecord;
 
@@ -35,8 +35,7 @@ pub async fn mod_rename_device(
     Json(req): Json<RenameDeviceReq>,
 ) -> Result<Json<DeviceRecord>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    let not_found = || ApiError::NotFound(format!("device {device_id} not found"));
-    let device = state.db.get_device(&device_id)?.ok_or_else(not_found)?;
+    let device = find_device(&state, &moderator, &device_id)?;
     ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
 
     let name = req.name.trim();
@@ -65,6 +64,6 @@ pub async fn mod_rename_device(
         }
         Ok::<_, ApiError>(())
     })?;
-    let renamed = state.db.get_device(&device.id)?.ok_or_else(not_found)?;
+    let renamed = find_device(&state, &moderator, &device.id)?;
     Ok(Json(renamed))
 }

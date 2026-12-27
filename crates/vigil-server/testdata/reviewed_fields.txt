@@ -20,6 +20,7 @@ column alert_channels.id TEXT clear
 column alert_channels.kind TEXT clear
 column alert_channels.min_severity TEXT clear
 column alert_channels.moderator_id TEXT clear
+column alert_channels.organization_id TEXT clear
 column alert_groups.attempts INTEGER clear
 column alert_groups.closed INTEGER clear
 column alert_groups.delivered_to TEXT clear
@@ -55,6 +56,7 @@ column audit_log.created_at INTEGER clear
 column audit_log.details_json TEXT clear
 column audit_log.entry_hash TEXT clear
 column audit_log.id INTEGER clear
+column audit_log.organization_id TEXT clear
 column audit_log.prev_hash TEXT clear
 column audit_log.target_id TEXT clear
 column backup_watch.id INTEGER clear
@@ -115,6 +117,7 @@ column devices.last_heartbeat_at INTEGER clear
 column devices.last_heartbeat_seq INTEGER clear
 column devices.name TEXT private
 column devices.offline_secret_enc BLOB clear
+column devices.organization_id TEXT clear
 column devices.platform TEXT clear
 column devices.protection_tier TEXT clear
 column devices.unenrolled_at INTEGER clear
@@ -236,13 +239,17 @@ column moderators.created_at INTEGER clear
 column moderators.display_name TEXT clear
 column moderators.email TEXT clear
 column moderators.id TEXT clear
+column moderators.organization_id TEXT clear
 column moderators.password_hash TEXT clear
 column moderators.signing_key_id TEXT clear
 column moderators.signing_pk_b64 TEXT clear
+column organizations.display_name TEXT clear
+column organizations.id TEXT clear
 column policies.created_at INTEGER clear
 column policies.device_id TEXT clear
 column policies.id TEXT clear
 column policies.moderator_key_id TEXT clear
+column policies.organization_id TEXT clear
 column policies.payload_jcs TEXT partly
 column policies.payload_sha256 TEXT clear
 column policies.signature_b64 TEXT clear
@@ -344,6 +351,7 @@ column users.created_at INTEGER clear
 column users.display_name TEXT clear
 column users.email TEXT clear
 column users.id TEXT clear
+column users.organization_id TEXT clear
 column users.status TEXT clear
 column weekly_digests.attempts INTEGER clear
 column weekly_digests.delivered_to TEXT clear
@@ -801,6 +809,7 @@ field ModeratorKeyFile.secret_key_b64: String
 field ModeratorRecord.display_name: String
 field ModeratorRecord.email: String
 field ModeratorRecord.id: String
+field ModeratorRecord.organization_id: String
 field ModeratorRecord.password_hash: String
 field ModeratorRecord.signing_key_id: String
 field ModeratorRecord.signing_pk_b64: String
