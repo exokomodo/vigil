@@ -1078,8 +1078,9 @@ still checks each query and each answer, and the block for the apps stays. The l
 - The phone keeps no journal (#25). The time in apps that waits to be sent is in one file.
 - **What stays after the end**: automatic network time stays on until somebody changes it, the permission to show notifications stays with the app
   until it is removed, and settings that a lock had protected are as they were.
-- The server takes the final report only as long as the release is valid. If the phone is offline for longer, the console keeps showing it
-  as silent, and the start screen keeps asking to wait.
+- **A final report that arrives after the release expired does not count (#510).** The server answers as if all was well, but records
+  `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, so the ally is told of tampering although the phone was released. The phone cannot tell, deletes its
+  key and says that the app can be removed. The Linux daemon has the same problem.
 - The end was tried in the emulator (Android 14) only, also with the app ended in the middle and with a server that did not take the report.
 
 **Build.** `make build/shims/android` builds `libvigil_ffi.so` for three ABIs and the debug app around it. See the
