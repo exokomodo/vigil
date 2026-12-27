@@ -460,6 +460,59 @@ async fn a_limit_on_browsers_counts_where_only_the_extension_says_that_one_is_in
 }
 
 #[tokio::test]
+async fn what_is_left_of_a_budget_is_a_bound_after_time_that_nobody_measured() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let hour = AppLimit {
+        apps: vec![GAME.to_owned()],
+        daily_budget_minutes: Some(60),
+        ..limit(LimitMode::Strict)
+    };
+    let mut agent = daemon_with(&world, tmp.path(), hour).await;
+    beat(&world, &mut agent, UPTIME, T0).await;
+    agent.note_start(Some(0), 0, T0);
+    let line = |agent: &mut DaemonAgent, uptime, now| {
+        let today = agent.usage_today(UTC, uptime, now).expect("today");
+        let lines = render_usage_lines(&today, now);
+        let line = lines.into_iter().find(|line| line.starts_with("Limit"));
+        line.expect("the limit")
+    };
+    let mut passed = 0;
+    let mut samples = |agent: &mut DaemonAgent, sample: Option<&ForegroundSample>, count| {
+        for _ in 0..count {
+            passed += 15;
+            agent.record_usage_beside(sample, None, UTC, UPTIME + passed, T0 + passed);
+        }
+        passed
+    };
+    // Nothing could be read so far.
+    let at = samples(&mut agent, None, 4);
+    let left = line(&mut agent, UPTIME + at, T0 + at);
+    assert_eq!(left, "Limit games: unknown left of 1 h 00 min");
+    let at = samples(&mut agent, Some(&focused()), 4);
+    let left = line(&mut agent, UPTIME + at, T0 + at);
+    let one_minute = "Limit games: at most 59 min left of 1 h 00 min (1 min not measured)";
+    assert_eq!(left, one_minute);
+
+    // The daemon was held up for two minutes, and then did not run for ten.
+    let at = at + 135;
+    agent.record_usage(Some(&focused()), UPTIME + at, T0 + at);
+    let left = line(&mut agent, UPTIME + at, T0 + at);
+    assert!(left.ends_with("(2 min not measured)"), "{left}");
+    agent.checkpoint();
+    drop(agent);
+    let now = T0 + at + 600;
+    let mut agent = world.restart(tmp.path(), now).await.expect("restart");
+    for _ in 0..2 {
+        // Only the first one is the start.
+        agent.note_start(Some(300_000), 0, now);
+    }
+    beat(&world, &mut agent, 1, now).await;
+    let left = line(&mut agent, 1, now);
+    assert!(left.ends_with("(12 min not measured)"), "{left}");
+}
+
+#[tokio::test]
 async fn a_wrong_clock_between_heartbeats_is_reported_once_with_the_next() {
     let world = World::new().await;
     let tmp = tempfile::tempdir().expect("tempdir");

@@ -358,6 +358,8 @@ pub struct DaemonAgent {
     usage_unsaved: bool,
     /// Reading of the monotonic clock at the last sample of the foreground.
     usage_sampled_at: u64,
+    /// Whether [`Self::note_start`] was called.
+    start_noted: bool,
     /// The version of the usage report that the server reads, by its last answer, or 0 if it reads none.
     server_usage_version: u32,
     /// Whether usage changed since it was last written to the journal.
@@ -718,6 +720,7 @@ impl DaemonAgent {
             usage_unread: false,
             usage_unsaved: false,
             usage_sampled_at: monotonic_now_secs,
+            start_noted: false,
             server_usage_version: 0,
             usage_unjournaled: false,
             browsers_reported: None,
@@ -1024,13 +1027,17 @@ impl DaemonAgent {
             let held_up = u32::try_from(passed - elapsed).unwrap_or(u32::MAX);
             let until = wall_unix_ts.saturating_sub(elapsed);
             self.usage.record_unread(until, utc_offset_min, held_up);
+            self.usage_day
+                .note_unknown(passed - elapsed, until, utc_offset_min);
             self.usage_unread = true;
         }
         let Some(sample) = sample else {
             self.count_without_sample(browsing, utc_offset_min, elapsed, wall_unix_ts);
             match utc_offset_min.filter(|_| browsing.is_some()) {
                 Some(offset) => self.usage_day.note(browsing, elapsed, wall_unix_ts, offset),
-                None => self.usage_day.note_unknown(elapsed),
+                None => self
+                    .usage_day
+                    .note_unknown(elapsed, wall_unix_ts, utc_offset_min),
             }
             self.follow_websites(
                 None,
@@ -1071,6 +1078,7 @@ impl DaemonAgent {
         self.usage_unjournaled = true;
         self.usage_day
             .note(browsing.or(own_category), elapsed, wall_unix_ts, offset);
+        self.usage_day.note_read();
         self.follow_foreground(sample, elapsed, monotonic_secs, wall_unix_ts);
         self.follow_websites(
             app,
@@ -1110,6 +1118,20 @@ impl DaemonAgent {
         self.usage_unsaved = true;
     }
 
+    /// Say once after the start, before the first sample, how long the computer has been on, if that is known. The time
+    /// in which it was on and this did not run was not measured. It counts only for what the user sees of today.
+    pub fn note_start(
+        &mut self,
+        computer_up_secs: Option<u64>,
+        utc_offset_min: i32,
+        wall_unix_ts: u64,
+    ) {
+        if !std::mem::replace(&mut self.start_noted, true) {
+            self.usage_day
+                .note_start(wall_unix_ts, utc_offset_min, computer_up_secs);
+        }
+    }
+
     /// What the user may see about today at their own desktop, or `None` if the local day is unknown.
     pub fn usage_today(
         &mut self,
@@ -1129,12 +1151,15 @@ impl DaemonAgent {
         let same_day = local_day(at.clock.trusted_now(), offset) == local_day(wall_unix_ts, offset);
         let limits = self.active_policy.iter().flat_map(|p| &p.apps.limits);
         let budgets = limits.filter_map(|limit| {
-            let used_secs = self.app_limits.used_on_day(limit, at);
-            Some(BudgetToday {
-                id: limit.id.clone(),
-                budget_secs: u64::from(limit.daily_budget_minutes?) * 60,
-                used_secs: used_secs.filter(|_| same_day),
-            })
+            let budget_secs = u64::from(limit.daily_budget_minutes?) * 60;
+            let counted = self.app_limits.used_on_day(limit, at);
+            Some(BudgetToday::new(
+                limit.id.clone(),
+                budget_secs,
+                counted.filter(|_| same_day),
+                self.usage_day.not_measured_secs() + self.app_limits.uncounted_browser_secs(limit),
+                self.usage_day.foreground_read(),
+            ))
         });
         Some(UsageToday {
             budgets: budgets.collect(),

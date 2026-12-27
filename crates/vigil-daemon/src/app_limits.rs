@@ -240,7 +240,7 @@ impl AppLimitTracker {
     ///
     /// An unknown browser has no session that a sample of the foreground could drive, so this keeps one for it. Limits
     /// and curfews on `category:browsers` are held against it, but not the opens and the cool-down, because nobody saw
-    /// it open. Those that name one browser cannot count it, see [`Self::used_on_day`].
+    /// it open. Those that name one browser cannot count it, see [`Self::uncounted_browser_secs`].
     pub fn follow_websites(
         &mut self,
         evaluator: &PolicyEvaluator,
@@ -387,17 +387,24 @@ impl AppLimitTracker {
     }
 
     /// Seconds that count against the daily budget of `limit` on the local day of `at`, or `None` if they are
-    /// unknown, as on a day that has not begun here because the server has not confirmed the time. They are unknown too
-    /// if the limit names a browser and there was time in one that nobody could name, unless the rest uses up the budget
-    /// already. Unlike everything else here it starts no new day, because looking must not change what is reported.
+    /// unknown, as on a day that has not begun here because the server has not confirmed the time. Time that
+    /// was not measured is not in it. Unlike everything else here it starts no new day, because looking must not change
+    /// what is reported.
     #[must_use]
     pub fn used_on_day(&self, limit: &AppLimit, at: Moment) -> Option<u64> {
         let today = local_day(at.now(), at.offset()?);
         match self.today.day {
             Some(day) if day > today => None,
-            Some(day) if day == today => self.today.known_secs(limit),
+            Some(day) if day == today => Some(self.today.counted_secs(limit)),
             _ => at.confirmed.then_some(0),
         }
+    }
+
+    /// Seconds of the day in a browser that nobody could name and that may be the one that `limit` names. Nothing
+    /// counts them for the limit.
+    #[must_use]
+    pub fn uncounted_browser_secs(&self, limit: &AppLimit) -> u64 {
+        self.today.uncounted_browser_secs(limit)
     }
 
     fn all(&mut self) -> impl Iterator<Item = &mut DayCounters> {
@@ -701,28 +708,17 @@ impl DayCounters {
         }
     }
 
-    /// As [`Self::counted_secs`], or `None` if there may be more and the budget is not used up without it.
-    fn known_secs(&self, limit: &AppLimit) -> Option<u64> {
-        let counted = self.counted_secs(limit);
-        let used_up = limit
-            .daily_budget_minutes
-            .is_some_and(|minutes| counted >= u64::from(minutes) * 60);
-        (used_up || !self.may_miss_a_browser(limit)).then_some(counted)
-    }
-
-    /// Whether `limit` names a browser that may be the one that nobody could name today, for time that it does not
-    /// count.
-    fn may_miss_a_browser(&self, limit: &AppLimit) -> bool {
+    fn uncounted_browser_secs(&self, limit: &AppLimit) -> u64 {
         let unnamed = UNNAMED_BROWSER_APP_ID;
         let names_one = limit.apps.iter().any(|id| {
             AppId::try_from(id.trim().to_owned())
                 .is_ok_and(|id| categorize_app(&id).0 == AppCategory::Browsers)
         });
         if !names_one || limit.applies_to(unnamed, &[AppCategory::Browsers.as_str()]) {
-            return false;
+            return 0;
         }
         let in_front = self.apps.get(unnamed).map_or(0, |day| day.foreground_secs);
-        in_front > self.website_secs_in(unnamed, limit)
+        in_front.saturating_sub(self.website_secs_in(unnamed, limit))
     }
 
     /// Seconds today on the websites that `limit` counts.
@@ -1443,38 +1439,32 @@ mod tests {
     }
 
     #[test]
-    fn a_limit_that_names_a_browser_is_unknown_once_one_was_used_that_nobody_can_name() {
+    fn a_limit_that_names_a_browser_misses_the_time_in_one_that_nobody_can_name() {
         let noon = MIDNIGHT + 720 * MIN;
         let named = browser_budget(&["firefox"], false);
         let with_video = browser_budget(&["firefox", "category:video"], true);
         let game = browser_budget(&[GAME], false);
         let rules = evaluator(vec![named.clone(), with_video.clone()], Vec::new());
         let mut tracker = AppLimitTracker::default();
-        let used =
-            |tracker: &AppLimitTracker, limit: &AppLimit, ts| tracker.used_on_day(limit, at(ts));
+        let seen = |tracker: &AppLimitTracker, limit: &AppLimit, ts| {
+            (
+                tracker.used_on_day(limit, at(ts)),
+                tracker.uncounted_browser_secs(limit),
+            )
+        };
 
         browse_unnamed(&mut tracker, &rules, VIDEO, noon, 2);
-        assert_eq!(used(&tracker, &named, noon + 2 * MIN), None);
-        assert_eq!(used(&tracker, &with_video, noon + 2 * MIN), Some(2 * MIN));
         browse_unnamed(&mut tracker, &rules, UNLISTED, noon + 2 * MIN, 1);
-        assert_eq!(used(&tracker, &with_video, noon + 3 * MIN), None);
-        assert_eq!(used(&tracker, &game, noon + 3 * MIN), Some(0));
-
-        // What was seen is enough.
-        let firefox = app("firefox");
-        tracker.launch(
-            &rules,
-            no_grant,
-            &firefox,
-            &["browsers"],
-            at(noon + 4 * MIN),
-        );
-        tracker.add_time(&firefox, 10 * MIN, at(noon + 14 * MIN));
-        assert_eq!(used(&tracker, &named, noon + 14 * MIN), Some(10 * MIN));
+        let now = noon + 3 * MIN;
+        assert_eq!(seen(&tracker, &named, now), (Some(0), 3 * MIN));
+        assert_eq!(seen(&tracker, &with_video, now), (Some(2 * MIN), MIN));
+        assert_eq!(seen(&tracker, &game, now), (Some(0), 0));
+        let browsers = browser_budget(&["category:browsers"], false);
+        assert_eq!(seen(&tracker, &browsers, now), (Some(3 * MIN), 0));
 
         let tomorrow = MIDNIGHT + 1_440 * MIN;
         browse(&mut tracker, &rules, UNLISTED, tomorrow, 1);
-        assert_eq!(used(&tracker, &named, tomorrow + MIN), Some(0));
+        assert_eq!(seen(&tracker, &named, tomorrow + MIN), (Some(0), 0));
     }
 
     #[test]

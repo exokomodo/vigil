@@ -210,9 +210,14 @@ impl Rows {
     }
 
     fn bar(&mut self, color: &str, width: f64) {
+        self.bar_from(0.0, color, width);
+    }
+
+    fn bar_from(&mut self, start: f64, color: &str, width: f64) {
         let _ = writeln!(
             self.svg,
-            "<rect x=\"{BARS_AT}\" y=\"{}\" width=\"{width:.1}\" height=\"14\" rx=\"3\" fill=\"{color}\"/>",
+            "<rect x=\"{:.1}\" y=\"{}\" width=\"{width:.1}\" height=\"14\" rx=\"3\" fill=\"{color}\"/>",
+            f64::from(BARS_AT) + start,
             self.y + 2
         );
     }
@@ -275,16 +280,30 @@ pub fn render_chart(today: &UsageToday, now: u64) -> String {
         }
         rows.text(24, 14, TEXT, &name);
         rows.bar("#3a3a3a", f64::from(BARS_WIDTH));
-        let left = match budget.used_secs {
-            Some(used) => {
-                if used > 0 {
-                    rows.bar(QUIET_TEXT, bar_width(used, budget.budget_secs));
-                }
-                duration(budget.budget_secs.saturating_sub(used))
-            }
-            None => "unknown".to_owned(),
+        let used = match budget.used_at_least_secs.or(budget.used_secs) {
+            Some(0) | None => 0.0,
+            Some(used) => bar_width(used, budget.budget_secs),
         };
-        rows.text(beside_bars, 14, TEXT, &format!("{left} left"));
+        if budget.used_secs.is_none() {
+            // The part of the budget that may be used as well: all of it if nothing is known.
+            let unsure = match budget.used_at_least_secs {
+                Some(_) => bar_width(budget.not_measured_secs, budget.budget_secs),
+                None => f64::from(BARS_WIDTH),
+            };
+            let room = f64::from(BARS_WIDTH) - used;
+            rows.bar_from(used, "url(#unknown)", unsure.min(room));
+        }
+        if used > 0.0 {
+            rows.bar(QUIET_TEXT, used);
+        }
+        let (left, why) = budget.left();
+        if let Some(why) = why {
+            // Too long for the room beside the bar.
+            rows.next(ROW - 8);
+            rows.text(BARS_AT, 12, TEXT, &format!("{left} ({why})"));
+        } else {
+            rows.text(beside_bars, 14, TEXT, &left);
+        }
         rows.next(ROW);
     }
 
@@ -330,14 +349,39 @@ mod tests {
             unknown_secs: 1_800,
             idle_secs: 600,
             no_record_secs: 3_600,
-            budgets: vec![BudgetToday {
-                id: "games <&> more\u{7} that has a long name".to_owned(),
-                budget_secs: 7_200,
-                used_secs: Some(5_400),
-            }],
+            budgets: vec![budget(Some(5_400), 0)],
             firewall_enforced: Some(true),
             last_heartbeat_ack_at: Some(NOW - 60),
         }
+    }
+
+    fn budget(counted: Option<u64>, not_measured: u64) -> BudgetToday {
+        let id = "games <&> more\u{7} that has a long name";
+        BudgetToday::new(id.to_owned(), 7_200, counted, not_measured, true)
+    }
+
+    #[test]
+    fn the_chart_shows_the_most_that_can_be_left_and_never_as_exact() {
+        let striped = |svg: &str| {
+            let lines = svg.lines().filter(|line| line.contains("<rect x="));
+            let mut lines = lines.filter(|line| line.contains("url(#unknown)"));
+            lines.next_back().expect("a striped bar").to_owned()
+        };
+        let mut unsure = today();
+        unsure.budgets = vec![budget(Some(3_600), 1_800)];
+        let svg = render_chart(&unsure, NOW);
+        assert!(svg.contains(">at most 1 h 00 min left (30 min not measured)<"));
+        assert!(!svg.contains(">1 h 00 min left<"));
+        assert!(striped(&svg).contains("x=\"305.0\""), "{svg}");
+        assert!(striped(&svg).contains("width=\"67.5\""), "{svg}");
+
+        // It does not go past the end of the budget.
+        unsure.budgets = vec![budget(Some(3_600), 80_000)];
+        assert!(striped(&render_chart(&unsure, NOW)).contains("width=\"135.0\""));
+        unsure.budgets = vec![budget(None, 1_800)];
+        let svg = render_chart(&unsure, NOW);
+        assert!(svg.contains(">unknown left<"));
+        assert!(striped(&svg).contains("width=\"270.0\""), "{svg}");
     }
 
     /// The color and length of each slice, as parts of the ring.
@@ -446,8 +490,5 @@ mod tests {
             assert!(svg.contains(text), "{text} is not in {svg}");
         }
         assert!(!svg.contains("<&>"));
-        let mut unsure = today();
-        unsure.budgets[0].used_secs = None;
-        assert!(render_chart(&unsure, NOW).contains(">unknown left<"));
     }
 }
