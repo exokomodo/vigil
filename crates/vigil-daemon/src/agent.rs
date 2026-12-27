@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use uuid::Uuid;
-use vigil_core::usage::local_day;
+use vigil_core::usage::{MAX_USAGE_AGE_DAYS, local_day};
 use vigil_core::usage_collect::{categorize_app, identify_app};
 use vigil_core::{
     Anchored, AnswerRecord, AnswerTaken, AppCategory, AppId, AppsConfig, BrowserProblem,
@@ -56,7 +56,10 @@ use crate::notices::NoticeFor;
 use crate::outbox::{Batch, Outbox};
 use crate::state::{DaemonState, StateError, StateStore};
 use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
-use crate::usage_today::{BudgetToday, UsageDay, UsageToday};
+use crate::usage_today::{BudgetToday, MAX_UNSAVED_SECS, UsageDay, UsageToday};
+
+/// How long looks at the foreground that found nothing to save may go without a save.
+const QUIET_SAVE_SECS: u64 = 5 * 60;
 
 /// Issuer of the grants that the device makes for an offline code.
 const OFFLINE_ISSUER: &str = "offline_moderator";
@@ -376,8 +379,12 @@ pub struct DaemonAgent {
     usage_measured: bool,
     /// Whether a sample failed since that was last acknowledged.
     usage_unread: bool,
-    /// Whether usage changed since the state was last saved.
+    /// Whether something about usage that has to be saved at once is not saved yet.
     usage_unsaved: bool,
+    /// Reading of the monotonic clock when the state was last saved for a look or a heartbeat.
+    saved_at: u64,
+    /// Seconds from the last save of a daemon that ended suddenly, while the foreground could not be read, to the start.
+    unread_before_start: Option<u64>,
     /// Reading of the monotonic clock at the last sample of the foreground.
     usage_sampled_at: u64,
     /// Whether [`Self::note_start`] was called.
@@ -544,6 +551,11 @@ impl DaemonAgent {
         agent.last_heartbeat_ack_at = state.last_heartbeat_ack_at;
         agent.app_limits = state.app_limits;
         agent.usage = state.usage;
+        // If the clock was set back meanwhile, nobody knows how long it was.
+        agent.unread_before_start = state
+            .usage_day
+            .unread_until()
+            .map(|until| wall_now_unix_ts.checked_sub(until).unwrap_or(u64::MAX));
         agent.usage_day = state.usage_day;
         agent.browsers_reported = state.browsers_reported;
         agent.extension_reported = state.extension_reported;
@@ -796,6 +808,8 @@ impl DaemonAgent {
             usage_measured: false,
             usage_unread: false,
             usage_unsaved: false,
+            saved_at: monotonic_now_secs,
+            unread_before_start: None,
             usage_sampled_at: monotonic_now_secs,
             start_noted: false,
             server_usage_version: 0,
@@ -1075,11 +1089,21 @@ impl DaemonAgent {
         self.dns_proxy.grant_ledger().save(store, state)
     }
 
-    /// Save the state. A failure is logged and does not stop the daemon: reporting goes on from memory.
-    fn save(&self, stopped_cleanly: bool) {
-        if let Err(err) = self.try_save(stopped_cleanly) {
-            tracing::error!(error = %err, "could not save the daemon's state");
+    /// Save the state. A failure is logged and does not stop the daemon: reporting goes on from memory. Returns whether
+    /// it worked.
+    fn save(&self, stopped_cleanly: bool) -> bool {
+        self.try_save(stopped_cleanly)
+            .inspect_err(|err| tracing::error!(error = %err, "could not save the daemon's state"))
+            .is_ok()
+    }
+
+    /// As [`Self::save`], and remember that this was at `monotonic_secs`.
+    fn save_at(&mut self, monotonic_secs: u64) -> bool {
+        let is_saved = self.save(false);
+        if is_saved {
+            self.saved_at = monotonic_secs;
         }
+        is_saved
     }
 
     /// Move what the DNS proxy recorded into the queue. Returns whether there was anything.
@@ -1302,8 +1326,7 @@ impl DaemonAgent {
         let list_reported = self.recheck_lists();
         let reported = self.report_categories() | self.report_limits();
         if self.collect_telemetry() || self.usage_unsaved || list_reported || reported {
-            self.usage_unsaved = false;
-            self.save(false);
+            self.usage_unsaved = !self.save_at(self.usage_sampled_at);
         }
     }
 
@@ -1333,6 +1356,36 @@ impl DaemonAgent {
         monotonic_secs: u64,
         wall_unix_ts: u64,
     ) {
+        let before = (
+            self.usage.clone(),
+            self.app_limits.clone(),
+            self.usage_day.is_unread(),
+        );
+        self.count_look(
+            sample,
+            browsing,
+            utc_offset_min,
+            monotonic_secs,
+            wall_unix_ts,
+        );
+        let is_unread = self.usage_day.is_unread();
+        // Unread time alone is no reason: `note_unread_before_start` finds it again after a sudden end. Without use, the
+        // usage changes only when an hour begins.
+        self.usage_unsaved |= (!is_unread && self.usage != before.0)
+            || self.app_limits != before.1
+            || is_unread != before.2
+            || monotonic_secs.saturating_sub(self.saved_at) >= QUIET_SAVE_SECS;
+    }
+
+    /// Count the time since the last sample, see [`Self::record_usage_beside`].
+    fn count_look(
+        &mut self,
+        sample: Option<&ForegroundSample>,
+        browsing: Option<AppCategory>,
+        utc_offset_min: Option<i32>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) {
         let passed = monotonic_secs.saturating_sub(self.usage_sampled_at);
         let elapsed = passed.min(2 * USAGE_SAMPLE_INTERVAL.as_secs());
         self.usage_sampled_at = monotonic_secs;
@@ -1353,6 +1406,7 @@ impl DaemonAgent {
             self.usage_day
                 .note_unknown(passed - elapsed, until, utc_offset_min);
             self.usage_unread = true;
+            self.usage_unsaved = true;
         }
         let Some(sample) = sample else {
             self.count_without_sample(browsing, utc_offset_min, elapsed, wall_unix_ts);
@@ -1412,7 +1466,7 @@ impl DaemonAgent {
                 .record(wall_unix_ts, offset, elapsed_secs, app, sample.idle);
         }
         self.usage_measured = true;
-        self.usage_unsaved = true;
+        self.usage_unsaved |= app.is_some();
         self.usage_unjournaled = true;
         self.usage_day
             .note(browsing.or(own_category), elapsed, wall_unix_ts, offset);
@@ -1442,6 +1496,7 @@ impl DaemonAgent {
     ) {
         let secs = u32::try_from(elapsed_secs).unwrap_or(u32::MAX);
         let told = browsing.zip(utc_offset_min);
+        self.usage_unsaved |= told.is_some();
         if let Some((category, offset)) =
             told.filter(|_| elapsed_secs > 0 && self.server_usage_version >= 2)
         {
@@ -1453,6 +1508,26 @@ impl DaemonAgent {
             self.usage.record_unread(wall_unix_ts, utc_offset_min, secs);
             self.usage_unread |= elapsed_secs > 0;
         }
+    }
+
+    /// Say once after the start, before the first sample, how long the computer has been on, if that is known. If the
+    /// last daemon ended suddenly while the foreground could not be read, it had not saved all of that time. Everything
+    /// since the last save then counts as time that could not be read, but not the time that the computer was off.
+    pub fn note_unread_before_start(
+        &mut self,
+        computer_up_secs: Option<u64>,
+        utc_offset_min: Option<i32>,
+        wall_unix_ts: u64,
+    ) {
+        let Some(since_saved) = self.unread_before_start.take() else {
+            return;
+        };
+        let secs = since_saved
+            .min(computer_up_secs.map_or(u64::MAX, |up| up.saturating_add(MAX_UNSAVED_SECS)))
+            .min(u64::from(MAX_USAGE_AGE_DAYS) * 86_400);
+        let secs = u32::try_from(secs).unwrap_or(u32::MAX);
+        self.usage.record_unread(wall_unix_ts, utc_offset_min, secs);
+        self.usage_unread = true;
         self.usage_unsaved = true;
     }
 
@@ -1832,6 +1907,9 @@ impl DaemonAgent {
     /// Save everything because the daemon was asked to stop.
     pub fn stop(&mut self) {
         self.collect_telemetry();
+        if self.unread_before_start.is_none() {
+            self.usage_day.note_stop();
+        }
         self.save(true);
         self.save_learning_week(self.clock.high_water_unix_ts(), true);
     }
@@ -2180,7 +2258,7 @@ impl DaemonAgent {
         self.heartbeat_seq = seq;
         self.write_journal(monotonic_secs, wall_unix_ts);
         let one_use_grants = self.grant_uses_to_send();
-        self.save(false);
+        self.save_at(monotonic_secs);
         let records_sent = self.has_measurements();
         let usage = self.usage_to_send(wall_unix_ts);
 
