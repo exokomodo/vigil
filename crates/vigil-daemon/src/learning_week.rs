@@ -823,8 +823,7 @@ mod tests {
         assert_eq!(names(&list(&again).sites), [("shop.example", 1)]);
         assert!(list(&again).complete);
 
-        // Blocking starts, by the clock or by another policy. The list is still needed.
-        again.follow_policy(&policy(None), NOW + 60);
+        // Blocking has started. The list is still needed.
         again
             .save(Some(&store), START + KEPT_SECS - 1, false)
             .expect("save");

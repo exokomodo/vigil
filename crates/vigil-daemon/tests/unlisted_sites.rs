@@ -9,7 +9,6 @@
 #[expect(dead_code, reason = "the other tests use the rest")]
 mod common;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt as _;
@@ -22,9 +21,8 @@ use serde_json::{Value, json};
 use vigil_core::{
     Blocklist, BlocklistBuilder, CATEGORY_KNOWN_SITE, CryptoError, GrantScope, ModeratorKeypair,
     PageHost, PolicyBundle, StarterProfileKind, TYPE_A, UnlistedSites, UnlistedSitesMode,
-    build_query, build_starter_policy, sign_policy, verify_policy,
+    build_query, build_starter_policy, sign_grant, sign_policy, verify_policy,
 };
-use vigil_daemon::extension_watch::ExtensionLook;
 use vigil_daemon::learning_week::{Gap, LearningList};
 use vigil_daemon::status::saved_policy_version;
 use vigil_daemon::{DaemonAgent, StateStore};
@@ -464,13 +462,17 @@ fn learning_policy(known: &List) -> PolicyBundle {
     policy
 }
 
-/// A look of the daemon `secs` after the start, when no browser runs.
+/// A look of the daemon `secs` after the start.
 fn look_at(agent: &mut DaemonAgent, secs: u64) {
-    let look = ExtensionLook {
-        running: Some(BTreeMap::new()),
-        ..ExtensionLook::default()
-    };
-    agent.follow_learning_week(None, Some(&look), UPTIME + secs, T0 + secs);
+    agent.follow_learning_week(None, None, UPTIME + secs, T0 + secs);
+}
+
+/// Let the ally approve `scope` for the first hour.
+fn approve_for_an_hour(world: &World, agent: &DaemonAgent, id: &str, scope: GrantScope) {
+    let mut grant = World::unsigned_grant(agent.device_id(), id, scope);
+    grant.expires_at = T0 + 3_600;
+    let envelope = sign_grant(&grant, &world.moderator).expect("sign");
+    world.store_grant(grant, envelope);
 }
 
 fn learned(agent: &DaemonAgent) -> LearningList {
@@ -615,16 +617,12 @@ async fn a_pause_is_a_gap_in_the_learning_week() {
     upload(&world, &sites);
     world.store_policy(&learning_policy(&sites), &world.moderator);
     let mut agent = world.enroll(tmp.path()).await;
-    let id = agent.device_id().to_owned();
-    world.grant(
-        &id,
-        "grt_site",
-        GrantScope::AllowDomain("a.test".to_owned()),
-    );
+    let site = GrantScope::AllowDomain("a.test".to_owned());
+    approve_for_an_hour(&world, &agent, "grt_site", site);
     heartbeat(&world, &mut agent, UPTIME + 60).await;
     look_at(&mut agent, 60);
     assert!(learned(&agent).complete, "one site is no pause");
-    world.grant(&id, "grt_pause", GrantScope::PauseFiltering);
+    approve_for_an_hour(&world, &agent, "grt_pause", GrantScope::PauseFiltering);
     heartbeat(&world, &mut agent, UPTIME + 120).await;
     look_at(&mut agent, 120);
     assert_eq!(learned(&agent).gaps, [Gap::Paused].into());
