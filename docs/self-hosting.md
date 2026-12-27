@@ -30,8 +30,8 @@ Decide who runs it:
 - **Two moderators are safer than one.** Vigil cannot reset a moderator's password or replace a lost signing key
   ([Accounts and keys](#accounts-and-keys)).
 
-These things are manual today: there is no page in the console to create another moderator's account, and no way to
-change a password. The steps below use the command line for them. The installation is manual too, unless you use the
+Some things are manual today. The first moderator's account is created on the command line. Moderators register the others
+in the console. Nobody can change a password. The installation is manual too, unless you use the
 [Debian package](#with-the-debian-package) or the [Fedora package](#with-the-fedora-package).
 
 ## 1. Install the server
@@ -1090,7 +1090,7 @@ cannot be used to take someone over. The change is written to the log.
 **Nobody can reset it**, the operator included.
 
 - **If another moderator can still sign in**, they register a new account for that person, with a new email address
-  and a new signing key, and [assign it as a backup](#add-a-second-moderator). If the lost account was `primary`, it
+  and a new signing key, and [assign it as a backup](#add-a-second-moderator), both under **Other Moderators** in the console. If the lost account was `primary`, it
   keeps that role and cannot be removed. The devices still obey the lost account's signing key, so the moderator
   should keep that key, or set the devices up again under the new account.
 - **If nobody can sign in**, there is no way back into this server. `assign-primary` refuses, because the user still
@@ -1305,15 +1305,17 @@ sudo timedatectl set-ntp true
 
 ### Alerts do not arrive
 
-The moderator [signs in on the command line](#sign-in-on-the-command-line) and lists their channels with
-`api /api/v1/mod/alerts/channels | jq`:
+The moderator opens **How Alerts Reach You** in the console, which lists their channels, tests them and turns them on. For
+all settings, they [sign in on the command line](#sign-in-on-the-command-line) and use `api /api/v1/mod/alerts/channels | jq`:
 
 - **`status` is `unusable`:** save the channel again, as after [lost keys](#the-servers-key-file-is-lost). If its `kind`
   is `server_email`, check that the server has its [mail account](#add-the-protected-person-and-an-alert-channel). If it
   has, ask for a new code in the console instead.
 - **`enabled` is `false`, or `min_severity` is too high:** save it again with other settings.
-- **All looks right:** [send a test](#add-the-protected-person-and-an-alert-channel). `sudo journalctl -u vigil-server | grep 'delivery failed'` shows failed deliveries. They are
-  [not sent again](./architecture/server.md#delivery-and-failures), but the events are in the console.
+- **All looks right:** [send a test](#add-the-protected-person-and-an-alert-channel). `sudo journalctl -u vigil-server | grep 'delivery failed'` shows failed deliveries. The most
+  important alerts, such as a missing device or a release, are
+  [sent again](./architecture/server.md#alerts-that-are-sent-again) for about three days. Others are not, but the events are in
+  the console.
 - **Saving is refused:** a service on your own network has to be
   [allowed by the operator](./architecture/server.md#where-alerts-may-go) with `--allow-alert-destination`.
 
