@@ -132,7 +132,8 @@ the crate named in the section heading.
 | F-096 | Passkey sign-in | Planned | #68 |
 | F-097 | Key rotation and recovery | Planned | #71 |
 | F-123 | Guided handover of partner-held passcodes | Partial | `web/src/held-passcodes.ts`, `crates/vigil-server/src/held_passcodes.rs`. For iPhone, iPad, Windows, macOS and Linux. Records what the partner says and does not check the device. No iOS client enrolls itself yet, so an iPhone needs a device record made through the API |
-| F-138 | Key check-ups | Implemented | `crates/vigil-core/src/key_check.rs`, `vigilctl prove-key`, `crates/vigil-server/src/key_checks.rs`, `web/src/key-checks.ts`. A moderator signs a [harmless challenge](./trust-and-keys.md#key-check-ups), and the user and their moderators see when each key was last proven, and who asked to release a device or to change its holders. The console shows what is due. No alert or reminder is sent, and a holder without an account cannot do one |
+| F-138 | Key check-ups | Implemented | `crates/vigil-core/src/key_check.rs`, `vigilctl prove-key`, `crates/vigil-server/src/key_checks.rs`, `web/src/key-checks.ts`. A moderator signs a [harmless challenge](./trust-and-keys.md#key-check-ups), and the user and their moderators see when each key was last proven, and who asked to release a device or to change its holders. The console shows what is due, and F-158 reminds the holder. A holder without an account cannot do one |
+| F-158 | Reminders of key check-ups | Implemented | `crates/vigil-server/src/key_checks.rs`, `src/db/key_checks.rs`. A moderator who may act for somebody gets [up to three messages](./trust-and-keys.md#reminders-of-a-check-up) through their own alert channels when their check-up is due. Nobody else is told. Channels that take only alerts above `WARN` do not get them |
 
 ## Time use and content understanding
 

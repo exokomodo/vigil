@@ -96,6 +96,8 @@ pub enum NoticeKind {
     MoreAlerts,
     /// A moderator tests one of their own channels.
     ChannelTest,
+    /// A moderator has not proven their signing key for a while. Only they get it.
+    KeyCheckDue,
     /// The server has seen no new copy of its database for days.
     BackupsStopped,
     /// The server saw a new copy after [`Self::BackupsStopped`].
@@ -127,6 +129,7 @@ impl NoticeKind {
             Self::WeeklyTimeUseDigest => "Weekly time-use digest",
             Self::MoreAlerts => "More alerts than were sent one by one",
             Self::ChannelTest => "Test: Vigil alerts reach you here",
+            Self::KeyCheckDue => "Reminder: check that you still have your signing key",
             Self::BackupsStopped => "Backups of the Vigil server have stopped",
             Self::BackupsRunAgain => "Backups of the Vigil server run again",
         }
@@ -154,6 +157,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "WEEKLY_TIME_USE_DIGEST",
             Self::Notice(NoticeKind::MoreAlerts) => "MORE_ALERTS",
             Self::Notice(NoticeKind::ChannelTest) => "CHANNEL_TEST",
+            Self::Notice(NoticeKind::KeyCheckDue) => "KEY_CHECK_DUE",
             Self::Notice(NoticeKind::BackupsStopped) => "BACKUPS_STOPPED",
             Self::Notice(NoticeKind::BackupsRunAgain) => "BACKUPS_RUN_AGAIN",
         }
@@ -361,6 +365,8 @@ pub enum AlertDetails {
     },
     /// A test of a channel. There is nothing to read in the console.
     Test,
+    /// The moderator who gets this is asked to prove their signing key.
+    KeyCheckDue,
     /// Backups of the server have stopped.
     BackupsStopped,
     /// Backups of the server run again.
@@ -380,9 +386,11 @@ pub enum AlertDetails {
 impl AlertDetails {
     fn metadata(&self) -> serde_json::Value {
         match self {
-            Self::None | Self::Test | Self::BackupsStopped | Self::BackupsRunAgain => {
-                serde_json::json!({})
-            }
+            Self::None
+            | Self::Test
+            | Self::KeyCheckDue
+            | Self::BackupsStopped
+            | Self::BackupsRunAgain => serde_json::json!({}),
             Self::MissedHeartbeat {
                 elapsed_sec,
                 heartbeat_grace_sec,
@@ -533,23 +541,33 @@ impl AlertDetails {
             Self::NotSentOneByOne { count } => {
                 format!("Alerts that were not sent one by one: {count}. {SIGN_IN}")
             }
-            Self::Test => {
-                "Someone pressed the test button. Nothing happened on a device.".to_owned()
+            _ => self.general_body().unwrap_or(SIGN_IN).to_owned(),
+        }
+    }
+
+    /// The whole text of a message that is about no user and no device.
+    const fn general_body(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Test => "Someone pressed the test button. Nothing happened on a device.",
+            // This and the next two can arrive days late, so they must stay true.
+            Self::KeyCheckDue => {
+                "This is a routine reminder about your own signing key, not about a person or a device. Your key \
+                 still works. A key that nobody used for months may be gone when it is needed, so please show that you \
+                 still have it. It takes a few minutes: sign in to the Vigil console, go to Signing Key, press Start a \
+                 Check-Up and follow the steps on the computer that has your key. If you cannot find the key, tell the \
+                 people you support and their other allies soon. Only you get this reminder, three times at most."
             }
-            // Both can arrive days late, so they must stay true.
             Self::BackupsStopped => {
                 "This is about the server, not about a person or a device. The server found no new backup of its \
                  database for more than four days. If the server breaks, everything since the last backup is lost. \
                  Please tell the person who runs the server. You get one more message when backups run again."
-                    .to_owned()
             }
             Self::BackupsRunAgain => {
                 "This is about the server, not about a person or a device. Backups of its database had stopped, and \
                  the server found a new one. You need not do anything."
-                    .to_owned()
             }
-            _ => SIGN_IN.to_owned(),
-        }
+            _ => return None,
+        })
     }
 
     fn link(&self) -> Option<String> {

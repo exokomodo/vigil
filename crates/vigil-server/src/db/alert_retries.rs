@@ -3,8 +3,8 @@
 use rusqlite::{Row, params};
 use vigil_core::{TamperEventKind, TelemetrySeverity};
 
-use super::{Database, DbError, from_i64, to_i64};
-use crate::notify::AlertMessage;
+use super::{Database, DbError, WriteTransaction, channel_takes, from_i64, to_i64};
+use crate::notify::{ABOUT_NOTHING, AlertKind, AlertMessage};
 
 /// Longest wait between two attempts, also if the destination asks for a longer one.
 pub const LONGEST_RETRY_WAIT_SECS: u64 = 3_600;
@@ -81,6 +81,43 @@ fn read_due(row: &Row<'_>) -> rusqlite::Result<DueAlert> {
         attempt: row.get::<_, u32>("attempts")?.saturating_add(1),
         heard_since: row.get("heard_since")?,
     })
+}
+
+impl WriteTransaction<'_> {
+    /// Store a message that is about no user and no device for each channel that takes it, of one moderator or
+    /// of all. [`send_again`](crate::alert_retries::send_again) makes the first attempt too. Returns how many
+    /// channels get it.
+    pub(super) fn queue_message(
+        &self,
+        moderator_id: Option<&str>,
+        kind: AlertKind,
+        severity: TelemetrySeverity,
+        now: u64,
+    ) -> Result<usize, DbError> {
+        let channels = self
+            .0
+            .prepare(
+                "SELECT id, enabled, min_severity FROM alert_channels
+                  WHERE ?1 IS NULL OR moderator_id = ?1",
+            )?
+            .query_map(params![moderator_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    channel_takes(row.get(1)?, &row.get::<_, String>(2)?, severity),
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut queued = 0;
+        for (channel_id, _) in channels.into_iter().filter(|(_, takes)| *takes) {
+            queued += self.0.execute(
+                "INSERT INTO alert_retries
+                     (channel_id, user_id, device_id, kind, severity, raised_at, attempts, next_attempt_at)
+                 VALUES (?1, ?2, ?2, ?3, ?4, ?5, 0, ?5)",
+                params![channel_id, ABOUT_NOTHING, kind.as_str(), severity.as_str(), to_i64(now)],
+            )?;
+        }
+        Ok(queued)
+    }
 }
 
 impl Database {
