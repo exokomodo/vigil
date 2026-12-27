@@ -23,7 +23,7 @@ import { setupModerators } from "./moderators.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
 import { setupReadiness } from "./readiness.js";
 import { type ModeratorViews, recordViewText } from "./record-views.js";
-import { type DeviceEnroller, enrollerHtml } from "./device-enroller.js";
+import { type DeviceEnroller, enrollerHtml, setUpHtml } from "./device-enroller.js";
 import { setupLimitsEditor } from "./limits-editor.js";
 import { setupPromptsEditor } from "./prompts-editor.js";
 import { setupExcludedSites, setupSiteForm } from "./excluded-sites.js";
@@ -96,6 +96,7 @@ interface DeviceSummary {
   setup_unfinished: boolean;
   setup_closable: boolean;
   setup_closed: SetupClosure | null;
+  enrolled_at: number;
   last_heartbeat_at: number | null;
   last_heartbeat_seq: number;
 }
@@ -927,7 +928,7 @@ function renderDevices(
     .map(
       (d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${unlistedOf(d, unlisted)}${picturesOf(d, unlisted, coverage)}${limitsOf(d, limits)}${appBlocksOf(d, appBlocks)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${unlistedOf(d, unlisted)}${picturesOf(d, unlisted, coverage)}${limitsOf(d, limits)}${appBlocksOf(d, appBlocks)}${setUpHtml(d, devices, Date.now() / 1000)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
         <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}</td>
@@ -1333,6 +1334,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
             ${unlistedOf(d, summary.unlisted_sites ?? [])}
             ${picturesOf(d, summary.unlisted_sites ?? [], summary.browser_coverage ?? [])}
             ${limitsOf(d, summary.limit_enforcement ?? [])}
+            ${setUpHtml(d, summary.devices, Date.now() / 1000)}
             ${enrollerHtml(d.id, summary.device_enrollers ?? [], d.deadman_state === "unenrolled")}
             ${appBlocksOf(d, summary.app_blocks ?? [])}
             ${supportCodesHtml([d.id])}

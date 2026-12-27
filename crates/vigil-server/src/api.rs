@@ -2536,18 +2536,12 @@ async fn device_enroll(
         state.db.note_enforces_unlisted_sites(&device_id)?;
     }
 
-    state.db.append_audit_log(
-        "device",
+    announce_enrollment(
+        &state,
+        &req,
+        &token_rec.user_id,
         &device_id,
-        "DEVICE_ENROLLED",
-        Some(&device_id),
-        &serde_json::json!({
-            "user_id": token_rec.user_id,
-            "platform": known_platform(&req.platform),
-            "protection_tier": tier_str,
-            "pinned_moderator_id": moderator.id,
-            "pinned_moderator_key_id": moderator.signing_key_id,
-        }),
+        &moderator,
         now,
     )?;
 
@@ -2568,6 +2562,51 @@ async fn device_enroll(
             server_time_sig_ed25519: server_time_sig,
         }),
     ))
+}
+
+/// Record a new device, and tell every moderator of its user.
+fn announce_enrollment(
+    state: &Arc<AppState>,
+    req: &EnrollReq,
+    user_id: &str,
+    device_id: &str,
+    moderator: &ModeratorRecord,
+    now: u64,
+) -> Result<(), ApiError> {
+    let platform = known_platform(&req.platform);
+    let details = serde_json::json!({
+        "user_id": user_id,
+        "platform": platform,
+        "protection_tier": tier_to_str(req.protection_tier),
+        "pinned_moderator_id": moderator.id,
+        "pinned_moderator_key_id": moderator.signing_key_id,
+    });
+    // Channels take this level unless somebody chose a higher one.
+    let alert = AlertMessage::new(
+        TelemetrySeverity::Warn,
+        NoticeKind::DeviceEnrolled,
+        device_id,
+        user_id,
+        now,
+        &AlertDetails::Enrolled {
+            platform,
+            moderator_id: moderator.id.clone(),
+            is_first: state.db.is_first_device(user_id, device_id)?,
+        },
+    );
+    // A list that cannot be read is logged. The alert then goes to the channels that are found when it is sent.
+    let (channels, _) = AlertDispatcher::user_channels(&state.db, user_id, &alert);
+    let channel_ids: Vec<String> = channels.into_iter().map(|channel| channel.id).collect();
+    state.db.log_enrollment(&details, &alert, &channel_ids)?;
+    // The token is used up and the answer has the secrets of the device, so it must not wait for a slow channel.
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        state
+            .dispatcher
+            .dispatch_for_user(&state.db, &alert.user_id, &alert)
+            .await
+    });
+    Ok(())
 }
 
 /// Refuse an enrollment whose device would stop at `policy`, because the rules have ended or not begun.

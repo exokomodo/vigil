@@ -12,6 +12,12 @@ pub const LONGEST_RETRY_WAIT_SECS: u64 = 3_600;
 /// How often an alert is tried on one channel, which takes about three days.
 pub const ALERT_ATTEMPTS: u32 = 78;
 
+/// Kinds whose rows are stored together with what the alert is about, before it is dispatched.
+const STORED_BEFORE: [AlertKind; 2] = [
+    AlertKind::Notice(NoticeKind::AskedToGetInTouch),
+    AlertKind::Notice(NoticeKind::DeviceEnrolled),
+];
+
 /// Kinds that say that a device is silent. They are of no use any more once the device is released.
 const SILENCE_KINDS: [&str; 2] = [
     TamperEventKind::CriticalDeadman.as_str(),
@@ -150,13 +156,15 @@ impl WriteTransaction<'_> {
     ) -> Result<Option<i64>, DbError> {
         let row = self.0.query_row(
             "SELECT id FROM alert_retries
-              WHERE channel_id = ?1 AND user_id = ?2 AND kind = ?3 AND raised_at = ?4 AND attempts = 1
+              WHERE channel_id = ?1 AND user_id = ?2 AND kind = ?3 AND raised_at = ?4 AND device_id = ?5
+                AND attempts = 1
               ORDER BY id LIMIT 1",
             params![
                 channel_id,
                 alert.user_id,
                 alert.kind.as_str(),
-                to_i64(alert.timestamp)
+                to_i64(alert.timestamp),
+                alert.device_id,
             ],
             |row| row.get(0),
         );
@@ -166,8 +174,8 @@ impl WriteTransaction<'_> {
 
 impl Database {
     /// Record that `channel_id` is about to get `alert` for the first time, and return the row. An earlier
-    /// alert about the same silence of a device is replaced. For a request to get in touch, the row is there
-    /// already, from [`Self::insert_asked_check_in`].
+    /// alert about the same silence of a device is replaced. For a request to get in touch and a new device, the
+    /// row is there already, from [`Self::insert_asked_check_in`] and [`Self::log_enrollment`].
     ///
     /// # Errors
     ///
@@ -187,7 +195,7 @@ impl Database {
                     params![channel_id, alert.device_id, kind],
                 )?;
             }
-            if alert.kind == AlertKind::Notice(NoticeKind::AskedToGetInTouch)
+            if STORED_BEFORE.contains(&alert.kind)
                 && let Some(id) = tx.stored_alert_retry(channel_id, alert)?
             {
                 return Ok(id);

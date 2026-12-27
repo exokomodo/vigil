@@ -88,6 +88,8 @@ pub enum NoticeKind {
     UnfinishedSetupClosed,
     /// A moderator who enrolled devices of the user has no role any more that may act.
     EnrolledDevicesToCheck,
+    /// A device was enrolled for the user.
+    DeviceEnrolled,
     /// A new version of the rules loosens something for at least one device.
     RulesLoosened,
     /// The server cannot tell whether a new version of the rules loosens something.
@@ -127,6 +129,7 @@ impl NoticeKind {
             Self::ReleaseKeysChanged => "The keys that can release a device changed",
             Self::UnfinishedSetupClosed => "An ally closed a setup that never finished",
             Self::EnrolledDevicesToCheck => "The role of a moderator who enrolled devices changed",
+            Self::DeviceEnrolled => "A device was set up",
             Self::RulesLoosened => "New rules loosen something",
             Self::RulesMayBeLoosened => {
                 "New rules, and it is unknown whether they loosen something"
@@ -159,6 +162,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::ReleaseKeysChanged) => "RELEASE_KEYS_CHANGED",
             Self::Notice(NoticeKind::UnfinishedSetupClosed) => "UNFINISHED_SETUP_CLOSED",
             Self::Notice(NoticeKind::EnrolledDevicesToCheck) => "ENROLLED_DEVICES_TO_CHECK",
+            Self::Notice(NoticeKind::DeviceEnrolled) => "DEVICE_ENROLLED",
             Self::Notice(NoticeKind::RulesLoosened) => "RULES_LOOSENED",
             Self::Notice(NoticeKind::RulesMayBeLoosened) => "RULES_MAY_BE_LOOSENED",
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "WEEKLY_TIME_USE_DIGEST",
@@ -318,6 +322,15 @@ pub enum AlertDetails {
         /// The devices that they enrolled and that were not released.
         device_ids: Vec<String>,
     },
+    /// A device was enrolled.
+    Enrolled {
+        /// One of the platforms that the server knows, or `other`. Never the text that the device sent.
+        platform: &'static str,
+        /// The moderator who created the enrollment token.
+        moderator_id: String,
+        /// Whether the user never had another device on this server.
+        is_first: bool,
+    },
     /// New rules were published. This never says which settings changed.
     NewRules {
         /// The moderator who published them.
@@ -457,6 +470,15 @@ impl AlertDetails {
                 moderator_id,
                 device_ids,
             } => serde_json::json!({ "moderator_id": moderator_id, "device_ids": device_ids }),
+            Self::Enrolled {
+                platform,
+                moderator_id,
+                is_first,
+            } => serde_json::json!({
+                "platform": platform,
+                "moderator_id": moderator_id,
+                "first_device": is_first,
+            }),
             Self::Repeated { count, from, to } => {
                 serde_json::json!({ "repeated": count, "from": from, "to": to })
             }
@@ -515,6 +537,14 @@ impl AlertDetails {
                 "{moderator_id} enrolled {} and can no longer act for this person. Check that each device is \
                  still in use. This change does nothing to the devices.\n{SIGN_IN}",
                 short_list(device_ids)
+            ),
+            Self::Enrolled {
+                platform,
+                moderator_id,
+                is_first,
+            } => format!(
+                "{} {SIGN_IN}",
+                enrolled_text(platform, moderator_id, *is_first)
             ),
             Self::AskedToGetInTouch {
                 asked_at,
@@ -594,6 +624,30 @@ impl AlertDetails {
             Self::AccessRequest { link, .. } => link.clone(),
             _ => None,
         }
+    }
+}
+
+/// What the alert about a new device says.
+fn enrolled_text(platform: &str, moderator_id: &str, is_first: bool) -> String {
+    let device = device_in_words(platform);
+    let next = if is_first {
+        "It is the first one for this person, so this is a normal part of setting up Vigil."
+    } else {
+        "This person had other devices here before. Nothing changed on those. If you did not expect a new one, ask the \
+         person and the moderator about it."
+    };
+    format!("{device} was set up, with a code that {moderator_id} made. {next}")
+}
+
+/// What to call a device of one of the platforms in `known_platform`.
+fn device_in_words(platform: &str) -> &'static str {
+    match platform {
+        "linux" => "A Linux computer",
+        "macos" => "A Mac",
+        "windows" => "A Windows computer",
+        "ios" => "An iPhone or iPad",
+        "android" => "An Android device",
+        _ => "A device of an unknown kind",
     }
 }
 
@@ -2328,6 +2382,7 @@ mod tests {
             AlertKind::Notice(NoticeKind::KeyHolderChangeRequested),
             AlertKind::Notice(NoticeKind::ReleaseKeysChanged),
             AlertKind::Notice(NoticeKind::UnfinishedSetupClosed),
+            AlertKind::Notice(NoticeKind::DeviceEnrolled),
             AlertKind::Notice(NoticeKind::ChannelTest),
         ] {
             let json = serde_json::to_value(kind).expect("serialize");

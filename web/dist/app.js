@@ -22,7 +22,7 @@ import { setupModerators } from "./moderators.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { setupReadiness } from "./readiness.js";
 import { recordViewText } from "./record-views.js";
-import { enrollerHtml } from "./device-enroller.js";
+import { enrollerHtml, setUpHtml } from "./device-enroller.js";
 import { setupLimitsEditor } from "./limits-editor.js";
 import { setupPromptsEditor } from "./prompts-editor.js";
 import { setupExcludedSites, setupSiteForm } from "./excluded-sites.js";
@@ -586,7 +586,7 @@ function renderDevices(devices, roles, releaseKeys, coverage, categories, limits
     tbody.innerHTML = devices
         .map((d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${unlistedOf(d, unlisted)}${picturesOf(d, unlisted, coverage)}${limitsOf(d, limits)}${appBlocksOf(d, appBlocks)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${unlistedOf(d, unlisted)}${picturesOf(d, unlisted, coverage)}${limitsOf(d, limits)}${appBlocksOf(d, appBlocks)}${setUpHtml(d, devices, Date.now() / 1000)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
         <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}</td>
@@ -940,6 +940,7 @@ function renderUserSummary(summary) {
             ${unlistedOf(d, summary.unlisted_sites ?? [])}
             ${picturesOf(d, summary.unlisted_sites ?? [], summary.browser_coverage ?? [])}
             ${limitsOf(d, summary.limit_enforcement ?? [])}
+            ${setUpHtml(d, summary.devices, Date.now() / 1000)}
             ${enrollerHtml(d.id, summary.device_enrollers ?? [], d.deadman_state === "unenrolled")}
             ${appBlocksOf(d, summary.app_blocks ?? [])}
             ${supportCodesHtml([d.id])}
