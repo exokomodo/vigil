@@ -233,7 +233,8 @@ Fetching over the network, storing, and the time between two heartbeats are left
   answer as text or JSON: the time in each category since local midnight, what is left of each daily limit, whether the
   firewall rules were in force at the last check, and the last heartbeat that the server confirmed. It names no app,
   but shows the ID of a limit as the ally wrote it. Time without use, time for which the foreground could not be read,
-  and time without a record, as when the computer was off or asleep or the daemon did not run, are numbers of their own. Without an answer from the last two minutes the command fails and prints no
+  and time without a record, as when the computer was off or asleep or the daemon did not run, are numbers of their own.
+  What is left of a limit takes the [unmeasured time](#what-is-left-of-a-daily-limit) into account. Without an answer from the last two minutes the command fails and prints no
   numbers. The time is that of everybody who used the computer at `seat0`, because the daemon does not tell accounts apart.
   Where the foreground cannot be read, as in a Wayland session that does not report it, the [browser extension](#browser-extension) says when
   the active tab has the user's attention, and what the page is for. That time counts for that category here, toward limits on browsers and those
@@ -281,9 +282,8 @@ Fetching over the network, storing, and the time between two heartbeats are left
   apply to it, and each second counts once, whatever the page is for. It ends when the extension stops saying so. Its
   opens are not counted and it starts no cool-down, because nobody saw the browser open or close. Of the grants only a
   pause lifts these limits. As everywhere, nothing is closed: the events say that a limit was reached and gone past.
-- A limit or curfew that names one browser, such as `firefox`, does not apply there, and no event says so. For a budget,
-  `usage-today` shows the time left as unknown for the rest of that day, unless the time that was measured uses it up.
-  The weekly summary says that such limits do not count this time.
+- A limit or curfew that names one browser, such as `firefox`, does not apply there, and no event says so.
+  `usage-today` treats that time as [not measured](#what-is-left-of-a-daily-limit) for such a limit. The weekly summary says that such limits do not count this time.
 - Use of an app in `apps.deny` counts as time and queues no event.
 - The daemon sorts apps into `browsers`, `finance`, `health`, `system` and `uncategorized` only. A limit or curfew on
   another category, such as `social` and `video` in the starter profiles, covers no app, and counts websites if it includes them. One that names the process,
@@ -292,6 +292,29 @@ Fetching over the network, storing, and the time between two heartbeats are left
   `CLOCK_TAMPER`, as it does after a long sleep. While the clock is not trusted, app time goes on counting. With
   `fail_closed_on_clock_tamper` a limit reached then is reported only once the server has confirmed the time, and
   blocked hours that passed meanwhile are not reported.
+
+### What is left of a daily limit
+
+`usage-today` shows an exact number only if no time is missing. This changes nothing in what the daemon reports or in
+the limit events.
+
+- **Time that was not measured** is time in which the foreground could not be read, in which the daemon was held up, or
+  in which it did not run although the computer was on. For a limit that names one browser it is also the time in a
+  browser that the extension reported without saying which one it is. For no other limit is that time missing, because
+  it is known to be in a browser.
+- **From one minute of it on** the number is a bound: "at most 45 min left of 1 h 00 min (20 min not measured)". Less is
+  left out, because all times are shown in minutes. If the measured time uses up the budget, 0 minutes are left, which
+  is exact.
+- **It is unknown** if the foreground was not read once that day and nothing was counted for the limit, or if the
+  [day itself is not certain](#app-limits-before-the-server-confirms-the-time).
+- **Time when the computer was off** is not in it, and neither is sleep while the daemon runs. At its start the daemon
+  counts the time since it last counted, but not from before the computer was started. If the computer slept while the
+  daemon did not run, the sleep is counted too. If the daemon did not run before the computer was last shut down, nobody
+  knows for how long, and that time appears only under "No record".
+- **In the chart** the striped part of the bar may be used as well. The text of both pictures says the same as the lines.
+- **In the JSON** `used_secs` is `null` if the number is not exact, so that a program that knows only this field shows
+  nothing wrong. `used_at_least_secs` is what was measured, or `null` if what is left is unknown, and `not_measured_secs`
+  is what may come on top. An answer with less than a minute there still has `used_secs`.
 
 ### App limits before the server confirms the time
 

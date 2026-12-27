@@ -881,6 +881,9 @@ async fn checkpoint(
         (sample, offset)
     };
     let (sample, utc_offset_min) = tokio::task::spawn_blocking(look).await.unwrap_or_default();
+    if let Some(offset) = utc_offset_min {
+        agent.note_start(computer_up_secs(), offset, unix_now());
+    }
     agent.record_usage_beside(sample.as_ref(), front, utc_offset_min, uptime, unix_now());
     if cfg!(target_os = "linux") {
         let look = links.map(|links| ExtensionLook::take(Path::new("/proc"), links));
@@ -888,6 +891,12 @@ async fn checkpoint(
     }
     agent.checkpoint();
     utc_offset_min
+}
+
+/// Seconds since the computer was started, with the time that it was asleep. `None` if this system does not say.
+fn computer_up_secs() -> Option<u64> {
+    let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
+    uptime.split(['.', ' ']).next()?.parse().ok()
 }
 
 /// Where to put what one account can read about today, and the task that answers it.

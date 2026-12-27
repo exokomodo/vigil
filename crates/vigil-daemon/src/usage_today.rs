@@ -35,8 +35,56 @@ pub struct BudgetToday {
     pub id: String,
     /// Seconds allowed for each day.
     pub budget_secs: u64,
-    /// Seconds used today, as the limit counts them, or `None` if that is unknown.
+    /// Seconds used today, as the limit counts them, or `None` if they are not known to the minute. Once they use up
+    /// the budget, there may be more.
     pub used_secs: Option<u64>,
+    /// Seconds that were measured for the limit, or `None` if nothing is known. If there is no `used_secs`, this is only
+    /// the least that was used.
+    #[serde(default)]
+    pub used_at_least_secs: Option<u64>,
+    /// Seconds that were not measured and in which the apps of the limit may have been in use.
+    #[serde(default)]
+    pub not_measured_secs: u64,
+}
+
+/// Less than this is not shown as time that was not measured, because everything is shown in minutes.
+const SHOWN_FROM_SECS: u64 = 60;
+
+impl BudgetToday {
+    /// The budget of the limit `id`, of which `counted` was measured, if anything is known about this day, and
+    /// `not_measured` may have been used too. If the foreground was never read today, a `counted` of zero says nothing.
+    #[must_use]
+    pub fn new(
+        id: String,
+        budget_secs: u64,
+        counted: Option<u64>,
+        not_measured: u64,
+        foreground_read: bool,
+    ) -> Self {
+        let is_known = not_measured < SHOWN_FROM_SECS;
+        let counted = counted.filter(|used| is_known || foreground_read || *used > 0);
+        Self {
+            id,
+            budget_secs,
+            used_secs: counted.filter(|used| is_known || *used >= budget_secs),
+            used_at_least_secs: counted,
+            not_measured_secs: not_measured,
+        }
+    }
+
+    /// What is left, in words: the time, the most that it can be, or that it is unknown. The second part says why it
+    /// is not exact.
+    pub(crate) fn left(&self) -> (String, Option<String>) {
+        let left = |used| duration(self.budget_secs.saturating_sub(used));
+        match (self.used_secs, self.used_at_least_secs) {
+            (Some(used), _) => (format!("{} left", left(used)), None),
+            (None, Some(used)) => (
+                format!("at most {} left", left(used)),
+                Some(format!("{} not measured", duration(self.not_measured_secs))),
+            ),
+            (None, None) => ("unknown left".to_owned(), None),
+        }
+    }
 }
 
 /// What the daemon knows about today, from local midnight on.
@@ -71,6 +119,15 @@ pub struct UsageDay {
     seconds: BTreeMap<AppCategory, u64>,
     idle_secs: u64,
     unknown_secs: u64,
+    /// Seconds in which the computer may have been in use while the daemon did not run.
+    #[serde(default)]
+    not_running_secs: u64,
+    /// Whether the foreground could be read at least once.
+    #[serde(default)]
+    foreground_read: bool,
+    /// Up to when this counted.
+    #[serde(default)]
+    until: Option<u64>,
 }
 
 impl UsageDay {
@@ -99,11 +156,57 @@ impl UsageDay {
             None => &mut self.idle_secs,
         };
         *counter = counter.saturating_add(secs.min(since_midnight(now, utc_offset_min)));
+        self.until = Some(now);
     }
 
-    /// Count `secs` for which the foreground could not be read. The local time may be unknown then too.
-    pub fn note_unknown(&mut self, secs: u64) {
+    /// Count the `secs` before `now` for which the foreground could not be read. The local time may be unknown then
+    /// too.
+    pub fn note_unknown(&mut self, secs: u64, now: u64, utc_offset_min: Option<i32>) {
+        let mut secs = secs;
+        if let Some(offset) = utc_offset_min {
+            self.start(now, offset);
+            secs = secs.min(since_midnight(now, offset));
+        }
         self.unknown_secs = self.unknown_secs.saturating_add(secs);
+        self.until = Some(now);
+    }
+
+    /// The foreground could be read today.
+    pub const fn note_read(&mut self) {
+        self.foreground_read = true;
+    }
+
+    /// The daemon starts at `now`. Count the time today since it last counted, but not from before the computer was
+    /// started, `computer_up_secs` ago. If that is not known, the computer may have been on all the time.
+    pub fn note_start(&mut self, now: u64, utc_offset_min: i32, computer_up_secs: Option<u64>) {
+        self.start(now, utc_offset_min);
+        let since_counted = self
+            .until
+            .map_or(u64::MAX, |until| now.saturating_sub(until));
+        let missed = since_counted
+            .min(computer_up_secs.unwrap_or(u64::MAX))
+            .min(self.no_record_secs(now, utc_offset_min));
+        self.not_running_secs = self.not_running_secs.saturating_add(missed);
+        self.until = Some(now);
+    }
+
+    /// Seconds today in which the computer may have been in use and nobody knows for what.
+    #[must_use]
+    pub const fn not_measured_secs(&self) -> u64 {
+        self.unknown_secs.saturating_add(self.not_running_secs)
+    }
+
+    /// Whether the foreground could be read at least once today.
+    #[must_use]
+    pub const fn foreground_read(&self) -> bool {
+        self.foreground_read
+    }
+
+    /// Seconds since midnight that nothing here accounts for, other than that the daemon did not run.
+    fn no_record_secs(&self, now: u64, utc_offset_min: i32) -> u64 {
+        let measured: u64 = self.seconds.values().sum();
+        since_midnight(now, utc_offset_min)
+            .saturating_sub(measured + self.idle_secs + self.unknown_secs)
     }
 
     /// The sums at `now`. What this does not know is left empty.
@@ -115,14 +218,13 @@ impl UsageDay {
             .collect();
         categories.sort_by_key(|time| std::cmp::Reverse(time.seconds));
         let total_secs = categories.iter().map(|time| time.seconds).sum();
-        let recorded = total_secs + self.idle_secs + self.unknown_secs;
         UsageToday {
             as_of_unix_ts: now,
             categories,
             total_secs,
             unknown_secs: self.unknown_secs,
             idle_secs: self.idle_secs,
-            no_record_secs: since_midnight(now, utc_offset_min).saturating_sub(recorded),
+            no_record_secs: self.no_record_secs(now, utc_offset_min),
             ..UsageToday::default()
         }
     }
@@ -183,12 +285,10 @@ pub fn render_usage_lines(today: &UsageToday, now: u64) -> Vec<String> {
         duration(today.no_record_secs)
     ));
     lines.extend(today.budgets.iter().map(|budget| {
-        let left = budget.used_secs.map_or_else(
-            || "unknown".to_owned(),
-            |used| duration(budget.budget_secs.saturating_sub(used)),
-        );
+        let (left, why) = budget.left();
         let whole = duration(budget.budget_secs);
-        format!("Limit {}: {left} left of {whole}", budget.id)
+        let why = why.map_or_else(String::new, |why| format!(" ({why})"));
+        format!("Limit {}: {left} of {whole}{why}", budget.id)
     }));
     let firewall = match today.firewall_enforced {
         Some(true) => "rules in force",
@@ -338,6 +438,110 @@ mod tests {
 
     const NOW: u64 = 1_798_200_000;
 
+    fn budget(counted: Option<u64>, not_measured: u64, foreground_read: bool) -> BudgetToday {
+        BudgetToday::new(
+            "games".to_owned(),
+            1_800,
+            counted,
+            not_measured,
+            foreground_read,
+        )
+    }
+
+    #[test]
+    fn what_is_left_is_exact_only_if_nothing_else_can_have_been_used() {
+        for (counted, not_measured, foreground_read, used, line) in [
+            (Some(600), 0, true, Some(600), "20 min left of 30 min"),
+            // One failed sample changes nothing that is shown in minutes.
+            (Some(600), 59, true, Some(600), "20 min left of 30 min"),
+            (
+                Some(600),
+                1_200,
+                true,
+                None,
+                "at most 20 min left of 30 min (20 min not measured)",
+            ),
+            (
+                Some(0),
+                60,
+                true,
+                None,
+                "at most 30 min left of 30 min (1 min not measured)",
+            ),
+            (
+                Some(1_800),
+                7_200,
+                true,
+                Some(1_800),
+                "0 min left of 30 min",
+            ),
+            // Only a browser said anything, and the limit does not count that.
+            (Some(0), 7_200, false, None, "unknown left of 30 min"),
+            (
+                Some(60),
+                7_200,
+                false,
+                None,
+                "at most 29 min left of 30 min (2 h 00 min not measured)",
+            ),
+            (Some(0), 0, false, Some(0), "30 min left of 30 min"),
+            (None, 0, true, None, "unknown left of 30 min"),
+        ] {
+            let budget = budget(counted, not_measured, foreground_read);
+            assert_eq!(budget.used_secs, used, "{line}");
+            let today = UsageToday {
+                budgets: vec![budget],
+                ..today()
+            };
+            let lines = render_usage_lines(&today, NOW);
+            assert!(
+                lines.contains(&format!("Limit games: {line}")),
+                "{line}: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_answer_from_before_the_bound_was_kept_can_be_read() {
+        let old = r#"{"id":"games","budget_secs":1800,"used_secs":600}"#;
+        let budget: BudgetToday = serde_json::from_str(old).expect("an older daemon");
+        assert_eq!(budget.left(), ("20 min left".to_owned(), None));
+    }
+
+    #[test]
+    fn time_without_the_daemon_counts_as_not_measured_unless_the_computer_was_off() {
+        const HOUR: u64 = 3_600;
+        let measured_until_ten = || {
+            let mut day = UsageDay::default();
+            day.note(Some(AppCategory::Games), 600, NOW - 2 * HOUR, 0);
+            day
+        };
+        for (computer_up_secs, missed) in [
+            (Some(9 * HOUR), 2 * HOUR),
+            (Some(300), 300),
+            (None, 2 * HOUR),
+        ] {
+            let mut day = measured_until_ten();
+            day.note_start(NOW, 0, computer_up_secs);
+            assert_eq!(day.not_measured_secs(), missed, "{computer_up_secs:?}");
+            let totals = day.totals(NOW, 0);
+            assert_eq!(totals.unknown_secs, 0);
+            assert_eq!(totals.no_record_secs, 12 * HOUR - 600);
+            // Asleep or not, the daemon runs from here on.
+            day.note(Some(AppCategory::Games), 15, NOW + 5 * HOUR, 0);
+            assert_eq!(day.not_measured_secs(), missed);
+        }
+        // Nothing of yesterday.
+        let mut day = measured_until_ten();
+        day.note_start(NOW + 13 * HOUR, 0, Some(40 * HOUR));
+        assert_eq!(day.not_measured_secs(), HOUR);
+        // A file from before the end was kept has time without saying until when.
+        let mut old = measured_until_ten();
+        old.until = None;
+        old.note_start(NOW, 0, Some(40 * HOUR));
+        assert_eq!(old.not_measured_secs(), 12 * HOUR - 600);
+    }
+
     fn today() -> UsageToday {
         UsageToday {
             as_of_unix_ts: NOW,
@@ -355,11 +559,7 @@ mod tests {
             unknown_secs: 600,
             idle_secs: 1_200,
             no_record_secs: 28_800,
-            budgets: vec![BudgetToday {
-                id: "games".to_owned(),
-                budget_secs: 1_800,
-                used_secs: Some(2_000),
-            }],
+            budgets: vec![budget(Some(2_000), 600, true)],
             firewall_enforced: Some(true),
             last_heartbeat_ack_at: Some(NOW - 60),
         }
@@ -386,7 +586,7 @@ mod tests {
             last_heartbeat_ack_at: Some(NOW + 60),
             ..today()
         };
-        unsure.budgets[0].used_secs = None;
+        unsure.budgets = vec![budget(None, 600, true)];
         let lines = render_usage_lines(&unsure, NOW);
         assert_eq!(
             lines[lines.len() - 3..],
@@ -405,7 +605,7 @@ mod tests {
         day.note(Some(AppCategory::Games), 30, NOW, 60);
         day.note(Some(AppCategory::Browsers), 40, NOW + 40, 60);
         day.note(None, 50, NOW + 90, 60);
-        day.note_unknown(60);
+        day.note_unknown(60, NOW + 150, Some(60));
         let totals = day.totals(NOW + 200, 60);
         let time = |category, seconds| CategoryTime { category, seconds };
         assert_eq!(
@@ -430,12 +630,16 @@ mod tests {
         let midnight = NOW + 12 * 3_600;
         let mut day = UsageDay::default();
         day.note(Some(AppCategory::Games), 30, NOW, 0);
-        day.note_unknown(15);
+        day.note_unknown(15, NOW + 15, None);
         // Of these, 10 are of the new day.
         day.note(Some(AppCategory::Games), 30, midnight + 10, 0);
         let totals = day.totals(midnight + 10, 0);
         assert_eq!((totals.total_secs, totals.unknown_secs), (10, 0));
         assert_eq!(totals.no_record_secs, 0);
+        // Yesterday's end of an unread stretch does not count today, nor is today's lost.
+        day.start(NOW, 0);
+        day.note_unknown(30, midnight + 10, Some(0));
+        assert_eq!(day.not_measured_secs(), 10);
         // West of here it is still the day before, of which nothing is left.
         day.start(midnight + 20, -300);
         let totals = day.totals(midnight + 20, -300);
