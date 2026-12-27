@@ -37,7 +37,25 @@ impl Database {
         .map_err(DbError::from)
     }
 
-    /// When the list that a version of a device's policy names was uploaded. A policy for the device and
+    /// Whether a device of the user would get a list with this digest: one that was uploaded for the user, or one that
+    /// the server fetched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn has_list_for(&self, user_id: &str, sha256: &str) -> Result<bool, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        Ok(conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM category_lists WHERE user_id = ?1 AND sha256 = ?2)
+                 OR EXISTS (SELECT 1 FROM fetched_lists WHERE sha256 = ?2)",
+            params![user_id, sha256],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// When the list that a version of a device's policy names was uploaded, or when the server fetched the oldest part
+    /// of it. A policy for the device and
     /// one for all devices can have the same version. Then the older list counts, and `None` is returned
     /// if one of the lists is not stored, so that a list never looks newer than it is.
     ///
@@ -51,7 +69,12 @@ impl Database {
     ) -> Result<Option<u64>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         let uploaded_at: Option<i64> = conn.query_row(
-            "SELECT CASE WHEN COUNT(*) = COUNT(l.uploaded_at) THEN MIN(l.uploaded_at) END
+            "SELECT CASE WHEN COUNT(*) = COUNT(at) THEN MIN(at) END FROM (
+             SELECT COALESCE(l.uploaded_at, (
+                 SELECT MIN(json_extract(source.value, '$.fetched_at'))
+                 FROM fetched_lists f, json_each(f.facts_json, '$.sources') source
+                 WHERE f.sha256 = lower(trim(json_extract(p.payload_jcs, '$.categories.list_bundle_sha256')))
+             )) AS at
              FROM devices d
              JOIN policies p ON p.user_id = d.user_id AND (p.device_id IS NULL OR p.device_id = d.id)
              LEFT JOIN category_lists l ON l.user_id = d.user_id
@@ -61,7 +84,7 @@ impl Database {
                AND NOT EXISTS (
                    SELECT 1 FROM device_moderator_pins pin
                    WHERE pin.device_id = d.id AND pin.moderator_key_id <> p.moderator_key_id
-               )",
+               ))",
             params![device_id, to_i64(policy_version)],
             |row| row.get(0),
         )?;

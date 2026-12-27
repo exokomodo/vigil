@@ -17,6 +17,8 @@ function status(overrides = {}) {
     alerts: { delivered: 3, failed: 0, dropped: 0, waiting: 1 },
     last_backup: { state: "recent", made_at: NOW - 3600 },
     list_sources: [{ id: "bets", fetched_at: NOW - 3600, problem: null }],
+    list_made_at: NOW - 3000,
+    list_remake_failed: false,
     ...overrides,
   };
 }
@@ -69,6 +71,13 @@ test("a list that is old, missing or not fetched is said", () => {
   assert.equal(lists([never]).text, "None yet.");
   assert.deepEqual(lists([never]).badge, { tone: "warn", word: "Unknown" });
   assert.match(lists([{ ...old, problem: "a later word" }]).text, /the reason is unknown/);
+});
+
+test("a list that could not be made again is said, with the age of the one in use", () => {
+  const failed = (list_made_at) => line("Lists of sites", { list_remake_failed: true, list_made_at });
+  assert.equal(failed(NOW - 86_400).badge.word, "Not renewed");
+  assert.match(failed(NOW - 86_400).text, /could not be made again.*Devices keep the one from 17 Dec 2026/);
+  assert.match(failed(null).text, /There is none yet/);
 });
 
 test("sizes are short", () => {

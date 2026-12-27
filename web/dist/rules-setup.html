@@ -41,7 +41,12 @@
           <p>These boxes decide, also where the rules above say something else about what they block. They can block more or less than that.</p>
           <div id="sign-choices"></div>
         </fieldset>
-        <p class="muted field-note">Websites of a kind, such as adult sites, are blocked only once the rules also name a list of sites. These first rules name none. Add one later with <code>vigilctl fetch-lists</code>. The rules last 90 days. Later versions are signed with <code>vigilctl</code>.</p>
+        <p id="sign-without-list" class="muted field-note" hidden>Websites of a kind, such as adult sites, are blocked only once the rules also name a list of sites. These first rules name none, because this server has not fetched one. Add one later with <code>vigilctl fetch-lists</code>.</p>
+        <div id="sign-with-list" class="details-box" hidden>
+          <p>For websites, the rules name the list that this server has now. Devices use that exact list and no other, so nobody can change it after you sign. New sites are not added to it. Sign rules with a newer list every month or so.</p>
+          <p><strong>What you cannot check here:</strong> that every site on the list belongs there, and that the numbers and dates above are true. They come from this server. After you publish the rules, try on the device whether a site that you know is blocked. <a href="/lists" target="_blank" rel="noopener">See where the list comes from</a>.</p>
+        </div>
+        <p class="muted field-note">The rules last 90 days. Later versions are signed with <code>vigilctl</code>.</p>
         <details class="details-box">
           <summary>Exactly what you sign</summary>
           <pre id="sign-exact" class="json-box"></pre>
@@ -66,6 +71,7 @@
 
   <script id="starter-rules" type="application/json">["STARTER_RULES"]</script>
   <script id="rule-choices" type="application/json">["RULE_CHOICES"]</script>
+  <script id="site-list" type="application/json">["SITE_LIST"]</script>
   <script type="module" src="/assets/rules-setup.js"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 //! Relays compiled lists of sites from a moderator to the devices of a user.
 //!
-//! The server does not choose or change a list. A device uses one only if its digest is the one in the
-//! policy that the moderator signed.
+//! The list can also be one that the server [fetched](crate::list_fetch). A device uses a list only if its digest is the
+//! one in the policy that the moderator signed.
 
 use std::sync::Arc;
 
@@ -107,9 +107,14 @@ async fn device_category_list(
 ) -> Result<impl IntoResponse, ApiError> {
     let device = authenticate_device_request(&state, &headers, "GET", uri.path(), &[])?;
     validate_sha256_hex(&sha256).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let list = state
-        .db
-        .category_list(&device.user_id, &sha256.to_ascii_lowercase())?
-        .ok_or_else(|| ApiError::NotFound("no list with this digest was uploaded".to_owned()))?;
+    let sha256 = sha256.to_ascii_lowercase();
+    let list = match state.db.category_list(&device.user_id, &sha256)? {
+        Some(uploaded) => Some(uploaded),
+        // The same for everybody, so it says nothing about another user.
+        None => state.db.fetched_list_bytes(&sha256)?,
+    };
+    let list = list.ok_or_else(|| {
+        ApiError::NotFound("this server has no list with this digest for the device".to_owned())
+    })?;
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], list))
 }

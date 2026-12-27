@@ -304,8 +304,8 @@ that `vigilctl init-policy` uses and what `vigilctl block-choices` lists, shows 
 publishes that file in the console under **Publish Signed Rules**, where the page says what the rules do.
 
 - **The key stays in the browser.** The page has the content security policy of the [key setup page](#key-setup-page), so
-  it cannot send anything. It also stores nothing, and it needs HTTPS for the same reasons. The profiles and
-  the choices are part of the page, because it cannot ask the server for them. The console links to it with the person's ID after `#`, which a
+  it cannot send anything. It also stores nothing, and it needs HTTPS for the same reasons. The profiles,
+  the choices and what the server knows about its list of sites are part of the page, because it cannot ask for them. The console links to it with the person's ID after `#`, which a
   browser does not send.
 - **Whoever runs the server controls the page** and could change it to keep keys or to sign other rules. A moderator who
   does not trust them should use `vigilctl` on their own computer.
@@ -313,9 +313,12 @@ publishes that file in the console under **Publish Signed Rules**, where the pag
   and gambling are ticked at the start. Each box says what it covers, what stays open and where it works, and a ticked one
   what to ask the person first.
 - **It makes version 1 only.** Devices refuse a second version 1, so later rules come from `vigilctl`.
-- **The rules name no category list**, so sites are not blocked by category until a version
-  [with a list](#category-lists) is published. They apply to all devices of the person, last 90 days, and use the time
-  zone of the browser for blocked hours.
+- **The rules name the newest list that the server [fetched](#lists-that-the-server-fetches)**, if it has sites for something
+  that the rules block. The page shows for each choice how many sites the list has, who publishes them and how old they are.
+  It says that the moderator cannot check there whether each site belongs on the list, or whether the server tells the
+  truth about it. If the server has fetched no list, the rules name none, and sites are not blocked by category until a
+  version [with a list](#category-lists) is published.
+- They apply to all devices of the person, last 90 days, and use the time zone of the browser for blocked hours.
 
 `web/src/starter-rules.ts` writes and signs the rules, and is tested against `build_starter_policy` and `sign_policy` in
 `vigil-core` with `crates/vigil-server/testdata/starter_rules_kat.json`.
@@ -684,7 +687,8 @@ stores nothing. The body is `{"policy": {…}}`, without the signature, so that 
 its moderator has not published. The answer has one comparison for each latest policy among the user's devices,
 because a policy for all devices with a higher version also replaces the ones for a single device. It names the devices that
 did not report using that latest policy, those that keep it because the new version is not higher, and those that take
-policies from another moderator's key. It shows what a stored policy says, so it counts as a view of the record. The console names the server as the source; `vigilctl compare-policies` does the same without it.
+policies from another moderator's key. `has_category_list` says whether the server has the [list](#category-lists) that the
+policy names for its denied categories. If so, the console publishes the rules without asking for that file. It shows what a stored policy says, so it counts as a view of the record. The console names the server as the source; `vigilctl compare-policies` does the same without it.
 
 #### The list of known sites comes first
 
@@ -821,13 +825,15 @@ that `vigilctl` wrote, up to 64 MiB.
   nothing. A new one is a 201 and writes `CATEGORY_LIST_UPLOADED` to the audit log.
 - **Old lists are removed** with each new one: all but the two newest and those that a policy in force names, for its
   denied categories or as its [list of known sites](./protocol.md#unlisted-sites).
-- `GET /api/v1/category-lists/{sha256}` gives a device the list if it was uploaded for the device's user, and otherwise a 404.
+- `GET /api/v1/category-lists/{sha256}` gives a device the list if it was uploaded for the device's user or if the server
+  [fetched](#lists-that-the-server-fetches) it, and otherwise a 404.
 
 #### Lists that the server fetches
 
 With `--fetch-lists true` the server fetches the sources in `data/list-sources.toml` itself and compiles all of them into
-one list for everybody. It is off by default (`FETCH_LISTS_BY_DEFAULT` in `list_fetch.rs`). Rules cannot be signed for
-this list in the console yet, and devices do not get it yet.
+one list for everybody. It is off by default (`FETCH_LISTS_BY_DEFAULT` in `list_fetch.rs`). The [page for the first
+rules](#page-for-the-first-rules) puts its digest in the rules, and any enrolled device can get the list under that digest.
+Later rules name a newer list only if somebody signs that with `vigilctl`: no device takes a list without a signature.
 
 - **Once a week for each source**, and after a day if that failed. Only over HTTPS, from the addresses in that file, and by
   the [rules for alerts](#where-alerts-may-go) about public addresses. `--allow-alert-destination` makes no exception
@@ -835,6 +841,8 @@ this list in the console yet, and devices do not get it yet.
 - **A bad answer never replaces a good list.** That is an error, a text that fails the checks of `vigilctl fetch-lists`, or
   one with less than half of the sites of the last. The last good text stays in use with its own date, the other
   sources are still renewed, and the operator sees the problem.
+- **If no new list can be made**, the one from before stays, for all categories. That can happen after an upgrade, if a stored
+  text fails a new check. The operator's page says so, and that text is fetched again after a day.
 - **What is kept:** the newest list, those that a policy in force names, and those replaced in the last two weeks, so that
   rules signed for them can still be published. Each stays with its original texts, which takes about 28 MB for a list.
 - **Memory:** one text is in memory at a time. On 2026-12-27, a release build that fetched and compiled all sources used at

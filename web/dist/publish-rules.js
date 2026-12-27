@@ -22,6 +22,8 @@ const LIST_MISSING = "These rules name a list of sites. Choose that file too. Wi
 const LIST_NOT_USED = "These rules name no list of sites, so the devices would not use the one you chose. Put its digest in the rules and sign them again, or take the list out.";
 const NOT_A_LIST = "That is not a list of sites that vigilctl made, so nothing was sent.";
 const OTHER_LIST = "That is not the list that these rules name, so nothing was sent. Choose the list that was made together with them, or put the digest of this one in the rules and sign them again.";
+const LIST_IS_HERE = "This server has the list of sites that the rules name, so you do not have to choose it below.";
+const LIST_NOT_HERE = "This server does not have the list of sites that the rules name. Choose that file below. If you signed the rules on this server's page for the first rules, the list is too old by now: sign them there again.";
 const KNOWN_SITES_MISSING = "These rules name a list of known sites. Choose that file too. Without it, the devices would keep their old rules.";
 const KNOWN_SITES_NOT_USED = "These rules name no list of known sites, so the devices would not use the one that you chose. Take it out.";
 function objectOf(value) {
@@ -122,7 +124,10 @@ async function digestProblem(named, list, missing, notUsed) {
         return NOT_A_LIST;
     return digest === named ? null : OTHER_LIST;
 }
-export function listProblem(rules, list) {
+/** Why the rules cannot go out with `list`. Without one, it has to be on the server already. */
+export async function listProblem(rules, list, isOnServer = false) {
+    if (!list && isOnServer)
+        return null;
     return digestProblem(rules.list, list, LIST_MISSING, LIST_NOT_USED);
 }
 export function knownSitesProblem(rules, list) {
@@ -181,7 +186,7 @@ export function summaryLines(rules, users, devices) {
             ? "No category of sites is blocked."
             : rules.list === null
                 ? `Meant to be blocked: ${denied}. The rules name no list of sites, so nothing blocks these yet.`
-                : `Blocked: ${denied}. The rules name a list of sites, which you have to choose below.`,
+                : `Blocked: ${denied}. The rules name a list of sites.`,
         `Sites named in the rules: ${rules.allowedSites} allowed, ${rules.blockedSites} blocked.`,
         rules.searchesOff.length === 0
             ? "Image and video search stay on."
@@ -316,6 +321,8 @@ export function setupPublishRules(page) {
     let moderatorId = null;
     let latestRead = 0;
     let comparing = false;
+    /** Whether the server has the list that the rules shown name. */
+    let listOnServer = false;
     async function readChosen() {
         const file = rulesFile.files?.[0];
         if (!file)
@@ -331,6 +338,7 @@ export function setupPublishRules(page) {
     async function showChosen() {
         const read = ++latestRead;
         comparing = false;
+        listOnServer = false;
         summary.replaceChildren();
         if (!rulesFile.files?.length)
             return;
@@ -350,7 +358,13 @@ export function setupPublishRules(page) {
         let parts;
         comparing = true;
         try {
-            parts = comparisonParts(await compareRules(rules, page), devices);
+            const answer = await compareRules(rules, page);
+            if (read !== latestRead)
+                return;
+            listOnServer = answer.has_category_list === true;
+            parts = comparisonParts(answer, devices);
+            if (rules.list !== null)
+                parts.unshift(textEl("p", listOnServer ? LIST_IS_HERE : LIST_NOT_HERE));
         }
         catch (err) {
             parts = [
@@ -415,7 +429,7 @@ export function setupPublishRules(page) {
             problem =
                 "problem" in rules
                     ? rules.problem
-                    : ((await listProblem(rules, list)) ?? (await knownSitesProblem(rules, knownSites)));
+                    : ((await listProblem(rules, list, listOnServer)) ?? (await knownSitesProblem(rules, knownSites)));
         }
         catch {
             page.setStatus("A file could not be read, so nothing was sent. Choose the files again.", true);

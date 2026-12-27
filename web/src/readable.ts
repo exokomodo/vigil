@@ -90,7 +90,7 @@ export interface CategoryCoverage {
   device_id: string;
   reported_at: number;
   report: { policy_version: number; list: string; not_blocked: string[] } | null;
-  // When the list that the policy names was uploaded. `null` if the server does not have it.
+  // When the list that the policy names was uploaded, or the server fetched its oldest part. `null` if the server does not have it.
   list_uploaded_at: number | null;
 }
 
@@ -489,7 +489,7 @@ function listAgeHtml(uploadedAt: number | null, nowSecs: number, format: TimeFor
   if (uploadedAt === null) {
     return "<div>It is unknown how old the list is, because this server does not have it.</div>";
   }
-  const uploaded = `<div>The list was uploaded ${timeHtml(uploadedAt, format)}, and may have been made earlier`;
+  const uploaded = `<div>The list was uploaded or fetched ${timeHtml(uploadedAt, format)}, and may have been made earlier`;
   return nowSecs - uploadedAt < OLD_LIST_SECS
     ? `${uploaded}.</div>`
     : `${uploaded}. <span class="badge badge-warn">Old list</span> It lacks sites that are newer. The ally can make and publish a new one.</div>`;

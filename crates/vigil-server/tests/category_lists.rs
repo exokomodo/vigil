@@ -13,6 +13,7 @@ use vigil_core::{
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, NewDevice, PolicyRecord, TamperEventRecord};
+use vigil_server::list_fetch::{ListFacts, SourceFacts};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
 
@@ -179,6 +180,49 @@ impl Harness {
             .expect("policy");
     }
 
+    /// Store a list as one that the server fetched. The oldest part is from `T0 + 1`.
+    fn store_fetched(&self, (bytes, digest): &(Vec<u8>, String)) {
+        let db = &self.state.db;
+        let source = |id: &str, fetched_at| {
+            db.store_list_text(id, (id, id), 1, fetched_at)
+                .expect("text");
+            SourceFacts {
+                id: id.to_owned(),
+                categories: vec!["gambling".to_owned()],
+                homepage: "https://lists.test".to_owned(),
+                licence: "GPL-3.0".to_owned(),
+                entries: 1,
+                modified_at: None,
+                fetched_at,
+                text_sha256: id.to_owned(),
+            }
+        };
+        let facts = ListFacts {
+            categories: [("gambling".to_owned(), 1)].into(),
+            sources: vec![source("new", T0 + 9), source("old", T0 + 1)],
+        };
+        db.store_fetched_list(digest, bytes, &facts, T0 + 9)
+            .expect("list");
+    }
+
+    /// What the comparison says about the list that rules for Sam name.
+    async fn is_here(&self, session: &str, digest: Option<&str>) -> Value {
+        let mut policy =
+            build_starter_policy(StarterProfileKind::Standard, "pol", SAM, None, T0, 10);
+        policy.categories.list_bundle_sha256 = digest.map(str::to_owned);
+        let url = format!("{}/api/v1/mod/policies/compare", self.base_url);
+        let request = self.http.post(url).bearer_auth(session);
+        let request = request.json(&serde_json::json!({ "policy": policy }));
+        let answer: Value = request
+            .send()
+            .await
+            .expect("send")
+            .json()
+            .await
+            .expect("json");
+        answer["has_category_list"].clone()
+    }
+
     fn has(&self, digest: &str) -> bool {
         self.state
             .db
@@ -219,6 +263,41 @@ async fn a_list_reaches_the_devices_of_its_user_and_nobody_else() {
     assert_eq!(h.fetch("dev_sam", &sams, &other).await.0, 404);
     let no_digest = "/api/v1/device/category-lists/newest";
     assert_eq!(h.fetch("dev_sam", &sams, no_digest).await.0, 400);
+}
+
+#[tokio::test]
+async fn a_list_that_the_server_fetched_reaches_every_device_and_no_stranger() {
+    let h = Harness::new().await;
+    let (sams, kims) = (h.device("dev_sam", SAM), h.device("dev_kim", KIM));
+    let fetched = list("bets.test");
+    h.store_fetched(&fetched);
+    let (bytes, digest) = fetched;
+    let path = format!("/api/v1/device/category-lists/{digest}");
+    assert_eq!(h.fetch("dev_sam", &sams, &path).await, (200, bytes.clone()));
+    assert_eq!(h.fetch("dev_kim", &kims, &path).await, (200, bytes));
+    assert_eq!(h.fetch("dev_sam", &kims, &path).await.0, 401);
+    let bare = h.http.get(format!("{}{path}", h.base_url));
+    assert_eq!(bare.send().await.expect("send").status().as_u16(), 401);
+}
+
+#[tokio::test]
+async fn the_ally_learns_whether_the_server_has_the_list_that_new_rules_name() {
+    let h = Harness::new().await;
+    let sams = h.moderator("mod_ally", SAM, "primary");
+    let kims = h.moderator("mod_kim", KIM, "primary");
+    let (fetched, uploaded, other) = (list("a.test"), list("b.test"), list("c.test"));
+    h.store_fetched(&fetched);
+    h.upload(&sams, SAM, uploaded.0).await;
+    h.upload(&kims, KIM, other.0).await;
+    assert_eq!(h.is_here(&sams, None).await, Value::Null);
+    assert_eq!(h.is_here(&sams, Some(&fetched.1)).await, true);
+    assert_eq!(
+        h.is_here(&sams, Some(&uploaded.1.to_uppercase())).await,
+        true
+    );
+    assert_eq!(h.is_here(&sams, Some(&"ab".repeat(32))).await, false);
+    // Sam's devices would not get a list that was uploaded for Kim.
+    assert_eq!(h.is_here(&sams, Some(&other.1)).await, false);
 }
 
 #[tokio::test]
@@ -326,9 +405,19 @@ async fn the_console_learns_when_the_list_of_a_reported_policy_was_uploaded() {
     // The device may have either policy of version 4, and only one of the lists is here.
     h.publish(4, &digest);
     h.publish_for(Some("dev_sam"), 4, &"ab".repeat(32));
+    // A fetched list is as old as its oldest part.
+    let fetched = list("fetched.test");
+    h.store_fetched(&fetched);
+    h.publish(5, &fetched.1);
 
     let db = &h.state.db;
-    for (version, uploaded_at) in [(1, Some(T0 + 5)), (2, None), (3, None), (4, None)] {
+    for (version, uploaded_at) in [
+        (1, Some(T0 + 5)),
+        (2, None),
+        (3, None),
+        (4, None),
+        (5, Some(T0 + 1)),
+    ] {
         let report = serde_json::json!({
             "policy_version": version, "list": "in_use", "not_blocked": [],
         });

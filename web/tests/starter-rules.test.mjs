@@ -9,9 +9,11 @@ import {
   firstRules,
   hasHours,
   isInProfile,
+  listText,
   signRules,
   userInAddress,
   withChoices,
+  withList,
 } from "../dist/starter-rules.js";
 
 const known = JSON.parse(
@@ -42,6 +44,38 @@ test("ticked choices give the rules that vigil-core gives", async () => {
       assert.deepEqual(await signRules(rules, known.key_text), envelope, profile);
     }
   }
+});
+
+test("rules that name the fetched list are the ones that vigil-core gives", async () => {
+  assert.equal(known.signed_with_list.length, 3);
+  for (const [index, { profile, envelope }] of known.signed_with_list.entries()) {
+    const chosen = withList(withChoices(known.profiles[index], choices, () => true), known.site_list);
+    const rules = firstRules(chosen, known.user_id, known.now, known.time_zone, known.random);
+    assert.equal(rules, envelope.payload_jcs, profile);
+    assert.deepEqual(await signRules(rules, known.key_text), envelope, profile);
+  }
+});
+
+test("rules name a list only if it has sites for something that they block", () => {
+  const named = (ids, list) => {
+    const chosen = withChoices(known.profiles[0], choices, ({ id }) => ids.includes(id));
+    return withList(chosen, list).policy.categories.list_bundle_sha256 ?? null;
+  };
+  assert.equal(named(["gambling"], known.site_list), known.site_list.sha256);
+  assert.equal(named(["gambling"], null), null);
+  assert.equal(named([], known.site_list), null);
+  // The list has no sites for these, or says that it has none.
+  assert.equal(named(["ai-companions", "social-networks"], known.site_list), null);
+});
+
+test("each choice says what the list has for it, and does not hide what it lacks", () => {
+  const text = (id) =>
+    listText(choices.find((choice) => choice.id === id), known.site_list, { locale: "en-GB", timeZone: "UTC" });
+  assert.match(text("adult"), /^On the list: 504,507 sites from aa\.test\/<lists>, last changed 17 Dec 2026\. Only Linux/);
+  assert.match(text("gambling"), /73,956 sites from bb\.test\/<lists>, fetched 18 Dec 2026\./);
+  const partly = { ...known.site_list, categories: { adult: 504_507 } };
+  assert.match(listText(choices[0], partly), /no sites for a part of this yet/);
+  assert.match(text("ai-companions"), /has no sites for this yet, so nothing blocks it/);
 });
 
 test("a profile starts with its own choices, and ticking one more changes only that", () => {

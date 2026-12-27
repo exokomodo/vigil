@@ -20,7 +20,7 @@ use crate::api::{ApiError, extract_bearer_token, generate_random_token};
 use crate::backups::LastBackupResp;
 use crate::db::{Database, DbError, OperatorAccount, hash_password};
 use crate::keys::create_private_file;
-use crate::list_fetch::ListProblem;
+use crate::list_fetch::{ListFetcher, ListProblem};
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome};
 use crate::metrics::{Readiness, readiness};
 use crate::rate_limit::RateLimit;
@@ -316,6 +316,10 @@ struct ServerStatusResp {
     last_backup: LastBackupResp,
     /// Null if the server fetches no lists.
     list_sources: Option<Vec<ListSourceResp>>,
+    /// When the list that devices can get was made. Null if there is none.
+    list_made_at: Option<u64>,
+    /// Whether the last attempt to make a newer one failed.
+    list_remake_failed: bool,
 }
 
 fn list_sources(state: &AppState) -> Result<Option<Vec<ListSourceResp>>, DbError> {
@@ -359,5 +363,10 @@ async fn status(
         },
         last_backup: LastBackupResp::new(last_backup, now),
         list_sources: list_sources(&state)?,
+        list_made_at: state.db.newest_fetched_list()?.map(|list| list.made_at),
+        list_remake_failed: state
+            .list_fetcher
+            .as_ref()
+            .is_some_and(ListFetcher::remake_failed),
     }))
 }

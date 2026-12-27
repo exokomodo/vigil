@@ -167,6 +167,9 @@ test("rules are only for people and devices that the moderator may act for", () 
 test("only the list that the rules name goes with them", async () => {
   assert.equal(await listProblem(rules(), listFile()), null);
   assert.match(await listProblem(rules(), null), /Choose that file too/);
+  // The server has it already. A wrong one is still refused.
+  assert.equal(await listProblem(rules(), null, true), null);
+  assert.match(await listProblem(rules(), listFile("cd".repeat(32)), true), /not the list/);
   assert.match(await listProblem(rules(), listFile("cd".repeat(32))), /not the list that these rules name/);
   assert.match(await listProblem(rules(), listFile(DIGEST, "PNG")), /not a list of sites/);
   assert.match(await listProblem(rules(), new Blob(["bets.test"])), /not a list of sites/);

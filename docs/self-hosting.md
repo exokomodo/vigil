@@ -655,12 +655,16 @@ moderator and the protected person together. `vigilctl block-choices` says in pl
 
 **Without a terminal**, open **Publish Signed Rules** in the console and follow the link to sign the first rules. That
 [page](./architecture/server.md#page-for-the-first-rules) takes the signing key and cannot send it, but whoever runs the
-server controls the page. Its rules name no list of sites, so they block nothing by category. The steps below do.
+server controls the page. Whether its rules block sites by category, such as adult sites, depends on the server:
+
+- **With `--fetch-lists true`** they do. The page says what is on the list.
+- **Without it**, they name no list of sites and block nothing by category. The steps below do.
 
 A server that is started with `--fetch-lists true` fetches the lists of sites itself once a week. It then connects to
 `nsfw.oisd.nl` and `raw.githubusercontent.com`, and passes the lists on to devices, some of them under the GPL. The page
-`/lists` has what that licence asks for. Rules for these lists cannot be signed in the console yet, so this does not
-replace the steps below.
+`/lists` has what that licence asks for. The first fetch starts with the server and takes a minute or
+so. Rules keep the list that they were signed with, so new sites are blocked only once somebody signs rules with a newer
+list. That still needs the steps under [Change or renew the rules](#change-or-renew-the-rules).
 
 The moderator's computer needs `vigilctl`, from [step 1](#get-the-program). They also need the ID of the protected
 person, which starts with `usr_`. If the key is in a password manager,

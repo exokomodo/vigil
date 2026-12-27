@@ -16,6 +16,10 @@ export interface ServerStatus {
   last_backup: { state: string; made_at?: number };
   /** Null if the server fetches no lists of sites. */
   list_sources: ListSourceStatus[] | null;
+  /** When the list that devices can get was made. Null if there is none. */
+  list_made_at: number | null;
+  /** Whether the last attempt to make a newer one failed. */
+  list_remake_failed: boolean;
 }
 
 export interface ListSourceStatus {
@@ -77,7 +81,8 @@ const LIST_PROBLEMS: Record<string, string> = {
 };
 
 /** How old the oldest list is, and which ones could not be renewed. The last good ones stay in use. */
-function listLine(sources: ServerStatus["list_sources"], format: TimeFormat): StatusLine {
+function listLine(status: ServerStatus, format: TimeFormat): StatusLine {
+  const { list_sources: sources, list_made_at: madeAt } = status;
   const label = "Lists of sites";
   if (sources === null) {
     return { label, text: "Not fetched by this server. Start it with --fetch-lists true to have it do that." };
@@ -89,7 +94,13 @@ function listLine(sources: ServerStatus["list_sources"], format: TimeFormat): St
     problem === null ? [] : [`${id} was not renewed: ${LIST_PROBLEMS[problem] ?? "the reason is unknown"}.`]
   );
   const lacking = times.length > 0 && missing.length > 0 ? [`Never fetched: ${missing.join(", ")}.`] : [];
-  const text = [age, ...lacking, ...problems].join(" ");
+  const facts = [age, ...lacking, ...problems];
+  if (status.list_remake_failed) {
+    const kept = madeAt === null ? "There is none yet." : `Devices keep the one from ${localTime(madeAt, format)}.`;
+    const text = ["The list for devices could not be made again. The server's log says why.", kept, ...facts].join(" ");
+    return { label, text, badge: { tone: "bad", word: "Not renewed" } };
+  }
+  const text = facts.join(" ");
   if (problems.length > 0) return { label, text, badge: { tone: "warn", word: "Some are old" } };
   return missing.length > 0 ? { label, text, badge: UNKNOWN } : { label, text };
 }
@@ -114,7 +125,7 @@ export function statusLines(status: ServerStatus, format: TimeFormat = {}): Stat
       ...(lost > 0 ? { badge: { tone: "warn", word: "Some were lost" } as const } : {}),
     },
     backupLine(status.last_backup, format),
-    listLine(status.list_sources, format),
+    listLine(status, format),
     { label: "Size of the database", text: sizeText(status.database_bytes) },
     { label: "Running for", text: formatDuration(Math.max(0, status.server_unix_ts - status.started_at)) },
     { label: "Version", text: status.version },

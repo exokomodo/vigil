@@ -650,7 +650,7 @@ After a start, a new day begins only once the server has confirmed the time.
 The daemon uses it only if it is intact and its digest is the `categories.list_bundle_sha256` of the policy in
 force. It checks looked-up names and CNAME targets against the denied categories. `vigilctl fetch-lists` makes one on
 the moderator's machine from the sources in `data/list-sources.toml`, after the checks in `list_sources.rs`. A
-moderator uploads it, or installs it at that path by hand, as the [Linux guide](../linux-hardening.md#content-categories)
+moderator uploads it, unless the server [fetched it itself](./server.md#lists-that-the-server-fetches), or installs it at that path by hand, as the [Linux guide](../linux-hardening.md#content-categories)
 says.
 
 `agent/list_delivery.rs` fetches a list that the device does not have from `/api/v1/device/category-lists/{sha256}`, in the
@@ -688,7 +688,7 @@ these categories by name, as [`CATEGORY_NOT_BLOCKED`](./protocol.md#denied-categ
 change of the list, and alerts the ally as `WARN`. It is a notice and does not count against the streak or the score.
 If all have sites, or the list cannot be used, it sends `CATEGORIES_CHECKED`. Having sites does not mean that a list is
 complete. The console shows the ally and the user the latest report of each device, and "unknown" for a device that sent
-none or whose report is about another version of the policy. It adds when the list of that version was uploaded, or that this
+none or whose report is about another version of the policy. It adds when the list of that version was uploaded or fetched, or that this
 is unknown because the server does not have it. `vigilctl sign-policy` warns about the same before the policy
 is signed, and compares it with the list that it gets with `--category-list`.
 

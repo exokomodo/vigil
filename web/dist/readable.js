@@ -366,7 +366,7 @@ function listAgeHtml(uploadedAt, nowSecs, format) {
     if (uploadedAt === null) {
         return "<div>It is unknown how old the list is, because this server does not have it.</div>";
     }
-    const uploaded = `<div>The list was uploaded ${timeHtml(uploadedAt, format)}, and may have been made earlier`;
+    const uploaded = `<div>The list was uploaded or fetched ${timeHtml(uploadedAt, format)}, and may have been made earlier`;
     return nowSecs - uploadedAt < OLD_LIST_SECS
         ? `${uploaded}.</div>`
         : `${uploaded}. <span class="badge badge-warn">Old list</span> It lacks sites that are newer. The ally can make and publish a new one.</div>`;

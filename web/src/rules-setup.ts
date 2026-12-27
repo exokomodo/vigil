@@ -6,14 +6,17 @@ import { KEY_PROBLEMS, KeyTextError } from "./key-text.js";
 import { showStatus } from "./status.js";
 import {
   type RuleChoice,
+  type SiteList,
   type StarterRules,
   firstRules,
   hasHours,
   isInProfile,
   isUserId,
+  listText,
   signRules,
   userInAddress,
   withChoices,
+  withList,
 } from "./starter-rules.js";
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -36,6 +39,8 @@ const file = byId<HTMLParagraphElement>("sign-file");
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const profiles: StarterRules[] = JSON.parse(byId("starter-rules").textContent ?? "[]");
 const choices: RuleChoice[] = JSON.parse(byId("rule-choices").textContent ?? "[]");
+/** Null if the server has fetched no list. */
+const siteList: SiteList | null = JSON.parse(byId("site-list").textContent ?? "null");
 /** Ticked at the start with every profile, whether or not the profile blocks them. */
 const TICKED_AT_START = ["adult", "gambling"];
 /** The box to tick for each choice, and the question to settle before it is signed. */
@@ -55,6 +60,7 @@ function randomText(): string {
 function whereItWorks(choice: RuleChoice): string {
   if (choice.switch) return "Only browsers with Vigil's extension block this.";
   if (choice.app_category) return "Only Android phones that Vigil manages block this.";
+  if (siteList) return listText(choice, siteList);
   return choice.has_list
     ? "Needs a list of sites, which these first rules do not have yet."
     : "Nothing blocks this until somebody makes a list for it.";
@@ -107,7 +113,8 @@ function show(): void {
     summary.append(textEl("p", `The hours are in the time zone of this browser: ${timeZone}.`));
   }
   if (!isUserId(userId)) return;
-  const rules = withChoices(chosen, choices, ({ id }) => boxes.get(id)?.box.checked === true);
+  const ticked = withChoices(chosen, choices, ({ id }) => boxes.get(id)?.box.checked === true);
+  const rules = withList(ticked, siteList);
   payload = firstRules(rules, userId, Math.floor(Date.now() / 1000), timeZone, randomText());
   exactRules.textContent = JSON.stringify(JSON.parse(payload), null, 2);
 }
@@ -164,6 +171,7 @@ window.addEventListener("pagehide", () => {
 if (window.isSecureContext) {
   person.value = userInAddress(document.URL) ?? "";
   profile.replaceChildren(...profiles.map(({ name }, index) => new Option(name, String(index))));
+  byId(siteList ? "sign-with-list" : "sign-without-list").hidden = false;
   choiceList.replaceChildren(...choices.map(choiceItem));
   tickProfile();
   show();

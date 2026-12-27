@@ -18,6 +18,24 @@ export interface RuleChoice extends BlockChoice {
   schedule?: Record<string, unknown>;
 }
 
+/** One of the public lists that a list of sites was made of. */
+export interface SiteListSource {
+  categories: string[];
+  homepage: string;
+  entries: number;
+  /** When the publisher last changed it, or null if the publisher does not say. */
+  modified_at: number | null;
+  fetched_at: number;
+}
+
+/** The list of sites that the server fetched, as `rules_setup` puts it in the page. */
+export interface SiteList {
+  sha256: string;
+  /** The number of sites in each category. */
+  categories: Record<string, number>;
+  sources: SiteListSource[];
+}
+
 export interface SignedRules {
   payload_jcs: string;
   moderator_key_id: string;
@@ -96,6 +114,39 @@ export function withChoices(
       apps: { ...objectOf(policy.apps), schedules: [...schedulesOf(policy), ...schedules] },
     },
   };
+}
+
+/** The profile with the digest of the list, if the list has sites for something that the profile blocks. */
+export function withList(profile: StarterRules, list: SiteList | null): StarterRules {
+  const { policy } = profile;
+  if (!list || !deniedIn(policy).some((category) => sitesIn(list, category) > 0)) return profile;
+  const categories = { ...objectOf(policy.categories), list_bundle_sha256: list.sha256 };
+  return { ...profile, policy: { ...policy, categories } };
+}
+
+function sitesIn(list: SiteList, category: string): number {
+  return Object.hasOwn(list.categories, category) ? (list.categories[category] ?? 0) : 0;
+}
+
+/** What the list has for a choice, or that it has nothing. */
+export function listText(choice: RuleChoice, list: SiteList, format: { locale?: string; timeZone?: string } = {}): string {
+  const lacking = choice.categories.filter((category) => sitesIn(list, category) === 0);
+  if (lacking.length === choice.categories.length) {
+    return "The list on this server has no sites for this yet, so nothing blocks it.";
+  }
+  const { locale, timeZone } = format;
+  const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone });
+  const sources = list.sources
+    .filter(({ categories }) => categories.some((category) => choice.categories.includes(category)))
+    .map(({ entries, homepage, modified_at, fetched_at }) => {
+      const age =
+        modified_at === null
+          ? `fetched ${date.format(fetched_at * 1000)}`
+          : `last changed ${date.format(modified_at * 1000)}`;
+      return `${entries.toLocaleString(locale)} sites from ${homepage.replace(/^https:\/\//, "")}, ${age}`;
+    });
+  const gap = lacking.length > 0 ? " The list has no sites for a part of this yet." : "";
+  return `On the list: ${sources.join("; ")}.${gap} Only Linux computers and Android phones with Vigil block these.`;
 }
 
 /** The first rules for all devices of a person, as they are signed. */
