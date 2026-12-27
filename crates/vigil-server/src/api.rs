@@ -1883,23 +1883,27 @@ async fn user_login(
     Json(req): Json<UserLoginReq>,
 ) -> Result<Json<UserLoginResp>, ApiError> {
     let now = state.clock.now_unix_ts();
-    let user_id = state
-        .db
-        .consume_user_login_code(req.login_code.trim(), now)?
-        .ok_or_else(|| ApiError::Unauthorized("invalid or expired login code".to_owned()))?;
     let expires_at = now.saturating_add(USER_SESSION_TTL_SECS);
     let token = generate_random_token();
-    state
+    // One transaction, so that a change of the moderator's role comes before the sign-in or ends its session.
+    let user_id = state
         .db
-        .create_user_session(&token, &user_id, now, expires_at)?;
-    state.db.append_audit_log(
-        "user",
-        &user_id,
-        "USER_LOGIN",
-        Some(&user_id),
-        &serde_json::json!({ "expires_at": expires_at }),
-        now,
-    )?;
+        .in_transaction(|tx| {
+            let redeemed =
+                tx.redeem_user_login_code(req.login_code.trim(), &token, now, expires_at)?;
+            if let Some(user_id) = &redeemed {
+                tx.append_audit_log(
+                    "user",
+                    user_id,
+                    "USER_LOGIN",
+                    Some(user_id),
+                    &serde_json::json!({ "expires_at": expires_at }),
+                    now,
+                )?;
+            }
+            Ok::<_, DbError>(redeemed)
+        })?
+        .ok_or_else(|| ApiError::Unauthorized("invalid or expired login code".to_owned()))?;
     Ok(Json(UserLoginResp {
         token,
         user_id,

@@ -80,6 +80,7 @@ server does not start. A database with a newer version than the binary knows is 
 from before the schema version do not check it. Step 1 is `log_chain::upgrade` in `db/log_chain.rs`, which adds
 the chain columns. Step 2 is `cross_check::upgrade` in `db/cross_check.rs`, which adds `evidence_json` to
 `cross_check_findings`. Step 3 is `upgrade` in `db/usage.rs`, which adds the category to the key of `usage_records`.
+Step 4 is `upgrade` in `db/user_sign_in.rs`, which adds the moderator whose code opened a session to `user_sessions`.
 The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
@@ -88,7 +89,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `moderator_sessions` | SHA-256 hashes of session tokens, with expiry |
 | `users` | Protected people |
 | `user_login_codes` | Hashes of single-use portal sign-in codes |
-| `user_sessions` | Hashes of user session tokens |
+| `user_sessions` | Hashes of user session tokens, and [whose sign-in code](#what-outlasts-a-role) opened each |
 | `moderator_assignments` | Which moderator is assigned to which user, and in what role |
 | `enrollment_tokens` | Hashes of single-use device enrollment tokens |
 | `devices` | Public key, encrypted offline secret, tier, last heartbeat, state |
@@ -312,7 +313,7 @@ clears the summary.
 A session holds no permissions. Every request looks up the moderator's current role, so a moderator who
 becomes a `viewer`, or has no assignment, stays signed in and at once has only
 [what that role allows](#roles-and-routes). There is no way to disable or delete a moderator account, and nobody can
-end another person's sessions.
+end another person's sessions directly. A change of a moderator's role [ends some of a user's](#what-outlasts-a-role).
 
 #### Passwords
 
@@ -668,15 +669,24 @@ a `viewer`, or have no assignment:
 | Issued earlier | What happens |
 | --- | --- |
 | Unused enrollment token | Refused with 409. The token is not used up |
-| Unused login code | Refused with 401, like an expired one |
+| Unused login code | Cancelled. It gets a 401, like an expired one |
+| User session that a login code from them opened | Ended. The user signs in again with a code from a moderator who may act |
 | Signature on a release or a change of the key holders | [It does not count](./trust-and-keys.md#signing-a-release). A request that is open stays open, and an approved one that now lacks a signature is not relayed |
 | MDM command not delivered yet | Marked `cancelled` when the device next connects, with an `MDM_COMMAND_NOT_DELIVERED` audit entry. The commands behind it are delivered |
 | Unexpired grant | Not relayed, and neither counted as a travel window nor as the cause of a gap. [A device that already holds it is not affected](./trust-and-keys.md#grants-from-a-former-moderator) |
 | Held passcode record | Stays, and says that the holder may no longer act. A primary moderator has to [hand it over](#held-passcodes) |
-| Published policy, enrolled device, user session, completed release | Unchanged |
+| Published policy, enrolled device, completed release, user session that another moderator's code opened | Unchanged |
 
-Apart from a cancelled MDM command, nothing is deleted or marked, so what has not expired counts again if the
-moderator gets an acting role back.
+The login codes and sessions are deleted in the transaction that changes the role, and stay gone if the moderator gets
+an acting role back. The audit log gets one `USER_ACCESS_FROM_CODES_ENDED` entry with both numbers, if there was
+anything to end. A code that is redeemed at the same moment either is refused or opens a session that the change ends.
+Apart from these and a cancelled MDM command, nothing is deleted or marked, so what has not expired counts again with
+the role.
+
+**A session of which nobody knows whose code opened it ends too**, when any moderator loses the role for that user.
+Schema version 4 stores the moderator. For older sessions the upgrade takes it from the code that was used in the
+same second, and leaves it unknown if two moderators' codes were. Somebody can always make a new code, because
+[the last moderator who may act](./trust-and-keys.md#assignment-rules) cannot give up that role.
 
 ### Held passcodes
 

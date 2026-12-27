@@ -190,6 +190,7 @@ column usage_status.device_id TEXT
 column user_login_codes.code_hash TEXT
 column user_login_codes.moderator_id TEXT
 column user_login_codes.user_id TEXT
+column user_sessions.opened_by_moderator_id TEXT
 column user_sessions.token_hash TEXT
 column user_sessions.user_id TEXT
 column users.display_name TEXT
