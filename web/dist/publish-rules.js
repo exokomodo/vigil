@@ -195,7 +195,7 @@ function find(id) {
         throw new Error(`Missing required element #${id}`);
     return el;
 }
-function comparisonParts(answer, devices) {
+export function comparisonParts(answer, devices) {
     const parts = answer.comparisons.flatMap((comparison) => changeSections(comparison, devices).flatMap(({ heading, lines }) => {
         if (lines.length === 0)
             return [textEl("p", heading)];

@@ -242,7 +242,7 @@ export function changeSections(
 }
 
 /** Asks what the rules change. Sends them without the signature, so that nobody can use them before they are published. */
-export async function compareRules(rules: Rules, page: PublishConsole): Promise<RulesComparisons> {
+export async function compareRules(rules: Rules, page: Pick<PublishConsole, "request">): Promise<RulesComparisons> {
   return page.request<RulesComparisons>("/api/v1/mod/policies/compare", {
     method: "POST",
     // The text is put in as it was signed, because parsing it here could round a large number.
@@ -289,7 +289,7 @@ function find<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
-function comparisonParts(answer: RulesComparisons, devices: KnownDevice[]): HTMLElement[] {
+export function comparisonParts(answer: RulesComparisons, devices: KnownDevice[]): HTMLElement[] {
   const parts = answer.comparisons.flatMap((comparison) =>
     changeSections(comparison, devices).flatMap(({ heading, lines }) => {
       if (lines.length === 0) return [textEl("p", heading)];

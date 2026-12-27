@@ -55,6 +55,11 @@ fn every_input_says_what_it_holds() {
                 "new-password"
             ],
             ["role-moderator", "role_moderator", "text", "off"],
+            ["limits-file", "limits_rules", "file", "off"],
+            ["limit-id", "limit_id", "text", "off"],
+            ["limit-minutes", "limit_minutes", "text", "off"],
+            ["limit-opens", "limit_opens", "text", "off"],
+            ["limit-break", "limit_break", "text", "off"],
             ["rules-file", "rules", "file", "off"],
             ["rules-list-file", "list", "file", "off"],
             ["release-reason", "release_reason", "text", "off"],
@@ -117,7 +122,7 @@ fn sign_in_accepts_passwords_from_before_the_length_rule() {
 #[test]
 fn no_form_can_put_its_values_in_the_url() {
     let forms = opening_tags("form");
-    assert_eq!(forms.len(), 20);
+    assert_eq!(forms.len(), 21);
     let operator_forms = opening_tags_in(OPERATOR_PAGE, "form");
     assert_eq!(operator_forms.len(), 2);
     for form in forms.into_iter().chain(operator_forms) {

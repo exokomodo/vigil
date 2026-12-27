@@ -889,6 +889,20 @@ All paths are under `/api/v1/mod`. `{kind}` is `screen_time_passcode` for an `io
   sends a `HELD_PASSCODE_CHECK_DUE` alert at `WARN`, and another every 30 days until they do. As with every alert, it
   goes to all moderators assigned to the user. A released device causes none.
 
+### Editing time limits
+
+The console edits `apps.limits` without a route of its own (`web/src/limits-editor.ts`, `limit-rules.ts`):
+
+- **The rules come from the moderator's own computer**, as the latest signed file. The console does not offer the stored
+  copy: a server that somebody took over could put other rules into it, and the moderator would sign them.
+- **Only the limits, `policy_version` and `policy_id` change.** Settings that the console does not know stay, in the
+  policy and in a limit. Rules that the console cannot write back byte for byte are refused, and so are rules with
+  limits that it cannot read. It never starts from empty rules.
+- **It offers no file to sign before the server has compared the new rules**, and none if a newer policy is in force on every
+  device or if no device takes policies from this moderator's key.
+- **The key stays out of it.** The moderator signs with `vigilctl sign-policy --replaces`, which compares again on their
+  own computer, and publishes the result as before. `vigilctl` leaves out settings that it does not know, and warns.
+
 ### Lifetimes a moderator can choose
 
 | Item | Default | Maximum |
