@@ -278,6 +278,11 @@ public final class VigilFFI: Sendable {
         return try invokeRaw(requestJSON, fn: vigil_ffi_verify_blocklist_file)
     }
 
+    /// Make the next offline challenge. Save `issued_counter` of the answer before the challenge is shown.
+    public func issueOfflineChallenge(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_issue_offline_challenge)
+    }
+
     public func verifyOfflineResponse(requestJSON: String) throws -> String {
         return try invokeRaw(requestJSON, fn: vigil_ffi_verify_offline_response)
     }

@@ -99,6 +99,12 @@ char *vigil_ffi_evaluate_url(const char *request_json);
 char *vigil_ffi_check_antibypass(const char *request_json);
 
 /**
+ * Make the next offline challenge of a device. Save `issued_counter` of the answer before the challenge is shown.
+ * Request JSON: { device_id, last_issued_counter }
+ */
+char *vigil_ffi_issue_offline_challenge(const char *request_json);
+
+/**
  * Verify an offline break-glass challenge-response code against K_offline.
  * Request JSON: { device_id, device_short_id_hex, offline_secret_encoded, challenge, response_code, last_consumed_counter?, now_secs }
  */

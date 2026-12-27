@@ -1183,6 +1183,7 @@ Offline codes let a moderator approve something when the device cannot reach the
 3. The response is the action digit plus the first 40 bits of
    HMAC-SHA256(secret, label, device ID, challenge, action), as `<action>-XXXX-XXXX`.
 4. The device compares the tag in constant time, then moves its replay floor past that counter.
+5. The device opens for itself what the action says (`OfflineAction::opening`). No moderator signed that.
 
 | Code | Action | Effect in the daemon |
 | --- | --- | --- |
@@ -1191,12 +1192,14 @@ Offline codes let a moderator approve something when the device cannot reach the
 | 3 | `pause_24h` | Allows all domains for 24 hours |
 | 4 | `allow_temp_network` | Same effect as `pause_1h` |
 
-The console offers all five.
+The console offers all four.
 
 Five failed attempts in an hour block further attempts until the oldest one expires. Each accepted
 code queues an `OFFLINE_UNLOCK_USED` event.
 
 No code releases a device. Code 9 did in earlier versions. It is refused now, and the number is not used again.
+
+`Challenge::next` makes the next challenge. `vigil-ffi` offers it to the apps, but no app uses it yet.
 
 `DaemonAgent` implements both sides of the device flow (`issue_offline_challenge` and
 `redeem_offline_code` in `crates/vigil-daemon/src/agent.rs`), but no `vigil-daemon` command exposes

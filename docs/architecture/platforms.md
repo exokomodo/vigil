@@ -118,6 +118,7 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_evaluate_blocklist` | Look up a domain in a compiled blocklist |
 | `vigil_ffi_verify_blocklist_file` | Check a compiled blocklist in a file against the digest in the policy |
 | `vigil_ffi_check_antibypass` | Check a connection against anti-bypass rules |
+| `vigil_ffi_issue_offline_challenge` | Make the next challenge for an offline code |
 | `vigil_ffi_verify_offline_response` | Check an offline code |
 | `vigil_ffi_verify_release` | Check a release that several key holders signed |
 | `vigil_ffi_verify_key_holder_change` | Check a change of the key holders and return the new set |

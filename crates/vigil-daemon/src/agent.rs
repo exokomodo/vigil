@@ -67,9 +67,6 @@ use crate::warnings::{Ending, Warned, Warnings};
 /// How long looks at the foreground that found nothing to save may go without a save.
 const QUIET_SAVE_SECS: u64 = 5 * 60;
 
-/// Issuer of the grants that the device makes for an offline code.
-const OFFLINE_ISSUER: &str = "offline_moderator";
-
 /// Longest wait for a connection to the server.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -1044,11 +1041,7 @@ impl DaemonAgent {
         self.dns_proxy.grant_ledger().set_back(secs);
         self.app_limits.set_back(secs, now);
         for grant in &mut self.active_grants {
-            // The device gave these their times itself. The others have theirs from the moderator.
-            if grant.issued_by_moderator_id == OFFLINE_ISSUER {
-                grant.not_before = grant.not_before.saturating_sub(secs);
-                grant.expires_at = grant.expires_at.saturating_sub(secs);
-            }
+            grant.set_back_offline(secs);
         }
         self.dns_proxy.update_grants(self.active_grants.clone());
     }
@@ -3111,24 +3104,11 @@ impl DaemonAgent {
             ts: now_secs,
             severity: TelemetrySeverity::Warn,
             kind: TamperEventKind::OfflineUnlockUsed,
-            metadata: serde_json::json!({
-                "action": action.name(),
-                "action_code": action.code(),
-                "challenge_counter": challenge.counter,
-            }),
+            metadata: action.report_metadata(challenge.counter),
         });
 
-        let (ttl, scope) = action.pause();
-        self.active_grants.push(UnlockGrant {
-            grant_id: format!("grt_offline_{}", challenge.counter),
-            device_id: self.device_id.clone(),
-            issued_by_moderator_id: OFFLINE_ISSUER.to_owned(),
-            scope,
-            reason: format!("Offline break-glass action {}", action.name()),
-            not_before: now_secs,
-            expires_at: now_secs.saturating_add(ttl),
-            single_use: true,
-        });
+        self.active_grants
+            .push(action.opening(&self.device_id, challenge.counter, now_secs));
         self.dns_proxy.update_grants(self.active_grants.clone());
         self.save(false);
 
