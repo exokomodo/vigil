@@ -1,8 +1,8 @@
 //! Which process may be closed because a limit or a curfew denies its app, and what became of the orders.
 //!
-//! Nothing can warn the user before an app closes yet (#262). So only a process is closed that started when its app was
-//! denied already. One that ran before goes on, and is reported as not enforced ([`crate::limit_watch`]), because
-//! closing it could lose work.
+//! A process that started when its app was denied already is closed at once. One that ran before gets a notice first
+//! ([`crate::notices`]), because closing it could lose work. If nobody set up a way to show notices, it goes on, and is
+//! reported as not enforced ([`crate::limit_watch`]).
 //!
 //! Before a process is ended, its window is asked to close, as if the user had closed it ([`CloseJob::ask_window`]). That
 //! is a kindness, so that the program can ask about unsaved work. Whether it helps or not, [`TIME_TO_CLOSE`] later the
@@ -21,6 +21,7 @@ use vigil_core::{
 };
 
 use crate::held_process::FrontProcess;
+use crate::notices::{Notices, Standing, is_same_process};
 use crate::usage::SessionReports;
 
 /// How long an app that was asked to close has for it. A Wayland session hears of it within half of that.
@@ -68,6 +69,8 @@ pub struct CloseJob {
     pub only_window: bool,
     /// Whether to ask the window before the order.
     pub asks_first: bool,
+    /// Whether the process ran before its app was denied, and had a notice.
+    pub had_notice: bool,
 }
 
 impl CloseJob {
@@ -102,6 +105,8 @@ pub struct Denied<'a> {
     pub apps: &'a AppsConfig,
     /// Whether the helper that ends programs works. Without it no window is asked either.
     pub can_close: bool,
+    /// Whether a way to show notices was set up. Without it an app that ran before stays.
+    pub gives_notice: bool,
 }
 
 /// What follows from a denial.
@@ -112,6 +117,8 @@ pub enum Verdict {
     /// As [`Self::RanBefore`], but it is in front as this app for the first time, so its app is in use anew. It stays,
     /// and that is a problem to report.
     FirstInFront,
+    /// As [`Self::RanBefore`], but it has a notice and is to be closed when that is over.
+    HasNotice,
     /// It is to be closed.
     Close,
     /// As [`Self::Close`], and it is back so often that closing does not keep it from being used. Said once until that
@@ -158,6 +165,8 @@ pub struct AppClosing {
     /// again while it runs.
     opened_denied: Option<(CloseOrder, AppId)>,
     next: Option<CloseJob>,
+    /// The notices of the processes that ran before.
+    notices: Notices,
     /// The last job for a window only, once its time to close is over.
     asked: Option<CloseJob>,
     /// The last process that the helper did not end, and until when it is left alone.
@@ -171,6 +180,30 @@ pub struct AppClosing {
 }
 
 impl AppClosing {
+    /// Go on with the notices from before a restart.
+    #[must_use]
+    pub fn with_notices(notices: Notices) -> Self {
+        Self {
+            notices,
+            ..Self::default()
+        }
+    }
+
+    /// The notices that were given.
+    #[must_use]
+    pub const fn notices(&self) -> &Notices {
+        &self.notices
+    }
+
+    /// The apps whose notice is not over at this look, or was until a moment ago.
+    #[must_use]
+    pub fn apps_with_notice(&self) -> BTreeSet<String> {
+        let Some(now) = self.looked_at else {
+            return BTreeSet::new();
+        };
+        self.notices.apps_with_time(now)
+    }
+
     /// Begin a look at `uptime`. `was_read` is whether it could tell what is in front.
     pub fn begin_look(&mut self, uptime: u64, was_read: bool) {
         self.next = None;
@@ -258,23 +291,19 @@ impl AppClosing {
         let (Some(order), Some(now)) = (front.order.clone(), self.looked_at) else {
             return Verdict::RanBefore;
         };
+        let mut had_notice = false;
         if self.opened_denied(front) || self.opened_too_often_or_too_soon(&order, denied) {
             self.opened_denied = Some((order.clone(), denied.app.clone()));
         } else if self
             .denied_since(denied.app, denied.category)
             .is_none_or(|since| order.start_time <= since)
         {
-            return if self.is_first_in_front(&order, denied.app) {
-                Verdict::FirstInFront
-            } else {
-                Verdict::RanBefore
-            };
+            match self.judge_running(front, &order, denied, now) {
+                Some(verdict) => return verdict,
+                None => had_notice = true,
+            }
         }
-        let is_left_alone = self
-            .left_alone
-            .as_ref()
-            .is_some_and(|(left, until)| *left == order && now < *until);
-        if is_left_alone || front.has_ended() {
+        if self.is_left_alone(&order, now) || front.has_ended() {
             return Verdict::Wait;
         }
         let stays_open =
@@ -297,6 +326,7 @@ impl AppClosing {
             limit_id: denied.limit_id.to_owned(),
             only_window: !denied.by_name,
             asks_first: denied.can_close && !has_changed,
+            had_notice,
         });
         if !is_back {
             self.back_too_often.remove(&key);
@@ -304,6 +334,89 @@ impl AppClosing {
             return Verdict::CloseAgain;
         }
         Verdict::Close
+    }
+
+    /// What to do about the process of `order`, in front, that ran before `denied` was so. `None` if its notice is over.
+    fn judge_running(
+        &mut self,
+        front: &FrontProcess,
+        order: &CloseOrder,
+        denied: &Denied<'_>,
+        now: u64,
+    ) -> Option<Verdict> {
+        let stays = if self.is_first_in_front(order, denied.app) {
+            Verdict::FirstInFront
+        } else {
+            Verdict::RanBefore
+        };
+        if !denied.gives_notice || is_about_opening(denied.decision) {
+            return Some(stays);
+        }
+        if front.is_above_reader || vigil_core::is_never_closed(&front.name) {
+            return Some(Verdict::Refused);
+        }
+        let (app, limit_id) = (denied.app, denied.limit_id);
+        match self.notices.standing(order, app, limit_id, now) {
+            Some(Standing::Over) => return None,
+            Some(Standing::Running) => {}
+            // Nothing would close it when the notice is over.
+            None if !denied.can_close => return Some(stays),
+            None => {
+                let only_window = !denied.by_name;
+                self.notices
+                    .give(front, order.clone(), app, limit_id, only_window, now);
+            }
+        }
+        Some(Verdict::HasNotice)
+    }
+
+    /// Go on with the notices, once [`Self::judge`] is done with the process and app in `front`. `denied_by` gets each app
+    /// that had one and says which limit or curfew denies it while it runs.
+    ///
+    /// A process that is not in front any more is closed too when its notice is over. If only the window belongs to the
+    /// app, that waits until it is back, because nobody can see whether it is still there.
+    pub fn follow_notices(
+        &mut self,
+        front: Option<(&FrontProcess, &AppId)>,
+        can_close: bool,
+        denied_by: impl Fn(&AppId) -> Option<String>,
+    ) {
+        let Some(now) = self.looked_at else {
+            return;
+        };
+        self.notices.look(front, now);
+        for noticed in self.notices.behind(front) {
+            let Some(limit_id) = denied_by(&noticed.app) else {
+                continue;
+            };
+            let (order, app) = (&noticed.order, &noticed.app);
+            match self.notices.standing(order, app, &limit_id, now) {
+                None if can_close => self.notices.give_behind(&noticed, &limit_id, now),
+                Some(Standing::Over)
+                    if self.next.is_none()
+                        && !self.is_left_alone(order, now)
+                        && noticed.process.has_same_name() =>
+                {
+                    self.notices.note_tried(&noticed, now);
+                    self.next = Some(CloseJob {
+                        process: noticed.process,
+                        order: noticed.order,
+                        app: noticed.app,
+                        limit_id,
+                        only_window: false,
+                        asks_first: can_close,
+                        had_notice: true,
+                    });
+                }
+                _ => {}
+            }
+        }
+        self.notices.note_denied(denied_by);
+    }
+
+    fn is_left_alone(&self, order: &CloseOrder, now: u64) -> bool {
+        let left_alone = self.left_alone.as_ref();
+        left_alone.is_some_and(|(left, until)| left == order && now < *until)
     }
 
     /// The process that the last look found to close. Whoever takes it has to give the order.
@@ -441,9 +554,16 @@ fn known_as(order: &CloseOrder, app: &AppId) -> (u32, u64, String) {
     (order.pid, order.start_time, app.as_str().to_owned())
 }
 
-/// Whether two orders are for one process. It can have changed its name in between.
-fn is_same_process(one: &CloseOrder, other: &CloseOrder) -> bool {
-    one.pid == other.pid && one.start_time == other.start_time
+/// Whether `decision` denies only that an app opens, and not that it runs.
+#[must_use]
+pub const fn is_about_opening(decision: &Decision) -> bool {
+    matches!(
+        decision,
+        Decision::Deny(DecisionReason::LimitReached {
+            kind: LimitKind::MaxOpens | LimitKind::CoolDown,
+            ..
+        })
+    )
 }
 
 /// The IDs of the limits and curfews that `is_meant` is true of for one of their apps or categories.
@@ -467,22 +587,22 @@ pub fn rules_for_never_closed(apps: &AppsConfig) -> impl Iterator<Item = &str> {
 
 /// Whether this device can do everything that the strict rules in `apps` ask for.
 ///
-/// So far that leaves only the opens and the cool-down. A budget, blocked hours and a curfew also apply to an app that
-/// runs already, which is not closed yet. Nothing closes a website. And a program belongs to no category that the
-/// device knows, except for browsers.
+/// A budget, blocked hours and a curfew also apply to an app that runs already, which is closed only if the device
+/// `gives_notice`. Nothing closes a website. And a program belongs to no category that the device knows, except for
+/// browsers.
 #[must_use]
-pub fn can_enforce_all(apps: &AppsConfig) -> bool {
+pub fn can_enforce_all(apps: &AppsConfig, gives_notice: bool) -> bool {
     let mut strict = apps.limits.iter().filter(|l| l.mode == LimitMode::Strict);
     let browsers = AppCategory::Browsers.as_str();
     let cannot = |app: &str| {
         app.strip_prefix(CATEGORY).is_some_and(|c| c != browsers)
             || vigil_core::is_never_closed(app)
     };
-    apps.schedules.is_empty()
+    (gives_notice || apps.schedules.is_empty())
         && strict.all(|limit| {
-            limit.daily_budget_minutes.is_none()
-                && limit.blocked_schedules.is_empty()
-                && !limit.include_websites
+            let runs_out =
+                limit.daily_budget_minutes.is_some() || !limit.blocked_schedules.is_empty();
+            (gives_notice || !runs_out) && !limit.include_websites
         })
         && rules_with(apps, cannot).next().is_none()
 }
@@ -580,6 +700,7 @@ mod tests {
             limit_id: "games",
             apps: &rules(),
             can_close: true,
+            gives_notice: false,
         };
         closing.judge(front, &denied)
     }
@@ -663,6 +784,7 @@ mod tests {
                 limit_id: "web",
                 apps: &apps,
                 can_close: true,
+                gives_notice: false,
             };
             closing.judge(&program.started_at(start), &denied)
         };
@@ -726,6 +848,7 @@ mod tests {
             limit_id: "games",
             apps: &rules(),
             can_close: true,
+            gives_notice: false,
         };
         let front = program.started_at(10_500);
         let mut desktop = front.clone();

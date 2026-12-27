@@ -198,7 +198,7 @@ strict budget is used up, a curfew or blocked hours begin, or a grant ends, whic
 ahead. `is_never_closed` (`crates/vigil-core/src/never_closed.rs`) lists the desktops, session managers, sign-in and
 lock screens, assistive programs, input methods, password prompts and terminals that no limit may close. The Linux daemon and
 [its helper that ends programs](./platforms.md#the-helper-that-ends-programs) use the list. No client uses the time left yet,
-which is for a warning before an app closes (#262).
+which is for a warning some minutes before an app closes (#529).
 
 `evaluate_websites_with_usage` decides about websites. It looks only at the budgets that include them, and of the
 grants only one that pauses filtering lifts them, because the device does not know which website it is.

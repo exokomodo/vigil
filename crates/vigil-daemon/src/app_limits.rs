@@ -90,6 +90,10 @@ pub struct AppLimitTracker {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     // ponytail: one more for each day without the server. Merge the oldest if devices run offline for years.
     since: Vec<Since>,
+    /// The apps that may go on for a moment although they are denied, because a notice says so. Their use does not go
+    /// past the limit.
+    #[serde(skip)]
+    with_notice: BTreeSet<String>,
 }
 
 /// Counters that began at a moment of time that the server had not confirmed.
@@ -269,9 +273,27 @@ impl AppLimitTracker {
         categories: &[&str],
         at: Moment,
     ) -> bool {
-        self.today
-            .decide(evaluator, || None, app, categories, at, Check::Running)
+        self.recheck_running(evaluator, app, categories, at)
             .is_allowed()
+    }
+
+    /// As [`Self::may_run`], with the reason.
+    #[must_use]
+    pub fn recheck_running(
+        &self,
+        evaluator: &PolicyEvaluator,
+        app: &str,
+        categories: &[&str],
+        at: Moment,
+    ) -> Decision {
+        let running = Check::Running;
+        self.today
+            .decide(evaluator, || None, app, categories, at, running)
+    }
+
+    /// From here on only `apps` may go on for a moment although they are denied.
+    pub fn set_with_notice(&mut self, apps: BTreeSet<String>) {
+        self.with_notice = apps;
     }
 
     /// `app` was closed. If it was denied when it opened, that was only an attempt: it counts as no open and starts no
@@ -402,10 +424,12 @@ impl AppLimitTracker {
             grants.insert(app.as_str().to_owned(), grant.clone());
             grant
         };
-        let stopped = self.today.recheck(evaluator, ask, at);
+        let stopped = self.today.recheck(evaluator, ask, &self.with_notice, at);
         for since in &mut self.since {
             let used = |app: &AppId| grants.get(app.as_str()).cloned().flatten();
-            since.counters.recheck(evaluator, used, at);
+            since
+                .counters
+                .recheck(evaluator, used, &self.with_notice, at);
         }
         stopped
     }
@@ -591,7 +615,7 @@ impl DayCounters {
             at.local_time(),
             |limit| Some(self.counted_usage(limit)),
         );
-        self.report_running(&decision, browser, &categories, at);
+        self.report_running(&decision, browser, &categories, false, at);
     }
 
     fn follow_websites(
@@ -687,6 +711,7 @@ impl DayCounters {
         &mut self,
         evaluator: &PolicyEvaluator,
         mut single_use_grant: impl FnMut(&AppId) -> Option<String>,
+        with_notice: &BTreeSet<String>,
         at: Moment,
     ) -> Vec<(AppId, Decision)> {
         let open: Vec<(String, Vec<String>)> = self
@@ -709,7 +734,8 @@ impl DayCounters {
                 at,
                 Check::Running,
             );
-            self.report_running(&decision, &app, &categories, at);
+            let has_notice = with_notice.contains(app.as_str());
+            self.report_running(&decision, &app, &categories, has_notice, at);
             if decision.is_denied() {
                 stopped.push((app, decision));
             }
@@ -821,12 +847,13 @@ impl DayCounters {
     }
 
     /// Record what `decision` about the open session of `app` calls for. A session that was denied before and still
-    /// runs went past the limit.
+    /// runs went past the limit, unless it `has_notice`.
     fn report_running(
         &mut self,
         decision: &Decision,
         app: &AppId,
         categories: &[&str],
+        has_notice: bool,
         at: Moment,
     ) {
         self.report(decision, app, categories, at);
@@ -836,7 +863,7 @@ impl DayCounters {
         );
         let went_on = self.apps.get_mut(app.as_str()).is_some_and(|day| {
             let before = std::mem::replace(&mut day.denied_by, rule_that_denied(decision));
-            before.is_some_and(|rule| !granted && day.overridden.insert(rule))
+            before.is_some_and(|rule| !granted && !has_notice && day.overridden.insert(rule))
         });
         if went_on {
             let attributes = attributes_of(app, categories);

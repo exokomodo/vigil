@@ -58,6 +58,9 @@ pub mod journal;
 pub mod learning_week;
 pub mod limit_watch;
 pub mod macos;
+#[cfg(target_os = "linux")]
+pub mod notice_link;
+pub mod notices;
 pub mod outbox;
 #[cfg(target_os = "linux")]
 pub mod session_bus;

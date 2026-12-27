@@ -4,6 +4,8 @@
 //   node session.mjs report <socket of the daemon> <file with the number of the process in front, or empty> <log> <file>
 //     The log gets the number of each process whose window the daemon wants to close. If the last file exists, the
 //     program does as it is asked and ends.
+//   node session.mjs notices <socket>
+//     Prints the notices that the daemon has for this account.
 //   node session.mjs helper <socket> <log>
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
@@ -55,6 +57,8 @@ function close(order) {
 
 if (mode === "report") {
   setInterval(report, 1000);
+} else if (mode === "notices") {
+  connect(socket).pipe(process.stdout);
 } else if (mode === "helper") {
   createServer({ allowHalfOpen: true }, (daemon) => {
     daemon.on("error", () => {});

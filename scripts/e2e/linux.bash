@@ -142,6 +142,7 @@ vigilctl init-policy --profile standard --user-id "${user}" --out policy.toml >/
 sed -i '/^\[domains\]/,/^\[/ s/^deny = \[\]/deny = ["denied.test", "*.denied.test"]/' policy.toml
 grep -q 'denied.test' policy.toml || fail "the policy template changed, so this script has to"
 printf '\n[[apps.limits]]\nid = "games"\napps = ["quiet-game"]\nmax_opens_per_day = 1\nmode = "strict"\n' >>policy.toml
+printf '\n[[apps.limits]]\nid = "reading"\napps = ["quiet-reader"]\ndaily_budget_minutes = 1\nmode = "strict"\n' >>policy.toml
 vigilctl sign-policy --policy policy.toml --key moderator.key --out policy.json >/dev/null
 [[ $(api mod/policies -d @policy.json | jq .policy.version) == 1 ]] || fail "the policy was not stored"
 ok "the server stored policy version 1"
@@ -158,7 +159,7 @@ start_daemon() {
     vigil-daemon run --server-url "${server}" --moderator-pk "$(cat moderator.pub)" --heartbeat-secs 2 \
     --release-holders "$(cat second.pub)" --dns-bind "${proxy}" --upstream-dns "${upstream}:53" --state-dir "${work}/state" \
     --usage-account nobody --usage-socket "${work}/run/usage.sock" --learning-socket "${work}/run/learning.sock" --closer-socket "${work}/run/closer.sock" \
-    --foreground-socket "${work}/run/foreground.sock" >>daemon.log 2>&1 &
+    --foreground-socket "${work}/run/foreground.sock" --notice-socket "${work}/run/notices.sock" >>daemon.log 2>&1 &
   daemon=$!
 }
 device() { api mod/devices | jq -r ".[0].$1"; }
@@ -271,6 +272,7 @@ mkfifo --mode 666 "${work}/never"
 echo "read -r _ <>'${work}/never'" >"${work}/wait.bash"
 cp /bin/bash "${work}/bin/quiet-game"
 cp /bin/bash "${work}/bin/quiet-editor"
+cp /bin/bash "${work}/bin/quiet-reader"
 # Not a function, because $! would be the shell that runs it.
 as_person=(setpriv --reuid 65534 --regid 65534 --clear-groups)
 in_front() { echo "$1" >"${work}/front"; }
@@ -319,8 +321,32 @@ sleep 12 # longer than a program has before the order
 [[ $(grep -c '"close"' orders.log) == 1 && $(tail -n 1 asked.log) == "${game}" ]] ||
   fail "there was an order for an app that had closed: $(cat orders.log)"
 enforced >/dev/null || fail "the device no longer says that it enforces the limit"
-! grep -E 'quiet-(game|editor)' daemon.log || fail "the log names an app"
-ok "there was no order for it, and the log names no app"
+ok "there was no order for it"
+
+step "Close an app whose time is used up while it runs"
+rm "${work}/obeys"
+notices_of() { setpriv --reuid "$1" --regid 65534 --clear-groups node "${work}/session.mjs" notices "${work}/run/notices.sock"; }
+"${as_person[@]}" quiet-reader "${work}/wait.bash" &
+reader=$!
+in_front "${reader}"
+has_notice() { notices_of 65534 | jq -e 'length == 1 and .[0].kind == "closing" and .[0].app == "quiet-reader" and .[0].secs_left <= 60'; }
+wait_for "the user gets a notice" 150 has_notice
+for other in 65533 0; do
+  [[ $(notices_of "${other}") == "[]" ]] || fail "another account got the notice too"
+done
+ok "other accounts hear nothing"
+is_running "${reader}" || fail "the app was closed before its notice was over"
+in_front "${editor}"
+sleep 25
+is_running "${reader}" || fail "the app was closed before its notice was over"
+wait_for "the app closes after its notice, behind another window" 90 is_closed "${reader}"
+is_running "${editor}" || fail "another app was closed too"
+[[ $(notices_of 65534) == "[]" ]] || fail "the notice is still there"
+two_orders() { [[ $(grep -c '"close"' orders.log) == 2 ]]; }
+wait_for "the helper wrote the order down" 10 two_orders
+wait_for "the device still says that it enforces the limits" 5 enforced
+! grep -E 'quiet-(game|editor|reader)' daemon.log || fail "the log names an app"
+ok "the log names no app"
 rm "${work}/bin/loginctl"
 
 step "Survive a killed daemon"

@@ -529,6 +529,24 @@ The program sends the process and the class of the focused window, never its tit
 
 On other Wayland desktops, and on Plasma 5, this does not work. There, only the time in a browser with the [connected extension](#exceptions-in-the-browser-extension) is known, by category and without the website. The user's own numbers and the reports both have it. All other time is unknown.
 
+### Notices Before an App Closes
+
+With a strict daily budget, blocked hours or a curfew, an app can be denied while it runs. Vigil [closes it 60 seconds after a notice](./architecture/platforms.md#the-notice-before-an-app-closes), but only if you set up notices. Without them the app stays open, and the ally sees that the limit is not enforced.
+
+1. Set `VIGIL_NOTICE_SOCKET=/run/vigil/notices.sock` in `/etc/vigil/daemon.env`, and run `sudo systemctl restart vigil-daemon`. **From here on such apps are closed, whether step 2 is done or not.**
+2. Start `vigil-daemon show-notices` with the session, in each account that uses the computer. For Hyprland, add `exec-once = vigil-daemon show-notices` to `~/.config/hypr/hyprland.conf`. For sway, add `exec vigil-daemon show-notices` to `~/.config/sway/config`. For other desktops, save this as `~/.config/autostart/vigil-notices.desktop`:
+
+   ```ini
+   [Desktop Entry]
+   Type=Application
+   Name=Vigil notices
+   Exec=vigil-daemon show-notices
+   ```
+
+3. Sign in again. The desktop needs something that shows notifications. GNOME, KDE Plasma, Cinnamon and Xfce have it. On Hyprland and sway it is a program of its own, such as `mako` or `dunst`.
+
+The notice names the app and the seconds that are left. Each account sees only what is about its own session.
+
 ---
 
 ## 5. Declarative `nftables` (`inet vigil`) & Drift Watchdog
@@ -602,7 +620,7 @@ Execute every check below from the **non-`sudo` daily user** account:
 | The service, the programs, `/etc/vigil/daemon.env`, a copied category list, and the packaged Polkit rule | They stay, and the output says how to remove them. `sudo apt purge vigil-daemon` removes all of them but the list. On Fedora, `sudo dnf remove vigil-daemon` does that, and on Arch Linux `sudo pacman -R vigil-daemon` |
 | The `_vigil` account, empty directories, `nftables.service`, and the group changes of [section 1](#1-threat-posture--account-separation-mandatory-for-tier-2) | They stay. Vigil does not mention them |
 
-What users set up in their own accounts stays too: the ring in the desktop bar, the start of `report-foreground`, and the GNOME extension that is turned on. They do nothing without the daemon.
+What users set up in their own accounts stays too: the ring in the desktop bar, the start of `report-foreground` and `show-notices`, and the GNOME extension that is turned on. They do nothing without the daemon.
 
 **A file that somebody edited is left alone** and reported as `NOT RESTORED`. So is a resolver without an earlier file, for example because it was set up with an older version of this guide. The computer then cannot look up names until somebody changes `/etc/resolv.conf`, and the output says how. The service is shown as failed in that case. To see what happened, and to try again after a change:
 
