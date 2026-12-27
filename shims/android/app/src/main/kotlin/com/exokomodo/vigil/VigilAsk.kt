@@ -47,7 +47,11 @@ class VigilAskActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.ask)
         requests = VigilHeartbeatReceiver.requests(this)
-        what().setOnCheckedChangeListener { _, _ -> showParts() }
+        what().setOnCheckedChangeListener { _, _ ->
+            // What was wrong before may be about a field that is gone now.
+            setNewText(R.id.said, "")
+            showParts()
+        }
         findViewById<Button>(R.id.send).setOnClickListener { ask() }
         findViewById<Button>(R.id.again).setOnClickListener { inBackground { requests.sendWaiting(byItself = false) } }
         findViewById<Button>(R.id.drop).setOnClickListener { inBackground { requests.discard() } }

@@ -2946,8 +2946,8 @@ async fn device_create_access_request(
     body: Bytes,
 ) -> Result<(StatusCode, Json<AccessRequestRecord>), ApiError> {
     let device = authenticate_device_request(&state, &headers, "POST", uri.path(), &body)?;
-    let req: CreateAccessRequestReq =
-        serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let Json(req) = Json::<CreateAccessRequestReq>::from_bytes(&body)
+        .map_err(|e| ApiError::BadRequest(e.body_text()))?;
     access_requests::submit(&state, device, req).await
 }
 
