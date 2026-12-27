@@ -788,3 +788,21 @@ async fn time_in_apps_that_is_not_measured_alerts_and_is_worse_when_it_was_turne
     ];
     assert_eq!(h.alerted(), alerts);
 }
+
+#[tokio::test]
+async fn another_profile_alerts_at_full_severity_and_an_unknown_number_stays_unknown() {
+    let h = harness();
+    let kind = TamperEventKind::OtherProfileFound;
+    let found = json!({ "other_profiles": 1 });
+    let report = event("evt_1", kind, TelemetrySeverity::Info, found.clone());
+    h.heartbeat(1, &[report]).await;
+    let report = event("evt_2", kind, TelemetrySeverity::HighTamper, json!({}));
+    h.heartbeat(2, &[report]).await;
+    let name = "OTHER_PROFILE_FOUND";
+    let stored = pair(name, "HIGH_TAMPER");
+    assert_eq!(h.stored_kinds(), [stored.clone(), stored]);
+    let stored: Vec<Value> = h.stored().iter().map(metadata).collect();
+    assert!(stored.iter().any(|m| m["other_profiles"] == 1));
+    assert!(stored.iter().any(|m| m.get("other_profiles").is_none()));
+    assert_eq!(h.alerted()[0], (name, TelemetrySeverity::HighTamper));
+}

@@ -73,7 +73,7 @@ Every one of these changes together:
 
 1. The request and response structs, the handler and the `extern "C"` function in `src/lib.rs`, in
    `src/device.rs` for what a device client needs besides decisions on traffic, in `src/lists.rs` for a blocklist in a file, or in
-   `src/android_usage.rs` for time in apps on Android.
+   `src/android_usage.rs` for time in apps and `src/other_profiles.rs` for other users and profiles on Android.
 2. The declaration and request comment in `shims/apple/include/vigil_ffi.h`. It is written by hand, and nothing
    checks that it matches the Rust.
 3. The Swift wrapper, `shims/apple/Sources/VigilAppleShims/VigilFFI.swift`.

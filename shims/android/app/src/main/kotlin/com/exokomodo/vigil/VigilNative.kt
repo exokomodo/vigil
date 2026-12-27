@@ -43,6 +43,7 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_plan_android_usage(requestJson: String): Pointer?
     fun vigil_ffi_collect_android_usage(requestJson: String): Pointer?
     fun vigil_ffi_settle_android_usage(requestJson: String): Pointer?
+    fun vigil_ffi_check_other_profiles(requestJson: String): Pointer?
     fun vigil_ffi_verify_grant(requestJson: String): Pointer?
     fun vigil_ffi_begin_grant_use(requestJson: String): Pointer?
     fun vigil_ffi_string_free(ptr: Pointer?)
@@ -276,6 +277,10 @@ object VigilNative {
     /** Take over what the answer to a heartbeat says about its usage, or that there was none. */
     fun settleUsage(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_settle_android_usage(it) }
+
+    /** Say whether the number of other users and profiles on this phone has to be reported. */
+    fun checkOtherProfiles(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_check_other_profiles(it) }
 
     /** Check that the pinned moderator signed a grant for this device, and that it is not over or used up. */
     fun verifyGrant(requestJson: String): JSONObject =

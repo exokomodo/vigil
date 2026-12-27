@@ -133,6 +133,9 @@ impl AlertKind {
                 "A strict app limit was not enforced"
             }
             Self::Event(TamperEventKind::UsageNotMeasured) => "Time in apps is not being measured",
+            Self::Event(TamperEventKind::OtherProfileFound) => {
+                "A phone has, or may have, another user or profile that Vigil does not cover"
+            }
             Self::Event(TamperEventKind::ClosedSetupReported) => {
                 "A device whose setup was closed is reporting after all"
             }

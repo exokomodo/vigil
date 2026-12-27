@@ -349,6 +349,11 @@ public final class VigilFFI: Sendable {
         return try invokeRaw(requestJSON, fn: vigil_ffi_settle_android_usage)
     }
 
+    /// Say whether the number of other users and profiles on an Android phone has to be reported.
+    public func checkOtherProfiles(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_check_other_profiles)
+    }
+
     /// Check that the pinned server signed the answer for this device, and take over its time.
     public func verifyHeartbeatAnswer(requestJSON: String) throws -> String {
         return try invokeRaw(requestJSON, fn: vigil_ffi_verify_heartbeat_answer)

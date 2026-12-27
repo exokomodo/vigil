@@ -352,6 +352,8 @@ pub enum TamperEventKind {
     AppLimitsEnforced,
     /// The device cannot measure the time spent in apps.
     UsageNotMeasured,
+    /// The phone has a user or profile besides the one that Vigil covers, or the device could not find out.
+    OtherProfileFound,
     /// Moderator-authorized offline break-glass unlock redeemed.
     OfflineUnlockUsed,
     /// Moderator-authorized clean device unenrollment completed.
@@ -394,6 +396,7 @@ impl TamperEventKind {
             Self::AppLimitNotEnforced => "APP_LIMIT_NOT_ENFORCED",
             Self::AppLimitsEnforced => "APP_LIMITS_ENFORCED",
             Self::UsageNotMeasured => "USAGE_NOT_MEASURED",
+            Self::OtherProfileFound => "OTHER_PROFILE_FOUND",
             Self::OfflineUnlockUsed => "OFFLINE_UNLOCK_USED",
             Self::CleanUnenroll => "CLEAN_UNENROLL",
             Self::CriticalDeadman => "CRITICAL_DEADMAN",
@@ -434,6 +437,7 @@ impl TamperEventKind {
             | Self::ClockTamper
             | Self::PolicyRollbackAttempt
             | Self::BypassVpnAttempt
+            | Self::OtherProfileFound
             | Self::BypassDnsAttempt => (true, TelemetrySeverity::HighTamper),
             // Both say that a device was silent, which only the server can observe. A broken journal is
             // found by the server while checking it, and a device cannot vouch for its own journal.

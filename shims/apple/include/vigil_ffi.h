@@ -261,6 +261,14 @@ char *vigil_ffi_collect_android_usage(const char *request_json);
 char *vigil_ffi_settle_android_usage(const char *request_json);
 
 /**
+ * Say whether the number of other users and profiles on an Android phone has to be reported. Leave out count if Android
+ * does not say. Queue the event before you save state.
+ * Request JSON: { state?, count? }
+ * Response data: { state, tamper_kind, tamper_severity, tamper_metadata }
+ */
+char *vigil_ffi_check_other_profiles(const char *request_json);
+
+/**
  * Check that the pinned server signed the answer for this device, and take over its time.
  * Forget the events and counters that were sent only if data.acknowledged is true. Treat an error like a failed
  * heartbeat, with its status.

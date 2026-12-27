@@ -29,6 +29,13 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
         val pending = goAsync()
         worker.execute {
             try {
+                // Also after an update of the app, which can bring new locks. Without a key there is nothing to keep.
+                if (VigilProvisioning.pinnedModeratorPk(app) != null) {
+                    VigilDeviceAdminReceiver.applyTier2HardeningLocks(app)
+                    if (VigilDeviceAdminReceiver.isDeviceOwner(app)) {
+                        otherProfiles(app).check()
+                    }
+                }
                 schedule(app, client(app).run())
             } finally {
                 pending.finish()
@@ -44,6 +51,9 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
 
         @Volatile
         private var client: VigilDeviceClient? = null
+
+        @Volatile
+        private var otherProfiles: VigilOtherProfiles? = null
 
         /** Run the client now. */
         fun runNow(context: Context) {
@@ -83,13 +93,21 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
         private fun client(app: Context): VigilDeviceClient =
             client ?: newClient(app).also { client = it }
 
+        private fun otherProfiles(app: Context): VigilOtherProfiles =
+            otherProfiles ?: VigilOtherProfiles(
+                VigilStateStore(File(app.filesDir, "other-profiles.json")),
+                { VigilDeviceAdminReceiver.countOtherProfiles(app) },
+                VigilTelemetryBridge.queue(app),
+                ::logWarning,
+            ).also { otherProfiles = it }
+
+        private fun logWarning(message: String) {
+            Log.w("VigilClient", message)
+        }
+
         private fun newClient(app: Context): VigilDeviceClient {
             val transport = VigilHttpTransport()
             val events = VigilTelemetryBridge.queue(app)
-            val log = { message: String ->
-                Log.w("VigilClient", message)
-                Unit
-            }
             return VigilDeviceClient(
                 settings = { VigilProvisioning.savedSettings(app) },
                 store = VigilStateStore(File(app.filesDir, "device-state.json")),
@@ -102,9 +120,9 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
                     VigilStateStore(File(app.filesDir, "usage.json")),
                     VigilAndroidUsageSource(app),
                     events,
-                    log,
+                    ::logWarning,
                 ),
-                log = log,
+                log = ::logWarning,
             )
         }
     }
