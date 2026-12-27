@@ -177,8 +177,8 @@ moderator's key: a device that pinned it still accepts whatever it signs. To sto
 device has to be enrolled again with another moderator. A device that was already released stays released.
 
 A signature on [a release](#release) works the same way: it counts on the server only while its moderator has an
-acting role. A device that applied the release just before the change and reports afterwards is recorded as an
-`UNINSTALL_ATTEMPT`.
+acting role. A device that applied the release just before the change and reports afterwards
+[counts as released](#what-the-server-records), late.
 
 An offline code that was given out earlier also keeps working for the challenge it answers, because the
 device checks it without the server.
@@ -440,8 +440,21 @@ release code made with an earlier `vigilctl`. An updated one does not.
 
 When a device finishes releasing, it sends a `CLEAN_UNENROLL` event with the `release_id`. `supporting_release` in
 `crates/vigil-server/src/api.rs` accepts it if that release was approved and the device would still accept it now.
-Otherwise it stores an `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, sets the device to `tamper_suspected` and keeps the
-dead-man's switch armed.
+
+A device without a connection can report later than that. So the server notes in `device_release_handovers` which
+release it last handed to each device, and when. A release that is no longer valid counts if it is the one in that
+note. The event and the audit entry then have `reported_late: true` and `handed_over_at`, which only the server sets,
+and the console shows when the device says that it accepted the release and when the server heard of it. The alert says
+that the report was late and how long before it the server handed over the release. The note goes when
+
+- the server hands over another release, or has none to give when the device asks, or
+- it accepts a heartbeat. A device that accepted a release sends none, so this one did not end Vigil. It gets the release
+  again if that is still valid. Without this rule, a release that was never used could end the record of a device much later.
+
+A release that was handed over by a server from before this rule has no note, so a late report of it is refused.
+
+In all other cases the server stores an `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, sets the device to `tamper_suspected` and keeps the
+dead-man's switch armed. The answer to the report [says whether the release counted](./protocol.md#reporting-a-release).
 
 Once it has accepted a release, the server
 [refuses further reports from that device](./server.md#device-states). Only a new enrollment brings it back.

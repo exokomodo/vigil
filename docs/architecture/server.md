@@ -130,6 +130,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `quorum_requests` | Releases and changes of the release key holders, which need several signatures |
 | `quorum_approvals` | The signatures for those requests |
 | `device_release_holders` | The [release key holders](./trust-and-keys.md#who-can-release-a-device) that each device last reported |
+| `device_release_handovers` | The release that each device was last handed, and when, until its next heartbeat. A [late report](./trust-and-keys.md#what-the-server-records) is checked against it |
 | `check_ins` | Notes and moods posted by the user or a moderator |
 | `block_suggestions` | [What a user asks to have blocked](#suggesting-what-to-block): the choice, a note, and the answer with its reason |
 | `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
@@ -915,7 +916,7 @@ One refused event does not affect the others or the heartbeat:
 | Report | Stored as | Audit entry |
 | --- | --- | --- |
 | A kind that only the server records | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, with the reported kind in its metadata | `EVENT_KIND_REJECTED` |
-| `CLEAN_UNENROLL` without an approved release | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` | `CLEAN_UNENROLL_REJECTED` |
+| `CLEAN_UNENROLL` without a release that [supports it](./trust-and-keys.md#what-the-server-records) | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` | `CLEAN_UNENROLL_REJECTED` |
 | A kind that this server does not know | The kind as received, at `HIGH_TAMPER` or above, with `unknown_kind: true` and what was reported in its metadata | None |
 | An ID that the device already used for a different event | Its own kind, at `WARN` or above, under an ID from the server | `EVENT_ID_CONFLICT` |
 | An exact repeat of an earlier event | Nothing new, and no second alert | None |
@@ -1276,6 +1277,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | --- | --- |
 | Missing device | `elapsed_sec`, `heartbeat_grace_sec`, `last_heartbeat_at`, `last_heartbeat_seq` |
 | Sequence problem | `incoming_seq`, `last_heartbeat_seq` |
+| Release that was [reported late](./trust-and-keys.md#what-the-server-records) | `reported_late`, `handed_over_at` |
 | Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |
 | Access request | `request_id` |
 | Check-in | `check_in_id` |

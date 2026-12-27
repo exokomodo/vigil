@@ -450,6 +450,22 @@ export function appBlocksHtml(blocks, device, format = {}) {
     }
     return line("badge-ok", "Blocked", `Installed and blocked: ${names(blocked)}. ${limit} ${when}`);
 }
+/** When a device accepted a release that it reported late, by its own clock, and when the server heard of it. Empty for any other event. */
+export function lateReleaseHtml(event, format = {}) {
+    if (event.kind !== "CLEAN_UNENROLL")
+        return "";
+    let details;
+    try {
+        details = JSON.parse(event.metadata_json);
+    }
+    catch {
+        return "";
+    }
+    const isLate = typeof details === "object" && details !== null && "reported_late" in details && details.reported_late === true;
+    if (!isLate)
+        return "";
+    return `<div>The device says that it accepted the release on ${timeHtml(event.event_ts, format)}. The server heard of it on ${timeHtml(event.received_at, format)}.</div>`;
+}
 function labelFor(key) {
     if (Object.hasOwn(EVENT_LABELS, key))
         return EVENT_LABELS[key];

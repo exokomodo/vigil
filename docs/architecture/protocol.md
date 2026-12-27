@@ -826,6 +826,14 @@ refuses once, as a `POLICY_ROLLBACK_ATTEMPT` with the reason `release_not_applie
 `key_holder_change_not_applied` and the SHA-256 of the payload as received (`payload_sha256`), except a message that is only
 early or late.
 
+### Reporting a release
+
+A device that ended Vigil sends `CLEAN_UNENROLL` with the `release_id` to `/api/v1/events`. If a request has such an
+event, the answer has `release_counted`: whether the server
+[counts the device as released](./trust-and-keys.md#what-the-server-records). An earlier server leaves the field out, and
+the device then takes the answer for a confirmation. After `false` the device keeps its key and does not send the report
+again, because each one would alert the ally once more. Vigil stays ended, because the device checked the release itself.
+
 ## Device journal
 
 A device that cannot reach the server keeps a journal, and sends it once it can. The format is in

@@ -87,6 +87,9 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
         /** Whether the server knows that it has. */
         fun isEndReported(context: Context): Boolean = client(context.applicationContext).isEndReported()
 
+        /** Whether the server answered that the release does not count. */
+        fun isEndNotCounted(context: Context): Boolean = client(context.applicationContext).isEndNotCounted()
+
         /** Begin the use of a single-use grant. Returns whether it applies now. For a thread that may wait. */
         fun beginGrantUse(context: Context, id: String): Boolean =
             client(context.applicationContext).beginGrantUse(id)

@@ -30,6 +30,10 @@ const FORMAT_WITH_ONE_KEY: u32 = 1;
 const STATE_FILE: &str = "state.json";
 const TEMPORARY_FILE: &str = "state.json.tmp";
 
+/// Added to the names of [`STATE_FILE`] and [`JOURNAL_FILE`] when the server did not count the release. Vigil has
+/// ended then, so they hold no device any more.
+const NOT_COUNTED_SUFFIX: &str = ".release-not-counted";
+
 /// Start of the name of a category list that the server delivered.
 const LIST_FILE_PREFIX: &str = "category-list-";
 
@@ -180,6 +184,9 @@ pub struct DaemonState {
     pub limit_watch: LimitWatch,
     /// Whether a verified release ended enforcement. Only the final report is still to be sent.
     pub released: bool,
+    /// Whether the server answered that the report of that release does not count.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub release_not_counted: bool,
     /// Whether the daemon was asked to stop and saved this on its way out.
     pub stopped_cleanly: bool,
     /// When this was saved, by the device's wall clock.
@@ -226,6 +233,7 @@ impl DaemonState {
             categories_reported: None,
             limit_watch: LimitWatch::default(),
             released: false,
+            release_not_counted: false,
             stopped_cleanly: false,
             saved_at: 0,
         }
@@ -425,6 +433,50 @@ impl StateStore {
         self.remove_category_lists_except(&[])?;
         sync_dir(&self.dir).map_err(|e| io_error(&self.dir, e))
     }
+
+    /// Keep the key and the state of a device whose release the server did not count, under other names. The
+    /// directory holds no device any more then. Returns where the state is.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::Io`] if a file cannot be renamed.
+    pub fn set_aside(&self) -> Result<PathBuf, StateError> {
+        let kept_state = kept_path(&self.dir, STATE_FILE);
+        let kept_journal = kept_path(&self.dir, JOURNAL_FILE);
+        let unless_missing = |path: &Path, result: io::Result<()>| match result {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_error(path, e)),
+            _ => Ok(()),
+        };
+        // The state is renamed last, so that a daemon that was interrupted does this again. It starts a new journal
+        // then, which must not replace the kept one.
+        if holds_device(&self.dir) {
+            if kept_state.exists() {
+                // Both are from an earlier device.
+                unless_missing(&kept_journal, fs::remove_file(&kept_journal))?;
+                unless_missing(&kept_state, fs::remove_file(&kept_state))?;
+            }
+            if !kept_journal.exists() {
+                let journal = self.dir.join(JOURNAL_FILE);
+                unless_missing(&journal, fs::rename(&journal, &kept_journal))?;
+            }
+            let state = self.dir.join(STATE_FILE);
+            fs::rename(&state, &kept_state).map_err(|e| io_error(&state, e))?;
+        }
+        self.clear()?;
+        Ok(kept_state)
+    }
+}
+
+fn kept_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}{NOT_COUNTED_SUFFIX}"))
+}
+
+/// The state of a device in `dir` that Vigil ended on although the server did not count its release. `None` if there
+/// is none, or another device since.
+#[must_use]
+pub fn uncounted_release(dir: &Path) -> Option<PathBuf> {
+    let kept = kept_path(dir, STATE_FILE);
+    (!holds_device(dir) && kept.exists()).then_some(kept)
 }
 
 fn category_list_name(sha256: &str) -> String {
@@ -582,6 +634,36 @@ mod tests {
         assert_eq!(loaded.last_seq, 42);
         store.clear().expect("clear");
         assert!(store.load().expect("load").is_none());
+    }
+
+    #[test]
+    fn what_was_set_aside_survives_an_interruption_and_makes_room_for_the_next_device() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(tmp.path()).expect("open");
+        let at = |name: &str| tmp.path().join(name);
+        let kept = |name| fs::read_to_string(kept_path(tmp.path(), name)).expect("kept");
+        let device = |id: &str| {
+            store.save(&state(id)).expect("save");
+            fs::write(at(JOURNAL_FILE), format!("journal of {id}")).expect("journal");
+        };
+        device("dev_1");
+        assert_eq!(uncounted_release(tmp.path()), None);
+        // It was ended after the first step, and began a new journal when it started again.
+        fs::rename(at(JOURNAL_FILE), kept_path(tmp.path(), JOURNAL_FILE)).expect("rename");
+        fs::write(at(JOURNAL_FILE), "a new one").expect("journal");
+        for _ in 0..2 {
+            let path = store.set_aside().expect("set aside");
+            assert_eq!(uncounted_release(tmp.path()), Some(path));
+            assert_eq!(kept(JOURNAL_FILE), "journal of dev_1");
+            assert!(kept(STATE_FILE).contains("dev_1"));
+            assert!(!at(JOURNAL_FILE).exists());
+        }
+
+        device("dev_2");
+        assert_eq!(uncounted_release(tmp.path()), None);
+        store.set_aside().expect("set aside");
+        assert_eq!(kept(JOURNAL_FILE), "journal of dev_2");
+        assert!(kept(STATE_FILE).contains("dev_2"));
     }
 
     #[test]

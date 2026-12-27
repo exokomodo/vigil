@@ -21,7 +21,7 @@ import { recordViewText } from "./record-views.js";
 import { enrollerHtml } from "./device-enroller.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
-import { browserCoverageHtml, canModeratorAct, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, appBlocksHtml, limitEnforcementHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
+import { browserCoverageHtml, canModeratorAct, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, lateReleaseHtml, eventKindHtml, formatDuration, appBlocksHtml, limitEnforcementHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
 import { setupReleaseDevice } from "./release-device.js";
 import { releaseKeysHtml } from "./release-keys.js";
 import { serverRequest } from "./server-request.js";
@@ -640,7 +640,7 @@ function renderEvents(data) {
         <td>${severityBadgeHtml(ev.severity)}</td>
         <td class="cell-wrap">${eventKindHtml(ev.kind)}</td>
         <td class="cell-wrap">${namedHtml(names.get(ev.device_id), ev.device_id)}</td>
-        <td class="cell-wrap">${eventFieldsHtml(ev.metadata_json)}</td>
+        <td class="cell-wrap">${lateReleaseHtml(ev)}${eventFieldsHtml(ev.metadata_json)}</td>
       </tr>`)
         .join("");
     if (data.events_not_shown > 0) {

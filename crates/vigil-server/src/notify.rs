@@ -283,6 +283,13 @@ pub enum AlertDetails {
         /// Last accepted sequence number.
         last_heartbeat_seq: u64,
     },
+    /// A device was released and reported it late. When the device says it accepted the release is in the console only.
+    LateRelease {
+        /// When the server handed the release to the device.
+        handed_over_at: u64,
+        /// When the report arrived.
+        received_at: u64,
+    },
     /// A home device heartbeats but sends no DNS queries to the gateway.
     GatewaySilent {
         /// When the last heartbeat arrived.
@@ -394,6 +401,9 @@ impl AlertDetails {
                 "incoming_seq": incoming_seq,
                 "last_heartbeat_seq": last_heartbeat_seq,
             }),
+            Self::LateRelease { handed_over_at, .. } => {
+                serde_json::json!({ "reported_late": true, "handed_over_at": handed_over_at })
+            }
             Self::GatewaySilent {
                 last_heartbeat_at,
                 last_dns_query_at,
@@ -489,6 +499,21 @@ impl AlertDetails {
                  still in use. This change does nothing to the devices.\n{SIGN_IN}",
                 short_list(device_ids)
             ),
+            Self::LateRelease {
+                handed_over_at,
+                received_at,
+            } => {
+                let hours = received_at.saturating_sub(*handed_over_at) / 3_600;
+                let since = match hours {
+                    0 => "less than an hour".to_owned(),
+                    1 => "1 hour".to_owned(),
+                    2..48 => format!("{hours} hours"),
+                    _ => format!("{} days", hours / 24),
+                };
+                format!(
+                    "The device reported this late: the server gave it the release {since} before the report arrived. {SIGN_IN}"
+                )
+            }
             Self::Repeated { count, from, to } => {
                 let reports = if *count == 1 { "report" } else { "reports" };
                 let minutes = to.saturating_sub(*from).div_ceil(60).max(1);

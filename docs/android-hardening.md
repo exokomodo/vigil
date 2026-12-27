@@ -124,6 +124,8 @@ above that takes two people. Otherwise only a factory reset ends Vigil. The app 
    Owner.
 3. Open **Vigil** in the app list. It says that Vigil has ended, and when the app can be removed. If it asks you to wait, leave it on the
    phone until the server knows. Otherwise your ally is told that the phone went silent.
+   If it says that the server did not count the release, tell your ally, who sees the phone as tampered with. The filter and the locks are
+   gone all the same.
 
 A phone that was set up without other key holders needs a [change of the key
 holders](./architecture/trust-and-keys.md#a-device-with-one-key-holder) first, and then 14 days pass before a release counts.

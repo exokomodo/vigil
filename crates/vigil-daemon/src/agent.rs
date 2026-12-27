@@ -219,6 +219,12 @@ pub struct EnrollOptions {
     pub category_list: PathBuf,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct EventsApiResponse {
+    /// Whether the report of a release in the request counted. Earlier servers do not say.
+    release_counted: Option<bool>,
+}
+
 #[derive(Debug, Deserialize)]
 struct ActiveGrantsApiResponse {
     /// Read one by one, so that an entry this version does not understand spoils no other.
@@ -347,6 +353,8 @@ pub struct DaemonAgent {
     pending_events: Outbox,
     store: Option<Arc<StateStore>>,
     released: bool,
+    /// The server answered that the report of the release does not count.
+    release_not_counted: bool,
     unenrolled: bool,
     firewall_unreadable: bool,
     /// When the server last acknowledged a heartbeat, by the device's wall clock.
@@ -527,6 +535,7 @@ impl DaemonAgent {
         agent.limit_watch = state.limit_watch;
         agent.limit_watch.start(agent.usage_sampled_at);
         agent.released = released;
+        agent.release_not_counted = state.release_not_counted;
         if released {
             return Ok(agent);
         }
@@ -748,6 +757,7 @@ impl DaemonAgent {
             pending_events: Outbox::default(),
             store: None,
             released: false,
+            release_not_counted: false,
             unenrolled: false,
             firewall_unreadable: false,
             last_heartbeat_ack_at: None,
@@ -936,7 +946,7 @@ impl DaemonAgent {
         let Some(store) = &self.store else {
             return Ok(());
         };
-        if self.unenrolled && self.pending_events.is_empty() {
+        if self.unenrolled && self.pending_events.is_empty() && !self.release_not_counted {
             // Nothing is left to remember. `forget_reported_release` removes the file.
             return Ok(());
         }
@@ -972,6 +982,7 @@ impl DaemonAgent {
             .clone_from(&self.categories_reported);
         state.limit_watch.clone_from(&self.limit_watch);
         state.released = self.released;
+        state.release_not_counted = self.release_not_counted;
         state.stopped_cleanly = stopped_cleanly;
         state.saved_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -2063,7 +2074,12 @@ impl DaemonAgent {
                 .signed_post("/api/v1/events", wall_unix_ts, body)
                 .await
                 .map_err(|e| http_error(&e))?;
-            if !resp.status().is_success() {
+            if resp.status().is_success() {
+                let answer = resp.bytes().await.map_err(|e| http_error(&e))?;
+                // An earlier server says nothing about it. What its answer meant then is what it means now.
+                let answer: EventsApiResponse = serde_json::from_slice(&answer).unwrap_or_default();
+                self.release_not_counted |= self.released && answer.release_counted == Some(false);
+            } else {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
                 // The server stored the release with everything before it, and only its answer was lost.
@@ -2359,11 +2375,22 @@ impl DaemonAgent {
         Ok(())
     }
 
-    /// Delete the saved identity once the server knows about the release.
-    fn forget_reported_release(&self) -> Result<(), DaemonError> {
-        if let Some(store) = &self.store
-            && !self.has_unsent_events()
-        {
+    /// Delete the saved identity once the server knows about the release. If the server did not count it, the identity
+    /// is only set aside, and the log says so.
+    fn forget_reported_release(&mut self) -> Result<(), DaemonError> {
+        let Some(store) = self.store.clone().filter(|_| !self.has_unsent_events()) else {
+            return Ok(());
+        };
+        if self.release_not_counted {
+            let kept = store.set_aside()?;
+            // Nothing may write the state again, or the directory would seem to hold a device.
+            self.store = None;
+            tracing::warn!(
+                kept = %kept.display(),
+                "Vigil has ended on this device, but the server did not count the release. Tell your ally, who sees \
+                 this device as tampered with. The device's key and state are kept"
+            );
+        } else {
             store.clear()?;
         }
         Ok(())

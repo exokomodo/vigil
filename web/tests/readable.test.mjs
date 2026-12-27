@@ -19,6 +19,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     eventKindHtml,
     formatDuration,
     appBlocksHtml,
+    lateReleaseHtml,
     limitEnforcementHtml,
     deviceLabels,
     deviceStateHtml,
@@ -48,6 +49,26 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     assert.equal(localDay(TS, LONDON), "23 Dec 2026");
     assert.equal(localDay(TS, AUCKLAND), "24 Dec 2026");
     assert.equal(localTime(null, LONDON), "never");
+  });
+
+  test(`${name}: a release that was reported late shows both times`, () => {
+    const late = {
+      kind: "CLEAN_UNENROLL",
+      event_ts: TS,
+      received_at: TS + 86_400,
+      metadata_json: '{"release_id":"rel_1","reported_late":true,"handed_over_at":1}',
+    };
+    const html = lateReleaseHtml(late, LONDON);
+    assert.match(html, /The device says that it accepted the release on <time[^>]*>23 Dec 2026, 18:02:38<.*heard of it on <time[^>]*>24 Dec 2026/);
+    for (const other of [
+      { kind: "UNINSTALL_ATTEMPT" },
+      { metadata_json: '{"release_id":"rel_1"}' },
+      { metadata_json: '{"reported_late":"true"}' },
+      { metadata_json: "null" },
+      { metadata_json: "no JSON" },
+    ]) {
+      assert.equal(lateReleaseHtml({ ...late, ...other }), "");
+    }
   });
 
   test(`${name}: the full timestamp stays available`, () => {

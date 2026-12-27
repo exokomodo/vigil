@@ -704,9 +704,9 @@ stopped.
 times over about 7 seconds. If that fails, enforcement ends all the same. The report stays in the state
 directory, and the daemon keeps trying, also after a restart, until it is delivered. In that time its DNS proxy
 passes every lookup on unfiltered, because the system may have no other resolver. Then it deletes the saved
-device and exits. The server compares the report with
-[releases that are valid when it arrives](./trust-and-keys.md#what-the-server-records), so one that arrives after
-the release expired is recorded as `UNINSTALL_ATTEMPT`.
+device and exits. If the server answers that [the release does not count](./trust-and-keys.md#what-the-server-records),
+the daemon has ended all the same, but does not send the report again. It keeps the key and the state as
+`state.json.release-not-counted`, and the log says to tell the ally.
 
 **Restoring the system.** The daemon's account cannot change the resolver or the browser policies. When it accepts a
 release, it keeps the signed release and the key holders it was checked with in `release.json` in the state
@@ -1006,7 +1006,8 @@ tap does. `VigilDeviceClient.kt` goes through these steps:
    an app stays, the app remains Device Owner and tries again after a minute, because without Device Owner nobody could undo them.
 4. It ends the tunnel and forgets the policy.
 5. If the server has no report yet, it tries again every 15 minutes. Then it deletes its events, settings and key, and keeps only the proof
-   that Vigil has ended here.
+   that Vigil has ended here. If the server answers that [the release does not count](./trust-and-keys.md#what-the-server-records), the
+   app keeps its key and state and does not send the report again. The start screen then says to tell the ally.
 
 If the app is ended in between, it has Rust check the saved release again, by the time at which it was accepted, and goes on. The start
 screen then says that Vigil has ended, and that the app can be removed once the server knows. To use Vigil on this phone again, remove the
@@ -1104,9 +1105,6 @@ still checks each query and each answer, and the block for the apps stays. The l
 - The phone keeps no journal (#25). The time in apps that waits to be sent is in one file.
 - **What stays after the end**: automatic network time stays on until somebody changes it, the permission to show notifications stays with the app
   until it is removed, and settings that a lock had protected are as they were.
-- **A final report that arrives after the release expired does not count (#510).** The server answers as if all was well, but records
-  `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, so the ally is told of tampering although the phone was released. The phone cannot tell, deletes its
-  key and says that the app can be removed. The Linux daemon has the same problem.
 - The end was tried in the emulator (Android 14) only, also with the app ended in the middle and with a server that did not take the report.
 
 **Build.** `make build/shims/android` builds `libvigil_ffi.so` for three ABIs and the debug app around it. See the

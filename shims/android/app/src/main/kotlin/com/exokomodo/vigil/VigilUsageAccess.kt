@@ -124,9 +124,13 @@ class VigilUsageAccessActivity : Activity() {
     }
 
     private fun showEnd() {
-        val reported = VigilHeartbeatReceiver.isEndReported(this)
-        setNewText(R.id.ended_next, if (reported) R.string.ended_remove else R.string.ended_unreported)
-        show(R.id.remove, reported)
+        val next = when {
+            VigilHeartbeatReceiver.isEndReported(this) -> R.string.ended_remove
+            VigilHeartbeatReceiver.isEndNotCounted(this) -> R.string.ended_not_counted
+            else -> R.string.ended_unreported
+        }
+        setNewText(R.id.ended_next, next)
+        show(R.id.remove, next != R.string.ended_unreported)
     }
 
     private fun showFilter() {
