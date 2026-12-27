@@ -361,6 +361,20 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     const named = html({ ...enforced, limit_id: "<img src=x>", problem: "<b>new" });
     assert.match(named, /Only measured<.*&lt;b&gt;new.*Limit: <strong>&lt;img/);
     assert.doesNotMatch(named, /<img|<b>/);
+    const denied = html({ ...enforced, limit_id: "apps.deny", problem: "refused" });
+    assert.match(denied, /Only measured<.*Rule: the list of denied apps\./);
+    assert.doesNotMatch(denied, /Limit:|apps\.deny/);
+  });
+
+  test(`${name}: an event about a denied app says which one and what the device did`, () => {
+    const report = { policy_version: 3, app: "steam", times_closed: 2, times_not_closed: 1, problem: "refused" };
+    assert.deepEqual(pairs(report), [
+      ["Policy version", "3"],
+      ["App", "steam"],
+      ["Times closed", "2"],
+      ["Times not closed", "1"],
+      ["Problem", "refused"],
+    ]);
   });
 
   test(`${name}: unlisted sites are blocked only if the device named the latest rules`, () => {

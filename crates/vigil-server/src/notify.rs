@@ -188,6 +188,10 @@ const fn event_headline(kind: TamperEventKind) -> &'static str {
         Kind::BrowserNotCovered => "A browser is not confirmed to be covered by Vigil",
         Kind::CategoryNotBlocked => "A category that the policy denies is not blocked",
         Kind::AppLimitNotEnforced => "A strict app limit was not enforced",
+        Kind::DeniedAppOpened => {
+            "A denied app was opened. The console says which, and what the device did"
+        }
+        Kind::DeniedAppNotClosed => "A denied app was opened and could not be closed",
         Kind::AppNotBlocked => "An app that the policy blocks can, or may, still be opened",
         Kind::UsageNotMeasured => "Time in apps is not being measured",
         Kind::OtherProfileFound => {

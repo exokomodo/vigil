@@ -590,9 +590,9 @@ applies `TamperEventKind::report_rule` to what it receives:
 
 | Lowest severity | Kinds |
 | --- | --- |
-| `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CATEGORIES_CHECKED`, `APP_LIMITS_ENFORCED`, `APPS_BLOCKED`, `UNNAMED_CONNECTIONS`, `CLEAN_UNENROLL` |
+| `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CATEGORIES_CHECKED`, `APP_LIMITS_ENFORCED`, `DENIED_APP_OPENED`, `APPS_BLOCKED`, `UNNAMED_CONNECTIONS`, `CLEAN_UNENROLL` |
 | `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `BROWSER_NOT_COVERED`, `CATEGORY_NOT_BLOCKED`, `APP_LIMIT_NOT_ENFORCED`, `APP_NOT_BLOCKED`, `USAGE_NOT_MEASURED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
-| `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `OTHER_PROFILE_FOUND`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
+| `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `OTHER_PROFILE_FOUND`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `DENIED_APP_NOT_CLOSED`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
 | Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING`, `JOURNAL_CHAIN_BROKEN`, `CLOSED_SETUP_REPORTED` |
 
 A lower severity is raised to the one in the table, and a higher one is kept. An event ID has to be unique
@@ -652,12 +652,36 @@ A device can say whether it enforces the strict [app limits](#app-limits) and cu
 | Field | Values |
 | --- | --- |
 | `policy_version` | The version of the policy that the report is about |
-| `limit_id` | The ID of the limit or curfew. Left out if the problem was found before one applied. No field names an app |
+| `limit_id` | The ID of the limit or curfew, or `apps.deny` for [the denied apps](#closing-denied-apps), an ID that no limit can have. Left out if the problem was found before one applied. No field names an app |
 | `problem` | `helper_missing`, `no_answer`, `refused`, `still_running` or `foreground_unknown`. Always there in `APP_LIMIT_NOT_ENFORCED`, and never in the other |
 
 A report that does not fit its kind counts as unreadable. The server says that it reads these reports with
 `reads_limit_reports` in every heartbeat response. A client must send none before that, for the reason given under
 [Browsers](#browsers).
+
+### Denied apps that were opened
+
+A device that [closes denied apps](#closing-denied-apps) can say which one was opened and what it did about it. **No client
+sends this yet** (#529). The metadata is a `DeniedAppReport` (`crates/vigil-core/src/limit_reports.rs`):
+
+| Field | Values |
+| --- | --- |
+| `policy_version` | The version of the policy that denies the app |
+| `app` | The app, as the ally named it in `apps.deny`. No other app is ever named |
+| `times_closed`, `times_not_closed` | How often the device closed it on this local day so far, and how often it could not |
+| `first_ts`, `last_ts` | When the first and the last of these were |
+| `problem` | Why it could not be closed, as in [the report about limits](#whether-app-limits-are-enforced). Always there in `DENIED_APP_NOT_CLOSED`, and never in the other |
+
+| Kind | Severity | When |
+| --- | --- | --- |
+| `DENIED_APP_OPENED` | `WARN` | The device closed the app for the first time on this day |
+| `DENIED_APP_OPENED` | `INFO` | New counts for the same app and day. They reach only channels set to that level |
+| `DENIED_APP_NOT_CLOSED` | `HIGH_TAMPER` | The device could not close the app, for the first time on this day |
+
+The counts are totals, so the latest report for an app and a day has all of them. The alert names no app. The console does.
+
+The server says that it knows these kinds with `reads_denied_app_reports` in every heartbeat response. A client must send
+none before that, for the reason given under [Browsers](#browsers).
 
 ### Blocked apps
 
@@ -1077,7 +1101,7 @@ journal that does not verify is refused with 409 and nothing in it is stored. Wh
 ## Server time anchor
 
 The heartbeat response (`HeartbeatResponse`) contains `server_unix_ts`, `latest_policy_version`,
-`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_extension_reports`, `reads_browser_versions`, `reads_category_reports`, `reads_limit_reports`, `reads_grant_uses`, `reads_ally_requests`, sometimes `next_heartbeat_sec`, and a server signature over the device ID, time and policy
+`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_extension_reports`, `reads_browser_versions`, `reads_category_reports`, `reads_limit_reports`, `reads_grant_uses`, `reads_ally_requests`, `reads_denied_app_reports`, sometimes `next_heartbeat_sec`, and a server signature over the device ID, time and policy
 version. The enrollment response carries the same kind of signature.
 
 `next_heartbeat_sec` is the server's wish for [a sooner heartbeat](./server.md#dead-mans-switch). The signature of the

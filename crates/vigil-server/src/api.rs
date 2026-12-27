@@ -2770,6 +2770,7 @@ async fn device_heartbeat(
         reads_limit_reports: true,
         reads_grant_uses: true,
         reads_ally_requests: true,
+        reads_denied_app_reports: true,
         next_heartbeat_sec,
         answer_sig_ed25519: None,
     };

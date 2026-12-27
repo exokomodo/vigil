@@ -350,6 +350,10 @@ pub enum TamperEventKind {
     AppLimitNotEnforced,
     /// The device can enforce the strict limits and curfews of the policy.
     AppLimitsEnforced,
+    /// An app that the policy denies was opened. The metadata says how often today, and what the device did.
+    DeniedAppOpened,
+    /// An app that the policy denies and closes was opened, and the device could not close it.
+    DeniedAppNotClosed,
     /// The phone blocks every installed app that it checks for the policy, or none is installed.
     AppsBlocked,
     /// An installed app that the policy blocks can still be opened, or the phone could not find out.
@@ -401,6 +405,8 @@ impl TamperEventKind {
             Self::CategoriesChecked => "CATEGORIES_CHECKED",
             Self::AppLimitNotEnforced => "APP_LIMIT_NOT_ENFORCED",
             Self::AppLimitsEnforced => "APP_LIMITS_ENFORCED",
+            Self::DeniedAppOpened => "DENIED_APP_OPENED",
+            Self::DeniedAppNotClosed => "DENIED_APP_NOT_CLOSED",
             Self::AppsBlocked => "APPS_BLOCKED",
             Self::AppNotBlocked => "APP_NOT_BLOCKED",
             Self::UsageNotMeasured => "USAGE_NOT_MEASURED",
@@ -421,10 +427,12 @@ impl TamperEventKind {
     pub const fn report_rule(self) -> EventReportRule {
         let (device_may_report, min_severity) = match self {
             // Browsers try QUIC on their own, some apps connect to fixed addresses, and a clean release is what a moderator asked for.
+            // Of a denied app that was closed, a device sends the first of a day at `Warn` and later counts at `Info`.
             Self::BypassQuicAttempt
             | Self::BrowsersCovered
             | Self::CategoriesChecked
             | Self::AppLimitsEnforced
+            | Self::DeniedAppOpened
             | Self::AppsBlocked
             | Self::UnnamedConnections
             | Self::CleanUnenroll => (true, TelemetrySeverity::Info),
@@ -448,6 +456,7 @@ impl TamperEventKind {
             | Self::SafeModeBoot
             | Self::ClockTamper
             | Self::PolicyRollbackAttempt
+            | Self::DeniedAppNotClosed
             | Self::BypassVpnAttempt
             | Self::OtherProfileFound
             | Self::BypassDnsAttempt => (true, TelemetrySeverity::HighTamper),

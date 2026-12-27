@@ -177,7 +177,7 @@ pub use known_sites::{
     KnownSiteRole, KnownSiteSource, KnownSiteSourceSummary, KnownSiteSources, KnownSiteText,
     KnownSitesError, KnownSitesSummary, NEVER_KNOWN_CATEGORIES,
 };
-pub use limit_reports::{AppLimitReport, LimitProblemReason};
+pub use limit_reports::{AppLimitReport, DENIED_APPS_RULE, DeniedAppReport, LimitProblemReason};
 pub use list_sources::{
     ListSource, ListSourceError, ListSourceSummary, ListSources, blocked_help_site,
     denied_help_sites, is_help_site, keep_help_sites_open,
