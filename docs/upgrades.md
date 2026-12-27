@@ -32,7 +32,9 @@ connected.
 1. **Back up** the database and its key file (`vigil.db.keys`, or wherever `--key-file` or `VIGIL_SERVER_KEYS`
    points), separately. The database is of little use without the keys.
 2. **Upgrade `vigil-server`.** Stop it, replace the binary, and start it with the same `--db` and keys. The
-   [Debian package](./self-hosting.md#with-the-debian-package) does that, and copies the database first. Devices
+   [Debian package](./self-hosting.md#with-the-debian-package) and the
+   [Fedora and Arch Linux packages](./self-hosting.md#with-the-fedora-or-arch-linux-package) do that, and copy the
+   database first. Devices
    are silent while it is down. That time is recorded as [server downtime](./architecture/server.md#server-downtime),
    so the gaps it causes are attributed to the server. Keep the stop short: after a long one, the first sweep can
    still alert for every device.

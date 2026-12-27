@@ -31,8 +31,8 @@ Decide who runs it:
   ([Accounts and keys](#accounts-and-keys)).
 
 These things are manual today: there is no page in the console to create another moderator's account, and no way to
-change a password. The steps below use the command line for them. The installation is manual too, unless you use the
-[Debian package](#with-the-debian-package).
+change a password. The steps below use the command line for them. The installation is manual too, unless you use the package for
+[Debian](#with-the-debian-package), [Fedora or Arch Linux](#with-the-fedora-or-arch-linux-package).
 
 ## 1. Install the server
 
@@ -90,6 +90,40 @@ sudo systemctl restart vigil-server vigil-backup.timer
 ```
 
 This needs the database at `/var/lib/vigil-server/vigil.db`. The package does not back up one that is elsewhere.
+
+### With the Fedora or Arch Linux package
+
+There is no download, and neither package is signed. Build it on a computer that runs the same system, with Rust, Node.js,
+`make` and `gcc`. Fedora also needs `rpm-build`, and Arch Linux `base-devel`.
+
+On Fedora:
+
+```sh
+make build/server-rpm
+sudo dnf install ./target/rpm-server/vigil-server-<version>-1.x86_64.rpm
+```
+
+On Arch Linux:
+
+```sh
+make build/server-arch
+sudo pacman -U target/arch-server/vigil-server-<version>-1-x86_64.pkg.tar.zst
+```
+
+Then put your domain name into `/etc/vigil-server/server.env` and start the server, as with
+[the Debian package](#with-the-debian-package). The files, the account and the promises are the same, and so is moving from
+an installation by hand. The tools that this page installs with `apt-get` come from `dnf` or `pacman`. These points differ:
+
+- **An upgrade whose backup fails changes nothing.** The database is copied before any file of the package is replaced. If
+  that fails, `dnf` or `pacman` stops, and the old version stays installed and runs on. Make room or repair what is named,
+  and install the new version again.
+- **Arch Linux, when the package is installed over a database that is there already.** `pacman` cannot be stopped then.
+  If the copy fails, the package is installed, says so, and does not start the server. Do not start it or restart the computer
+  before you have made room and installed the package again.
+- **Removing.** There is no `purge`. `sudo dnf remove vigil-server` and `sudo pacman -R vigil-server` stop the server and
+  keep everything: the database, the key file, the backups, the settings and the tokens.
+- **SELinux** on Fedora has not been tried with this package.
+- **Licences** are in `/usr/share/licenses/vigil-server`.
 
 ### Get the program
 
@@ -1285,6 +1319,8 @@ build of the day before.
 
 The Debian package came later. `make test/deb/server` installs, upgrades, removes and purges it in a Debian 13 container,
 also with a database of release 0.2.0. Nobody has followed the page with it yet.
+`make test/server-rpm` and `make test/server-arch` do the same with the packages for Fedora and Arch Linux, except for the
+purge.
 
 **Not tested:**
 

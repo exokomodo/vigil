@@ -349,6 +349,10 @@ jobs:
       - name: Build, install, upgrade and remove the package
         run: make test/arch PROFILE=debug SUDO=sudo
 
+      - name: Do the same with the package of the server
+        if: ${{ !cancelled() }}
+        run: make test/server-arch PROFILE=debug SUDO=sudo
+
   fedora-package:
     name: Fedora Package
     needs: changes
@@ -372,6 +376,10 @@ jobs:
       # A container does not enforce SELinux, so this cannot find a refusal.
       - name: Build, install, upgrade and remove the package
         run: make test/rpm PROFILE=debug SUDO=sudo
+
+      - name: Do the same with the package of the server
+        if: ${{ !cancelled() }}
+        run: make test/server-rpm PROFILE=debug SUDO=sudo
 
   release-targets:
     name: Release Build (${{ matrix.target }})

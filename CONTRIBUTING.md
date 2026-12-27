@@ -103,7 +103,7 @@ The web font in `site/fonts/` is third-party and keeps its own
 
 Every release archive has a file `THIRD-PARTY-LICENSES.txt` with the licence texts of what is compiled into its
 programs. The Debian packages have it in `/usr/share/doc/vigil-daemon/` and `/usr/share/doc/vigil-server/`, the Arch Linux and Fedora packages in
-`/usr/share/licenses/vigil-daemon/`, and the Android app in its assets.
+`/usr/share/licenses/vigil-daemon/` and `/usr/share/licenses/vigil-server/`, and the Android app in its assets.
 [`scripts/third-party-licenses.mjs`](./scripts/third-party-licenses.mjs) makes it during each build, from what Cargo and
 Gradle say is compiled in and from the texts in the packages. There is no list to update, and the file is not committed.
 `make build/licenses` writes the one for your computer to `target/`.

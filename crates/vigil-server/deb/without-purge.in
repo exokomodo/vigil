@@ -1,0 +1,25 @@
+# Pacman and the scripts of the .rpm run these functions with bash. The scripts of the Debian package do the work, so that
+# all packages keep the same promises. deb-without-purge.bash puts them in the places marked below. There is no purge, so
+# removing the package keeps all that `apt remove` keeps.
+
+deb-systemd-invoke() { systemctl "$@"; }
+
+_configure() (
+@POSTINST@
+)
+
+# Copies a database that is there already.
+post_install() { _configure configure; }
+
+# Copies none, because that was done before any file changed. For this, postinst has only the name of another case.
+post_upgrade() { _configure abort-upgrade; }
+
+pre_remove() (
+  set -- remove
+@PRERM@
+)
+
+post_remove() (
+  set -- remove
+@POSTRM@
+)

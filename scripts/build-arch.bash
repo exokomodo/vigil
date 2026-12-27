@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Packages vigil-daemon and vigilctl for Arch Linux, with the files and scripts of the Debian package. It needs what
-# build-deb.bash needs, and makepkg. On Debian and Ubuntu that takes the packages makepkg and pacman-package-manager.
+# Packages vigil-daemon and vigilctl, or with --server vigil-server, for Arch Linux, with the files and scripts of the
+# Debian package. It needs what build-deb.bash needs, and makepkg. On Debian and Ubuntu that takes the packages makepkg and pacman-package-manager.
 #
-#   scripts/build-arch.bash <directory with the binaries> <output directory>
+#   scripts/build-arch.bash [--server] <directory with the binaries> <output directory>
 set -euo pipefail
 umask 022
 
+name=vigil-daemon layout=scripts/build-deb.bash
+[[ ${1:-} != --server ]] || { name=vigil-server layout=scripts/build-server-deb.bash && shift; }
 [[ $# -eq 2 && -d $1 ]] || {
-  echo "usage: $0 <directory with the binaries> <output directory>" >&2
+  echo "usage: $0 [--server] <directory with the binaries> <output directory>" >&2
   exit 2
 }
 fail() {
@@ -19,12 +21,14 @@ bin=$(realpath "$1")
 mkdir -p "$2"
 out=$(realpath "$2")
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-package=crates/vigil-daemon/arch
+package="crates/${name}/arch"
 
 work=$(mktemp -d)
 trap 'rm -rf "${work}"' EXIT
-scripts/build-deb.bash --files "${bin}" "${work}"
+"${layout}" --files "${bin}" "${work}"
 . scripts/deb-without-purge.bash
+[[ ${name} != vigil-server ]] ||
+  install -D -m 0644 -t "${work}/files/usr/share/libalpm/hooks" "${package}/vigil-server-backup.hook"
 
 # Pacman sorts 0.3.0rc.1 before 0.3.0. It allows neither a hyphen nor a tilde.
 version=${version/\~/}
@@ -36,7 +40,7 @@ case ${machine} in
 esac
 sed -e "s/@VERSION@/${version}/" -e "s/@ARCH@/${arch}/" -e "s/@GLIBC@/${glibc}/" \
   -e "s#@BACKUP@#$(printf "'%s' " "${conffiles[@]#/}" | sed 's/ $//')#" "${package}/PKGBUILD.in" >"${work}/PKGBUILD"
-scripts_without_purge 'pacman -R vigil-daemon' .pacsave >"${work}/vigil-daemon.install"
+scripts_without_purge "pacman -R ${name}" .pacsave >"${work}/${name}.install"
 ! grep -n '@[A-Z0-9_]*@' "${work}/PKGBUILD" || fail "a placeholder was not filled in."
 
 # Settings of its own, so that those of this computer change nothing in the package.

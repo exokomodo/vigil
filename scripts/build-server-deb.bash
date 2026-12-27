@@ -2,12 +2,17 @@
 # Packages vigil-server as a .deb, for the architecture and C library it was built for. Needs Node.js, for the licence
 # texts of the dependencies.
 #
-#   scripts/build-server-deb.bash <directory with vigil-server> <output directory>
+#   scripts/build-server-deb.bash [--files] <directory with vigil-server> <output directory>
+#
+# With --files it packages nothing. It writes what every package installs to files/ in the output directory, and what
+# a package has to know about them to values, for build-arch.bash and build-rpm.bash.
 set -euo pipefail
 umask 022
 
+files_only=
+[[ ${1:-} != --files ]] || { files_only=yes && shift; }
 [[ $# -eq 2 && -x $1/vigil-server ]] || {
-  echo "usage: $0 <directory with vigil-server> <output directory>" >&2
+  echo "usage: $0 [--files] <directory with vigil-server> <output directory>" >&2
   exit 2
 }
 binaries=("$(realpath "$1")/vigil-server")
@@ -21,7 +26,7 @@ fail() {
   exit 1
 }
 export LC_ALL=C
-version='' arch='' glibc=''
+version='' machine='' arch='' glibc=''
 . scripts/deb-common.bash
 
 root=$(mktemp -d)
@@ -39,6 +44,11 @@ install -D -m 0644 LICENSE "${root}/usr/share/doc/vigil-server/copyright"
 node scripts/third-party-licenses.mjs --output "${root}/usr/share/doc/vigil-server/THIRD-PARTY-LICENSES.txt" \
   --package vigil-server --built-with vigil-daemon --built-with vigil-cli
 
+if [[ -n ${files_only} ]]; then
+  cp -r --preserve=mode "${root}" "${out}/files"
+  declare -p version machine glibc >"${out}/values"
+  exit
+fi
 size=$(du --summarize --block-size=1K "${root}" | cut -f 1)
 mkdir "${root}/DEBIAN"
 (cd "${root}" && find usr -type f -print0 | sort -z | xargs -0 md5sum) >"${root}/DEBIAN/md5sums"

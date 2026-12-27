@@ -1,0 +1,73 @@
+# Packages files that are already built. build-rpm.bash fills in the placeholders and the scripts.
+Name: vigil-server
+Version: @VERSION@
+Release: 1
+Summary: Accountability and content filtering, the server for a group
+License: MIT-0
+URL: https://github.com/exokomodo/vigil
+Vendor: ExoKomodo
+Packager: ExoKomodo <https://github.com/exokomodo/vigil/issues>
+# rpmbuild adds the libraries, with the oldest C library that the programs run with.
+Requires: coreutils, findutils, sqlite, util-linux
+Requires(pre): coreutils, shadow-utils, sqlite, util-linux
+Requires(posttrans): coreutils, shadow-utils, systemd
+Requires(preun): systemd
+Requires(postun): systemd
+
+# The files stay as build-server-deb.bash made them.
+%global debug_package %{nil}
+%global __os_install_post %{nil}
+%global _build_id_links none
+%global source_date_epoch_from_changelog 0
+
+%description
+The Vigil server holds the signed rules, receives the reports of the devices,
+serves the web console, and alerts the moderators when a device goes silent.
+
+This package holds vigil-server, its systemd unit, and a daily backup of its
+database. A reverse proxy such as Caddy or nginx has to add HTTPS.
+
+%install
+cp -r --preserve=mode "%{files_dir}/." "%{buildroot}/"
+
+# The settings are not listed, because they belong to no package: they can hold the server's keys. The scripts make them.
+%files -f %{files_dir}.list
+%defattr(-,root,root,-)
+
+# If this fails, rpm changes nothing, and an old server goes on. The files of this version are not there yet, so it brings
+# its own vigil-backup.
+%pre -p /bin/bash
+data=/var/lib/vigil-server
+backups=/var/backups/vigil-server
+[[ -e ${data}/vigil.db ]] || exit 0
+# As in postinst. A database that was set up or restored by hand can be there without them.
+getent passwd vigil-server >/dev/null ||
+  useradd --system --user-group --no-create-home --home-dir "${data}" --shell /usr/sbin/nologin vigil-server || exit 1
+install -d -m 0700 -o vigil-server -g vigil-server "${data}" "${backups}" || exit 1
+backup=$(cat <<'END_OF_BACKUP'
+@BACKUP@
+END_OF_BACKUP
+)
+if saved=$(runuser -u vigil-server -- /bin/sh -c "${backup}" vigil-backup --keep); then
+  echo "vigil-server: ${saved#saved } is a copy of the database from before this version." >&2
+else
+  echo "vigil-server: the database in ${data} could not be copied to ${backups}, so nothing was installed." >&2
+  echo "vigil-server: A server that was running still runs. Make room or repair what is named above, and try again." >&2
+  exit 1
+fi
+
+# On an upgrade rpm deletes the old files after %%post, and only then runs this. %%pre has copied the database.
+%posttrans -p /bin/bash
+@SCRIPTS@
+post_upgrade
+
+# The number says how many versions are left. On an upgrade these two have nothing to do.
+%preun -p /bin/bash
+@SCRIPTS@
+[[ $1 -eq 0 ]] || exit 0
+pre_remove
+
+%postun -p /bin/bash
+@SCRIPTS@
+[[ $1 -eq 0 ]] || exit 0
+post_remove

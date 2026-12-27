@@ -96,10 +96,12 @@ these matter day to day.
 | `make test/deb` | Builds that package, then installs, upgrades and removes it in a container. Needs root (`SUDO=sudo`), `debootstrap` and `systemd-nspawn`. Not part of `make test` |
 | `make build/deb/server` | The Debian package of the server, in `target/deb-server/`. Needs Node.js |
 | `make test/deb/server` | Builds that package, then installs, upgrades, removes and purges it in a container. Needs `podman`, with or without root, and a network to build the container. Not part of `make test` |
-| `make build/arch` | The same as a package for Arch Linux, in `target/arch/`. Needs `makepkg` and Node.js |
+| `make build/arch` | The daemon and `vigilctl` as a package for Arch Linux, in `target/arch/`. Needs `makepkg` and Node.js |
 | `make test/arch` | Builds that package and tests it in the same way. Needs `podman`, with or without root, and a network to build the container. Not part of `make test` |
-| `make build/rpm` | The same as a package for Fedora, in `target/rpm/`. Needs `rpmbuild` and Node.js |
+| `make build/rpm` | The daemon and `vigilctl` as a package for Fedora, in `target/rpm/`. Needs `rpmbuild` and Node.js |
 | `make test/rpm` | Builds that package and tests it in the same way, without SELinux. Needs `podman`, with or without root, `rpmbuild`, and a network to build the container. Not part of `make test` |
+| `make build/server-arch`, `make build/server-rpm` | The server as a package for Arch Linux in `target/arch-server/`, or for Fedora in `target/rpm-server/`. They need what `build/arch` and `build/rpm` need |
+| `make test/server-arch`, `make test/server-rpm` | Builds that package, then installs, upgrades and removes it in a container. They need what `test/arch` and `test/rpm` need. Not part of `make test` |
 | `make generate` | Recompiles `web/dist/*.js` and `browser-ext/dist/` |
 | `make build` | Console, extension, then the crates in release mode (`PROFILE=debug` for a debug build) |
 | `make demo` | A seeded server on loopback; prints how to sign in (`SERVER_PORT=8080`) |
@@ -146,8 +148,8 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | Android Shim Build | Checks the Gradle wrapper jar against Gradle's published checksums, then `build/shims/android` and `test/unit/shims/android` |
 | Release Build | The release binaries for macOS, Linux and Windows, and the licence texts of their dependencies |
 | Debian Package | `test/deb` and `test/deb/server` |
-| Arch Linux Package | `test/arch` |
-| Fedora Package | `test/rpm` |
+| Arch Linux Package | `test/arch` and `test/server-arch` |
+| Fedora Package | `test/rpm` and `test/server-rpm` |
 | Analyze | CodeQL for Rust, TypeScript and the workflows |
 | Rust Advisories & Licences | `check/licenses` and `check/vuln/rust` |
 | npm Audit | `check/vuln/npm` |

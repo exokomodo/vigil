@@ -36,6 +36,8 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
   [SELinux](#selinux), so this cannot notice that SELinux refuses something.
 - `make test/deb/server` runs the package of the server in a container: installing, a daily backup, upgrades, one of them
   without room for a backup, a database of release 0.2.0, removing and purging.
+- `make test/server-rpm` and `make test/server-arch` do that with the packages for Fedora and Arch Linux, which have no
+  purge. They also check that an upgrade without room for a backup leaves the old version installed and running.
 - The Rust tests use in-memory stand-ins for the firewall on every platform. They show that the shared logic
   works there, not that anything is enforced.
 - `make test/e2e/linux` runs the real programs in network namespaces of their own: enrollment, blocked names and

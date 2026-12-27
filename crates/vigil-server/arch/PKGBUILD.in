@@ -1,0 +1,16 @@
+# Packages files that are already built. build-arch.bash fills in the placeholders and puts the files beside this one.
+pkgname=vigil-server
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Accountability and content filtering, the server for a group'
+arch=('@ARCH@')
+url='https://github.com/exokomodo/vigil'
+license=('MIT-0')
+depends=('glibc>=@GLIBC@' 'libgcc' 'shadow' 'sqlite' 'systemd' 'util-linux')
+# The settings belong to no package, because they can hold the server's keys. The install script makes them once.
+options=('!strip' '!debug')
+install=vigil-server.install
+
+package() {
+  cp -r --preserve=mode "${startdir}/files/." "${pkgdir}/"
+}
