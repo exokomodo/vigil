@@ -134,7 +134,8 @@ fn acting_moderators(conn: &Connection, user_id: &str) -> Result<Vec<ModeratorRe
     for assignment in list_assignments(conn, user_id)? {
         if is_acting_role(&assignment.role) {
             moderators.push(conn.query_row(
-                "SELECT id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at
+                "SELECT id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at,
+                        organization_id
                  FROM moderators WHERE id = ?1",
                 params![assignment.moderator_id],
                 map_moderator,

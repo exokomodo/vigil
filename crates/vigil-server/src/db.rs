@@ -39,6 +39,7 @@ mod held_passcodes;
 mod journal;
 mod key_checks;
 mod log_chain;
+mod organizations;
 
 pub use alert_groups::{GROUP_WINDOW_SECS, HeldAlerts, SUMMARY_ATTEMPTS, SUMMARY_RETRY_SECS};
 pub use alert_retries::{ALERT_ATTEMPTS, DueAlert, LONGEST_RETRY_WAIT_SECS};
@@ -51,6 +52,7 @@ pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
 pub use key_checks::{AssignedKey, OpenKeyCheck};
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
+pub use organizations::DEFAULT_ORGANIZATION;
 pub use release::{
     CollectedSignatures, KEY_HOLDERS_ACTION, KeyRequest, KeyRequestState, RELEASE_ACTION,
     ReportedKeyHolders, cosigned_kind, is_complete,
@@ -153,7 +155,7 @@ fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
 /// [`UPGRADES`].
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
 /// also be safe on a new database, which starts at version 0 with the current tables.
@@ -165,6 +167,7 @@ const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [
     cross_check::upgrade,
     usage::upgrade,
     user_sign_in::upgrade,
+    organizations::upgrade,
 ];
 
 /// Why a change to a user's moderator assignments was refused.
@@ -207,6 +210,9 @@ pub struct ModeratorRecord {
     pub signing_key_id: String,
     /// Creation timestamp (Unix seconds).
     pub created_at: u64,
+    /// The organization that the moderator belongs to.
+    #[serde(skip_serializing)]
+    pub organization_id: String,
 }
 
 /// Stored protected user record.
@@ -1233,7 +1239,7 @@ impl Database {
     fn init_connection(mut conn: Connection, master_key: [u8; 32]) -> Result<Self, DbError> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
-             PRAGMA foreign_keys = ON;
+             PRAGMA foreign_keys = OFF;
              PRAGMA synchronous = NORMAL;",
         )?;
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
@@ -1573,6 +1579,9 @@ impl Database {
         // The version is a constant of this build, so formatting it into the statement is safe.
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         tx.commit()?;
+        // Off until here, because an upgrade step may replace a table that others refer to. The setting
+        // cannot change inside a transaction.
+        conn.pragma_update(None, "foreign_keys", true)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -1673,11 +1682,6 @@ impl Database {
     ) -> Result<KeyReplacement, DbError> {
         let mut conn = self.conn.lock().expect("db lock");
         let tx = conn.transaction()?;
-        let channels = undecryptable_alert_channels(&tx, &self.master_key)?;
-        let devices = tx
-            .prepare("SELECT id FROM devices WHERE unenrolled_at IS NULL")?
-            .query_map([], |r| r.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
         tx.execute(
             "INSERT INTO server_key_identity (id, master_key_check, signing_pk_b64, recorded_at)
              VALUES (1, ?1, ?2, ?3)
@@ -1691,25 +1695,41 @@ impl Database {
                 to_i64(now)
             ],
         )?;
-        let details = serde_json::json!({
-            "signing_pk_b64": signing_pk_b64,
-            "unusable_alert_channel_ids": channels,
-            "stranded_device_ids": devices,
-        });
-        insert_audit(
-            &tx,
-            "operator",
-            "vigil-server",
-            "SERVER_KEYS_REPLACED",
-            None,
-            &details,
-            now,
-        )?;
+        let mut done = KeyReplacement {
+            unusable_alert_channels: 0,
+            stranded_devices: 0,
+        };
+        // The entry has IDs of channels and devices, so each organization gets one with its own.
+        for organization_id in organizations::list(&tx)? {
+            let channels = undecryptable_alert_channels(&tx, &self.master_key, &organization_id)?;
+            let devices = tx
+                .prepare(
+                    "SELECT id FROM devices WHERE unenrolled_at IS NULL AND organization_id = ?1",
+                )?
+                .query_map([&organization_id], |r| r.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            done.unusable_alert_channels += channels.len();
+            done.stranded_devices += devices.len();
+            let details_json = serde_json::to_string(&serde_json::json!({
+                "signing_pk_b64": signing_pk_b64,
+                "unusable_alert_channel_ids": channels,
+                "stranded_device_ids": devices,
+            }))?;
+            log_chain::append_audit(
+                &tx,
+                &NewAuditEntry {
+                    organization_id: Some(&organization_id),
+                    actor_type: "operator",
+                    actor_id: "vigil-server",
+                    action: "SERVER_KEYS_REPLACED",
+                    target_id: None,
+                    details_json: &details_json,
+                    created_at: to_i64(now),
+                },
+            )?;
+        }
         tx.commit()?;
-        Ok(KeyReplacement {
-            unusable_alert_channels: channels.len(),
-            stranded_devices: devices.len(),
-        })
+        Ok(done)
     }
 
     /// Count registered moderators (used to detect bootstrap state).
@@ -1749,7 +1769,8 @@ impl Database {
         rows.collect::<Result<_, _>>().map_err(DbError::from)
     }
 
-    /// Insert a new moderator account with an Argon2id password hash.
+    /// Insert a new moderator account in the [default organization](DEFAULT_ORGANIZATION). See
+    /// [`Self::create_moderator_in`].
     ///
     /// # Errors
     ///
@@ -1765,7 +1786,38 @@ impl Database {
         signing_key_id: &str,
         created_at: u64,
     ) -> Result<ModeratorRecord, DbError> {
+        self.create_moderator_in(
+            DEFAULT_ORGANIZATION,
+            id,
+            email,
+            display_name,
+            password,
+            signing_pk_b64,
+            signing_key_id,
+            created_at,
+        )
+    }
+
+    /// Insert a new moderator account in `organization_id`, with an Argon2id password hash.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on duplicate email/key ID, which are unique on the server and not only in the
+    /// organization, or `SQLite` error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_moderator_in(
+        &self,
+        organization_id: &str,
+        id: &str,
+        email: &str,
+        display_name: &str,
+        password: &str,
+        signing_pk_b64: &str,
+        signing_key_id: &str,
+        created_at: u64,
+    ) -> Result<ModeratorRecord, DbError> {
         self.insert_moderator(
+            organization_id,
             id,
             email,
             display_name,
@@ -1777,7 +1829,7 @@ impl Database {
         )
     }
 
-    /// Insert a moderator only if none exists, so that concurrent requests holding the same
+    /// Insert a moderator in the default organization only if there is no moderator at all, so that concurrent requests holding the same
     /// bootstrap token cannot both succeed.
     ///
     /// # Errors
@@ -1795,6 +1847,7 @@ impl Database {
         created_at: u64,
     ) -> Result<ModeratorRecord, DbError> {
         self.insert_moderator(
+            DEFAULT_ORGANIZATION,
             id,
             email,
             display_name,
@@ -1809,6 +1862,7 @@ impl Database {
     #[allow(clippy::too_many_arguments)]
     fn insert_moderator(
         &self,
+        organization_id: &str,
         id: &str,
         email: &str,
         display_name: &str,
@@ -1821,8 +1875,8 @@ impl Database {
         let password_hash = hash_password(password)?;
         let conn = self.conn.lock().expect("db lock");
         let inserted = conn.execute(
-            "INSERT INTO moderators (id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+            "INSERT INTO moderators (id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at, organization_id)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9
              WHERE NOT ?8 OR NOT EXISTS (SELECT 1 FROM moderators)",
             params![
                 id,
@@ -1832,7 +1886,8 @@ impl Database {
                 signing_pk_b64,
                 signing_key_id,
                 to_i64(created_at),
-                only_if_first
+                only_if_first,
+                organization_id
             ],
         )
         .map_err(|err| {
@@ -1863,6 +1918,7 @@ impl Database {
             signing_pk_b64: signing_pk_b64.to_owned(),
             signing_key_id: signing_key_id.to_owned(),
             created_at,
+            organization_id: organization_id.to_owned(),
         })
     }
 
@@ -1875,7 +1931,8 @@ impl Database {
     pub fn get_moderator_by_email(&self, email: &str) -> Result<Option<ModeratorRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         conn.query_row(
-            "SELECT id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at
+            "SELECT id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at,
+                    organization_id
              FROM moderators WHERE email = ?1",
             params![email.trim().to_ascii_lowercase()],
             map_moderator,
@@ -1893,7 +1950,8 @@ impl Database {
     pub fn get_moderator_by_id(&self, id: &str) -> Result<Option<ModeratorRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         conn.query_row(
-            "SELECT id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at
+            "SELECT id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at,
+                    organization_id
              FROM moderators WHERE id = ?1",
             params![id],
             map_moderator,
@@ -1944,7 +2002,8 @@ impl Database {
         let token_hash = sha256_hex(raw_token.as_bytes());
         let conn = self.conn.lock().expect("db lock");
         conn.query_row(
-            "SELECT m.id, m.email, m.display_name, m.password_hash, m.signing_pk_b64, m.signing_key_id, m.created_at
+            "SELECT m.id, m.email, m.display_name, m.password_hash, m.signing_pk_b64, m.signing_key_id, m.created_at,
+                    m.organization_id
              FROM moderator_sessions s
              JOIN moderators m ON m.id = s.moderator_id
              WHERE s.token_hash = ?1 AND s.expires_at >= ?2",
@@ -1955,7 +2014,7 @@ impl Database {
         .map_err(DbError::from)
     }
 
-    /// Create a protected user record.
+    /// Create a protected user record in the [default organization](DEFAULT_ORGANIZATION), without a moderator.
     ///
     /// # Errors
     ///
@@ -1970,10 +2029,18 @@ impl Database {
         created_at: u64,
     ) -> Result<UserRecord, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        insert_user(&conn, id, display_name, email, created_at)
+        insert_user(
+            &conn,
+            DEFAULT_ORGANIZATION,
+            id,
+            display_name,
+            email,
+            created_at,
+        )
     }
 
-    /// Create a protected user together with their primary moderator, or neither.
+    /// Create a protected user together with their primary moderator, or neither. The user joins the
+    /// moderator's organization.
     ///
     /// # Errors
     ///
@@ -1990,7 +2057,12 @@ impl Database {
     ) -> Result<UserRecord, DbError> {
         let mut conn = self.conn.lock().expect("db lock");
         let tx = conn.transaction()?;
-        let user = insert_user(&tx, id, display_name, email, created_at)?;
+        let organization_id: String = tx.query_row(
+            "SELECT organization_id FROM moderators WHERE id = ?1",
+            [moderator_id],
+            |r| r.get(0),
+        )?;
+        let user = insert_user(&tx, &organization_id, id, display_name, email, created_at)?;
         upsert_assignment(&tx, moderator_id, id, "primary", created_at)?;
         tx.commit()?;
         Ok(user)
@@ -2156,7 +2228,7 @@ impl Database {
     /// # Errors
     ///
     /// Returns [`DbError::AssignmentRefused`] if a rule forbids the change, [`DbError::NotFound`] if
-    /// there is no such moderator, or [`DbError::Sqlite`] on failure.
+    /// there is no such moderator in the user's organization, or [`DbError::Sqlite`] on failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn change_assignment(
         &self,
@@ -2171,8 +2243,11 @@ impl Database {
         let current = list_assignments(&tx, user_id)?;
         check_assignment_change(&current, caller_id, moderator_id, role)?;
         let exists: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM moderators WHERE id = ?1)",
-            [moderator_id],
+            "SELECT EXISTS (
+                 SELECT 1 FROM moderators m JOIN users u ON u.organization_id = m.organization_id
+                 WHERE m.id = ?1 AND u.id = ?2
+             )",
+            [moderator_id, user_id],
             |r| r.get(0),
         )?;
         if !exists {
@@ -2193,7 +2268,8 @@ impl Database {
     /// # Errors
     ///
     /// Returns [`DbError::NotFound`] if the user or moderator does not exist,
-    /// [`DbError::Conflict`] if a moderator may already act for the user, or
+    /// [`DbError::Conflict`] if a moderator may already act for the user or the two belong to different
+    /// organizations, or
     /// [`DbError::Sqlite`] on failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn assign_missing_primary(
@@ -2205,8 +2281,13 @@ impl Database {
         if self.get_user(user_id)?.is_none() {
             return Err(DbError::NotFound(format!("user {user_id}")));
         }
-        if self.get_moderator_by_id(moderator_id)?.is_none() {
+        let Some(moderator) = self.get_moderator_by_id(moderator_id)? else {
             return Err(DbError::NotFound(format!("moderator {moderator_id}")));
+        };
+        if !self.is_user_in_organization(&moderator.organization_id, user_id)? {
+            return Err(DbError::Conflict(format!(
+                "moderator {moderator_id} and user {user_id} belong to different organizations"
+            )));
         }
         let mut conn = self.conn.lock().expect("db lock");
         let tx = conn.transaction()?;
@@ -2374,8 +2455,9 @@ impl Database {
                 id, user_id, name, platform, device_pk_b64, offline_secret_enc,
                 protection_tier, last_heartbeat_at, last_heartbeat_seq,
                 heartbeat_grace_sec, deadman_state, active_policy_version,
-                enrolled_at, unenrolled_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0, ?8, 'unknown', 0, ?9, NULL)",
+                enrolled_at, unenrolled_at, organization_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0, ?8, 'unknown', 0, ?9, NULL,
+                       (SELECT organization_id FROM users WHERE id = ?2))",
             params![
                 dev.id,
                 dev.user_id,
@@ -2665,8 +2747,9 @@ impl Database {
         conn.execute(
             "INSERT INTO policies (
                 id, user_id, device_id, version, payload_jcs, payload_sha256,
-                moderator_key_id, signature_b64, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                moderator_key_id, signature_b64, created_at, organization_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                       (SELECT organization_id FROM users WHERE id = ?2))",
             params![
                 policy.id,
                 policy.user_id,
@@ -3070,8 +3153,9 @@ impl Database {
         let config_enc = self.encrypt_channel_config(channel)?;
         let conn = self.conn.lock().expect("db lock");
         conn.execute(
-            "INSERT INTO alert_channels (id, moderator_id, kind, config_enc, min_severity, enabled)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO alert_channels
+                (id, moderator_id, kind, config_enc, min_severity, enabled, organization_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT organization_id FROM moderators WHERE id = ?2))",
             params![
                 channel.id,
                 channel.moderator_id,
@@ -3251,7 +3335,8 @@ impl Database {
     /// List the latest audit entries that concern `moderator_id`: what they did themselves, what
     /// happened to their account or alert channels, and everything about a user assigned to them, with
     /// that user's devices, requests, policies, grants and MDM commands. An entry about the server
-    /// itself names nobody and is visible to every moderator.
+    /// itself names nobody and is visible to every moderator, unless it is for one organization. Nothing of
+    /// another organization is listed.
     ///
     /// A moderator's client chooses the IDs of policies, grants and MDM commands, so an ID is looked up
     /// only in the table that the action refers to. Otherwise a chosen ID could equal one of another kind.
@@ -3281,7 +3366,10 @@ impl Database {
              )
              SELECT id, actor_type, actor_id, action, target_id, details_json, created_at
              FROM audit_log
-             WHERE CASE actor_type
+             WHERE (organization_id IS NULL OR organization_id = (
+                       SELECT organization_id FROM moderators WHERE id = ?1
+                   ))
+               AND (CASE actor_type
                        WHEN 'moderator' THEN actor_id = ?1
                        WHEN 'device' THEN actor_id IN my_devices
                        WHEN 'user' THEN actor_id IN my_users
@@ -3300,7 +3388,7 @@ impl Database {
                            WHERE e.device_id IN my_devices
                        )
                        ELSE target_id IN my_targets
-                   END
+                   END)
              ORDER BY id DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![moderator_id, to_i64(limit as u64)], read_audit_row)?;
@@ -3713,8 +3801,14 @@ impl Database {
                 "system",
                 "mdm",
                 "MDM_COMMAND_NOT_DELIVERED",
-                Some(&cmd.command_uuid),
+                // Not the UUID, which a client chose, so it could name something of another organization.
+                Some(
+                    device
+                        .as_ref()
+                        .map_or("unlinked", |(device_id, _)| device_id),
+                ),
                 &serde_json::json!({
+                    "command_uuid": cmd.command_uuid,
                     "udid": cmd.udid,
                     "request_type": cmd.request_type,
                     "queued_by": cmd.queued_by,
@@ -4566,9 +4660,11 @@ fn master_key_check(master_key: &[u8; 32]) -> String {
 fn undecryptable_alert_channels(
     conn: &Connection,
     master_key: &[u8; 32],
+    organization_id: &str,
 ) -> Result<Vec<String>, DbError> {
-    let mut stmt = conn.prepare("SELECT id, config_enc FROM alert_channels")?;
-    let rows = stmt.query_map([], |r| {
+    let mut stmt =
+        conn.prepare("SELECT id, config_enc FROM alert_channels WHERE organization_id = ?1")?;
+    let rows = stmt.query_map([organization_id], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
     })?;
     let mut ids = Vec::new();
@@ -4653,6 +4749,7 @@ fn map_moderator(r: &rusqlite::Row<'_>) -> rusqlite::Result<ModeratorRecord> {
         signing_pk_b64: r.get(4)?,
         signing_key_id: r.get(5)?,
         created_at: from_i64(r.get(6)?),
+        organization_id: r.get(7)?,
     })
 }
 
@@ -4871,6 +4968,7 @@ fn map_gateway_witness(r: &rusqlite::Row<'_>) -> rusqlite::Result<GatewayWitness
 
 fn insert_user(
     conn: &Connection,
+    organization_id: &str,
     id: &str,
     display_name: &str,
     email: Option<&str>,
@@ -4878,9 +4976,15 @@ fn insert_user(
 ) -> Result<UserRecord, DbError> {
     let norm_email = email.map(|e| e.trim().to_ascii_lowercase());
     conn.execute(
-        "INSERT INTO users (id, display_name, email, status, created_at)
-         VALUES (?1, ?2, ?3, 'active', ?4)",
-        params![id, display_name, norm_email, to_i64(created_at)],
+        "INSERT INTO users (id, display_name, email, status, created_at, organization_id)
+         VALUES (?1, ?2, ?3, 'active', ?4, ?5)",
+        params![
+            id,
+            display_name,
+            norm_email,
+            to_i64(created_at),
+            organization_id
+        ],
     )
     .map_err(|err| {
         insert_error(
@@ -5020,10 +5124,12 @@ fn insert_audit(
     details: &serde_json::Value,
     created_at: u64,
 ) -> Result<(), DbError> {
+    let organization_id = organizations::of_audit_entry(tx, actor_type, actor_id, target_id)?;
     let details_json = serde_json::to_string(details)?;
     log_chain::append_audit(
         tx,
         &NewAuditEntry {
+            organization_id: organization_id.as_deref(),
             actor_type,
             actor_id,
             action,

@@ -58,6 +58,9 @@ forgets to check is public**. Every new route needs a decision, made in the hand
 
 - **Being signed in is not being authorized.** A session proves who the moderator is, not that they may see this
   user. Any handler that takes a user, device, request or quorum ID has to check the assignment as well.
+- **Another [organization](../../docs/architecture/server.md#organizations) must not be noticeable.** Look a device up
+  with `find_device`, and check a record found through another ID with `is_own_user`, so that a foreign ID gets the
+  answer of an unknown one. Add the route to the list in `tests/organization_isolation.rs`.
 - **Take the body as `Bytes` on a device route** and parse it after the signature check. The signature covers the
   raw bytes, so a `Json` extractor would parse unauthenticated input.
 - **Do not read a query string on a device route.** The signature covers `uri.path()` and the body, not the query.
@@ -100,8 +103,7 @@ requests.
   IDs, counts and errors.
 - Do not add a feature that needs the server to read content it only has to store. It would have to be undone for
   #38.
-- Do not add a route that lists across users. The moderator, user and audit lists already do, and #46 is about
-  narrowing them.
+- Do not add a route that lists across users or organizations.
 - An alert leaves the server for a third-party service. Send the kind and severity, and as little detail as will
   do.
 - No column, field or route may hold image data. See the invariants in the root guide. A route that stores text from a

@@ -14,6 +14,8 @@ pub const CHECKPOINT_INTERVAL_SECS: u64 = 3_600;
 
 /// A row to add to `audit_log`.
 pub(super) struct NewAuditEntry<'a> {
+    /// The organization the entry is about, or `None` for the server itself. The chain does not cover it.
+    pub(super) organization_id: Option<&'a str>,
     pub(super) actor_type: &'a str,
     pub(super) actor_id: &'a str,
     pub(super) action: &'a str,
@@ -249,8 +251,8 @@ pub(super) fn append_audit(tx: &Transaction<'_>, entry: &NewAuditEntry<'_>) -> R
     tx.execute(
         "INSERT INTO audit_log (
             id, actor_type, actor_id, action, target_id, details_json, created_at,
-            chain_number, prev_hash, entry_hash
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            chain_number, prev_hash, entry_hash, organization_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             id,
             entry.actor_type,
@@ -262,6 +264,7 @@ pub(super) fn append_audit(tx: &Transaction<'_>, entry: &NewAuditEntry<'_>) -> R
             to_i64(link.number),
             link.prev_hash,
             link.entry_hash,
+            entry.organization_id,
         ],
     )?;
     advance_head(tx, &link)

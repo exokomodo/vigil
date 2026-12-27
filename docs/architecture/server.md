@@ -27,8 +27,8 @@ refuse a database that no server has used:
 | `assign-primary --user <id> --moderator <id>` | [Gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator) |
 | `replace-lost-keys` | [Moves the database to other keys](./trust-and-keys.md#lost-keys) |
 
-The server serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It is
-single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
+The server serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It runs as one
+[organization](#organizations) until somebody adds another. Ctrl-C, or `SIGTERM` on Unix, stops it after
 [the alerts under way](#delivery-and-failures) have ended.
 
 | File in `crates/vigil-server/src/` | Role |
@@ -44,6 +44,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `bootstrap.rs` | The token that registers the first moderator |
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
 | `keys.rs` | Creates, loads and replaces the server's keys |
+| `db/organizations.rs` | [Organizations](#organizations), and the triggers that keep them apart |
 | `db/log_chain.rs` | The [log chain](#log-chain) and its signed checkpoints |
 | `db/gaps.rs` | Tables and queries of the gap ledger |
 | `journal.rs`, `db/journal.rs` | [Journal backfill](#journal-backfill) and the gaps it explains |
@@ -82,10 +83,13 @@ from before the schema version do not check it. Step 1 is `log_chain::upgrade` i
 the chain columns. Step 2 is `cross_check::upgrade` in `db/cross_check.rs`, which adds `evidence_json` to
 `cross_check_findings`. Step 3 is `upgrade` in `db/usage.rs`, which adds the category to the key of `usage_records`.
 Step 4 is `upgrade` in `db/user_sign_in.rs`, which adds the moderator whose code opened a session to `user_sessions`.
+Step 5 is `upgrade` in `db/organizations.rs`, which adds [organizations](#organizations) and puts every row in the
+default one. It copies `users` to a new table, so foreign keys are off until the upgrade is stored.
 The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
 | --- | --- |
+| `organizations` | [Organizations](#organizations): ID and name |
 | `moderators` | Accounts: email, Argon2id password hash, public signing key |
 | `moderator_sessions` | SHA-256 hashes of session tokens, with expiry |
 | `users` | Protected people |
@@ -266,6 +270,36 @@ matches does the page show the public key, which goes into the registration requ
   of the form and say so. They never send a password that looks like a Vigil key, and the console refuses one as
   a sign-in code or email code too.
 
+### Organizations
+
+An organization owns moderators, users, devices, policies, alert channels and audit entries. Each of those tables has
+an `organization_id`. A server starts with one organization, `org_default`, which has everything from before the
+upgrade too. No route or command creates or names one yet (#525), so a self-hosted server never shows it.
+
+- **An assignment never crosses two organizations.** Triggers refuse it in the database, and refuse to move a
+  moderator, user, device, policy or channel to another organization. A query that goes through
+  `moderator_assignments` is therefore limited to the caller's organization.
+- **Rows take their organization from their owner:** a user from the moderator who adds them, a device or policy from
+  its user, and a channel from its moderator. A trigger refuses a row that says otherwise.
+- **An ID from another organization gets the answer for one that does not exist.** Routes look a device up with
+  `find_device` in `api.rs`, and check requests, release requests and MDM enrollments with `is_own_user`.
+- **A key of another organization shows as never proven**, also when a device names it as one that can release it.
+- **A user's email address is unique in an organization.** The same person can be a user of two, and neither learns
+  of the other.
+
+These are still shared by the whole server:
+
+- a moderator's email address and signing key, because sign-in has no organization to ask for. Whoever registers one
+  that is in use learns that it is
+- the IDs of policies, grants and MDM commands, which a client chooses. Publishing one that is in use is refused
+- the UDID of an Apple device. One that is enrolled for a device cannot be enrolled for another
+- the answer to a device request with a bad signature, which says whether the device exists. Its ID is random
+- the limit on codes sent to one email address, which protects the inbox
+- [the age of the last backup](#age-of-the-last-backup), the alert when backups stop, and the operator's metrics
+
+`tests/organization_isolation.rs` calls every moderator route that takes an ID with one of another organization. A new
+route of that kind belongs in its list.
+
 ### Moderator sessions
 
 Sign-in returns a random token that lasts 24 hours, or until the session is [ended](#ending-sessions). It is
@@ -273,8 +307,8 @@ accepted as a bearer token or in `X-Moderator-Token`, and in the `vigil_session`
 [where that is enough](#where-the-cookie-is-enough).
 
 Every list holds only what concerns the moderator who asks. `/mod/users` lists the users assigned to them, each with
-their role, and `/mod/audit` is [scoped the same way](#who-sees-which-entries). Moderators themselves belong to no
-organization yet (#46), and any of them can register another.
+their role, and `/mod/audit` is [scoped the same way](#who-sees-which-entries). Any moderator can register another, who joins
+the same [organization](#organizations).
 
 The console sends the bearer token and does not use the cookie. User sessions have no cookie. The cookie is
 always set with `HttpOnly`, `Secure`, `SameSite=Strict` and `Path=/`, also on a loopback address. A client
@@ -1571,7 +1605,12 @@ itself. Every read of a user's usage or week of time use is logged, and for each
 - what they did themselves, and what happened to their account or alert channels
 - everything about a user assigned to them in any role, with that user's devices, requests, policies, grants and MDM
   commands, whoever did it. The assignment counts as it is now, so a new moderator also sees earlier entries
-- entries about the server itself, which name no target, such as `SERVER_KEYS_REPLACED`
+- entries about the server itself, which name no target. `SERVER_KEYS_REPLACED` has the IDs of devices and channels,
+  so each organization gets its own
+
+Every entry has the [organization](#organizations) of whoever acted, or else of its target, and nobody sees one of
+another organization. The [log chain](#log-chain) does not cover this column. Whoever can change the database could
+hide an entry from the console with it, but `vigilctl verify-log` reads every row whatever the column says.
 
 Entries about anybody else are left out without a note. Whoever has the database file still sees all of them.
 

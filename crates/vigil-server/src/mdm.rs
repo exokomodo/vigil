@@ -26,12 +26,13 @@ use vigil_core::{
 use crate::AppState;
 use crate::api::{
     ApiError, authenticate_moderator, ensure_moderator_assigned, ensure_moderator_signing_role,
-    generate_random_token, moderator_may_act, record_view, refuse_binary_data,
+    find_device, generate_random_token, is_own_user, moderator_may_act, record_view,
+    refuse_binary_data,
 };
 use crate::closed_setups::note_contact;
 use crate::db::{
-    DbError, MdmCommandRecord, MdmEnrollmentRecord, MdmEnrollmentSecretRecord, RecordKind,
-    TamperEventRecord,
+    DbError, MdmCommandRecord, MdmEnrollmentRecord, MdmEnrollmentSecretRecord, ModeratorRecord,
+    RecordKind, TamperEventRecord,
 };
 use crate::mdm_signature::{MDM_SIGNATURE_HEADER, verify_mdm_signature};
 use crate::notify::{AlertDetails, AlertMessage};
@@ -180,15 +181,15 @@ impl From<MdmCommandRecord> for MdmCommandSummary {
 
 /// Find an MDM enrollment and the user whose device it is linked to.
 ///
-/// Only that user's moderators may use it, so an enrollment with no linked device is refused for everyone.
+/// Only that user's moderators may use it, so an enrollment with no linked device is refused for everyone. One of
+/// another organization is not found.
 fn find_linked_enrollment(
     state: &AppState,
+    moderator: &ModeratorRecord,
     udid: &str,
 ) -> Result<(MdmEnrollmentRecord, String), ApiError> {
-    let enrollment = state
-        .db
-        .get_mdm_enrollment(udid)?
-        .ok_or_else(|| ApiError::NotFound(format!("MDM enrollment for UDID '{udid}' not found")))?;
+    let not_found = || ApiError::NotFound(format!("MDM enrollment for UDID '{udid}' not found"));
+    let enrollment = state.db.get_mdm_enrollment(udid)?.ok_or_else(not_found)?;
     let device = match enrollment.device_id.as_deref() {
         Some(device_id) => state.db.get_device(device_id)?,
         None => None,
@@ -198,6 +199,9 @@ fn find_linked_enrollment(
             "MDM enrollment for UDID '{udid}' is not linked to a device; enroll it again with a new profile"
         ))
     })?;
+    if !is_own_user(state, moderator, &device.user_id)? {
+        return Err(not_found());
+    }
     Ok((enrollment, device.user_id))
 }
 
@@ -636,7 +640,7 @@ pub async fn mod_enqueue_mdm_command(
     Json(req): Json<EnqueueMdmCommandReq>,
 ) -> Result<(StatusCode, Json<MdmCommandRecord>), ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    let (enrollment, user_id) = find_linked_enrollment(&state, &udid)?;
+    let (enrollment, user_id) = find_linked_enrollment(&state, &moderator, &udid)?;
     ensure_moderator_signing_role(&state, &moderator.id, &user_id)?;
     if matches!(req.command, MdmCommand::RemoveProfile { .. }) {
         ensure_released(&state, enrollment.device_id.as_deref())?;
@@ -687,7 +691,7 @@ pub async fn mod_get_mdm_device(
     Path(udid): Path<String>,
 ) -> Result<Response, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    let (enrollment, user_id) = find_linked_enrollment(&state, &udid)?;
+    let (enrollment, user_id) = find_linked_enrollment(&state, &moderator, &udid)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
 
     let has_unlock_token = enrollment.unlock_token_b64.is_some();
@@ -725,10 +729,7 @@ pub async fn mod_mdm_enroll_profile(
     Query(query): Query<MdmEnrollProfileQuery>,
 ) -> Result<Response, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    let device = state
-        .db
-        .get_device(&device_id)?
-        .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
+    let device = find_device(&state, &moderator, &device_id)?;
     ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
     if query.sign_message == Some(false) {
         return Err(ApiError::BadRequest(
