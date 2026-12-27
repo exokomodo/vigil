@@ -471,6 +471,57 @@ The server looks up the device's public key, verifies the signature and rejects 
 
 Enrollment is the exception: it is authorized by a single-use token instead.
 
+### Asking an ally to get in touch
+
+A device can send a check-in for its user that asks the ally to get in touch (`crates/vigil-core/src/ally_request.rs`).
+It is a signed device request to `POST /api/v1/user/{user_id}/check-ins`:
+
+```json
+{
+  "mood": "tempted",
+  "note": "Please get in touch with me. (A fixed message, sent with a button on my device.)",
+  "asked": { "id": "0123456789abcdef0123456789abcdef", "at": 1797600000 }
+}
+```
+
+The mood and the sentence are fixed, and the server refuses any other with a `400`. So the message cannot say which page,
+search or site there was. `id` is 32 random hexadecimal digits in lowercase. `at` is when the person pressed the button, by
+the trusted time of the device. A time after the server's own counts as the server's.
+
+A device that got no answer sends the same message again, with a new signature and the same `id` and `at`. The server then
+answers `200` in place of `201`, with the first record, and there is no second check-in, audit entry or alert. An `id` counts
+for one device only.
+
+The Linux daemon is the only sender. It keeps a request in its state before it says that it did, sends it at once if it can,
+and otherwise after the next heartbeat that the server acknowledges, which then comes within a minute. An account of the
+computer can ask once in 30 minutes, and at most five of its requests wait. Nothing that waits is dropped. A request that the
+server refused counts as `refused`, not as sent, and is tried again.
+
+The browser extension can ask for it over [the local socket](./platforms.md#linux), once a message of the daemon had
+`"asks_ally": true`:
+
+| The extension sends | Meaning |
+| --- | --- |
+| `{ "ally": "ask" }` | The person pressed the button |
+| `{ "ally": "status" }` | What became of the last request of this account |
+
+The answer to both is `{ "ally": { "state": "waiting", "asked_at": 1797600000, "is_new": true } }`. Only the connection that
+asked gets it. `is_new` is `false` if this question made no new request, because there was one a short while ago.
+
+| `state` | Meaning |
+| --- | --- |
+| `none` | This account has asked for nothing in the last day |
+| `waiting` | The server does not have it yet. It is sent later |
+| `sent` | The server has it. Whether the ally gets an [alert](./server.md#alerts) depends on their channels |
+| `refused` | The server does not take it, so no ally sees it |
+| `unavailable` | This device cannot send it now, and keeps nothing |
+
+**Old and new versions.** An older server would ignore `asked` and store each repetition as a new check-in. The daemon
+therefore sends nothing until a heartbeat response had `"reads_ally_requests": true`, and says `"asks_ally": false` until then.
+An older daemon ends the connection over the question, so an extension asks only after `"asks_ally": true`. An extension that
+does not know that field ignores it, and never gets the answer. Upgrade the server first, then the daemon and the extension in
+any order. No released extension has the button yet (#56).
+
 ## Heartbeats
 
 `POST /api/v1/heartbeat` carries a `SignedHeartbeat` (`crates/vigil-core/src/protocol.rs`). It is
@@ -985,7 +1036,7 @@ journal that does not verify is refused with 409 and nothing in it is stored. Wh
 ## Server time anchor
 
 The heartbeat response (`HeartbeatResponse`) contains `server_unix_ts`, `latest_policy_version`,
-`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_extension_reports`, `reads_browser_versions`, `reads_category_reports`, `reads_limit_reports`, sometimes `next_heartbeat_sec`, and a server signature over the device ID, time and policy
+`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_extension_reports`, `reads_browser_versions`, `reads_category_reports`, `reads_limit_reports`, `reads_grant_uses`, `reads_ally_requests`, sometimes `next_heartbeat_sec`, and a server signature over the device ID, time and policy
 version. The enrollment response carries the same kind of signature.
 
 `next_heartbeat_sec` is the server's wish for [a sooner heartbeat](./server.md#dead-mans-switch). The signature of the

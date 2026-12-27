@@ -143,6 +143,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `device_release_holders` | The [release key holders](./trust-and-keys.md#who-can-release-a-device) that each device last reported |
 | `device_release_handovers` | The release that each device was last handed, and when, until its next heartbeat. A [late report](./trust-and-keys.md#what-the-server-records) is checked against it |
 | `check_ins` | Notes and moods posted by the user or a moderator |
+| `check_in_asks` | For a check-in that [asks an ally to get in touch](./protocol.md#asking-an-ally-to-get-in-touch): the device, and when the button was pressed |
 | `block_suggestions` | [What a user asks to have blocked](#suggesting-what-to-block): the choice, a note, and the answer with its reason |
 | `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
 | `category_lists` | [Compiled lists of sites](#category-lists) that a moderator uploaded for a user, by digest |
@@ -879,7 +880,9 @@ session that lasts 30 days, or until the user [ends it](#ending-sessions).
 The summary and check-in routes accept either that session or a signed request from one of the user's
 own enrolled devices. Another user's ID returns 403, and an unenrolled device is refused. They are
 limited per user to 30 summary requests a minute and 10 check-ins an hour, and both write to the audit
-log. The gaps route accepts only the session, has a limit of 30 requests a minute and writes to the audit log
+log. A device can also send [a request to get in touch](./protocol.md#asking-an-ally-to-get-in-touch), which has a fixed text and the
+time of asking. It counts towards the 10 an hour. The list of check-ins then has `asked_at` beside `created_at`, and the console
+shows both if it arrived five minutes late or more. The gaps route accepts only the session, has a limit of 30 requests a minute and writes to the audit log
 too. The [access request](#asking-for-access) and [suggestion](#suggesting-what-to-block) routes accept only the session as well.
 
 ### Operator accounts
@@ -1500,7 +1503,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Release that was [reported late](./trust-and-keys.md#what-the-server-records) | `reported_late`, `handed_over_at` |
 | Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |
 | Access request | `request_id` |
-| Check-in | `check_in_id` |
+| Check-in | `check_in_id`, and `asked_at` if it is a request to get in touch. If that arrived five minutes late or more, the body says how late |
 | Enrolled devices to check | `moderator_id`, `device_ids` |
 | New rules | `moderator_id`, `version`, `loosened` as a number, `loosened_device_ids`, `unknown_device_ids` |
 | [Repeated alerts](#repeated-alerts) | `repeated`, `from`, `to`. Its body also says how many there were |

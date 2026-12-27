@@ -306,10 +306,13 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
 - With `--browser-socket` or `VIGIL_BROWSER_SOCKET`, a local socket for the browser extension (`browser_link.rs`).
   It sends the last time that the server signed, the signed policy in force, the signed `allow_domain` and
-  `pause_filtering` grants, and the ends of the single uses that have begun, whenever they change. It takes three
+  `pause_filtering` grants, and the ends of the single uses that have begun, whenever they change. It takes four
   messages. One is that the use of a single-use grant has begun. Any local account can send it, which only ends that
   grant sooner. Another is whether the user looks at the browser. It goes into the screen time of today and
-  the app limits below, and nowhere else. The third asks [what a host is](#unlisted-sites), and is answered and forgotten, except in [the learning week](#the-learning-week). Offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
+  the app limits below, and nowhere else. The third asks [what a host is](#unlisted-sites), and is answered and forgotten, except in [the learning week](#the-learning-week). The fourth [asks the ally to get in
+  touch](./protocol.md#asking-an-ally-to-get-in-touch). A website cannot reach the socket, but a program on the computer can
+  send this too. Its text is therefore fixed, each account can ask once in 30 minutes, and each account hears only about its
+  own requests. The extension does not send it yet (#56). Offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
   copies between the browser and the socket. Any local account can connect and read the policy, with the websites it
   names, and the grants, with their reasons, so it is off until an administrator [turns it
   on](../linux-hardening.md#exceptions-in-the-browser-extension).
@@ -849,7 +852,7 @@ container or virtual machine needs a resolver on the host that it can reach. TLS
 **State.** `state.rs` keeps the device in `state.json` under `--state-dir`, `/var/lib/vigil` by default: its
 private key and offline secret, the pinned moderator key and release key holders, the sequence number, the policy in
 force, the latest trusted time, the [uses of single-use grants](./protocol.md#single-use-grants), usage not
-acknowledged yet, and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
+acknowledged yet, the requests to [get in touch](./protocol.md#asking-an-ally-to-get-in-touch) that wait or were sent in the last day, and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
 readable by the daemon's user only and stays below about 8 MiB. It is replaced in one step before and after each
 heartbeat, when the use of a single-use grant begins, and every 15 seconds if something happened. Time in an app, a
 change to an app limit, an event and a DNS lookup are something. While nobody uses the computer, or the foreground cannot be

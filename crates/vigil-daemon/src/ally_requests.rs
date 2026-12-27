@@ -44,7 +44,7 @@ pub enum AllyState {
     None,
     /// The server does not have it yet. It is kept and sent later.
     Waiting,
-    /// The server has it, and tells the allies.
+    /// The server has it, and shows it to the allies. Whether they also get an alert depends on their channels.
     Sent,
     /// The server does not take it, so no ally knows. It is tried again.
     Refused,
