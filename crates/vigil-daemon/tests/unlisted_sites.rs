@@ -535,6 +535,8 @@ async fn the_names_of_a_learning_week_stay_in_a_file_of_their_own_and_end_with_t
     let mut agent = world.restart(&state, T0 + 240).await.expect("restart");
     let list = learned(&agent);
     assert!(list.sites.is_empty() && list.gaps.contains(&Gap::NotesLost));
+    // The first look replaces the damaged file.
+    agent.follow_learning_week(None, None, 30, T0 + 270);
     let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
     assert_eq!((mode(&file), mode(&state)), (0o600, 0o700));
     assert_eq!(files_with(&state, &NAMES), [""; 0]);
