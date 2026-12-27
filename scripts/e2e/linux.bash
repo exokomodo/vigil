@@ -65,7 +65,7 @@ api() { curl -fsS --max-time 10 -H "Authorization: Bearer ${token}" -H 'Content-
 # Look a name up as an ordinary user, who is neither root nor the daemon's account.
 lookup() { setpriv --reuid 65534 --regid 65534 --clear-groups node "${work}/dns.mjs" lookup "$@"; }
 upstream=192.0.2.53
-proxy=127.0.0.1:5353
+proxy=127.0.0.1:53
 answer=198.51.100.7
 resolves() { [[ $(lookup "$1" "$2" "${3:-udp}") == "${answer}" ]]; }
 
@@ -93,11 +93,20 @@ chmod 644 "${work}/passwd" "${work}/group"
 mount --bind "${work}/passwd" /etc/passwd
 mount --bind "${work}/group" /etc/group
 
+# As on a computer that had Vigil before: lookups go to the daemon's proxy, whether it runs yet or not.
+printf 'nameserver 127.0.0.1\noptions edns0\n' >"${work}/resolv.conf"
+echo 'hosts: files dns' >"${work}/nsswitch.conf"
+chmod 644 "${work}/resolv.conf" "${work}/nsswitch.conf"
+mount --bind "${work}/resolv.conf" /etc/resolv.conf
+mount --bind "${work}/nsswitch.conf" /etc/nsswitch.conf
+
 unshare --net sleep infinity &
 outside=$!
 outside_ready() { [[ $(readlink "/proc/${outside}/ns/net") != "$(readlink /proc/self/ns/net)" ]]; }
 wait_for "there is an outside network" 5 outside_ready
 ip link set lo up
+# The outside resolver gives this address for every name, so the server has it.
+ip address add "${answer}/32" dev lo
 ip link add veth0 type veth peer name veth1 netns "${outside}"
 ip address add 192.0.2.1/24 dev veth0
 ip link set veth0 up
@@ -118,7 +127,7 @@ cd "${work}"
 bootstrap=$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')
 printf '%s\n' "${bootstrap}" >bootstrap
 chmod 600 bootstrap
-vigil-server --db vigil.db --bootstrap-token-file bootstrap --sweep-interval-sec 1 >server.log 2>&1 &
+vigil-server --listen 0.0.0.0:8080 --db vigil.db --bootstrap-token-file bootstrap --sweep-interval-sec 1 >server.log 2>&1 &
 wait_for "the server is healthy" 20 curl -fsS "${server}/api/v1/health"
 
 vigilctl keygen --out moderator.key --pub-out moderator.pub >/dev/null
@@ -156,7 +165,7 @@ start_daemon() {
   setpriv --reuid _vigil --regid _vigil --clear-groups --no-new-privs \
     --inh-caps -all,+net_admin,+net_bind_service --ambient-caps -all,+net_admin,+net_bind_service \
     --bounding-set -all,+net_admin,+net_bind_service \
-    vigil-daemon run --server-url "${server}" --moderator-pk "$(cat moderator.pub)" --heartbeat-secs 2 \
+    vigil-daemon run --server-url http://vigil.home.test:8080 --moderator-pk "$(cat moderator.pub)" --heartbeat-secs 2 \
     --release-holders "$(cat second.pub)" --dns-bind "${proxy}" --upstream-dns "${upstream}:53" --state-dir "${work}/state" \
     --usage-account nobody --usage-socket "${work}/run/usage.sock" --learning-socket "${work}/run/learning.sock" --closer-socket "${work}/run/closer.sock" \
     --foreground-socket "${work}/run/foreground.sock" --notice-socket "${work}/run/notices.sock" >>daemon.log 2>&1 &
@@ -177,11 +186,13 @@ after_stop() {
 }
 
 step "Enroll a device"
+! getent hosts vigil.home.test || fail "the system finds the server without the daemon"
 VIGIL_ENROLLMENT_TOKEN=$(api mod/enrollment-tokens -d "$(jq -n --arg u "${user}" '{user_id: $u}')" | jq -r .enrollment_token)
 export VIGIL_ENROLLMENT_TOKEN VIGIL_DEVICE_NAME="Sam's computer 1"
 start_daemon
 unset VIGIL_ENROLLMENT_TOKEN VIGIL_DEVICE_NAME
 wait_for "the server accepts its heartbeats" 30 heartbeat_after 1
+ok "it found its server by name, although no other program could"
 [[ $(device active_policy_version) == 1 ]] || fail "the device does not report policy version 1"
 ok "it reports the signed policy as active"
 [[ $(device name) == "Sam's computer 1" ]] || fail "the device does not have the name from its settings"

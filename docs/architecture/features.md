@@ -37,7 +37,7 @@ the crate named in the section heading.
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
-| F-020 | Enrollment with a pinned moderator key | Implemented | `src/agent.rs`. [Rules that have ended or not begun](./server.md#enrollments-that-cannot-finish) are refused before the token is used up. A device that never reported shows as "Setup did not finish" |
+| F-020 | Enrollment with a pinned moderator key | Implemented | `src/agent.rs`, `src/agent/find_server.rs`. Works also where the system [already sends its lookups to the daemon](./platforms.md#linux). [Rules that have ended or not begun](./server.md#enrollments-that-cannot-finish) are refused before the token is used up. A device that never reported shows as "Setup did not finish" |
 | F-021 | Filtering DNS proxy | Implemented | `src/dns_proxy.rs` |
 | F-022 | SafeSearch rewriting | Implemented | `src/dns_proxy.rs` |
 | F-023 | CNAME checks and ECH stripping | Implemented | `src/dns_proxy.rs` |

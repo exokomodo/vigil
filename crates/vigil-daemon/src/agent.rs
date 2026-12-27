@@ -3,6 +3,7 @@
 //! signed `UnlockGrant` verification, offline break-glass unlocks, and clean unenrollment.
 
 mod ask_ally;
+mod find_server;
 mod list_delivery;
 mod release;
 
@@ -306,6 +307,10 @@ struct Identity {
 }
 
 fn http_client() -> Client {
+    http_client_builder().build().expect("HTTP client")
+}
+
+fn http_client_builder() -> reqwest::ClientBuilder {
     // Without a limit, a server that accepts a connection and never answers would end reporting.
     Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
@@ -313,8 +318,6 @@ fn http_client() -> Client {
         // Requests are minutes apart. A connection kept from the last one has often been closed since, and
         // a request that fails on it may or may not have arrived.
         .pool_max_idle_per_host(0)
-        .build()
-        .expect("HTTP client")
 }
 
 /// Core runtime daemon enforcing signed policies, firewall rules, DNS proxy, heartbeats,
@@ -672,7 +675,9 @@ impl DaemonAgent {
             body
         };
 
-        let resp = http_client()
+        let setup_client =
+            find_server::client_for_setup(&opts.server_url, upstream_resolver.as_ref()).await;
+        let resp = setup_client
             .post(&url)
             .json(&body)
             .send()
@@ -744,7 +749,10 @@ impl DaemonAgent {
                 agent.report_refused_policy(&env, &err, now);
                 setup_unfinished(err.into(), NEEDS_NEW_RULES)
             })?;
+            // The daemon answers no lookups before this is over.
+            let usual_client = std::mem::replace(&mut agent.http, setup_client);
             agent.fetch_first_lists(&verified.policy).await;
+            agent.http = usual_client;
             agent
                 .adopt_policy(env, verified)
                 .map_err(|e| setup_unfinished(e, START_AGAIN))?;

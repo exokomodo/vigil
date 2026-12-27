@@ -70,9 +70,7 @@ Its firewall rules stay in the kernel. Download the new daemon before you begin.
    learns them only when it enrolls.
 5. If the policy in force has ended, publish a new one. The server
    [refuses an enrollment](./architecture/server.md#enrollments-that-cannot-finish) with rules that have ended.
-6. Enroll every device again with a new enrollment token. Where the resolver already points at the daemon, first add a
-   line with the address and the name of the server to `/etc/hosts`, such as `203.0.113.7 vigil.example.org`, because
-   the daemon answers lookups only after it has enrolled (#596). Delete the line afterwards. The new daemon receives
+6. Enroll every device again with a new enrollment token. The new daemon receives
    the policy that was in force and enforces it. A 0.2.0 daemon that still runs rejects the new server's answers, because
    they are signed by a key it was not given, and ends. The server accepts the heartbeat all the same.
 7. Give each user a sign-in code for the console. 0.2.0 had no sign-in for them.
