@@ -179,6 +179,8 @@ pub fn build_starter_policy(
                 duckduckgo: SafeSearchLevel::Strict,
                 block_image_search: false,
                 block_video_search: false,
+                hide_unknown_site_images: false,
+                known_sites_sha256: None,
             },
             CategoriesConfig {
                 deny: vec![
@@ -214,6 +216,8 @@ pub fn build_starter_policy(
                 duckduckgo: SafeSearchLevel::Strict,
                 block_image_search: true,
                 block_video_search: true,
+                hide_unknown_site_images: false,
+                known_sites_sha256: None,
             },
             CategoriesConfig {
                 deny: vec![
@@ -259,6 +263,8 @@ pub fn build_starter_policy(
                 duckduckgo: SafeSearchLevel::Strict,
                 block_image_search: false,
                 block_video_search: false,
+                hide_unknown_site_images: false,
+                known_sites_sha256: None,
             },
             CategoriesConfig {
                 deny: vec![

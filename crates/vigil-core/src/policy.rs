@@ -170,6 +170,14 @@ pub struct SafeSearchConfig {
     /// Whether to block video search, in the same way.
     #[serde(skip_serializing_if = "is_false")]
     pub block_video_search: bool,
+    /// Whether to hide pictures on sites that are neither known nor approved, and to keep text and links. Left out when
+    /// off, in the same way. No client follows it yet.
+    #[serde(skip_serializing_if = "is_false")]
+    pub hide_unknown_site_images: bool,
+    /// SHA-256 digest of the list of known sites for `hide_unknown_site_images`, if the policy has no `unlisted_sites`,
+    /// whose list counts otherwise. Without any list, only approved sites and the built-in starter set keep their pictures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub known_sites_sha256: Option<String>,
 }
 
 // Serde passes a reference.
@@ -187,6 +195,8 @@ impl Default for SafeSearchConfig {
             duckduckgo: SafeSearchLevel::Strict,
             block_image_search: false,
             block_video_search: false,
+            hide_unknown_site_images: false,
+            known_sites_sha256: None,
         }
     }
 }
@@ -904,7 +914,7 @@ pub struct PolicyEvaluator {
     deny_domains: Vec<String>,
     deny_categories: BTreeSet<String>,
     deny_apps: BTreeSet<String>,
-    /// The list that `unlisted_sites.list_sha256` names. `None` while there is none that matches.
+    /// The list that [`PolicyBundle::known_sites_list`] names. `None` while there is none that matches.
     known_sites: Option<Arc<Blocklist>>,
 }
 
@@ -950,19 +960,23 @@ impl PolicyEvaluator {
 
     /// Use `list` as the list of known sites, or none.
     ///
-    /// Until this is called with the list that `unlisted_sites.list_sha256` names, a policy with that section blocks
-    /// every name that depends on the list.
+    /// Until this is called with the list that [`PolicyBundle::known_sites_list`] names, a policy with `unlisted_sites`
+    /// blocks every name that depends on the list, and one that hides pictures hides them there.
     ///
     /// # Errors
     ///
     /// Returns [`BlocklistError::BundleDigestMismatch`] if the policy names another list. The evaluator then has none.
     pub fn set_known_sites(&mut self, list: Option<Arc<Blocklist>>) -> Result<(), BlocklistError> {
         self.known_sites = None;
-        if let (Some(section), Some(list)) = (&self.policy.unlisted_sites, list) {
-            list.view().verify_expected_sha256(&section.list_sha256)?;
+        if let (Some(digest), Some(list)) = (self.policy.known_sites_list(), list) {
+            list.view().verify_expected_sha256(digest)?;
             self.known_sites = Some(list);
         }
         Ok(())
+    }
+
+    pub(crate) fn known_sites(&self) -> Option<&Blocklist> {
+        self.known_sites.as_deref()
     }
 
     /// Attach active Moderator-signed [`UnlockGrant`]s to this evaluator.
@@ -1105,7 +1119,7 @@ impl PolicyEvaluator {
 
     /// What the grants, the rules for names and the denied categories say about `domain`, or `None` if none of them
     /// decides it.
-    fn decide_by_rules(
+    pub(crate) fn decide_by_rules(
         &self,
         domain: &str,
         domain_categories: &[&str],
@@ -1217,7 +1231,7 @@ impl PolicyEvaluator {
                 if !is_learning(section, self.policy.not_before, clock) =>
             {
                 helper_page(
-                    section,
+                    Some(section),
                     &normalize_domain(host),
                     self.known_sites.as_deref(),
                 )

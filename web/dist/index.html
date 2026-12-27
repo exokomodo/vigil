@@ -357,6 +357,71 @@
       </div>
 
       <div class="card">
+        <h2>Prompts for Blocked Searches</h2>
+        <p class="muted">Choose what the block page does when somebody comes back to it within a short while. It can get firmer each time, and never gentler. Choose the latest signed rules from your own computer. This page changes only the prompts in them and gives you a new file, which you sign there and publish below. Your key never belongs here.</p>
+        <p><strong>What is blocked stays blocked, whatever you choose.</strong> Only Vigil's browser extension follows this, where it is connected to Vigil on Linux, and only on the page for blocked searches on the explicit and gambling lists. Every other device and block page ignores it.</p>
+        <div class="form-stack held-start">
+          <label>The latest signed rules
+            <input id="prompts-file" name="prompts_rules" type="file" accept=".json,application/json" autocomplete="off" disabled>
+          </label>
+        </div>
+        <div id="prompts-now" class="held-start" aria-live="polite"></div>
+        <form id="prompts-form" method="post" class="form-stack held-start" novalidate hidden>
+          <label>Which prompts
+            <select id="prompts-how" name="prompts_how">
+              <option value="usual">As usual: pause, delay, reach your ally, block</option>
+              <option value="own">As I choose here</option>
+            </select>
+          </label>
+          <div id="prompts-own" class="form-stack" hidden>
+            <label>The first time
+              <select id="prompts-first" name="prompts_first">
+                <option value="pause">Pause: a few kind words</option>
+                <option value="delay">Delay: kind words and a wait</option>
+                <option value="ally_prompt">Reach your ally: a message first</option>
+                <option value="block">Block: plain, firm words</option>
+              </select>
+            </label>
+            <label>The second time
+              <select id="prompts-second" name="prompts_second">
+                <option value="pause">Pause: a few kind words</option>
+                <option value="delay">Delay: kind words and a wait</option>
+                <option value="ally_prompt">Reach your ally: a message first</option>
+                <option value="block">Block: plain, firm words</option>
+              </select>
+            </label>
+            <label>The third time
+              <select id="prompts-third" name="prompts_third">
+                <option value="pause">Pause: a few kind words</option>
+                <option value="delay">Delay: kind words and a wait</option>
+                <option value="ally_prompt">Reach your ally: a message first</option>
+                <option value="block">Block: plain, firm words</option>
+              </select>
+            </label>
+            <label>Every later time
+              <select id="prompts-later" name="prompts_later">
+                <option value="pause">Pause: a few kind words</option>
+                <option value="delay">Delay: kind words and a wait</option>
+                <option value="ally_prompt">Reach your ally: a message first</option>
+                <option value="block">Block: plain, firm words</option>
+              </select>
+            </label>
+            <p class="muted field-note">If you choose a firmer one, those below it follow.</p>
+            <label>Quiet minutes until the first one comes again, from 5 to 1440
+              <input id="prompts-window" name="prompts_window" type="text" inputmode="numeric" autocomplete="off">
+            </label>
+            <label>Seconds that a delay waits, from 10 to 300
+              <input id="prompts-delay" name="prompts_delay" type="text" inputmode="numeric" autocomplete="off">
+            </label>
+            <p class="muted field-note">The search stays closed after the wait too.</p>
+          </div>
+          <p id="prompts-problem" class="form-problem" role="alert"></p>
+          <div class="actions"><button type="submit" class="btn btn-primary">Show What Changes</button></div>
+        </form>
+        <div id="prompts-result" class="held-start" aria-live="polite"></div>
+      </div>
+
+      <div class="card">
         <h2>Publish Signed Rules</h2>
         <h3>Sign the First Rules</h3>
         <p class="muted">Somebody new has no rules, and a device without rules blocks nothing. Choose a starter profile and sign it on a page that cannot send your key. It gives you a file to publish below.</p>
@@ -378,7 +443,7 @@
           <label>List of sites, if the rules name one
             <input id="rules-list-file" name="list" type="file" accept=".blk" autocomplete="off">
           </label>
-          <label>List of known sites, if the rules block every site that nobody listed
+          <label>List of known sites, if the rules name one
             <input id="rules-known-sites-file" name="known-sites" type="file" accept=".blk" autocomplete="off">
           </label>
           <button id="rules-submit-btn" type="submit" class="btn btn-primary" disabled>Publish Rules</button>

@@ -224,6 +224,8 @@ has the rules of `crates/vigil-core/src/grant_use.rs` and the names of `PageHost
 `page_exclusions_kat.json` there, and `browser-ext/src/private-sites.ts` is a copy of `data/page-exclusions.toml`.
 `browser-ext/src/interrupts.ts` reads the prompts of a policy like `Interrupts` and `check_interrupts` in
 `crates/vigil-core/src/interrupts.rs`, and both are tested with `interrupts_kat.json` there.
+`web/src/prompt-rules.ts` reads the same section and is tested with the same file. Its words for a prompt are those of
+`steps_text` in `crates/vigil-core/src/policy_changes.rs`.
 Change each pair together.
 
 ### Verification before claiming done

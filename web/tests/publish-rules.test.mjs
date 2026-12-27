@@ -89,6 +89,11 @@ test("the page says in words what is about to be published", () => {
   assert.doesNotMatch(summaryLines(searches, USERS, DEVICES).join(), /Content analysis/);
   const excluded = rules({ local_ai: { excluded_sites: ["example.com", "example.org"] } });
   assert.match(summaryLines(excluded, USERS, DEVICES).join(), /never looks at these sites: example\.com, example\.org\. No Vigil client/);
+  assert.doesNotMatch(lines, /Prompts/);
+  const prompts = (interrupts) => summaryLines(rules({ interrupts }), USERS, DEVICES).at(-1);
+  assert.match(prompts({ steps: ["pause", "ally_prompt"] }), /^Prompts .*: pause, then reach your ally\. .*What is blocked stays blocked\.$/);
+  assert.match(prompts({ steps: ["breathe"] }), /"breathe", which this version of Vigil does not know/);
+  assert.match(prompts({ steps: ["block", "pause"] }), /not ones that Vigil accepts/);
   assert.match(summaryLines(rules({ categories: {} }), USERS, DEVICES).join(), /No category of sites is blocked/);
 });
 
@@ -209,6 +214,23 @@ test("the page for signing gets the person in the part of the address that is no
 
 const KNOWN = "cd".repeat(32);
 const UNLISTED = { mode: "known_sites", list_sha256: KNOWN, starts_at: NOW + 86_400, step_hosts: ["login.test"] };
+
+test("rules that hide pictures say so, and need the list of known sites that they name", async () => {
+  const digest = "a".repeat(64);
+  const hiding = (more) => rules({ safesearch: { hide_unknown_site_images: true, ...more } });
+  const text = (of) => summaryLines(of, USERS, DEVICES).join("\n");
+  assert.doesNotMatch(text(rules()), /pictures/);
+  assert.match(text(hiding({ known_sites_sha256: digest })), /neither on the list of known sites nor approved by you/);
+  assert.match(text(hiding()), /nearly the whole web/);
+  assert.match(text(hiding()), /No Vigil client hides these pictures yet/);
+  assert.match(await knownSitesProblem(hiding({ known_sites_sha256: digest }), null), /Choose that file too/);
+  assert.equal(await knownSitesProblem(hiding(), null), null);
+  // A list for something that is off is not one that a device needs.
+  assert.equal(rules({ safesearch: { known_sites_sha256: digest } }).knownSites, null);
+  // The list of the section about unlisted sites counts first.
+  const both = rules({ unlisted_sites: UNLISTED, safesearch: { hide_unknown_site_images: true } });
+  assert.equal(both.knownSites, UNLISTED.list_sha256);
+});
 
 test("rules that block unlisted sites say what opens, when it starts, and who can read the approved sites", () => {
   const statuses = [{ device_id: "dev_sam", enforces: false, rules: null }];

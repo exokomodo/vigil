@@ -9,6 +9,7 @@
 use std::collections::BTreeSet;
 
 use crate::excluded_sites::{ExcludedSitesError, check_excluded_sites};
+use crate::hidden_pictures::{HiddenPicturesError, check_hidden_pictures};
 use crate::interrupts::{InterruptsError, check_interrupts, check_steps_are_known};
 use crate::jcs::to_canonical_string;
 use crate::policy::{AppLimit, PolicyBundle, parse_hh_mm};
@@ -105,13 +106,16 @@ pub enum PolicyLimitError {
     /// The sites that content analysis leaves out are outside their bounds.
     #[error("local_ai.excluded_sites: {0}")]
     ExcludedSites(#[from] ExcludedSitesError),
+    /// The policy names a list for hiding pictures that no device would use.
+    #[error("safesearch: {0}")]
+    HiddenPictures(#[from] HiddenPicturesError),
     /// The section about the prompts on a blocked page is outside its bounds.
     #[error("interrupts: {0}")]
     Interrupts(#[from] InterruptsError),
 }
 
 /// Check how long `policy` lets a device be silent, its `unlisted_sites`, its `interrupts`, its
-/// `local_ai.excluded_sites`, and every limit in `policy.apps.limits`.
+/// `local_ai.excluded_sites`, the list that it names for hiding pictures, and every limit in `policy.apps.limits`.
 ///
 /// # Errors
 ///
@@ -119,6 +123,7 @@ pub enum PolicyLimitError {
 pub fn check_policy_limits(policy: &PolicyBundle) -> Result<(), PolicyLimitError> {
     check_silence_limits(&policy.enforcement)?;
     check_excluded_sites(&policy.local_ai.excluded_sites)?;
+    check_hidden_pictures(policy)?;
     if let Some(section) = &policy.unlisted_sites {
         // A policy that has no canonical form cannot be signed either.
         let payload_bytes = to_canonical_string(policy).map_or(usize::MAX, |text| text.len());

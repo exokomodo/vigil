@@ -1231,6 +1231,72 @@ expires_at = 1800124800
 }
 
 #[test]
+fn cli_signs_hiding_pictures_and_says_what_that_means() {
+    let dir = unique_temp_dir("hidden-pictures");
+    let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
+    let names = ["key.json", "plain.toml", "hiding.toml", "known.blk"];
+    let [key, plain, hiding, known] = names.map(path);
+    run_ok(&["keygen", "--out", &key]);
+    let mut builder = BlocklistBuilder::new();
+    let rule = builder.add_rule("shop.example", "known-site");
+    rule.expect("rule");
+    let bytes = builder.build().expect("list");
+    let list = BlocklistRef::parse(&bytes).expect("list");
+    let digest = list.payload_sha256_hex();
+    fs::write(&known, bytes).expect("write list");
+    let base = "policy_id = \"pol\"\npolicy_version = 1\nuser_id = \"usr\"\nissued_at = 1\nnot_before = 1\n\
+                expires_at = 2\n";
+    let write = |fields: &str| {
+        fs::write(&hiding, format!("{base}[safesearch]\n{fields}\n")).expect("write policy");
+    };
+    fs::write(&plain, base).expect("write policy");
+    let sign = |policy: &str, more: &[&str]| {
+        let mut args = vec!["sign-policy", "--policy", policy, "--key", &key];
+        args.extend(more);
+        run_shown(&args)
+    };
+    let (envelope, said) = sign(&plain, &["--known-sites", &known]);
+    assert!(!envelope.contains("hide_unknown") && !said.contains("pictures on"));
+    assert!(said.contains("so no device uses the one given"));
+
+    write("hide_unknown_site_images = true");
+    let (envelope, said) = sign(&hiding, &[]);
+    assert!(
+        envelope.contains("hide_unknown_site_images") && !envelope.contains("known_sites_sha256")
+    );
+    for part in [
+        "nearly the whole web",
+        "Tell the person",
+        "no Vigil client follows safesearch.hide_unknown_site_images yet",
+    ] {
+        assert!(said.contains(part), "{part}");
+    }
+
+    let with_list = format!("hide_unknown_site_images = true\nknown_sites_sha256 = \"{digest}\"");
+    write(&with_list);
+    let (_, said) = sign(&hiding, &["--known-sites", &known]);
+    assert!(said.contains("missing in many places"));
+    assert!(!said.contains("--known-sites") && !said.contains("whole web"));
+    assert!(
+        sign(&hiding, &[])
+            .1
+            .contains("Pass the list with --known-sites")
+    );
+    let changes = run_ok(&["compare-policies", "--old", &plain, "--new", &hiding]);
+    assert!(changes.contains("Hides pictures on every site that is neither known nor approved"),);
+    write(&with_list.replace(&digest, &"b".repeat(64)));
+    let (_, said) = sign(&hiding, &["--known-sites", &known]);
+    assert!(said.contains(&digest));
+
+    let refused = ["sign-policy", "--policy", &hiding, "--key", &key];
+    write("known_sites_sha256 = \"newest\"\nhide_unknown_site_images = true");
+    assert_refused(&refused, "known_sites_sha256 must be");
+    write(&with_list.replace("true", "false"));
+    assert_refused(&refused, "does nothing without");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_sign_policy_refuses_app_limits_outside_the_bounds() {
     let dir = unique_temp_dir("app-limits");
     let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();

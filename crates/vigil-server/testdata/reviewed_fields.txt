@@ -1026,6 +1026,7 @@ field ResolveRequestResp.status: String
 field RestoreReport.device_id: String
 field RestoreReport.release_id: String
 field RestrictedApp.app: String
+field SafeSearchConfig.known_sites_sha256: Option<String>
 field SafeSearchProvider.description: String
 field SafeSearchProvider.domains: Vec<String>
 field SafeSearchProvider.moderate_cname: Option<String>

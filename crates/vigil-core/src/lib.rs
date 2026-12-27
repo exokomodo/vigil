@@ -25,6 +25,7 @@ pub mod excluded_sites;
 pub mod grant_check;
 pub mod grant_limits;
 pub mod grant_use;
+pub mod hidden_pictures;
 mod http_host;
 pub mod input_check;
 pub mod interrupts;
@@ -140,6 +141,7 @@ pub use grant_limits::{
     max_grant_lifetime_secs,
 };
 pub use grant_use::{GrantUse, GrantUses, SINGLE_USE_SECS, records_use};
+pub use hidden_pictures::{HiddenPicturesError, PictureHost, check_hidden_pictures};
 pub use input_check::{
     InputError, validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
     validate_web_url,

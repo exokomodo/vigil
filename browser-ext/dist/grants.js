@@ -178,6 +178,11 @@ function parsePolicy(policy, deviceId) {
     if (typeof block_image_search !== "boolean" || typeof block_video_search !== "boolean") {
         return null;
     }
+    // Nothing here follows these two yet, but a device refuses a policy in which they are something else.
+    const { hide_unknown_site_images = false, known_sites_sha256 } = safesearch;
+    if (typeof hide_unknown_site_images !== "boolean" || typeof (known_sites_sha256 ?? "") !== "string") {
+        return null;
+    }
     const { excluded_sites = [] } = local_ai;
     if (!isTextList(excluded_sites)) {
         return null;

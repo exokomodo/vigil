@@ -670,6 +670,12 @@ because a policy for all devices with a higher version also replaces the ones fo
 did not report using that latest policy, those that keep it because the new version is not higher, and those that take
 policies from another moderator's key. It shows what a stored policy says, so it counts as a view of the record. The console names the server as the source; `vigilctl compare-policies` does the same without it.
 
+#### The list of known sites comes first
+
+`POST /api/v1/mod/policies` answers 409 if a policy names a list of known sites that nobody uploaded for this user. The
+name is in `unlisted_sites.list_sha256`, or in `safesearch.known_sites_sha256` for
+[hiding pictures](./protocol.md#hiding-pictures-on-unknown-sites). Upload the list first, as the console does.
+
 #### Rules that block unlisted sites
 
 `POST /api/v1/mod/policies` answers 409, and names the devices, if a policy with
@@ -677,9 +683,6 @@ policies from another moderator's key. It shows what a stored policy says, so it
 refuse the policy and keep the older one. Released devices, closed setups and devices that take another moderator's key do
 not count. A policy for a user without devices is stored, because a device that cannot enforce it is
 [refused when it enrolls](#enrollments-that-cannot-finish).
-
-It also answers 409 if nobody uploaded the list that `list_sha256` names for this user. Upload the list first, as the
-console does.
 
 A device is known to enforce the section if it said so when it enrolled, or if it enrolled as `linux` and an accepted
 heartbeat came from a release after 0.2.0. Both are what the device says about itself. A build between releases has the
@@ -748,7 +751,9 @@ record. Both use the comparison that `vigil-core` also makes before publishing. 
   the name and not the value.
 - A version that a device does not use, because it had a higher one already, is `not_used`. Devices that pinned another key
   are listed apart.
-- The answer has when each version was published, begins and ends, and the name of the moderator whose key signed it. It has
+- The answer has when each version was published, begins and ends, and the name of the moderator whose key signed it. It also
+  has `interrupts`, [the prompts](./protocol.md#prompts-on-a-blocked-page) as they were signed, if the version sets any. So
+  they show up for the first version too, which has nothing to compare with. It has
   10 versions, newest first. `?before=` lists older ones, so that later versions cannot hide an earlier change.
 - A user has 30 requests a minute, and each writes `USER_POLICY_CHANGES_VIEWED`.
 
@@ -970,15 +975,19 @@ All paths are under `/api/v1/mod`. `{kind}` is `screen_time_passcode` for an `io
   sends a `HELD_PASSCODE_CHECK_DUE` alert at `WARN`, and another every 30 days until they do. As with every alert, it
   goes to all moderators assigned to the user. A released device causes none.
 
-### Editing time limits
+### Editing time limits and prompts
 
-The console edits `apps.limits` without a route of its own (`web/src/limits-editor.ts`, `limit-rules.ts`):
+The console edits `apps.limits` (`web/src/limits-editor.ts`, `limit-rules.ts`) and the
+[prompts on a blocked page](./protocol.md#prompts-on-a-blocked-page) (`prompts-editor.ts`, `prompt-rules.ts`). Each has a form of
+its own, and neither has a route of its own. `rules-file.ts` does what both share:
 
 - **The rules come from the moderator's own computer**, as the latest signed file. The console does not offer the stored
   copy: a server that somebody took over could put other rules into it, and the moderator would sign them.
-- **Only the limits, `policy_version` and `policy_id` change.** Settings that the console does not know stay, in the
-  policy and in a limit. Rules that the console cannot write back byte for byte are refused, and so are rules with
-  limits that it cannot read. It never starts from empty rules.
+- **Only the limits or the prompts, `policy_version` and `policy_id` change.** Settings that the console does not know stay,
+  in the policy, in a limit and in `interrupts`. Rules that the console cannot write back byte for byte are refused, and so
+  are rules with limits or prompts that it cannot read. A prompt that it does not know is shown with its name, and the form
+  stays closed. It never starts from empty rules.
+- **"As usual" takes `interrupts` out.** The form cannot choose a prompt that is gentler than the one before.
 - **It offers no file to sign before the server has compared the new rules**, and none if a newer policy is in force on every
   device or if no device takes policies from this moderator's key.
 - **The key stays out of it.** The moderator signs with `vigilctl sign-policy --replaces`, which compares again on their

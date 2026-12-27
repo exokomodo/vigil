@@ -12,6 +12,7 @@ use axum::http::HeaderMap;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use vigil_core::interrupts::Interrupts;
 use vigil_core::{PolicyBundle, PolicyChange, policy_changes};
 
 use crate::AppState;
@@ -64,6 +65,9 @@ pub(crate) struct PublishedVersion {
     /// When it begins and ends. `None` if it cannot be read.
     not_before: Option<u64>,
     expires_at: Option<u64>,
+    /// The prompts on a blocked page as they were signed. Left out if the policy sets none or cannot be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interrupts: Option<Interrupts>,
     pub(crate) comparisons: Vec<VersionComparison>,
     /// Devices that take policies from another moderator's key only, so that this version does not reach them.
     other_key_device_ids: Vec<String>,
@@ -279,6 +283,9 @@ impl ToCompare {
             published_by,
             not_before: new.as_ref().map(|(policy, _)| policy.not_before),
             expires_at: new.as_ref().map(|(policy, _)| policy.expires_at),
+            interrupts: new
+                .as_ref()
+                .and_then(|(policy, _)| policy.interrupts.clone()),
             comparisons: comparisons.collect(),
             other_key_device_ids: self.other_key_device_ids,
         }

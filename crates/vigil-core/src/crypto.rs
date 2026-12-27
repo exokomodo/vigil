@@ -1333,6 +1333,14 @@ mod tests {
                 signed_policy(&excluding(json!(["forum.example.com", "example.org"]))),
             "no word on sites that content analysis leaves out":
                 signed_policy(&replace(policy(json!({})), "local_ai", json!({ "enabled": true }))),
+            "pictures hidden on unknown sites": signed_policy(&policy(json!({
+                "hide_unknown_site_images": true, "known_sites_sha256": "a".repeat(64),
+            }))),
+            "pictures hidden on unknown sites, without a list":
+                signed_policy(&policy(json!({ "hide_unknown_site_images": true, "known_sites_sha256": null }))),
+            "pictures hidden on unknown sites, with a list that nobody can have": signed_policy(&policy(json!({
+                "hide_unknown_site_images": true, "known_sites_sha256": "no digest",
+            }))),
             "image search": signed_policy(&switched_on()),
             "video search, among everything else that a policy has": signed_policy(&complete),
             "neither": signed_policy(&policy(json!({ "block_image_search": false }))),
@@ -1359,6 +1367,10 @@ mod tests {
                 replace(signed_policy(&switched_on()), "payload_jcs", json!(policy_text.replace("true", "false"))),
             "a switch that is text": signed_policy(&policy(json!({ "block_image_search": "yes" }))),
             "a switch that is null": signed_policy(&policy(json!({ "block_video_search": null }))),
+            "a switch for pictures that is text":
+                signed_policy(&policy(json!({ "hide_unknown_site_images": "yes" }))),
+            "a list for pictures that is a number":
+                signed_policy(&policy(json!({ "hide_unknown_site_images": true, "known_sites_sha256": 1 }))),
             "a section that is null": signed_policy(&policy(json!(null))),
             "a version that is text": signed_policy(&replace(switched_on(), "policy_version", json!("7"))),
             "for nobody": signed_policy(&without_user),
@@ -1431,6 +1443,10 @@ mod tests {
             assert_eq!(
                 policy.safesearch.block_video_search,
                 name.starts_with("video search")
+            );
+            assert_eq!(
+                policy.safesearch.hide_unknown_site_images,
+                name.starts_with("pictures hidden")
             );
             let excluded: &[&str] = if name == "sites that content analysis leaves out" {
                 &["forum.example.com", "example.org"]

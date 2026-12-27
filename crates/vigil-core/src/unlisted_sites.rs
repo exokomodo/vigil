@@ -49,7 +49,8 @@ pub const CATEGORY_PAGE_STEP: &str = "page-step";
 pub const CATEGORY_SYSTEM: &str = "system";
 
 /// The categories of hosts that open in both modes, and that nobody should open as a page.
-const HELPER_CATEGORIES: [&str; 3] = [CATEGORY_PAGE_PART, CATEGORY_PAGE_STEP, CATEGORY_SYSTEM];
+pub(crate) const HELPER_CATEGORIES: [&str; 3] =
+    [CATEGORY_PAGE_PART, CATEGORY_PAGE_STEP, CATEGORY_SYSTEM];
 
 /// What a browser may do with a host under a policy with [`UnlistedSites`], if it is the address of a page of its own.
 /// What a page loads is up to the DNS filter.
@@ -140,8 +141,7 @@ pub fn check_unlisted_sites(
     if payload_bytes > MAX_UNLISTED_SITES_POLICY_BYTES {
         return Err(UnlistedSitesError::PolicyTooLarge);
     }
-    let is_lowercase_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
-    if section.list_sha256.len() != 64 || !section.list_sha256.bytes().all(is_lowercase_hex) {
+    if !is_list_digest(&section.list_sha256) {
         return Err(UnlistedSitesError::ListDigest);
     }
     let latest = policy.not_before.saturating_add(MAX_LEARNING_SECS);
@@ -163,6 +163,20 @@ pub fn check_unlisted_sites(
         }
     }
     Ok(())
+}
+
+/// Whether `text` is a SHA-256 digest as 64 hex characters in lowercase.
+pub(crate) fn is_list_digest(text: &str) -> bool {
+    let is_lowercase_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    text.len() == 64 && text.bytes().all(is_lowercase_hex)
+}
+
+impl UnlistedSites {
+    /// Whether this section itself names `name` as a helper host.
+    pub(crate) fn names_helper(&self, name: &str) -> bool {
+        let mut helpers = self.part_hosts.iter().chain(&self.step_hosts);
+        helpers.any(|host| host == name)
+    }
 }
 
 /// Check that a public website can have each helper host of `section`. The lists behind this grow, so it is for signing
@@ -191,9 +205,7 @@ pub(crate) fn why_open(
     }
     let list = known_sites?.view();
     let found = list.lookup_mask(name);
-    let mut helpers = section.part_hosts.iter().chain(&section.step_hosts);
-    if found & list.mask_for_categories(HELPER_CATEGORIES) != 0 || helpers.any(|host| host == name)
-    {
+    if found & list.mask_for_categories(HELPER_CATEGORIES) != 0 || section.names_helper(name) {
         return Some(DecisionReason::HelperHost);
     }
     let is_site = found & list.category_bitmask(CATEGORY_KNOWN_SITE) != 0;
@@ -203,16 +215,18 @@ pub(crate) fn why_open(
 /// What a page at `name` may do, which is normalized and which [`why_open`] or `SafeSearch` says is a helper host.
 ///
 /// What the policy says about the host counts before the list, because the ally signed it for this person. If the list
-/// has it as a step and as something else, it is a part.
+/// has it as a step and as something else, it is a part. A policy that only hides pictures has no `section`.
 pub(crate) fn helper_page(
-    section: &UnlistedSites,
+    section: Option<&UnlistedSites>,
     name: &str,
     known_sites: Option<&Blocklist>,
 ) -> PageHost {
-    let names = |hosts: &[String]| hosts.iter().any(|host| host == name);
-    let is_step = if names(&section.part_hosts) {
+    let names = |hosts: fn(&UnlistedSites) -> &[String]| {
+        section.is_some_and(|section| hosts(section).iter().any(|host| host == name))
+    };
+    let is_step = if names(|section| &section.part_hosts) {
         false
-    } else if names(&section.step_hosts) {
+    } else if names(|section| &section.step_hosts) {
         true
     } else {
         known_sites.is_some_and(|list| {

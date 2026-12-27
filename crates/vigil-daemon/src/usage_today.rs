@@ -19,6 +19,10 @@ pub const DEFAULT_USAGE_SOCKET: &str = "/run/vigil/usage.sock";
 /// samples for a while.
 const MAX_AGE_SECS: u64 = 120;
 
+/// The longest time that the daemon counts without saving it, if it could not be read. It looks every 15 seconds and
+/// saves at the first look after five minutes.
+pub(crate) const MAX_UNSAVED_SECS: u64 = 5 * 60 + 30;
+
 /// Time in the apps of one category.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CategoryTime {
@@ -128,9 +132,29 @@ pub struct UsageDay {
     /// Up to when this counted.
     #[serde(default)]
     until: Option<u64>,
+    /// Whether the foreground could not be read at the last look. Such time is saved only now and then.
+    #[serde(default)]
+    is_unread: bool,
 }
 
 impl UsageDay {
+    /// Whether the foreground could not be read at the last look.
+    #[must_use]
+    pub const fn is_unread(&self) -> bool {
+        self.is_unread
+    }
+
+    /// Up to when this counted, if the foreground could not be read then and nobody stopped the daemon.
+    #[must_use]
+    pub fn unread_until(&self) -> Option<u64> {
+        self.until.filter(|_| self.is_unread)
+    }
+
+    /// The daemon was asked to stop, and saves everything.
+    pub const fn note_stop(&mut self) {
+        self.is_unread = false;
+    }
+
     /// Start again if `now` is on another local day.
     pub fn start(&mut self, now: u64, utc_offset_min: i32) {
         let day = Some(local_day(now, utc_offset_min));
@@ -157,6 +181,7 @@ impl UsageDay {
         };
         *counter = counter.saturating_add(secs.min(since_midnight(now, utc_offset_min)));
         self.until = Some(now);
+        self.is_unread = false;
     }
 
     /// Count the `secs` before `now` for which the foreground could not be read. The local time may be unknown then
@@ -169,6 +194,7 @@ impl UsageDay {
         }
         self.unknown_secs = self.unknown_secs.saturating_add(secs);
         self.until = Some(now);
+        self.is_unread = true;
     }
 
     /// The foreground could be read today.
@@ -177,8 +203,11 @@ impl UsageDay {
     }
 
     /// The daemon starts at `now`. Count the time today since it last counted, but not from before the computer was
-    /// started, `computer_up_secs` ago. If that is not known, the computer may have been on all the time.
+    /// started, `computer_up_secs` ago. If that is not known, the computer may have been on all the time. Before a power
+    /// cut, the foreground may have been unread for a while that was not saved, and that counts too.
     pub fn note_start(&mut self, now: u64, utc_offset_min: i32, computer_up_secs: Option<u64>) {
+        let unsaved = if self.is_unread { MAX_UNSAVED_SECS } else { 0 };
+        let computer_up_secs = computer_up_secs.map(|up| up.saturating_add(unsaved));
         self.start(now, utc_offset_min);
         let since_counted = self
             .until
@@ -567,6 +596,11 @@ mod tests {
             day.note(Some(AppCategory::Games), 15, NOW + 5 * HOUR, 0);
             assert_eq!(day.not_measured_secs(), missed);
         }
+        // The last minutes before a power cut may not have been saved if they could not be read.
+        let mut unread = measured_until_ten();
+        unread.note_unknown(0, NOW - 2 * HOUR, Some(0));
+        unread.note_start(NOW, 0, Some(300));
+        assert_eq!(unread.not_measured_secs(), 300 + MAX_UNSAVED_SECS);
         // Nothing of yesterday.
         let mut day = measured_until_ten();
         day.note_start(NOW + 13 * HOUR, 0, Some(40 * HOUR));

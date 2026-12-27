@@ -251,6 +251,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/assets/limit-rules.js", get(web::limit_rules_js))
         .route("/assets/limits-editor.js", get(web::limits_editor_js))
+        .route("/assets/prompt-rules.js", get(web::prompt_rules_js))
+        .route("/assets/prompts-editor.js", get(web::prompts_editor_js))
+        .route("/assets/rules-file.js", get(web::rules_file_js))
         .route("/assets/publish-rules.js", get(web::publish_rules_js))
         .route("/assets/release-device.js", get(web::release_device_js))
         .route("/assets/release-text.js", get(web::release_text_js))
@@ -1116,24 +1119,22 @@ fn ensure_devices_enforce(
     )))
 }
 
-/// Refuse rules that name a list of known sites that nobody uploaded for this user. A device would keep the older rules
-/// until it is there.
+/// Refuse rules that name a list of known sites that nobody uploaded for this user, to block unlisted sites or to hide
+/// pictures. A device would keep the older rules until it is there.
 fn ensure_known_sites_uploaded(
     state: &AppState,
     policy: &vigil_core::PolicyBundle,
 ) -> Result<(), ApiError> {
-    let Some(section) = &policy.unlisted_sites else {
+    let Some(digest) = policy.known_sites_list() else {
         return Ok(());
     };
-    let uploaded_at = state
-        .db
-        .list_uploaded_at(&policy.user_id, &section.list_sha256)?;
+    let uploaded_at = state.db.list_uploaded_at(&policy.user_id, digest)?;
     if uploaded_at.is_some() {
         return Ok(());
     }
     Err(ApiError::Conflict(
-        "the server does not have the list that unlisted_sites.list_sha256 names. Upload the list for this user \
-         first, then publish the policy"
+        "the server does not have the list of known sites that the policy names, in unlisted_sites.list_sha256 or \
+         safesearch.known_sites_sha256. Upload the list for this user first, then publish the policy"
             .to_owned(),
     ))
 }

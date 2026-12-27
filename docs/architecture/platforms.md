@@ -264,7 +264,7 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
 | Policy section | Linux daemon | Apple and Android shims | Browser extension |
 | --- | --- | --- | --- |
 | `domains` | Yes | Yes | Yes |
-| `safesearch` | Yes, in DNS, without the switches for image and video search | Yes, in DNS, without those switches | Only [those switches](#browser-extension), on Linux |
+| `safesearch` | Yes, in DNS, without the switches for image and video search | Yes, in DNS, without those switches | Only [those switches](#browser-extension), on Linux. No client [hides pictures on unknown sites](./protocol.md#hiding-pictures-on-unknown-sites) yet |
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
@@ -852,7 +852,12 @@ private key and offline secret, the pinned moderator key and release key holders
 force, the latest trusted time, the [uses of single-use grants](./protocol.md#single-use-grants), usage not
 acknowledged yet, and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
 readable by the daemon's user only and stays below about 8 MiB. It is replaced in one step before and after each
-heartbeat, every 15 seconds if something happened, and when the use of a single-use grant begins. A lock lets only one daemon use the directory.
+heartbeat, when the use of a single-use grant begins, and every 15 seconds if something happened. Time in an app, a
+change to an app limit, an event and a DNS lookup are something. While nobody uses the computer, or the foreground cannot be
+read, the looks at it cause a save after five minutes only. If the daemon then ends suddenly, time since the last save
+that nobody used is not known any more, and counts as [not measured](#what-is-left-of-a-daily-limit). If the foreground
+could not be read, the next start reports all time since that save as time that could not be read, without the time
+that the computer was off. A lock lets only one daemon use the directory.
 
 **Journal.** `journal.rs`, with the rules of `crates/vigil-core/src/kept_journal.rs`, keeps the [device journal](./protocol.md#device-journal) in `journal.jsonl` in the same
 directory. Before each heartbeat is sent, the daemon appends the events queued since the last one, the usage if it

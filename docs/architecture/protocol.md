@@ -99,6 +99,46 @@ of the payload when it is off, so a policy without them keeps its bytes, hash an
 fields ignores them. Only the browser extension applies them, and it checks the policy itself
 ([platforms.md](./platforms.md#browser-extension)). The `strict` starter profile turns both on.
 
+### Hiding pictures on unknown sites
+
+Two optional fields in `safesearch` hide pictures on sites that nobody listed or approved, until the ally approves the
+site (#521). Text and links stay. **No client follows them yet**, so signing them changes nothing on a device.
+`vigilctl sign-policy` and the console say so.
+
+| Field | Meaning | Without it |
+| --- | --- | --- |
+| `hide_unknown_site_images` | `true` hides pictures on every site that is neither known nor approved | Pictures stay |
+| `known_sites_sha256` | Digest of a [list of known sites](./platforms.md#the-list-of-known-sites), 64 hex digits in lowercase. It is the kind of list that `unlisted_sites` names, and travels the same way | Pictures are hidden on every site that is not approved |
+
+Each is left out of the payload when it is off, so a policy without them keeps its bytes, hash and signature. They block
+no site, so the policy stays under the `v1` prefix.
+
+`PolicyEvaluator::pictures_at` in `crates/vigil-core/src/hidden_pictures.rs` holds the rule for every client. The first
+line that fits counts:
+
+| Site | Answer | Pictures |
+| --- | --- | --- |
+| In `domains.allow`, or with a grant | `approved` | Stay |
+| Blocked by the other rules | `unknown` | Hidden |
+| In the built-in starter set, which has places to get help | `known` | Stay, also without a list |
+| Any other, if the list is not named, missing or not usable | `list_missing` | Hidden |
+| On the list as a known site, or a host that opens as a step of another site, such as sign-in | `known` | Stay |
+| Any other, and hosts that only deliver parts of other sites | `unknown` | Hidden |
+
+- **One policy names one list.** With [`unlisted_sites`](#unlisted-sites), its `list_sha256` counts for the pictures too.
+- `check_hidden_pictures` refuses a `known_sites_sha256` that is not a digest, that comes with `unlisted_sites`, or that
+  comes without the switch. The server refuses such a policy with 400, and `vigilctl sign-policy` will not sign it. A
+  device does not refuse a signed policy for this.
+- The server answers 409 if [nobody uploaded the list](./server.md#the-list-of-known-sites-comes-first).
+- The comparison of two policies calls hiding pictures tighter, and naming a list where there was none looser.
+
+A client older than the fields accepts the policy and ignores them, so pictures stay there. `strict` does not turn the
+switch on yet.
+
+**Upgrade order:** the server first, then the clients that will follow the fields, then `vigilctl`. A `vigilctl` from
+before the fields warns that it does not know them, and signs the policy without them. An older server stores the
+policy without checking them, does not ask for the list, and may delete the list later as unused.
+
 ### Sites that content analysis leaves out
 
 `local_ai.excluded_sites` is an optional list of sites that content analysis never looks at. An ally can add sites with

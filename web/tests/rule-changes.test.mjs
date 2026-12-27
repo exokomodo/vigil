@@ -44,6 +44,13 @@ test("what was loosened comes first, before what is unknown and what was tighten
   assert.deepEqual(badges(compared([LOOSER, UNCLEAR, TIGHTER])), ["Loosened", "Partly unknown", "Tightened"]);
 });
 
+test("the prompts of a version are named also if there are no earlier rules", () => {
+  const notes = (interrupts) => versionNotes({ ...version(outcome("no_earlier_policy")), interrupts }, label).join(" ");
+  assert.doesNotMatch(notes(undefined), /[Pp]rompts/);
+  assert.match(notes({ steps: ["delay", "block"], delay_seconds: 90 }), /: delay, then block\..* A delay waits 90 seconds\./);
+  assert.match(notes({ steps: [] }), /not ones that Vigil accepts/);
+});
+
 test("a comparison that could not be made is unknown and never no change", () => {
   const cases = ["no_earlier_policy", "unreadable", "too_long", "a_later_outcome", "constructor"].map((name) => outcome(name));
   cases.push({ ...compared([]), changes: undefined }, { ...compared([]), not_compared: undefined });
