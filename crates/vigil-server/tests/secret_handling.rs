@@ -3,16 +3,17 @@
 
 #[path = "support/mdm_signer.rs"]
 mod mdm_signer;
+#[path = "support/test_log.rs"]
+mod test_log;
 
-use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use mdm_signer::{MDM_SIGNATURE, MdmSigner};
+use test_log::TestLog;
 use tower::ServiceExt;
-use tracing::subscriber::DefaultGuard;
 use vigil_core::{DeviceKeypair, ModeratorKeypair, ServerKeypair, xml_unescape};
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
@@ -21,46 +22,16 @@ use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
 const T0: u64 = 1_797_600_000;
+/// Logged at the start of every test, so that a log without it proves nothing.
+const CAPTURING: &str = "capturing";
 const SAM_PHONE: &str = "dev_sam_phone";
 const SAM_UDID: &str = "00008130-0011223344556677";
 const OTHER_UDID: &str = "00008130-7766554433221100";
 
-/// Everything the server wrote to its log while the guard is held.
-#[derive(Clone, Default)]
-struct CapturedLog(Arc<Mutex<Vec<u8>>>);
-
-impl Write for CapturedLog {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("log lock").extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl CapturedLog {
-    fn install(&self) -> DefaultGuard {
-        let writer = self.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish();
-        tracing::subscriber::set_default(subscriber)
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8(self.0.lock().expect("log lock").clone()).expect("utf8 log")
-    }
-}
-
 struct Harness {
     state: Arc<AppState>,
     app: Router,
-    log: CapturedLog,
-    _guard: DefaultGuard,
+    log: TestLog,
     /// Every response body, to search for a secret.
     responses: Mutex<Vec<String>>,
     /// The Apple device identity that signs MDM requests.
@@ -69,15 +40,14 @@ struct Harness {
 
 impl Harness {
     fn new(state: AppState) -> Self {
-        let log = CapturedLog::default();
-        let guard = log.install();
+        let log = TestLog::start();
+        tracing::info!("{CAPTURING}");
         let state = Arc::new(state);
         let app = build_app(Arc::clone(&state));
         Self {
             state,
             app,
             log,
-            _guard: guard,
             responses: Mutex::new(Vec::new()),
             signer: MdmSigner::new(),
         }
@@ -152,7 +122,8 @@ impl Harness {
         let audit = self.state.db.list_audit_log(1_000).expect("audit");
         let audit = serde_json::to_string(&audit).expect("audit json");
         assert!(!audit.contains(secret), "the audit log holds the value");
-        let log = self.log.text();
+        let log = self.log.with_other_threads();
+        assert!(log.contains(CAPTURING), "the log capture saw nothing");
         assert!(!log.contains(secret), "the server log holds the value");
     }
 }
@@ -216,6 +187,8 @@ async fn bootstrap_token_is_read_from_a_header_and_never_repeated() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED);
+    let log = h.log.take();
+    assert!(log.contains("missing or invalid bootstrap token"), "{log}");
 
     h.assert_never_repeated(&token);
     h.assert_never_repeated(&wrong);
@@ -326,6 +299,14 @@ async fn login_secrets_are_read_from_the_body_and_never_repeated() {
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
+    // The password was checked in another thread, and what is logged there is searched too.
+    let elsewhere = "logged in another thread";
+    tokio::task::spawn_blocking(move || tracing::info!("{elsewhere}"))
+        .await
+        .expect("log");
+    assert!(!h.log.take().contains(elsewhere));
+    assert!(h.log.with_other_threads().contains(elsewhere));
+
     h.assert_never_repeated(&code);
     h.assert_never_repeated(&wrong);
     h.assert_never_repeated(&session);
@@ -430,10 +411,10 @@ async fn mdm_secret_is_never_repeated() {
     h.state
         .refusals
         .summarize(&h.state.db, T0 + vigil_server::refusals::WINDOW_SECS + 1);
+    let log = h.log.take();
     assert!(
-        h.log.text().contains("refused an MDM request"),
-        "the log capture saw nothing: {}",
-        h.log.text()
+        log.contains("refused an MDM request"),
+        "the log capture saw nothing: {log}"
     );
 
     h.assert_never_repeated(&secret);
