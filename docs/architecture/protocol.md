@@ -409,7 +409,7 @@ signed twice: once as a heartbeat payload and once as a device request.
 | `counters_since_last` | `dns_queries_total`, `dns_blocked`, `sni_blocked`, `bypass_attempts_blocked` |
 | `events` | Tamper and audit events since the last heartbeat |
 | `usage` | Optional: [time spent in apps](#usage), and limit events. The Linux daemon and the Android app send it |
-| `one_use_grants` | Optional: [whether grants for one use were used](#uses-of-grants). No client sends it yet |
+| `one_use_grants` | Optional: [whether grants for one use were used](#uses-of-grants). The Linux daemon sends it |
 
 ### Events
 
@@ -539,7 +539,11 @@ as not used. A grant that is left out is unknown. The server reads at most 100, 
 device and for which `records_use` holds. An end outside the grant's times counts as the nearest time inside.
 
 An older server refuses a heartbeat with this field. A device therefore sends it only if the server's last answer had
-`"reads_grant_uses": true`. [The server page](./server.md#approvals-for-one-use) says who sees what.
+`"reads_grant_uses": true`.
+
+The Linux daemon names a grant from the heartbeat after the one with which it fetched it, until the server has acknowledged a
+report made after the grant expired. It keeps that list across restarts. Uses that the browser extension began count too, once
+the extension has told the daemon. [The server page](./server.md#approvals-for-one-use) says who sees what.
 
 ### Other users and profiles
 

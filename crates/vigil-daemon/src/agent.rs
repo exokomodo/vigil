@@ -55,6 +55,7 @@ use crate::outbox::{Batch, Outbox};
 use crate::state::{DaemonState, StateError, StateStore};
 use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
 use crate::usage_today::{BudgetToday, UsageDay, UsageToday};
+use crate::use_reports::UseReports;
 
 /// Issuer of the grants that the device makes for an offline code.
 const OFFLINE_ISSUER: &str = "offline_moderator";
@@ -382,6 +383,10 @@ pub struct DaemonAgent {
     start_noted: bool,
     /// The version of the usage report that the server reads, by its last answer, or 0 if it reads none.
     server_usage_version: u32,
+    /// The grants for one use that the server still hears about.
+    use_reports: UseReports,
+    /// Whether the server's last answer said that it reads whether such grants were used.
+    server_reads_grant_uses: bool,
     /// Whether usage changed since it was last written to the journal.
     usage_unjournaled: bool,
     /// The browsers that were last reported as not covered. `None` before the first report.
@@ -531,6 +536,7 @@ impl DaemonAgent {
         agent.unreadable_grants = state.unreadable_grants;
         agent.refused_releases = state.refused_releases;
         agent.refused_policy = state.refused_policy;
+        agent.use_reports = state.use_reports;
         agent.last_heartbeat_ack_at = state.last_heartbeat_ack_at;
         agent.app_limits = state.app_limits;
         agent.usage = state.usage;
@@ -551,9 +557,16 @@ impl DaemonAgent {
         }
         let health = agent.clock.check(monotonic_now_secs, wall_now_unix_ts);
         agent.dns_proxy.set_clock_health(health);
-        agent.pending_events.push(TelemetryEvent {
+        agent.report_restart(health.trusted_now(), stopped_cleanly, saved_at);
+        agent.save(false);
+        Ok(agent)
+    }
+
+    /// Report that the daemon started again at `now`, after it last saved its state at `saved_at`.
+    fn report_restart(&mut self, now: u64, stopped_cleanly: bool, saved_at: u64) {
+        self.pending_events.push(TelemetryEvent {
             event_id: format!("evt_{}", Uuid::new_v4().simple()),
-            ts: health.trusted_now(),
+            ts: now,
             severity: TelemetrySeverity::HighTamper,
             kind: TamperEventKind::DaemonKilledRestarted,
             metadata: serde_json::json!({
@@ -561,8 +574,6 @@ impl DaemonAgent {
                 "last_saved_at": saved_at,
             }),
         });
-        agent.save(false);
-        Ok(agent)
     }
 
     /// Put the saved policy in force after a restart.
@@ -777,6 +788,8 @@ impl DaemonAgent {
             usage_sampled_at: monotonic_now_secs,
             start_noted: false,
             server_usage_version: 0,
+            use_reports: UseReports::default(),
+            server_reads_grant_uses: false,
             usage_unjournaled: false,
             browsers_reported: None,
             extension_reported: None,
@@ -977,6 +990,7 @@ impl DaemonAgent {
         state.unreadable_grants.clone_from(&self.unreadable_grants);
         state.refused_releases.clone_from(&self.refused_releases);
         state.refused_policy.clone_from(&self.refused_policy);
+        state.use_reports.clone_from(&self.use_reports);
         state.last_heartbeat_ack_at = self.last_heartbeat_ack_at;
         state.app_limits.clone_from(&self.app_limits);
         state.usage.clone_from(&self.usage);
@@ -1950,6 +1964,7 @@ impl DaemonAgent {
         self.save(false);
         let records_sent = self.has_measurements();
         let usage = self.usage_to_send(wall_unix_ts);
+        let one_use_grants = self.grant_uses_to_send();
 
         let payload = HeartbeatPayload {
             device_id: self.device_id.clone(),
@@ -1966,14 +1981,15 @@ impl DaemonAgent {
             counters_since_last: self.pending_events.counters_to_send(),
             events: batch.events.clone(),
             usage: usage.clone(),
-            one_use_grants: None,
+            one_use_grants: one_use_grants.clone(),
         };
 
         let answer = match self.post_heartbeat(payload, wall_unix_ts).await {
             Ok(response) => response,
             Err(failure) => {
-                // The server may have been replaced by one that refuses usage.
+                // The server may have been replaced by one that refuses these.
                 self.server_usage_version = 0;
+                self.server_reads_grant_uses = false;
                 if !failure.maybe_recorded {
                     self.heartbeat_seq = seq - 1;
                     self.save(false);
@@ -1992,6 +2008,7 @@ impl DaemonAgent {
                     .send_modify(|state| state.set_time(&hb_resp));
             }
             self.acknowledge_usage(&hb_resp, usage.as_ref(), records_sent, wall_unix_ts);
+            self.acknowledge_grant_uses(&hb_resp, one_use_grants.as_ref(), trusted_now);
         } else {
             self.keep_after_refusal(usage.is_some());
         }
@@ -2095,6 +2112,28 @@ impl DaemonAgent {
                 self.usage_unread &= self.server_usage_version < 2;
             }
             self.app_limits.acknowledge(&sent.events);
+        }
+    }
+
+    /// The grants for one use, and when the use of each ends, if the server reads that.
+    fn grant_uses_to_send(&self) -> Option<BTreeMap<String, Option<u64>>> {
+        let uses = self.dns_proxy.grant_ledger().uses();
+        let report = self.use_reports.to_send(&uses.borrow());
+        report.filter(|_| self.server_reads_grant_uses)
+    }
+
+    /// Note whether the server reads the uses of grants, and forget those in `sent` that need no further report. `now`
+    /// is the trusted time at which `sent` was made.
+    fn acknowledge_grant_uses(
+        &mut self,
+        answer: &HeartbeatResponse,
+        sent: Option<&BTreeMap<String, Option<u64>>>,
+        now: u64,
+    ) {
+        self.server_reads_grant_uses = answer.reads_grant_uses;
+        if let (Some(sent), true) = (sent, answer.reads_grant_uses) {
+            self.use_reports
+                .acknowledge(sent, now.min(answer.server_unix_ts));
         }
     }
 
@@ -2411,7 +2450,8 @@ impl DaemonAgent {
             verified_grants.push(verified.grant);
         }
 
-        if self.unreadable_grants != unreadable {
+        let added = self.use_reports.add(&verified_grants, wall_unix_ts);
+        if added || self.unreadable_grants != unreadable {
             self.unreadable_grants = unreadable;
             self.save(false);
         }
