@@ -16,5 +16,6 @@ class VigilKeepRunningService : DeviceAdminService() {
     override fun onCreate() {
         super.onCreate()
         VigilVpnService.startIfMissing(this)
+        VigilFilterNotice.check(this)
     }
 }

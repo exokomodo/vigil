@@ -794,6 +794,7 @@ cargo build --release -p vigil-daemon
 - `VigilProvisioning.kt` saves the settings from a provisioning QR code made by `vigilctl android-qr`.
 - `VigilUsage.kt` and `VigilUsageAccess.kt` measure time in apps.
 - `VigilKeepRunningService.kt` starts the VPN service again after Android ended the app.
+- `VigilFilterWatch.kt` and `VigilFilterNotice.kt` tell the user when the filter is not running.
 - `VigilOtherProfiles.kt` reports users and profiles that Vigil does not cover.
 - `VigilAppBlocks.kt` and `VigilAndroidApps.kt` suspend the apps that the policy blocks at every hour.
 - `VigilDeviceClient.kt` enrolls the device, sends heartbeats and fetches newer policies. `VigilHeartbeatReceiver.kt` says
@@ -998,7 +999,7 @@ still checks each query and each answer, and the block for the apps stays. The l
   used 25 to 30 MB of memory, and 77 MB with 512 connections open. Speed, memory and battery on a phone are unknown.
 - If Android does not let the VPN service leave Vigil itself out of the tunnel, no relay starts, and the app reports it.
 - The ally gets a `FIREWALL_RULE_TAMPER` event when the relay cannot start or ends all connections because of an error inside. Connections over the
-  limit are in the system log only, because any app that opens many causes that. The user is told of neither: apps say that there is no connection.
+  limit are in the system log only, because any app that opens many causes that. The user is told only when it cannot start. Otherwise apps say that there is no connection.
 - DNS over TCP to the tunnel is not answered. An answer longer than 4,096 bytes is dropped.
 - Tamper events wait in a local preferences file for the next heartbeat, also severe ones. It holds at most 500 entries. When it is full, the mildest are removed first and counted by severity and
   kind, and the next heartbeat says how many. A new entry more severe than `WARN` is on disk before the call returns. Milder entries, and the count of a
@@ -1006,7 +1007,15 @@ still checks each query and each answer, and the block for the apps stays. The l
   time. What follows is counted, and one report a minute says how often. What was counted since the last one is lost if Android ends the app.
 - Some reports are false alarms. The VPN service reports each IPv6 packet as one that it cannot parse, and Android's own attempts at DNS
   over TLS count as attempts to get around the filter.
-- The app has one page, about time in apps. It shows nothing else, such as the state of the filter.
+- **The user is told when the filter is not running**, on the start screen and in a notification that stays until it runs. That is so when
+  there is no tunnel, no policy, or the TCP relay did not start. It appears after 5 seconds, so that a normal start shows nothing. After 3
+  minutes it says to restart the phone, and then to tell the ally. The start screen has a button to try again, and lists what does not work with Vigil yet.
+  Vigil allows itself to show notifications as Device Owner, and the user cannot take that back. The notification can show on the lock screen, so it names no
+  app or website. The ally's reports are the same as without it.
+  - **While the app is not running, it cannot show a new notification.** A phone short of memory can be without internet for half a minute with no
+    word about it.
+  - It is not shown if the phone has no network, if the DNS server does not answer, or if the relay ends connections after an error.
+  - No text says whether emergency calls work in this state. Android's documentation does not say so, as far as we found, and nobody tried it on a phone.
 - The phone keeps no journal (#25). The time in apps that waits to be sent is in one file.
 - The app cannot release a device: nothing clears Device Owner or lifts its locks. The C ABI can verify a release, but
   the app does not call it. It pins the moderator of the QR code as the only release key holder, and a release needs two.
