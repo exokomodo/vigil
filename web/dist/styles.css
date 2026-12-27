@@ -380,6 +380,7 @@ td > .actions { margin-top: 0.5rem; }
   line-height: 1.6;
 }
 
+.form-stack + .details-box { margin-block-start: 1rem; }
 .details-box summary { cursor: pointer; font-weight: 700; margin-block-end: 0.5rem; }
 .support-codes { color: var(--color-text-secondary); font-size: 0.875rem; }
 .support-codes summary { cursor: pointer; }

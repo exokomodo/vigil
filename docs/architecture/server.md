@@ -458,7 +458,8 @@ A password chosen at registration needs at least 15 characters, the minimum that
 where a password is the only factor. It must not be the account's email address. There are no other rules.
 Registration answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
 working. No route changes a password. A signed-in moderator can register another
-one in the console. The [first moderator](./trust-and-keys.md#first-moderator) is registered through the API.
+one in the console. The [first moderator](./trust-and-keys.md#first-moderator) registers with a token, in the console
+or through the API.
 
 #### Asking for access
 

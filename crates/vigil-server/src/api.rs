@@ -231,6 +231,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/device-names.js", get(web::device_names_js))
         .route("/assets/grant-text.js", get(web::grant_text_js))
         .route("/assets/approve-panel.js", get(web::approve_panel_js))
+        .route("/assets/first-account.js", get(web::first_account_js))
         .route("/assets/moderators.js", get(web::moderators_js))
         .route("/assets/readiness.js", get(web::readiness_js))
         .route("/assets/readable.js", get(web::readable_js))

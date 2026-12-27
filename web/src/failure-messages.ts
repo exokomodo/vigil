@@ -345,6 +345,17 @@ const WORDINGS = {
     failed: "It is not known who is there for this person, because it could not be loaded.",
     view: "mod",
   },
+  create_first_account: {
+    failed: "Your account was not created.",
+    noAnswer:
+      "The Vigil server did not answer, so your account may exist already. Check your internet connection, then try to sign in with the new password. If that does not work, create the account again.",
+    secret: true,
+    byStatus: {
+      400: "Your account was not created. Check the public key and the email address, and use a password of at least 15 characters.",
+      401: "Your account was not created. The setup token is not right, was used already, or is too old. Ask the person who runs the server for a new one.",
+      409: "Your account was not created. Somebody already has this email address or public key, or used the setup token a moment ago. If you have an account, sign in with it.",
+    },
+  },
   register_moderator: {
     failed: "The moderator was not registered.",
     view: "mod",

@@ -30,8 +30,8 @@ Decide who runs it:
 - **Two moderators are safer than one.** Vigil cannot reset a moderator's password or replace a lost signing key
   ([Accounts and keys](#accounts-and-keys)).
 
-Some things are manual today. The first moderator's account is created on the command line. Moderators register the others
-in the console. Nobody can change a password. The installation is manual too, unless you use the
+The first moderator creates their account in the console, with a token that you give them. Moderators register the
+others there. Nobody can change a password today. The installation is manual, unless you use the
 [Debian package](#with-the-debian-package) or the [Fedora package](#with-the-fedora-package).
 
 ## 1. Install the server
@@ -420,8 +420,27 @@ which approves rules, and a password, which opens the console. What each one can
 [trust-and-keys.md](./architecture/trust-and-keys.md#who-holds-what).
 
 **The moderator creates the signing key**, on their own device, at `https://vigil.example.org/key-setup`. They save
-the key and send you only the **public key** that the page shows at the end. If they do not want to trust your server
+the key and copy the **public key** that the page shows at the end. If they do not want to trust your server
 with this, they can use [`vigilctl keygen`](./architecture/trust-and-keys.md#moderator-signing-key) instead.
+
+**You give them the setup token.** It is the bootstrap token from step 1. This prints it:
+
+```sh
+sudo cat /etc/vigil-server/bootstrap-token
+```
+
+Give it to the moderator in person or in an encrypted message. Until the account exists, whoever has the token can
+register as the moderator.
+
+**The moderator creates the account**, on their own device. They open `https://vigil.example.org/`, choose **Create your
+account with a setup token**, and enter the token, their name, their public key, their email address and a new password.
+The password cannot be changed later, so it should come from their password manager. You never see it. Then they sign in.
+
+Once they are signed in, the token is worthless. [Remove it](#remove-the-bootstrap-token).
+
+### Register on the command line
+
+This does the same without the console. Skip it if the moderator has an account.
 
 **The moderator types the password.** It needs at least 15 characters and cannot be changed later, so it should come
 from their password manager and you should not see it. Sit together and let them type it.
@@ -452,8 +471,11 @@ jq -n '{email: env.EMAIL, display_name: env.NAME, password: env.PASSWORD,
     -d @- | jq
 ```
 
-It prints the new account, with an ID that starts with `mod_`. The token is now worthless. Remove it, and the
-option that names it:
+It prints the new account, with an ID that starts with `mod_`. The moderator can now sign in to the console.
+
+### Remove the bootstrap token
+
+It works only while there is no moderator. Remove it, and the option that names it:
 
 ```sh
 sudo rm /etc/vigil-server/bootstrap-token
@@ -462,12 +484,10 @@ sudo systemctl daemon-reload
 sudo systemctl restart vigil-server
 ```
 
-The moderator can now sign in to the console.
-
 ### Sign in on the command line
 
-The next steps need a session. **If you come back later in a new terminal**, say first who signs in. Right after
-registering, skip this:
+The moderator can do the next steps in the console. On the command line they need a session. Say first who signs in. If
+you just registered in this terminal, skip this:
 
 ```bash
 SERVER=https://vigil.example.org
@@ -579,8 +599,10 @@ api "/api/v1/mod/users/$USER_ID/login-code" -X POST | jq -r .login_code
 ### Add a second moderator
 
 Do this soon. In the console, use **Other Moderators**: register them, then give them a role for the protected person.
-The rest of this section does the same on the command line. The second moderator creates their own key, as above. Then ask for `EMAIL`, `NAME`, `PUBLIC_KEY` and
-`PASSWORD` again with the first commands of this section, and register them with the first moderator's session:
+The rest of this section does the same on the command line. The second moderator creates their own key, as above. Then
+ask for `EMAIL`, `NAME`, `PUBLIC_KEY` and `PASSWORD` again with the
+[first commands for the command line](#register-on-the-command-line), and register them with the first moderator's
+session:
 
 ```bash
 ANSWER=$(jq -n '{email: env.EMAIL, display_name: env.NAME, password: env.PASSWORD,
@@ -630,8 +652,9 @@ vigilctl organization create --server https://vigil.example.org --operator robin
 `--password-file -` reads the password from standard input, for example from a password manager. The setup token works
 once, within 7 days.
 
-The first moderator of the organization registers with that token as [above](#3-register-the-first-moderator), in a `bash`
-terminal, after the same four questions:
+Give the token to the first moderator of the organization. They create their account with it in the console, as
+[above](#3-register-the-first-moderator). To do that in a `bash` terminal instead, answer the
+[same four questions](#register-on-the-command-line), then run:
 
 ```bash
 read -r -s -p 'Setup token: ' SETUP_TOKEN; echo
@@ -955,7 +978,7 @@ Afterwards:
 - **On a new computer, set up again what no backup holds:** the [daily backup](#5-back-up), the
   [mail account](#add-the-protected-person-and-an-alert-channel) if the server had one, without which nobody gets alerts by
   email, and any option that you had added to the service file. Step 1 also made a new bootstrap token. It is not needed,
-  so remove it with the commands at the end of [Register the first moderator](#3-register-the-first-moderator).
+  so [remove it](#remove-the-bootstrap-token).
 - **Clean up.** Delete `vigil-restored.db`, and once you are sure, `/var/lib/vigil-server.before-restore`.
 
 ## Release a device

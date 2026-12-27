@@ -3,7 +3,7 @@ import { reportFailure } from "./failure-messages.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { canModeratorAct, escapeHtml, namedHtml, roleBadgeHtml, roleLabel } from "./readable.js";
 // MIN_PASSWORD_CHARS in crates/vigil-server/src/login.rs.
-const SHORTEST_PASSWORD = 15;
+export const SHORTEST_PASSWORD = 15;
 const SIGNING_KEY = "That is a signing key, which nobody else may have. It was not sent. Ask for the public key instead, and if somebody sent you their signing key, they have to create a new one.";
 const NOT_A_PUBLIC_KEY = "The public key has 43 letters, digits, hyphens or underscores. The other person finds it on the last step of creating their key.";
 const BAD_PASSWORD = `The password needs at least ${SHORTEST_PASSWORD} characters, and it cannot be the email address.`;
