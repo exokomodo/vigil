@@ -491,16 +491,16 @@ async fn the_names_of_a_learning_week_stay_in_a_file_of_their_own_and_end_with_t
         .finish();
     let _logging = tracing::subscriber::set_default(subscriber);
 
-    let (state, server) = (
-        tempfile::tempdir().expect("state"),
-        tempfile::tempdir().expect("server"),
-    );
+    let tmp = tempfile::tempdir().expect("tempdir");
+    // The daemon makes this one itself.
+    let state = tmp.path().join("state");
+    let server = tempfile::tempdir().expect("server");
     let world = World::on_disk(&server.path().join("vigil.db"), &server.path().join("keys")).await;
     let sites = known("known.test");
     upload(&world, &sites);
     world.store_policy(&learning_policy(&sites), &world.moderator);
 
-    let mut agent = world.enroll(state.path()).await;
+    let mut agent = world.enroll(&state).await;
     for uptime in [60, 120] {
         assert!(opens(&agent, "looked-up-name.test").await);
         assert!(!opens(&agent, "denied.test").await);
@@ -511,13 +511,10 @@ async fn the_names_of_a_learning_week_stay_in_a_file_of_their_own_and_end_with_t
     }
     agent.stop();
     drop(agent);
-    assert_eq!(files_with(state.path(), &NAMES), ["learning-week.json"]);
+    assert_eq!(files_with(&state, &NAMES), ["learning-week.json"]);
 
     // They are there after a restart.
-    let mut agent = world
-        .restart(state.path(), T0 + 180)
-        .await
-        .expect("restart");
+    let mut agent = world.restart(&state, T0 + 180).await.expect("restart");
     let list = learned(&agent);
     assert_eq!(list.sites[0].name, "opened-site.test");
     assert_eq!(list.lookups[0].name, "looked-up-name.test");
@@ -526,7 +523,7 @@ async fn the_names_of_a_learning_week_stay_in_a_file_of_their_own_and_end_with_t
     drop(agent);
 
     // A parser would quote a name that stands where a number belongs.
-    let file = state.path().join("learning-week.json");
+    let file = state.join("learning-week.json");
     let notes = fs::read_to_string(&file).expect("notes");
     let damaged = notes.replacen(
         "\"starts_at\":",
@@ -535,15 +532,12 @@ async fn the_names_of_a_learning_week_stay_in_a_file_of_their_own_and_end_with_t
     );
     assert_ne!(damaged, notes);
     fs::write(&file, damaged).expect("write");
-    let mut agent = world
-        .restart(state.path(), T0 + 240)
-        .await
-        .expect("restart");
+    let mut agent = world.restart(&state, T0 + 240).await.expect("restart");
     let list = learned(&agent);
     assert!(list.sites.is_empty() && list.gaps.contains(&Gap::NotesLost));
     let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
-    assert_eq!((mode(&file), mode(state.path())), (0o600, 0o700));
-    assert_eq!(files_with(state.path(), &NAMES), [""; 0]);
+    assert_eq!((mode(&file), mode(&state)), (0o600, 0o700));
+    assert_eq!(files_with(&state, &NAMES), [""; 0]);
     let _ = agent.dns_proxy().page_host("opened-site.test");
     heartbeat(&world, &mut agent, 60).await;
 
@@ -552,7 +546,7 @@ async fn the_names_of_a_learning_week_stay_in_a_file_of_their_own_and_end_with_t
     deliver(&mut agent).await;
     assert_eq!(agent.active_policy_version(), 2);
     assert!(agent.dns_proxy().learning().week().is_none());
-    assert_eq!(files_with(state.path(), &NAMES), [""; 0]);
+    assert_eq!(files_with(&state, &NAMES), [""; 0]);
     assert_eq!(files_with(server.path(), &NAMES), [""; 0]);
     let log = String::from_utf8(log.0.lock().expect("log").clone()).expect("text");
     assert!(
