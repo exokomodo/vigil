@@ -308,7 +308,7 @@ impl KnownSiteSources {
         let mut list_summaries = Vec::new();
         for (source, text) in category_lists {
             let (rules, summary) = lists.read(source, text)?;
-            denied_rules.extend(rules);
+            denied_rules.extend(rules.patterns());
             list_summaries.push(summary);
         }
         let mut denied = BlocklistBuilder::new();

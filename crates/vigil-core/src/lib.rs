@@ -179,7 +179,7 @@ pub use known_sites::{
 };
 pub use limit_reports::{AppLimitReport, LimitProblemReason};
 pub use list_sources::{
-    ListSource, ListSourceError, ListSourceSummary, ListSources, blocked_help_site,
+    ListCompiler, ListSource, ListSourceError, ListSourceSummary, ListSources, blocked_help_site,
     denied_help_sites, is_help_site, keep_help_sites_open,
 };
 pub use log_chain::{

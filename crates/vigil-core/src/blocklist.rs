@@ -30,7 +30,7 @@
 //!     deduplicated across adjacent exact/wildcard entries sharing the same reverse domain.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
@@ -100,12 +100,28 @@ pub enum BlocklistError {
     InvalidDomain(String),
 }
 
+/// One rule in a [`BlocklistBuilder`]. A list can have a million, so it holds no text of its own.
+#[derive(Debug, Clone, Copy)]
+struct Rule {
+    /// Where the reversed name starts in [`BlocklistBuilder::names`].
+    start: u32,
+    len: u8,
+    kind: u8,
+    /// Bit `1 << i` stands for the category `i` of [`BlocklistBuilder::categories`].
+    categories: u64,
+}
+
 /// Deterministic builder for compiling domain rules into a `lists.blk` binary artifact.
+///
+/// It keeps all names in one buffer, so that a server with little memory can compile a list.
 #[derive(Debug, Default, Clone)]
 pub struct BlocklistBuilder {
-    categories: BTreeSet<String>,
-    /// Keyed by `(reverse_domain, kind)` -> set of category names.
-    rules: BTreeMap<(String, u8), BTreeSet<String>>,
+    /// In the order in which they came.
+    categories: Vec<String>,
+    /// The reversed names of the rules, one after the other.
+    names: Vec<u8>,
+    /// In the order in which they came. The same name and kind can be there more than once.
+    rules: Vec<Rule>,
 }
 
 impl BlocklistBuilder {
@@ -119,17 +135,112 @@ impl BlocklistBuilder {
     ///
     /// # Errors
     ///
-    /// Returns [`BlocklistError::InvalidCategory`] or [`BlocklistError::InvalidDomain`] for invalid input.
+    /// Returns [`BlocklistError::InvalidCategory`] or [`BlocklistError::InvalidDomain`] for invalid input, and
+    /// [`BlocklistError::TooManyCategories`] for the 65th category.
     pub fn add_rule(&mut self, pattern: &str, category: &str) -> Result<(), BlocklistError> {
-        let norm_cat = normalize_category(category)?;
-        let (rev_domain, kind) = normalize_and_reverse_rule(pattern)?;
+        let categories = self.category_bit(category)?;
+        self.add_rule_in(pattern, categories)
+    }
 
-        self.categories.insert(norm_cat.clone());
-        self.rules
-            .entry((rev_domain, kind))
-            .or_default()
-            .insert(norm_cat);
+    /// The bit of a category, which is added if it is new.
+    pub(crate) fn category_bit(&mut self, category: &str) -> Result<u64, BlocklistError> {
+        let name = normalize_category(category)?;
+        let index = if let Some(index) = self.categories.iter().position(|c| *c == name) {
+            index
+        } else if self.categories.len() == MAX_BLOCKLIST_CATEGORIES {
+            return Err(BlocklistError::TooManyCategories(
+                MAX_BLOCKLIST_CATEGORIES + 1,
+            ));
+        } else {
+            self.categories.push(name);
+            self.categories.len() - 1
+        };
+        Ok(1 << index)
+    }
+
+    /// Add a rule under several categories, given as bits from [`Self::category_bit`].
+    pub(crate) fn add_rule_in(
+        &mut self,
+        pattern: &str,
+        categories: u64,
+    ) -> Result<(), BlocklistError> {
+        let (reversed, kind) = normalize_and_reverse_rule(pattern)?;
+        let len = u8::try_from(reversed.len())
+            .map_err(|_| BlocklistError::InvalidDomain(pattern.to_owned()))?;
+        self.push(reversed.as_bytes(), len, kind, categories)
+    }
+
+    fn push(
+        &mut self,
+        reversed: &[u8],
+        len: u8,
+        kind: u8,
+        categories: u64,
+    ) -> Result<(), BlocklistError> {
+        let start = u32::try_from(self.names.len())
+            .map_err(|_| BlocklistError::CorruptLayout("string pool exceeds 4 GiB".to_owned()))?;
+        self.names.extend_from_slice(reversed);
+        self.rules.push(Rule {
+            start,
+            len,
+            kind,
+            categories,
+        });
         Ok(())
+    }
+
+    /// Add every rule of `other`.
+    pub(crate) fn append(&mut self, other: &Self) -> Result<(), BlocklistError> {
+        let mut bits = Vec::with_capacity(other.categories.len());
+        for category in &other.categories {
+            bits.push(self.category_bit(category)?);
+        }
+        self.names.reserve(other.names.len());
+        self.rules.reserve(other.rules.len());
+        for rule in &other.rules {
+            let categories = bits
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| rule.categories & (1 << index) != 0)
+                .fold(0, |all, (_, bit)| all | bit);
+            self.push(other.reversed(rule), rule.len, rule.kind, categories)?;
+        }
+        Ok(())
+    }
+
+    /// The rules as they are written in a list, such as `example.com` and `*.example.com`.
+    pub(crate) fn patterns(&self) -> impl Iterator<Item = String> + '_ {
+        self.rules.iter().map(|rule| {
+            let name = readable_name(self.reversed(rule));
+            if rule.kind == ENTRY_KIND_WILDCARD {
+                format!("*.{name}")
+            } else {
+                name
+            }
+        })
+    }
+
+    fn reversed(&self, rule: &Rule) -> &[u8] {
+        let start = rule.start as usize;
+        &self.names[start..start + usize::from(rule.len)]
+    }
+
+    fn key(&self, rule: &Rule) -> (&[u8], u8) {
+        (self.reversed(rule), rule.kind)
+    }
+
+    /// The places in [`Self::rules`], in the order of a compiled list. Rules with the same name and kind are
+    /// neighbours.
+    fn sorted(&self) -> Result<Vec<u32>, BlocklistError> {
+        let count = u32::try_from(self.rules.len())
+            .map_err(|_| BlocklistError::CorruptLayout("entry count exceeds u32".to_owned()))?;
+        let mut order: Vec<u32> = (0..count).collect();
+        order.sort_unstable_by_key(|&index| self.key(self.rule(index)));
+        Ok(order)
+    }
+
+    fn rule(&self, index: u32) -> &Rule {
+        &self.rules[index as usize]
     }
 
     /// Parse a newline-delimited list of rules using `default_category` when a line has no explicit category.
@@ -189,128 +300,117 @@ impl BlocklistBuilder {
     /// A category without any other rule goes too.
     pub(crate) fn remove_names(&mut self, unwanted: impl Fn(&str) -> bool) -> Vec<String> {
         let mut removed = BTreeSet::new();
-        self.rules.retain(|(reversed, _), _| {
-            let name = Vec::from_iter(reversed.rsplit('.')).join(".");
+        let names = &self.names;
+        self.rules.retain(|rule| {
+            let start = rule.start as usize;
+            let name = readable_name(&names[start..start + usize::from(rule.len)]);
             let keep = !unwanted(&name);
             if !keep {
                 removed.insert(name);
             }
             keep
         });
-        self.categories = self.rules.values().flatten().cloned().collect();
         removed.into_iter().collect()
-    }
-
-    /// Number of unique `(domain, kind)` entries currently queued.
-    #[must_use]
-    pub fn entry_count(&self) -> usize {
-        self.rules.len()
     }
 
     /// Compile into a deterministic `lists.blk` byte vector.
     ///
     /// # Errors
     ///
-    /// Returns [`BlocklistError`] if there are more than 64 categories or the output exceeds `u32` offsets.
+    /// Returns [`BlocklistError`] if the output exceeds `u32` offsets.
     pub fn build(&self) -> Result<Vec<u8>, BlocklistError> {
-        if self.categories.len() > MAX_BLOCKLIST_CATEGORIES {
-            return Err(BlocklistError::TooManyCategories(self.categories.len()));
-        }
+        // The categories that a rule uses, sorted by name.
+        let used = self.rules.iter().fold(0, |all, rule| all | rule.categories);
+        let mut categories: Vec<(&str, usize)> = self
+            .categories
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| used & (1 << index) != 0)
+            .map(|(index, name)| (name.as_str(), index))
+            .collect();
+        categories.sort_unstable();
+        let mask_of = |bits: u64| {
+            let sorted = categories.iter().enumerate();
+            sorted.fold(0u64, |mask, (new, &(_, old))| {
+                mask | (bits >> old & 1) << new
+            })
+        };
 
-        // Build deterministic category table (sorted alphabetically by BTreeSet).
-        let mut cat_to_bit: BTreeMap<&str, u64> = BTreeMap::new();
-        let mut cat_section = Vec::new();
-        for (idx, cat) in self.categories.iter().enumerate() {
-            let bit = 1u64 << idx;
-            cat_to_bit.insert(cat.as_str(), bit);
-            let len_u8 = u8::try_from(cat.len())
-                .map_err(|_| BlocklistError::InvalidCategory(cat.clone()))?;
-            cat_section.push(len_u8);
-            cat_section.extend_from_slice(cat.as_bytes());
-        }
+        // Rules with the same name and kind become one entry. An exact entry and a wildcard share their name.
+        let order = self.sorted()?;
+        let entries = || order.chunk_by(|&a, &b| self.key(self.rule(a)) == self.key(self.rule(b)));
+        let names =
+            order.chunk_by(|&a, &b| self.reversed(self.rule(a)) == self.reversed(self.rule(b)));
+        let names_len: usize = names.map(|same| usize::from(self.rule(same[0]).len)).sum();
+        let entry_count = entries().count();
+        let categories_len: usize = categories.iter().map(|(name, _)| 1 + name.len()).sum();
 
-        // Build sorted entries and deduplicated string pool.
-        let mut entries_section = Vec::with_capacity(self.rules.len() * BLOCKLIST_ENTRY_LEN);
-        let mut strings_section = Vec::with_capacity(self.rules.len() * 20);
-        let mut last_domain: Option<(&str, u32)> = None;
+        let entries_offset = BLOCKLIST_HEADER_LEN + categories_len;
+        let strings_offset = entries_offset + entry_count * BLOCKLIST_ENTRY_LEN;
+        let too_large = |_| BlocklistError::CorruptLayout("the list exceeds 4 GiB".to_owned());
+        let section = |offset: usize| u32::try_from(offset).map_err(too_large);
+        let category_count = u16::try_from(categories.len())
+            .map_err(|_| BlocklistError::TooManyCategories(categories.len()))?;
 
-        for ((rev_domain, kind), cats) in &self.rules {
-            let str_offset = if let Some((prev, prev_off)) = last_domain
-                && prev == rev_domain.as_str()
-            {
-                prev_off
-            } else {
-                let off = u32::try_from(strings_section.len()).map_err(|_| {
-                    BlocklistError::CorruptLayout("string pool exceeds 4 GiB".to_owned())
-                })?;
-                strings_section.extend_from_slice(rev_domain.as_bytes());
-                last_domain = Some((rev_domain.as_str(), off));
-                off
-            };
-
-            let str_len = u8::try_from(rev_domain.len())
-                .map_err(|_| BlocklistError::InvalidDomain(rev_domain.clone()))?;
-
-            let mut mask = 0u64;
-            for cat in cats {
-                if let Some(&bit) = cat_to_bit.get(cat.as_str()) {
-                    mask |= bit;
-                }
-            }
-
-            entries_section.extend_from_slice(&str_offset.to_le_bytes());
-            entries_section.push(str_len);
-            entries_section.push(*kind);
-            entries_section.extend_from_slice(&mask.to_le_bytes());
-        }
-
-        let category_count = u16::try_from(self.categories.len())
-            .map_err(|_| BlocklistError::TooManyCategories(self.categories.len()))?;
-        let entry_count = u32::try_from(self.rules.len())
-            .map_err(|_| BlocklistError::CorruptLayout("entry count exceeds u32".to_owned()))?;
-        let categories_offset = u32::try_from(BLOCKLIST_HEADER_LEN).unwrap_or(64);
-        let entries_offset = categories_offset
-            .checked_add(u32::try_from(cat_section.len()).map_err(|_| {
-                BlocklistError::CorruptLayout("category section exceeds u32".to_owned())
-            })?)
-            .ok_or_else(|| BlocklistError::CorruptLayout("entries_offset overflow".to_owned()))?;
-        let strings_offset = entries_offset
-            .checked_add(u32::try_from(entries_section.len()).map_err(|_| {
-                BlocklistError::CorruptLayout("entries section exceeds u32".to_owned())
-            })?)
-            .ok_or_else(|| BlocklistError::CorruptLayout("strings_offset overflow".to_owned()))?;
-
-        // Compute payload SHA-256 over everything following the 64-byte header.
-        let mut hasher = Sha256::new();
-        hasher.update(&cat_section);
-        hasher.update(&entries_section);
-        hasher.update(&strings_section);
-        let digest: [u8; 32] = hasher.finalize().into();
-
-        let total_len = BLOCKLIST_HEADER_LEN
-            + cat_section.len()
-            + entries_section.len()
-            + strings_section.len();
-        let mut out = Vec::with_capacity(total_len);
-
-        // Header (64 bytes)
+        // Everything goes into one buffer of the right size.
+        let mut out = Vec::with_capacity(strings_offset + names_len);
         out.extend_from_slice(&BLOCKLIST_MAGIC);
         out.extend_from_slice(&category_count.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&entry_count.to_le_bytes());
-        out.extend_from_slice(&categories_offset.to_le_bytes());
-        out.extend_from_slice(&entries_offset.to_le_bytes());
-        out.extend_from_slice(&strings_offset.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&digest);
-        debug_assert_eq!(out.len(), BLOCKLIST_HEADER_LEN);
+        out.extend_from_slice(&section(entry_count)?.to_le_bytes());
+        out.extend_from_slice(&section(BLOCKLIST_HEADER_LEN)?.to_le_bytes());
+        out.extend_from_slice(&section(entries_offset)?.to_le_bytes());
+        out.extend_from_slice(&section(strings_offset)?.to_le_bytes());
+        // Four reserved bytes, and the digest, which is known at the end.
+        out.resize(BLOCKLIST_HEADER_LEN, 0);
 
-        // Payload sections
-        out.extend_from_slice(&cat_section);
-        out.extend_from_slice(&entries_section);
-        out.extend_from_slice(&strings_section);
+        for (name, _) in &categories {
+            let len = u8::try_from(name.len())
+                .map_err(|_| BlocklistError::InvalidCategory((*name).to_owned()))?;
+            out.push(len);
+            out.extend_from_slice(name.as_bytes());
+        }
+
+        let mut strings_len = 0;
+        let mut previous: Option<(&[u8], u32)> = None;
+        for same in entries() {
+            let rule = self.rule(same[0]);
+            let name = self.reversed(rule);
+            let start = match previous {
+                Some((previous, start)) if previous == name => start,
+                _ => {
+                    let start = section(strings_len)?;
+                    strings_len += name.len();
+                    start
+                }
+            };
+            previous = Some((name, start));
+            let bits = same.iter().fold(0, |all, &i| all | self.rule(i).categories);
+            out.extend_from_slice(&start.to_le_bytes());
+            out.push(rule.len);
+            out.push(rule.kind);
+            out.extend_from_slice(&mask_of(bits).to_le_bytes());
+        }
+
+        let mut previous: Option<&[u8]> = None;
+        for &index in &order {
+            let name = self.reversed(self.rule(index));
+            if previous != Some(name) {
+                out.extend_from_slice(name);
+            }
+            previous = Some(name);
+        }
+
+        let digest: [u8; 32] = Sha256::digest(&out[BLOCKLIST_HEADER_LEN..]).into();
+        out[32..BLOCKLIST_HEADER_LEN].copy_from_slice(&digest);
         Ok(out)
     }
+}
+
+/// The name of a site from its reversed labels.
+fn readable_name(reversed: &[u8]) -> String {
+    let reversed = String::from_utf8_lossy(reversed);
+    Vec::from_iter(reversed.rsplit('.')).join(".")
 }
 
 /// Zero-copy, zero-allocation query view over a verified `lists.blk` byte slice.
@@ -569,19 +669,19 @@ impl<'a> BlocklistRef<'a> {
         };
         let rev = &rev_buf[..rev_len];
 
-        let mut mask = 0u64;
+        // An exact match on the full domain, and wildcards.
+        self.binary_search_entry(rev, ENTRY_KIND_EXACT).unwrap_or(0) | self.wildcard_mask(rev)
+    }
 
-        // 1. Exact match on full domain.
-        if let Some(m) = self.binary_search_entry(rev, ENTRY_KIND_EXACT) {
-            mask |= m;
-        }
-        // 2. Wildcard match on bare domain itself (`*.example.test` covers `example.test`).
-        if let Some(m) = self.binary_search_entry(rev, ENTRY_KIND_WILDCARD) {
-            mask |= m;
-        }
+    /// The categories of the wildcard entries that cover a reversed name and everything below it.
+    fn wildcard_mask(&self, rev: &[u8]) -> u64 {
+        // `*.example.test` covers `example.test` itself.
+        let mut mask = self
+            .binary_search_entry(rev, ENTRY_KIND_WILDCARD)
+            .unwrap_or(0);
 
-        // 3. Wildcard matches on every parent domain prefix in reverse-label order.
-        //    For `test.explicit-mirror.sub`, parent prefixes are `test` and `test.explicit-mirror`.
+        // Every parent domain prefix in reverse-label order.
+        // For `test.explicit-mirror.sub`, parent prefixes are `test` and `test.explicit-mirror`.
         for (idx, &byte) in rev.iter().enumerate() {
             if byte == b'.'
                 && idx > 0
@@ -592,6 +692,47 @@ impl<'a> BlocklistRef<'a> {
         }
 
         mask
+    }
+
+    /// The number of entries in each of [`Self::categories`], in the same order.
+    #[must_use]
+    pub fn entries_per_category(&self) -> Vec<usize> {
+        self.count_per_category(|_, _, categories| categories)
+    }
+
+    /// For each of [`Self::categories`], how many of its entries `other` does not block in that category. An entry
+    /// counts as blocked if another one covers it, such as `*.example.test` for `www.example.test`.
+    #[must_use]
+    pub fn entries_missing_in(&self, other: &BlocklistRef<'_>) -> Vec<usize> {
+        let theirs: Vec<u64> = self
+            .categories()
+            .iter()
+            .map(|category| other.category_bitmask(category))
+            .collect();
+        self.count_per_category(|reversed, kind, categories| {
+            let mut found = other.wildcard_mask(reversed);
+            if kind == ENTRY_KIND_EXACT {
+                found |= other
+                    .binary_search_entry(reversed, ENTRY_KIND_EXACT)
+                    .unwrap_or(0);
+            }
+            let covered = theirs.iter().enumerate();
+            let covered = covered.filter(|(_, their)| found & **their != 0);
+            covered.fold(categories, |missing, (index, _)| missing & !(1 << index))
+        })
+    }
+
+    /// Count the entries by the categories that `counted` returns for the name, the kind and the categories of each.
+    fn count_per_category(&self, counted: impl Fn(&[u8], u8, u64) -> u64) -> Vec<usize> {
+        let mut counts = vec![0; self.category_count];
+        for index in 0..self.entry_count {
+            let (reversed, kind, categories) = self.entry_key_and_mask(index);
+            let categories = counted(reversed, kind, categories);
+            for (category, count) in counts.iter_mut().enumerate() {
+                *count += usize::from(categories & (1 << category) != 0);
+            }
+        }
+        counts
     }
 
     /// Return the first denied category name matching `domain` under `denied_mask` with
@@ -1135,6 +1276,100 @@ mod tests {
                 .payload_sha256_hex(),
             "a04754415f2e0d315b3453e5b5bacc52e752b040f5d90083e3245254bdee4ac0"
         );
+    }
+
+    fn list_of(rules: &[(&str, &str)]) -> Vec<u8> {
+        let mut builder = BlocklistBuilder::new();
+        for (rule, category) in rules {
+            builder.add_rule(rule, category).expect("rule");
+        }
+        builder.build().expect("build")
+    }
+
+    #[test]
+    fn the_order_of_the_rules_and_repeated_ones_change_nothing() {
+        let rules = [
+            ("b.test", "gambling"),
+            ("*.a.test", "adult"),
+            ("a.test", "gambling"),
+            ("www.a.test", "adult"),
+            ("a.test", "adult"),
+        ];
+        let once = list_of(&rules);
+        let mut again = rules.to_vec();
+        again.reverse();
+        again.extend(rules);
+        assert_eq!(list_of(&again), once);
+        let list = BlocklistRef::parse(&once).expect("parse");
+        assert_eq!(list.entry_count(), 4);
+        assert_eq!(list.lookup_mask("a.test").count_ones(), 2);
+    }
+
+    #[test]
+    fn joined_builders_make_the_same_list_as_one() {
+        let (first, second) = (
+            [("a.test", "z"), ("*.b.test", "y")],
+            [("a.test", "x"), ("c.test", "z")],
+        );
+        let builder = |rules: &[(&str, &str)]| {
+            let mut builder = BlocklistBuilder::new();
+            for (rule, category) in rules {
+                builder.add_rule(rule, category).expect("rule");
+            }
+            builder
+        };
+        let mut joined = builder(&first);
+        joined.append(&builder(&second)).expect("append");
+        assert_eq!(
+            joined.build().expect("build"),
+            list_of(&[first, second].concat())
+        );
+        let patterns: Vec<String> = joined.patterns().collect();
+        assert_eq!(patterns, ["a.test", "*.b.test", "a.test", "c.test"]);
+    }
+
+    #[test]
+    fn a_65th_category_is_refused() {
+        let mut builder = BlocklistBuilder::new();
+        for number in 0..MAX_BLOCKLIST_CATEGORIES {
+            builder
+                .add_rule("a.test", &format!("category-{number}"))
+                .expect("rule");
+        }
+        let bytes = builder.build().expect("build");
+        let list = BlocklistRef::parse(&bytes).expect("parse");
+        assert_eq!(list.lookup_mask("a.test"), u64::MAX);
+        assert_eq!(
+            builder.add_rule("a.test", "one-more"),
+            Err(BlocklistError::TooManyCategories(65))
+        );
+    }
+
+    #[test]
+    fn two_lists_are_compared_by_what_they_block() {
+        let old = list_of(&[
+            ("*.a.test", "adult"),
+            ("*.wide.test", "adult"),
+            ("moved.test", "adult"),
+            ("bet.test", "gambling"),
+            ("x.bet.test", "gambling"),
+        ]);
+        let new = list_of(&[
+            ("*.a.test", "adult"),
+            ("wide.test", "adult"),
+            ("moved.test", "gambling"),
+            ("*.bet.test", "gambling"),
+            ("chat.test", "social"),
+        ]);
+        let [old, new] = [&old, &new].map(|bytes| BlocklistRef::parse(bytes).expect("parse"));
+        assert_eq!(old.categories(), ["adult", "gambling"]);
+        assert_eq!(old.entries_per_category(), [3, 2]);
+        // `wide.test` covers less than `*.wide.test`, and `*.bet.test` covers both of the old entries.
+        assert_eq!(old.entries_missing_in(&new), [2, 0]);
+        assert_eq!(new.categories(), ["adult", "gambling", "social"]);
+        assert_eq!(new.entries_per_category(), [2, 2, 1]);
+        assert_eq!(new.entries_missing_in(&old), [0, 2, 1]);
+        assert_eq!(new.entries_missing_in(&new), [0, 0, 0]);
     }
 
     #[test]
