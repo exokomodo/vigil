@@ -38,15 +38,17 @@ browser_ext: &browser_ext
   - browser-ext/**
   - scripts/e2e/extension.*
   # The tests compare the search terms, the places to get help, the search engines, the categories
-  # of websites and the checks of grants with these.
+  # of websites, the checks of grants and what content analysis leaves out with these.
   - data/explicit-terms.toml
   - data/list-sources.toml
+  - data/page-exclusions.toml
   - data/safesearch.toml
   - data/site-categories.toml
   - crates/vigil-core/testdata/explicit_searches.json
   - crates/vigil-core/testdata/gambling_searches.json
   - crates/vigil-core/testdata/search_addresses.json
   - crates/vigil-core/testdata/browser_grants_kat.json
+  - crates/vigil-core/testdata/page_exclusions_kat.json
   - crates/vigil-core/testdata/unlisted_sites_kat.json
 web:
   - *browser_ext

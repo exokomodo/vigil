@@ -441,6 +441,8 @@ field EvaluateUrlResponse.normalized_path: String
 field EvaluateUrlResponse.reason: String
 field EvidenceLine.said: String
 field EvidenceLine.signal: String
+field Exclusions.host_labels: BTreeMap<String, NotAnalysed>
+field Exclusions.network_names: Vec<String>
 field FetchSummary.categories_without_sites: Vec<String>
 field FetchSummary.out: String
 field FetchSummary.payload_sha256: String
@@ -448,6 +450,9 @@ field FfiError.code: Option<&'static str>
 field FfiError.message: String
 field FfiError.tamper_metadata: Option<serde_json::Value>
 field FfiOkEnvelope.data: T
+field FieldWords.autocomplete: Vec<String>
+field FieldWords.parts: Vec<String>
+field FieldWords.words: Vec<String>
 field FinishDeviceRequest.device_id: String
 field FinishDeviceRequest.device_pk_b64: String
 field FinishDeviceRequest.signature_b64: String
@@ -749,6 +754,7 @@ field SignedLogCheckpoint.payload_jcs: String
 field SignedLogCheckpoint.server_pk_b64: String
 field SignedLogCheckpoint.signature_ed25519: String
 field Since.denied: Option<Decision>
+field SiteList.sites: Vec<String>
 field SmtpConfig.from: String
 field SmtpConfig.host: String
 field SmtpConfig.password: Option<String>

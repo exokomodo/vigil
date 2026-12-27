@@ -49,6 +49,24 @@ Before any screen frame is captured or passed to a `VisionClassifier`, `Sensitiv
 5. **OS Lock Screens & Authentication Prompts (hardcoded baseline):** `loginwindow`, `LocalAuthentication`, `keyguard`, `swaylock`, `hyprlock`, `gnome-screensaver`, `winlogon`, `logonui`, `credentialui`.
 6. **Policy-Extensible Exclusions (`local_ai.extra_excluded_apps`):** Merged **additively** on top of the hardcoded baseline. No Moderator policy can disable or remove baseline exclusions.
 
+### 2.1 Web pages that are never looked at
+
+One rule says whether a page may be analysed at all, before anything of it is read. **Nothing calls it yet**, because no client analyses pages. It is `check_may_analyse` in `crates/vigil-core/src/page_exclusions.rs` and `judgePage` in `browser-ext/src/page-exclusions.ts`, and both are tested with the same examples. When the rule cannot decide, the answer is no.
+
+| Left out | How it is recognised |
+| --- | --- |
+| Banking, payment and insurance, health, password managers, messages and web mail, places to get help | The names in [`data/page-exclusions.toml`](../data/page-exclusions.toml), which says where each list comes from, and the places to get help in `data/list-sources.toml`. Also the first part of a host such as `mail.example.com` or `mychart.example.org` |
+| The home network | IP addresses, names without a dot, names such as `.local` and `.lan`, and the names that common routers use |
+| The browser's own pages | Every address that does not begin with `http://` or `https://` |
+| Pages that show a field for a password, a payment or a one-time code | The `type`, `autocomplete` and name of the fields, and visible frames of payment services |
+| Sites that an ally adds | The caller passes the list from the signed policy. It only adds |
+
+- **The lists cannot be complete.** A small bank or clinic that nobody listed is left out only when its page shows such a field.
+- A field counts unless it is known to be hidden. An address, a list of fields or a list of sites that is not known makes the answer no.
+- The reason for leaving out a page says something about the person, so it must not leave the device.
+- Whoever calls the rule has to ask again when the page changes its address or its fields.
+- [Reports about time](./architecture/protocol.md#usage) keep a short list of their own. This one does not change them.
+
 ---
 
 ## 3. Resource Budgeting & False-Positive Resistance
