@@ -115,6 +115,19 @@ pub fn check_may_analyse(
     Ok(())
 }
 
+/// What kind of private site `host` is, such as a bank, or `None` for any other. A name that cannot be judged counts as
+/// private.
+///
+/// For a list of sites on the user's own screen, so that such a site is not named before they ask for it. As
+/// [`NotAnalysed`] says, the answer stays on the device.
+#[must_use]
+pub fn private_site(host: &str) -> Option<NotAnalysed> {
+    match Address::read(&format!("https://{host}/")) {
+        Ok(address) => address.private_kind(),
+        Err(kind) => Some(kind),
+    }
+}
+
 #[derive(Deserialize)]
 struct Exclusions {
     network_names: Vec<String>,
@@ -380,5 +393,20 @@ mod tests {
             }
         }
         assert!(seen.len() > 1_000);
+    }
+
+    #[test]
+    fn private_sites_are_told_from_others_by_their_name() {
+        for (host, kind) in [
+            ("paypal.com", Some(NotAnalysed::Finance)),
+            ("www.paypal.com", Some(NotAnalysed::Finance)),
+            ("mail.example.org", Some(NotAnalysed::Messaging)),
+            ("988lifeline.org", Some(NotAnalysed::Help)),
+            ("192.168.1.1", Some(NotAnalysed::HomeNetwork)),
+            ("", Some(NotAnalysed::Unknown)),
+            ("club.example.org", None),
+        ] {
+            assert_eq!(private_site(host), kind, "{host}");
+        }
     }
 }

@@ -315,6 +315,8 @@ mod socket {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{UnixListener, UnixStream};
     use tokio::process::Command;
@@ -358,16 +360,37 @@ mod socket {
         name: String,
         today: watch::Receiver<Option<UsageToday>>,
     ) {
+        let answer = |allowed| answer(allowed, &today);
+        offer_to_account(&path, &name, "usage-today", answer).await;
+    }
+
+    fn answer(allowed: bool, today: &watch::Receiver<Option<UsageToday>>) -> UsageAnswer {
+        if !allowed {
+            return UsageAnswer::Refused;
+        }
+        let today = today.borrow().clone();
+        today.map_or(UsageAnswer::NotKnown, UsageAnswer::Today)
+    }
+
+    /// Listen at `path` for `command`, once this computer knows the account `name`. `answer` is told whether that
+    /// account or root asks.
+    pub(crate) async fn offer_to_account<A: Serialize>(
+        path: &Path,
+        name: &str,
+        command: &str,
+        answer: impl Fn(bool) -> A,
+    ) {
         loop {
-            let opened = match account_id(&name).await {
-                Ok(account) => listen(&path).map(|listener| (listener, account)),
+            let opened = match account_id(name).await {
+                Ok(account) => listen(path).map(|listener| (listener, account)),
                 Err(err) => Err(err),
             };
             match opened {
-                Ok((listener, account)) => return serve_usage(listener, account, today).await,
+                Ok((listener, account)) => return serve_account(listener, account, answer).await,
                 Err(err) => tracing::warn!(
                     error = %err,
-                    "no socket for the usage of today yet; `vigil-daemon usage-today` does not work"
+                    command,
+                    "no socket for this command of `vigil-daemon` yet, so it does not work"
                 ),
             }
             tokio::time::sleep(LOOKUP_RETRY).await;
@@ -381,10 +404,18 @@ mod socket {
         account: u32,
         today: watch::Receiver<Option<UsageToday>>,
     ) {
+        serve_account(listener, account, |allowed| answer(allowed, &today)).await;
+    }
+
+    async fn serve_account<A: Serialize>(
+        listener: UnixListener,
+        account: u32,
+        answer: impl Fn(bool) -> A,
+    ) {
         loop {
-            // One after the other: an answer fits in the buffer of the socket, so nobody holds up the next.
+            // One after the other. Nobody holds up the next for longer than the patience of `reply`.
             let answered = match listener.accept().await {
-                Ok((stream, _)) => answer(stream, account, &today).await,
+                Ok((stream, _)) => reply(stream, account, &answer).await,
                 Err(err) => {
                     // Often too many open files, which passes.
                     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -392,24 +423,18 @@ mod socket {
                 }
             };
             if let Err(err) = answered {
-                tracing::debug!(error = %err, "could not answer who asked for the usage of today");
+                tracing::debug!(error = %err, "could not answer who asked on a local socket");
             }
         }
     }
 
-    async fn answer(
+    async fn reply<A: Serialize>(
         mut stream: UnixStream,
         account: u32,
-        today: &watch::Receiver<Option<UsageToday>>,
+        answer: &impl Fn(bool) -> A,
     ) -> io::Result<()> {
         let asking = stream.peer_cred()?.uid();
-        let answer = if asking != account && asking != 0 {
-            UsageAnswer::Refused
-        } else {
-            let today = today.borrow().clone();
-            today.map_or(UsageAnswer::NotKnown, UsageAnswer::Today)
-        };
-        let json = serde_json::to_vec(&answer)?;
+        let json = serde_json::to_vec(&answer(asking == account || asking == 0))?;
         timeout(PATIENCE, stream.write_all(&json)).await?
     }
 
@@ -419,6 +444,11 @@ mod socket {
     ///
     /// Returns [`io::Error`] if no daemon answers there in time, or not as expected.
     pub async fn ask_usage(path: &Path) -> io::Result<UsageAnswer> {
+        ask(path).await
+    }
+
+    /// Ask what [`offer_to_account`] answers at `path`.
+    pub(crate) async fn ask<A: DeserializeOwned>(path: &Path) -> io::Result<A> {
         let ask = async {
             let stream = UnixStream::connect(path).await?;
             let mut json = Vec::new();
@@ -431,6 +461,8 @@ mod socket {
 
 #[cfg(unix)]
 pub use socket::{account_id, ask_usage, offer_usage, serve_usage};
+#[cfg(unix)]
+pub(crate) use socket::{ask, offer_to_account};
 
 #[cfg(test)]
 mod tests {

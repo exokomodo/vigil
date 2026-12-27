@@ -240,7 +240,8 @@ of numbers is on no list. Without the section there is no answer.
 The Linux daemon answers this for the browser extension over [their local socket](./platforms.md#unlisted-sites). The
 extension sends `{ "host": "img.example" }` and gets `{ "host": "img.example", "page": "part" }`, with `null` for no
 answer. It may ask only after a message with `"answers_hosts": true`, because an older daemon ends the connection over a
-message that it does not know, or over a name of more than 253 bytes. The answer is not signed. It may be a reason to block a page, and never one to open a page
+message that it does not know, or over a name of more than 253 bytes. Before `starts_at`, `page_host_after_learning` says
+what the answer will be once the week is over, for the [notes on the device](./platforms.md#the-learning-week). The answer is not signed. It may be a reason to block a page, and never one to open a page
 that something else blocks.
 
 #### Signing it

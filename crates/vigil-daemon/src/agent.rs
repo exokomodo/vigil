@@ -50,6 +50,7 @@ use crate::grant_ledger::GrantLedger;
 use crate::health::people_lack_root;
 use crate::held_process::FrontProcess;
 use crate::journal::{Journal, MAX_JOURNAL_BYTES};
+use crate::learning::DeviceNow;
 use crate::limit_watch::{ForegroundRead, LimitWatch, has_strict_rules, limit_that_denied};
 use crate::outbox::{Batch, Outbox};
 use crate::state::{DaemonState, StateError, StateStore};
@@ -571,6 +572,7 @@ impl DaemonAgent {
         envelope: SignedEnvelope,
         wall_now_unix_ts: u64,
     ) -> Result<(), DaemonError> {
+        self.dns_proxy.learning().resume();
         // Verified again, because the file is only as trustworthy as the disk. A policy whose
         // validity ended stays in force until the next one, as it does without a restart.
         let verified = match self.check_policy(&envelope, None) {
@@ -840,6 +842,12 @@ impl DaemonAgent {
             .load(&verified.policy, self.store.as_deref(), now);
         self.remove_unused_lists(&verified.policy);
         self.pending_events.extend(events);
+        self.dns_proxy.learning().follow(
+            &verified.policy,
+            &self.device_id,
+            self.store.as_deref(),
+            now,
+        );
         self.dns_proxy
             .update_policy(verified.policy.clone(), self.active_grants.clone(), lists);
         self.active_policy_sha256 = verified.payload_sha256_hex;
@@ -1598,8 +1606,49 @@ impl DaemonAgent {
         self.save(false);
     }
 
+    /// Save the notes of the learning week, and what they miss. `look` is `None` if nobody asked for the extension to
+    /// be looked for. The computer was started `computer_up_secs` ago, if that is known.
+    pub fn save_learning_notes(
+        &self,
+        look: Option<&ExtensionLook>,
+        computer_up_secs: Option<u64>,
+        wall_unix_ts: u64,
+        monotonic_secs: u64,
+    ) {
+        let health = self.clock.clone().check(monotonic_secs, wall_unix_ts);
+        let now = health.trusted_now();
+        let section = self
+            .active_policy
+            .as_ref()
+            .and_then(|p| p.unlisted_sites.as_ref());
+        if section.is_some_and(|section| section.starts_at.is_some()) {
+            // So that the week ends on time and not with the next heartbeat, which reports a wrong clock.
+            self.dns_proxy.set_clock_health(health);
+        }
+        // A single-use grant opens only what nothing else does, so what it opens is noted as ever.
+        let pauses = |grant: &UnlockGrant| {
+            matches!(
+                grant.scope,
+                GrantScope::PauseFiltering | GrantScope::CaptivePortalBypass
+            ) && !records_use(grant)
+                && (grant.not_before..grant.expires_at).contains(&now)
+        };
+        let moment = DeviceNow {
+            now,
+            clock_trusted: !health.is_tampered(),
+            paused: self.active_grants.iter().any(pauses),
+            computer_up_secs,
+        };
+        let learning = self.dns_proxy.learning();
+        learning.check(&moment, look);
+        learning.save(self.store.as_deref(), now);
+    }
+
     /// Save everything because the daemon was asked to stop.
     pub fn stop(&mut self) {
+        self.dns_proxy
+            .learning()
+            .save(self.store.as_deref(), self.clock.high_water_unix_ts());
         self.collect_telemetry();
         self.save(true);
     }
@@ -2581,6 +2630,7 @@ impl DaemonAgent {
     fn end_enforcement(&mut self) -> Result<(), DaemonError> {
         self.firewall.clean_teardown()?;
         self.dns_proxy.stop_filtering();
+        self.dns_proxy.learning().forget(self.store.as_deref());
         self.unenrolled = true;
         Ok(())
     }

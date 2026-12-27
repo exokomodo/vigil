@@ -37,6 +37,10 @@ const NOT_COUNTED_SUFFIX: &str = ".release-not-counted";
 /// Start of the name of a category list that the server delivered.
 const LIST_FILE_PREFIX: &str = "category-list-";
 
+/// What was noted in the learning week. See [`crate::learning`].
+const LEARNING_FILE: &str = "learning-week.json";
+const TEMPORARY_LEARNING_FILE: &str = "learning-week.json.tmp";
+
 const TEMPORARY_LIST_FILE: &str = "category-list.tmp";
 const LOCK_FILE: &str = "lock";
 
@@ -392,6 +396,49 @@ impl StateStore {
         Ok(())
     }
 
+    /// Read the notes of the learning week. `None` means that there are none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::Io`] if they exist and cannot be read.
+    pub fn load_learning_notes(&self) -> Result<Option<Vec<u8>>, StateError> {
+        let path = self.dir.join(LEARNING_FILE);
+        match fs::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_error(&path, e)),
+        }
+    }
+
+    /// Keep the notes of the learning week, in a file that only the daemon's account can read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::Io`] if the file cannot be written.
+    pub fn save_learning_notes(&self, json: serde_json::Result<Vec<u8>>) -> Result<(), StateError> {
+        json.map_err(io::Error::from)
+            .and_then(|bytes| {
+                replace_file(&self.dir, LEARNING_FILE, TEMPORARY_LEARNING_FILE, &bytes)
+            })
+            .map_err(|e| io_error(&self.dir.join(LEARNING_FILE), e))
+    }
+
+    /// Remove the notes of the learning week, also those that a crash left half written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::Io`] if a file exists and cannot be removed.
+    pub fn remove_learning_notes(&self) -> Result<(), StateError> {
+        for name in [LEARNING_FILE, TEMPORARY_LEARNING_FILE] {
+            let path = self.dir.join(name);
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_error(&path, e)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Keep the proof of a release that was just verified.
     ///
     /// # Errors
@@ -430,6 +477,7 @@ impl StateStore {
                 _ => {}
             }
         }
+        self.remove_learning_notes()?;
         self.remove_category_lists_except(&[])?;
         sync_dir(&self.dir).map_err(|e| io_error(&self.dir, e))
     }

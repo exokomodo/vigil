@@ -154,6 +154,11 @@ impl ExtensionLook {
     }
 }
 
+/// The browsers that the extension can be set up in.
+pub(crate) fn known_browsers() -> impl Iterator<Item = &'static str> {
+    BROWSERS.iter().map(|(name, _)| *name)
+}
+
 /// Remembers how long each running browser has been without the extension.
 #[derive(Debug, Default)]
 pub struct ExtensionWatch {

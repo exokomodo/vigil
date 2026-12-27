@@ -28,6 +28,7 @@
 //! - What `vigil-daemon status` reports about the running daemon (`status`);
 //! - Samples of the foreground app and idle state, for usage reports (`usage`);
 //! - Pictures of that time for a desktop bar (`usage_chart`);
+//! - The sites used in the learning week, noted for the user and the ally on this device alone (`learning`);
 //! - Today's time by category, for the user's own desktop (`usage_today`);
 //! - Hardened `systemd`, Polkit, and managed browser policy templates (`templates`).
 
@@ -54,6 +55,7 @@ pub mod held_process;
 #[path = "held_process_elsewhere.rs"]
 pub mod held_process;
 pub mod journal;
+pub mod learning;
 pub mod limit_watch;
 pub mod macos;
 pub mod outbox;

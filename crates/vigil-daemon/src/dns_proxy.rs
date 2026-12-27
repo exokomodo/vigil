@@ -15,13 +15,15 @@ use uuid::Uuid;
 use vigil_core::{
     AntiBypassDetector, Blocklist, BypassFinding, ClientQuery, ClockHealth, Decision,
     DecisionReason, DnsMessage, MAX_DNS_MESSAGE_LEN, PageHost, PolicyBundle, PolicyEvaluator,
-    SafeSearchMap, TYPE_A, TelemetryCounters, TelemetryEvent, UnlockGrant, build_nxdomain_response,
-    build_query, build_safesearch_cname_response, extract_alias_targets, is_reply_packet,
-    normalize_domain, parse_query, read_client_query, records_use, strip_ech_from_response,
+    RCODE_NOERROR, SafeSearchMap, TYPE_A, TelemetryCounters, TelemetryEvent, UnlockGrant,
+    build_nxdomain_response, build_query, build_safesearch_cname_response, extract_alias_targets,
+    is_reply_packet, normalize_domain, parse_query, read_client_query, records_use,
+    strip_ech_from_response,
 };
 
 use crate::category_list::PolicyLists;
 use crate::grant_ledger::GrantLedger;
+use crate::learning::{LearningAnswer, LearningGap, LearningNotes};
 
 /// Errors produced by [`DnsProxy`] or upstream DNS resolution.
 #[derive(Debug, thiserror::Error)]
@@ -129,19 +131,19 @@ impl EnforcementRuntime {
         categories.map(String::as_str).collect()
     }
 
-    /// Whether `name` is blocked, which is what the lookup of `asked` leads to, or `asked` itself. A
-    /// single-use grant is used only when nothing else allows the name.
+    /// Whether `name` is blocked, which is what the lookup of `asked` leads to, or `asked` itself, and what the
+    /// learning week has to say about it. A single-use grant is used only when nothing else allows the name.
     ///
     /// `for_server` says that the lookup is for the Vigil server, which is not blocked because a list is missing or
     /// has no entry for it. Every other rule applies to it.
-    fn denies(
+    fn judge(
         &self,
         asked: &str,
         name: &str,
         for_server: bool,
         safesearch: &SafeSearchMap,
         ledger: &GrantLedger,
-    ) -> bool {
+    ) -> Verdict {
         let categories = self.categories_of(name);
         let list = self.lists.categories.as_deref().map(Blocklist::view);
         let decision = self.evaluator.evaluate_alias_requiring_blocklist(
@@ -151,25 +153,52 @@ impl EnforcementRuntime {
             list.as_ref(),
             self.clock_health,
         );
+        let config = &self.evaluator.policy().safesearch;
+        let mut engines = safesearch.domains_answered_with(name, config);
+        let lesson = match &decision {
+            _ if for_server => None,
+            // The search engine is noted, and opens this name with it.
+            Decision::Allow(DecisionReason::LearningWeek) => {
+                engines.next().is_none().then_some(Lesson::WouldBeBlocked)
+            }
+            Decision::Allow(DecisionReason::KnownSitesMissing)
+            | Decision::Deny(DecisionReason::BlocklistMissing) => Some(Lesson::ListMissing),
+            _ => None,
+        };
+        let verdict = |blocked| Verdict { blocked, lesson };
         let Decision::Deny(reason) = decision else {
-            return false;
+            return verdict(false);
         };
         let is_unlisted = matches!(
             reason,
             DecisionReason::NotListed | DecisionReason::KnownSitesMissing
         );
         if for_server && (is_unlisted || reason == DecisionReason::BlocklistMissing) {
-            return false;
+            return verdict(false);
         }
         if self.opens_once(name, ledger) {
-            return false;
+            return verdict(false);
         }
         // A resolver that follows aliases itself asks for the name that SafeSearch answered with. The evaluator opens
         // it with the search engine, but does not know the grants that are used once.
-        let config = &self.evaluator.policy().safesearch;
-        let mut engines = safesearch.domains_answered_with(name, config);
-        !(is_unlisted && engines.any(|engine| self.opens_once(engine, ledger)))
+        verdict(!(is_unlisted && engines.any(|engine| self.opens_once(engine, ledger))))
     }
+}
+
+/// What the policy says about a lookup.
+#[derive(Debug, Clone, Copy, Default)]
+struct Verdict {
+    blocked: bool,
+    /// Only in the learning week, and if the notes have to hold something about it.
+    lesson: Option<Lesson>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lesson {
+    /// It opens only because the week runs.
+    WouldBeBlocked,
+    /// A list is missing, so nobody can tell.
+    ListMissing,
 }
 
 struct ProxyMetrics {
@@ -186,6 +215,7 @@ pub struct DnsProxy {
     metrics: Mutex<ProxyMetrics>,
     probe: Probe,
     grant_ledger: GrantLedger,
+    learning: LearningNotes,
     server_host: Option<String>,
     /// Whether a verified release ended filtering. Never set back.
     released: AtomicBool,
@@ -256,6 +286,7 @@ impl DnsProxy {
                 bound: Mutex::new(None),
             },
             grant_ledger: GrantLedger::default(),
+            learning: LearningNotes::default(),
             server_host: None,
             released: AtomicBool::new(false),
         }
@@ -311,6 +342,27 @@ impl DnsProxy {
         &self.grant_ledger
     }
 
+    /// What is noted in the learning week. It is for this device alone.
+    #[must_use]
+    pub const fn learning(&self) -> &LearningNotes {
+        &self.learning
+    }
+
+    /// The answer to somebody who asks for these notes and may, or may not, have them.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn learning_answer(&self, allowed: bool) -> LearningAnswer {
+        let clock = self
+            .runtime
+            .read()
+            .expect("dns runtime read lock")
+            .clock_health;
+        if allowed {
+            self.learning.answer(clock.trusted_now())
+        } else {
+            LearningAnswer::Refused
+        }
+    }
+
     /// Record that a browser has begun the use of the single-use grant for a domain with this ID, which ends at
     /// `ends_at`. Returns whether there is such a grant now and its use is saved.
     #[allow(clippy::missing_panics_doc)]
@@ -335,9 +387,22 @@ impl DnsProxy {
         let found = rt
             .evaluator
             .page_host(host, &categories, list.as_ref(), rt.clock_health)?;
+        let is_server = self.is_server_host(host);
+        let later = rt.evaluator.page_host_after_learning(
+            host,
+            &categories,
+            list.as_ref(),
+            rt.clock_health,
+        );
+        let now = rt.clock_health.trusted_now();
+        match later.filter(|_| !is_server) {
+            Some(PageHost::NotListed | PageHost::Part) => self.learning.note_page(host, now),
+            Some(PageHost::ListMissing) => self.learning.add_gap(LearningGap::ListMissing, now),
+            _ => {}
+        }
         // As for its lookups.
         let is_unlisted = matches!(found, PageHost::NotListed | PageHost::ListMissing);
-        Some(if is_unlisted && self.is_server_host(host) {
+        Some(if is_unlisted && is_server {
             PageHost::Site
         } else {
             found
@@ -436,7 +501,7 @@ impl DnsProxy {
             let denied = bypass.is_none()
                 && targets.iter().any(|target| {
                     let (map, ledger) = (&self.safesearch_map, &self.grant_ledger);
-                    rt.denies(domain, target, for_server, map, ledger)
+                    rt.judge(domain, target, for_server, map, ledger).blocked
                 });
             (bypass, denied)
         };
@@ -480,25 +545,27 @@ impl DnsProxy {
         let is_probe = self.count_query(&question.name);
 
         // Snapshot enforcement decision under a brief read lock before any async upstream I/O.
-        let (bypass_finding, denied, safesearch_target, strip_ech) = {
+        let (bypass_finding, verdict, safesearch_target, strip_ech, now) = {
             let rt = self.runtime.read().expect("dns runtime read lock");
             let bypass = rt.antibypass.check_domain(&question.name);
             let for_server = self.is_server_host(&question.name);
-            let denied = bypass.is_none()
-                && !is_probe
-                && rt.denies(
+            let verdict = if bypass.is_none() && !is_probe {
+                rt.judge(
                     &question.name,
                     &question.name,
                     for_server,
                     &self.safesearch_map,
                     &self.grant_ledger,
-                );
+                )
+            } else {
+                Verdict::default()
+            };
             let ss = self
                 .safesearch_map
                 .lookup_rewrite(&question.name, &rt.evaluator.policy().safesearch)
                 .map(ToOwned::to_owned);
             let strip = rt.evaluator.policy().enforcement.strip_ech_records;
-            (bypass, denied, ss, strip)
+            (bypass, verdict, ss, strip, rt.clock_health.trusted_now())
         };
 
         // A probe gets this far, so that it fails when the policy or the counters cannot be used.
@@ -515,7 +582,10 @@ impl DnsProxy {
         }
 
         // 2. Policy allow/deny & category evaluation (honoring active grants unless clock tampered).
-        if denied {
+        if verdict.lesson == Some(Lesson::ListMissing) {
+            self.learning.add_gap(LearningGap::ListMissing, now);
+        }
+        if verdict.blocked {
             self.metrics
                 .lock()
                 .expect("dns metrics lock")
@@ -547,6 +617,13 @@ impl DnsProxy {
         let targets = extract_alias_targets(&parsed_resp)?;
         if self.blocks_alias(&question.name, &targets, now_ts) {
             return Ok(build_nxdomain_response(query_packet)?);
+        }
+
+        // A mistyped name that nobody has is not worth a note.
+        if verdict.lesson == Some(Lesson::WouldBeBlocked)
+            && parsed_resp.header.rcode() == RCODE_NOERROR
+        {
+            self.learning.note_lookup(&question.name, now);
         }
 
         // 6. Strip ECH parameters from HTTPS/SVCB records so TLS SNI remains inspectable.

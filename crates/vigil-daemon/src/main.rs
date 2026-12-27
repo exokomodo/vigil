@@ -24,6 +24,9 @@ use vigil_daemon::category_list::DEFAULT_CATEGORY_LIST_PATH;
 use vigil_daemon::extension_setup::{ExtensionBrowser, setup_files};
 use vigil_daemon::extension_watch::{BrowserLinks, ExtensionLook};
 use vigil_daemon::held_process::uptime_ticks;
+use vigil_daemon::learning::DEFAULT_LEARNING_SOCKET;
+#[cfg(unix)]
+use vigil_daemon::learning::{ask_learning, offer_learning};
 use vigil_daemon::macos::protection_tier_label;
 #[cfg(target_os = "linux")]
 use vigil_daemon::session_link::{self, receive_sessions};
@@ -242,6 +245,16 @@ enum Commands {
         #[arg(long, default_value = DEFAULT_USAGE_SOCKET)]
         usage_socket: PathBuf,
 
+        /// The account of this computer that may read the notes of a learning week with `vigil-daemon learning-week`.
+        /// They name websites. When omitted, `VIGIL_LEARNING_ACCOUNT` is read from the environment. Without either,
+        /// nobody can.
+        #[arg(long)]
+        learning_account: Option<String>,
+
+        /// Socket for `vigil-daemon learning-week`.
+        #[arg(long, default_value = DEFAULT_LEARNING_SOCKET)]
+        learning_socket: PathBuf,
+
         /// Socket of `vigil-closer`, the helper that can end a program.
         #[arg(long, default_value = "/run/vigil-closer.sock")]
         closer_socket: PathBuf,
@@ -289,6 +302,27 @@ enum Commands {
 
         /// Socket of the running daemon.
         #[arg(long, default_value = DEFAULT_USAGE_SOCKET)]
+        socket: PathBuf,
+    },
+
+    /// Show which sites were used in the learning week and will be blocked after it, to go through them with your ally.
+    /// The daemon answers only the account that its `--learning-account` names, and root. Nothing is sent anywhere.
+    LearningWeek {
+        /// Print JSON.
+        #[arg(long, conflicts_with = "choose")]
+        json: bool,
+
+        /// Also name private sites, such as health, banks, passwords and mail. Without this they are only counted.
+        #[arg(long)]
+        show_private: bool,
+
+        /// Ask which of them to keep open, and print the lines for the policy that your ally signs. Only those lines go
+        /// to the standard output.
+        #[arg(long)]
+        choose: bool,
+
+        /// Socket of the running daemon.
+        #[arg(long, default_value = DEFAULT_LEARNING_SOCKET)]
         socket: PathBuf,
     },
 
@@ -493,6 +527,8 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             foreground_socket,
             usage_account,
             usage_socket,
+            learning_account,
+            learning_socket,
             closer_socket,
             heartbeat_secs,
         } => {
@@ -540,6 +576,10 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                     .or_else(|| std::env::var("VIGIL_USAGE_ACCOUNT").ok())
                     .filter(|name| !name.is_empty()),
                 usage_socket,
+                learning: learning_account
+                    .or_else(|| std::env::var("VIGIL_LEARNING_ACCOUNT").ok())
+                    .filter(|name| !name.is_empty())
+                    .map(|account| (account, learning_socket)),
                 closer_socket,
                 heartbeat_interval: Duration::from_secs(heartbeat_secs.max(10)),
             })
@@ -555,6 +595,14 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             root,
         } => restore_system(&state_dir, after_stop, &root),
         Commands::ReportForeground { socket } => report_foreground(socket).await,
+        Commands::LearningWeek {
+            json,
+            show_private,
+            choose,
+            socket,
+        } => print_learning_week(json, show_private, choose, &socket)
+            .await
+            .map(|()| ExitCode::SUCCESS),
         Commands::UsageToday { json, svg, socket } => print_usage_today(json, svg, &socket)
             .await
             .map(|()| ExitCode::SUCCESS),
@@ -649,6 +697,8 @@ struct RunOptions {
     foreground_socket: Option<PathBuf>,
     usage_account: Option<String>,
     usage_socket: PathBuf,
+    /// The account that may read the notes of the learning week, and the socket for it.
+    learning: Option<(String, PathBuf)>,
     closer_socket: PathBuf,
     heartbeat_interval: Duration,
 }
@@ -679,16 +729,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         answer_lookups_until_reported(&agent, options.dns_bind).await;
         return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
     }
-    let (bound_dns, _) = agent
-        .dns_proxy()
-        .bind_and_serve(options.dns_bind)
-        .await
-        .map_err(|e| format!("failed to start local DNS proxy: {e}"))?;
-    tracing::info!(
-        device_id = agent.device_id(),
-        dns = %bound_dns,
-        "vigil-daemon active"
-    );
+    serve_lookups(&agent, options.dns_bind).await?;
     let links = BrowserLinks::default();
     let browser_link = serve_browsers(options.browser_socket.as_deref(), &agent, &links);
     // Looked for even if the socket could not be opened, because the extension does not work then.
@@ -697,6 +738,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     let session_link = receive_foreground(options.foreground_socket.as_deref(), &sessions);
     let usage_link = link_usage(options.usage_account.as_deref(), &options.usage_socket);
     let (status_file, portal_url) = (options.status_file, options.portal_url);
+    let learning_link = link_learning(options.learning, &agent);
     let write_status = |agent: &DaemonAgent| {
         write_status(status_file.as_deref(), portal_url.as_deref(), agent);
     };
@@ -752,7 +794,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         };
         if agent.is_released() {
             // The DNS proxy stays, and lets everything through. The report needs it to find the server.
-            drop((browser_link, session_link, usage_link));
+            drop((browser_link, session_link, usage_link, learning_link));
             return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
         }
         next_heartbeat = tokio::time::Instant::now() + delay;
@@ -760,6 +802,21 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     agent.stop();
     tracing::info!("stopping; the state is saved");
     Ok(Ended::Stopped)
+}
+
+/// Answer lookups at `address` until the process ends.
+async fn serve_lookups(agent: &DaemonAgent, address: SocketAddr) -> Result<(), String> {
+    let (bound_dns, _) = agent
+        .dns_proxy()
+        .bind_and_serve(address)
+        .await
+        .map_err(|e| format!("failed to start local DNS proxy: {e}"))?;
+    tracing::info!(
+        device_id = agent.device_id(),
+        dns = %bound_dns,
+        "vigil-daemon active"
+    );
+    Ok(())
 }
 
 /// Tell the agent what became of an order. Returns whether to look at the screen again soon.
@@ -980,6 +1037,7 @@ async fn checkpoint(
     if cfg!(target_os = "linux") {
         let look = links.map(|links| ExtensionLook::take(Path::new("/proc"), links));
         agent.report_browsers(survey_browsers(Path::new("/")), look.as_ref());
+        agent.save_learning_notes(look.as_ref(), computer_up_secs(), unix_now(), uptime);
     }
     agent.checkpoint();
     utc_offset_min
@@ -1014,6 +1072,62 @@ fn link_usage(account: Option<&str>, path: &Path) -> Option<UsageLink> {
         );
     }
     None
+}
+
+/// Offer the notes of the learning week to an account on a socket, if one is named, until the returned set is dropped.
+/// Everything else goes on without it.
+#[cfg(unix)]
+fn link_learning(access: Option<(String, PathBuf)>, agent: &DaemonAgent) -> JoinSet<()> {
+    let mut tasks = JoinSet::new();
+    if let Some((account, path)) = access {
+        tasks.spawn(offer_learning(path, account, agent.dns_proxy()));
+    }
+    tasks
+}
+
+#[cfg(not(unix))]
+fn link_learning(access: Option<(String, PathBuf)>, _: &DaemonAgent) -> JoinSet<()> {
+    if access.is_some() {
+        tracing::warn!("--learning-account is not available on this system");
+    }
+    JoinSet::new()
+}
+
+#[cfg(unix)]
+async fn print_learning_week(
+    json: bool,
+    show_private: bool,
+    choose: bool,
+    socket: &Path,
+) -> Result<(), String> {
+    let answer = ask_learning(socket)
+        .await
+        .map_err(|e| format!("no answer from the daemon at {}: {e}", socket.display()))?;
+    let mut week = answer.week()?;
+    if !show_private {
+        week = week.without_private();
+    }
+    if json {
+        let json = serde_json::to_string(&week).map_err(|e| e.to_string())?;
+        println!("{json}");
+    } else if choose {
+        // The list is for the person, and only their choice is for a file.
+        eprintln!("{}", week.render());
+        eprintln!("Numbers to keep open, such as 1,3-5:");
+        let mut choice = String::new();
+        std::io::stdin()
+            .read_line(&mut choice)
+            .map_err(|e| format!("could not read the numbers: {e}"))?;
+        print!("{}", week.choose(&choice)?);
+    } else {
+        print!("{}", week.render());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn print_learning_week(_: bool, _: bool, _: bool, _: &Path) -> Result<(), String> {
+    std::future::ready(Err("this is not available on this system".to_owned())).await
 }
 
 #[cfg(unix)]

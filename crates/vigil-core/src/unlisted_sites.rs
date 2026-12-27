@@ -1211,4 +1211,46 @@ mod decision_tests {
             Decision::Allow(Why::DefaultAllow)
         );
     }
+
+    #[test]
+    fn during_the_learning_week_a_page_opens_and_is_known_to_be_blocked_after_it() {
+        let policy = policy(UnlistedSitesMode::KnownSites, Some(STARTS_AT));
+        let ask = |evaluator: &PolicyEvaluator, host: &str, clock| {
+            let list = category_list();
+            let list = Some(list.view());
+            (
+                evaluator.page_host(host, &[], list.as_ref(), clock),
+                evaluator.page_host_after_learning(host, &[], list.as_ref(), clock),
+            )
+        };
+        let without_list = evaluator(policy.clone(), None);
+        assert_eq!(
+            ask(&without_list, "known.test", BEFORE),
+            (Some(PageHost::Site), Some(PageHost::ListMissing)),
+            "nobody can tell"
+        );
+        let with_list = evaluator(policy.clone(), Some(known_sites()));
+        for (host, now, later) in [
+            ("known.test", PageHost::Site, PageHost::Site),
+            ("approved.test", PageHost::Site, PageHost::Site),
+            ("undecided.test", PageHost::Site, PageHost::NotListed),
+            ("part.test", PageHost::Site, PageHost::Part),
+            ("my-step.test", PageHost::Site, PageHost::Step),
+            ("denied.test", PageHost::Denied, PageHost::Denied),
+            ("bets.test", PageHost::Denied, PageHost::Denied),
+        ] {
+            let during = ask(&with_list, host, BEFORE);
+            assert_eq!(during, (Some(now), Some(later)), "{host}");
+            for clock in [AFTER, UNKNOWN] {
+                assert_eq!(ask(&with_list, host, clock), (Some(later), None), "{host}");
+            }
+        }
+        let without_section = PolicyBundle {
+            unlisted_sites: None,
+            ..policy
+        };
+        let without_section = evaluator(without_section, None);
+        let answers = ask(&without_section, "undecided.test", BEFORE);
+        assert_eq!(answers, (None, None));
+    }
 }

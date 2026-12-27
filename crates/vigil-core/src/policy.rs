@@ -1206,23 +1206,52 @@ impl PolicyEvaluator {
         let section = self.policy.unlisted_sites.as_ref()?;
         let decision =
             self.evaluate_domain_requiring_blocklist(host, domain_categories, blocklist, clock);
-        Some(match decision {
-            Decision::Allow(DecisionReason::HelperHost)
-                if !is_learning(section, self.policy.not_before, clock) =>
-            {
-                helper_page(
-                    section,
-                    &normalize_domain(host),
-                    self.known_sites.as_deref(),
-                )
-            }
-            Decision::Allow(_) => PageHost::Site,
-            Decision::Deny(DecisionReason::NotListed) => PageHost::NotListed,
-            Decision::Deny(
+        if decision.is_allowed() && is_learning(section, self.policy.not_before, clock) {
+            return Some(PageHost::Site);
+        }
+        Some(self.page_when_blocking(section, host, &decision))
+    }
+
+    /// What [`Self::page_host`] will say about `host` once the learning week is over, or `None` if none runs. A client
+    /// notes with it, on the device, what the person used in that week.
+    #[must_use]
+    pub fn page_host_after_learning(
+        &self,
+        host: &str,
+        domain_categories: &[&str],
+        blocklist: Option<&BlocklistRef<'_>>,
+        clock: ClockHealth,
+    ) -> Option<PageHost> {
+        let section = self.policy.unlisted_sites.as_ref()?;
+        is_learning(section, self.policy.not_before, clock).then(|| {
+            let decision =
+                self.evaluate_domain_requiring_blocklist(host, domain_categories, blocklist, clock);
+            self.page_when_blocking(section, host, &decision)
+        })
+    }
+
+    /// What a page at `host` may do outside of the learning week, for a `decision` that may be from that week.
+    fn page_when_blocking(
+        &self,
+        section: &UnlistedSites,
+        host: &str,
+        decision: &Decision,
+    ) -> PageHost {
+        match decision {
+            Decision::Allow(DecisionReason::HelperHost) => helper_page(
+                section,
+                &normalize_domain(host),
+                self.known_sites.as_deref(),
+            ),
+            Decision::Allow(DecisionReason::LearningWeek)
+            | Decision::Deny(DecisionReason::NotListed) => PageHost::NotListed,
+            Decision::Allow(DecisionReason::KnownSitesMissing)
+            | Decision::Deny(
                 DecisionReason::KnownSitesMissing | DecisionReason::BlocklistMissing,
             ) => PageHost::ListMissing,
+            Decision::Allow(_) => PageHost::Site,
             Decision::Deny(_) => PageHost::Denied,
-        })
+        }
     }
 
     /// Whether a client that cannot use the blocklist that the policy names still has to evaluate `asked`,

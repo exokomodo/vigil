@@ -489,6 +489,19 @@ Nobody has seen the applet on a real Cinnamon desktop yet. It was tried in Cinna
 
 The numbers appear when the pointer is on the ring. A click opens the chart in the program that shows SVG pictures. Without numbers the ring is the question mark, and the text says "unknown" and why. Taking the item out of the panel changes nothing about filtering or reporting. Nobody has seen this on a real Xfce desktop yet. It was tried in the panel of Xfce 4.20 on X11 in a container.
 
+### The Learning Week
+
+Before an ally blocks every website that is not on a list, the rules can start with a learning week. Vigil then blocks no more than before, and notes on this computer which websites it will block later. You and your ally go through the notes together. Nobody can sign such rules yet.
+
+The notes name websites, so nobody sees them until an administrator says which account may:
+
+1. Set `VIGIL_LEARNING_ACCOUNT` in `/etc/vigil/daemon.env` to the name of the user's account, and run `sudo systemctl restart vigil-daemon`. Every program of that account can read the notes then. On a shared computer they cover everybody who uses it.
+2. Set up [the browser extension](#exceptions-in-the-browser-extension) in every browser. Without it the notes have no websites, only names that programs looked up, and they say that they are incomplete.
+3. As that user, run `vigil-daemon learning-week`. Private websites, such as health, banks, passwords and mail, are only counted. Add `--show-private` to see them.
+4. Run `vigil-daemon learning-week --choose >approved.toml`, and type the numbers of what should stay open. The file then has the lines for the ally to add to the rules and sign.
+
+The notes stay on this computer. Vigil sends them to nobody and deletes them 14 days after the week, when the ally takes this part out of the rules, or when the device is released. A copy that you make yourself, such as `approved.toml`, stays until you delete it. [What the notes hold, and when they are incomplete](./architecture/platforms.md#the-learning-week) is in the architecture pages.
+
 ### Screen Time in a Wayland Session
 
 On Wayland the daemon cannot see which app is in front. On Hyprland, sway, KDE Plasma 6 and GNOME 45 to 51 a small program in the user's session can tell it:

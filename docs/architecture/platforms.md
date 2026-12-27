@@ -553,11 +553,53 @@ heartbeats name the version and the digest of the policy in force, as for every 
 - **A restart without the server** goes on with the saved policy and lists. An older daemon does not start with such a
   policy. It then answers no lookups, and its silence is reported.
 - **The browser extension can ask what a host is.** The daemon answers over the socket of `--browser-socket` whether it
-  [may open as a page](./protocol.md#what-a-page-may-do). It does not keep, count, log or send the host, and an answer
-  begins no use of a grant.
+  [may open as a page](./protocol.md#what-a-page-may-do). It does not count, log or send the host, and keeps it only in
+  the notes of [the learning week](#the-learning-week). An answer begins no use of a grant.
 
 The proxy sees names and not pages. A host that only delivers parts of other sites gets its answer, so a browser without
 the connected extension can open it as a page.
+
+#### The learning week
+
+Until `starts_at` the daemon blocks no site for being unlisted, and notes what it will block (`learning.rs`). Bad sites
+stay blocked and SafeSearch stays on for the whole week, also while a list is missing.
+
+- **Two lists.** One has the sites that somebody opened, which the browser extension asks about. The other has names that
+  programs looked up and that belong to none of those sites. Each entry has the number of days, in UTC, and is written as
+  `domains.allow` takes it. A site stands for everything below it.
+- **Not noted:** sites that are listed, approved or blocked anyway, what a grant opens, a step such as a sign-in page, and
+  a lookup of a name that does not exist. An address made of numbers or a device at home cannot be listed. The notes say
+  only that there was one.
+- **The notes stay on the device**, in `learning-week.json` in the state directory, which only the daemon's account and
+  root can read. No name from them is in a heartbeat, an event, the journal, the saved state, the log or a request to the
+  server.
+- **At most 2,000 names.** When they are full, a new site takes the place of a looked-up name. The notes say how often
+  something new did not fit, and not how many different names that were, because that would take the names.
+- **They are deleted** when a policy without `unlisted_sites` is applied, 14 days after `starts_at`, or when the device is
+  released. A second week starts with empty notes.
+- **The end does not wait for a heartbeat.** The daemon looks at the clock every 15 seconds. A clock that is not trusted
+  ends the week for as long as that lasts.
+
+`vigil-daemon learning-week` shows the notes to root and to the account in `--learning-account` or `VIGIL_LEARNING_ACCOUNT`,
+over a local socket. It only counts private sites, such as health, banks, password managers and mail, until it is asked
+with `--show-private`. With `--choose` it prints the chosen names as lines for the policy that the ally signs.
+
+**A week can be incomplete.** The notes then say why, and the command shows an empty list as "not known" and not as "none":
+
+| Reason | When |
+| --- | --- |
+| `extension_off` | A browser ran without the connected extension for about 5 minutes, that could not be seen, or `--browser-socket` is not set |
+| `list_missing` | Something was looked up while a list that the policy names could not be used. Such a name is not noted, because nobody can tell whether it is on the list |
+| `daemon_off` | The computer ran for more than 10 minutes without the daemon |
+| `paused` | A grant paused filtering |
+| `clock_not_trusted` | The clock was not trusted |
+| `notes_missing` | The notes from before a restart were gone or could not be read, or the device got the policy after the week |
+
+A failed write is shown too, and tried again every 15 seconds.
+
+**What it does not know:** whether a person or a program looked a name up, which account of the computer it was, and what
+was opened in a browser that the extension does not exist for, or in a private window if the extension is not allowed there.
+Such sites are among the names that programs looked up.
 
 #### The list of known sites
 

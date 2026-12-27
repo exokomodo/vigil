@@ -8,7 +8,8 @@
 //! ends that grant sooner. Another is whether the user looks at the browser, and what the page is for, such as
 //! video. `usage_today`, the usage report and the limits that include websites use that. It does not say which page.
 //! The third is the host of a page that somebody opens, and only under a policy that blocks unlisted sites. The daemon
-//! answers with [`PageHost`](vigil_core::PageHost), and does not keep, count, log or send the host.
+//! answers with [`PageHost`](vigil_core::PageHost), and does not count, log or send the host. It keeps one only in the
+//! learning week, in the [notes](crate::learning) that stay on this device.
 //! Nothing here is secret from the people who use the computer: any local account can connect.
 
 use std::time::Instant;
@@ -353,7 +354,7 @@ mod socket {
             front: Option<AppCategory>,
         },
         Host {
-            /// The host of a page that somebody opens. It is answered and then forgotten.
+            /// The host of a page that somebody opens.
             host: String,
         },
     }

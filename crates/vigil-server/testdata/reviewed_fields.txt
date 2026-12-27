@@ -727,6 +727,7 @@ field KnownSiteSources.license: String
 field KnownSitesNote.out: String
 field KnownSitesNote.payload_sha256: String
 field KnownSitesSummary.helper_hosts_left_out: Vec<String>
+field LearnedName.allow: String
 field LimitEnforcement.device_id: String
 field LimitSchedule.block_end_local: String
 field LimitSchedule.block_start_local: String
@@ -853,6 +854,9 @@ field ModeratorRecord.password_hash: String
 field ModeratorRecord.signing_key_id: String
 field ModeratorRecord.signing_pk_b64: String
 field ModeratorViews.display_name: String
+field Notes.device_id: String
+field Notes.names: BTreeMap<String, Days>
+field Notes.sites: BTreeMap<String, Days>
 field OfflineCodeReq.action: String
 field OfflineCodeReq.challenge: String
 field OfflineCodeResp.action: String
