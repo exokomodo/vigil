@@ -70,6 +70,36 @@ async function loadPolicy() {
 // The browser stops an idle worker and starts it again for the next event. Everything that decides
 // waits for this, so the first navigation after a start is judged by the managed policy too.
 let policy = loadPolicy();
+void watchForSettings();
+const LATE_SETTINGS_POLL_MS = 1_000;
+/**
+ * While the policy cannot be read, look for settings that can. The event for changed settings
+ * is not enough: settings that are the same as at the last run may arrive after the wait without one.
+ */
+async function watchForSettings() {
+    const watched = policy;
+    if (await watched)
+        return;
+    for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, LATE_SETTINGS_POLL_MS));
+        const settings = await readManagedSettings();
+        if (policy !== watched)
+            return;
+        const late = settings && Object.keys(settings).length > 0 ? readPolicy(settings) : null;
+        if (late) {
+            policy = Promise.resolve(late);
+            connectDaemon();
+            return;
+        }
+    }
+}
+/**
+ * What judges the page at `url`: the policy in force, or null to block it. Places to get help stay open when the policy
+ * cannot be read, under the built-in rules.
+ */
+async function policyFor(url) {
+    return (await policy) ?? (isHelpSite(parseUrlComponents(url).host) ? { ...DEFAULT_POLICY } : null);
+}
 const TIME_KEY = "vigil_time";
 const USES_KEY = "vigil_grant_uses";
 const RULES_KEY = "vigil_signed_rules";
@@ -218,7 +248,7 @@ async function blockedUrlFor(shown, wait, tabId) {
     if (url === null) {
         return null;
     }
-    const current = await policy;
+    const current = await policyFor(url);
     if (!current) {
         return blockPage(new URL(url).hostname, "policy_unreadable", "managed settings");
     }
@@ -244,7 +274,7 @@ async function blockedUrlFor(shown, wait, tabId) {
  */
 async function blockedUrlForSearch(url, searches) {
     const { host } = parseUrlComponents(url);
-    const current = await policy;
+    const current = await policyFor(url);
     if (!current) {
         return blockPage(host, "policy_unreadable", "managed settings");
     }
@@ -291,7 +321,7 @@ async function blockedUrlForTyped(url, searches) {
 /** The page to show in place of the one at `url`, which labels itself as adult, or null when it may stay. */
 async function blockedUrlForLabel(url) {
     const { host } = parseUrlComponents(url);
-    const current = await policy;
+    const current = await policyFor(url);
     if (!current) {
         return blockPage(host, "policy_unreadable", "managed settings");
     }
@@ -555,6 +585,7 @@ chrome.storage.onChanged.addListener((_changes, area) => {
     if (area !== "managed")
         return;
     policy = loadPolicy();
+    void watchForSettings();
     connectDaemon();
 });
 connectDaemon();

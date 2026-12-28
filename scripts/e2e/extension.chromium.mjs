@@ -1,5 +1,6 @@
 // Drives Chromium through its DevTools protocol.
 
+import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, createPublicKey } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -246,9 +247,14 @@ const MISTYPED_CHECKS = {
       const tab = await browser.open(url);
       await tab.assertBlocked("policy_unreadable");
       await until("the block page names the settings", async () =>
-        (await tab.eval("document.body.innerText"))?.includes("missing or damaged"),
+        (await tab.eval("document.body.innerText"))?.includes("check the managed settings"),
       );
+      const [link] = await tab.eval("[...document.querySelectorAll('#blocked-help a')].map((place) => place.href)");
+      assert.equal(new URL(link).hostname, "findahelpline.com");
     }
+    // The web server of the test has no certificates.
+    const help = "http://findahelpline.com/";
+    await (await browser.open(help)).assertShown(help);
   },
 };
 

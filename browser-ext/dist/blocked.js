@@ -3,7 +3,7 @@
 // Populates `blocked.html` with block metadata via textContent (XSS-safe).
 import { readAllyAnswer, wordsForPress, wordsForStatus } from "./ask-ally.js";
 import { enginesIn } from "./engines.js";
-import { helpFor } from "./help.js";
+import { ANY_COUNTRY, helpFor } from "./help.js";
 import { kindWords, timeLeft } from "./kind-words.js";
 import { describeReason } from "./reason.js";
 /** Something that moves under the pointer as the button appears is not meant for it. */
@@ -47,10 +47,11 @@ function showList(section, list, items) {
     }
     section.hidden = false;
 }
-const places = helpFor(params.get("reason"), params.get("detail"));
+const areSettingsMissing = params.get("reason") === "policy_unreadable";
+const places = areSettingsMissing ? [ANY_COUNTRY] : helpFor(params.get("reason"), params.get("detail"));
 showList(helpEl, helpListEl, places.map((place) => [linkTo(place), `: ${place.about}`]));
 showList(enginesEl, engineListEl, enginesIn(params.get("engines")).map((engine) => [linkTo(engine)]));
-if (params.get("reason") === "policy_unreadable") {
+if (areSettingsMissing) {
     // Neither an exception nor the ally's rules can help until somebody repairs the settings.
     document.getElementById("blocked-exception")?.setAttribute("hidden", "");
     document.getElementById("blocked-settings")?.removeAttribute("hidden");

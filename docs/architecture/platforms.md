@@ -1824,6 +1824,8 @@ prompts of a policy like `crates/vigil-core/src/interrupts.rs`, so a change to o
   the block page says that the settings are missing or damaged. Chromium hands over the settings a few seconds after it
   starts, so pages can stay hidden for up to 10 seconds before that. Installed in any other way, such as by hand, the
   extension falls back to a few built-in path rules and search terms.
+- While the settings are missing or cannot be read, the `help_sites` stay open, under the built-in rules, and the block page
+  links to one of them. It goes on looking for the settings, and the block ends when they arrive.
 - An exception that a moderator approves reaches it only after a
   [setup by hand](../linux-hardening.md#exceptions-in-the-browser-extension) for each browser, on Linux. The files of
   `print-extension-setup` were tried with Chromium 159, Brave 1.101, Firefox 162 and the

@@ -10,7 +10,8 @@ export interface HelpPlace {
   url: string;
 }
 
-const ANY_COUNTRY: HelpPlace = {
+/** Also shown when the extension has no usable settings and opens nothing else. */
+export const ANY_COUNTRY: HelpPlace = {
   name: "Find A Helpline",
   about: "Over 170 countries. Lists helplines to call, text or chat with.",
   url: "https://findahelpline.com/",

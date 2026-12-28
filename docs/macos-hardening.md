@@ -160,7 +160,7 @@ For Chrome and Firefox these are the settings of the [Linux templates](./archite
 
 Optionally force-install the Vigil WebExtension (`browser-ext/`) via Chrome's `ExtensionInstallForcelist` or Firefox's `ExtensionSettings` for Layer 3 URL-path and search-query keyword filtering without TLS MITM.
 
-**The extension needs managed settings.** When a policy installs it and it receives none, it blocks every page. Write them in the format of [`managed_schema.json`](../browser-ext/managed_schema.json), and set at least one. Then open a page that they deny: Chrome and Edge ignore a setting of the wrong type, such as text in place of a list, and say nothing about it on the page.
+**The extension needs managed settings.** When a policy installs it and it receives none, it blocks every page except places to get help. Write them in the format of [`managed_schema.json`](../browser-ext/managed_schema.json), and set at least one. Then open a page that they deny: Chrome and Edge ignore a setting of the wrong type, such as text in place of a list, and say nothing about it on the page.
 
 ---
 

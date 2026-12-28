@@ -4,7 +4,7 @@
 
 import { readAllyAnswer, wordsForPress, wordsForStatus, type AllyQuestion, type AllyReply, type AllyWords } from "./ask-ally.js";
 import { enginesIn } from "./engines.js";
-import { helpFor } from "./help.js";
+import { ANY_COUNTRY, helpFor } from "./help.js";
 import { kindWords, timeLeft, type KindWords } from "./kind-words.js";
 import { describeReason } from "./reason.js";
 
@@ -56,7 +56,8 @@ function showList(section: HTMLElement | null, list: HTMLElement | null, items: 
   section.hidden = false;
 }
 
-const places = helpFor(params.get("reason"), params.get("detail"));
+const areSettingsMissing = params.get("reason") === "policy_unreadable";
+const places = areSettingsMissing ? [ANY_COUNTRY] : helpFor(params.get("reason"), params.get("detail"));
 showList(
   helpEl,
   helpListEl,
@@ -67,7 +68,7 @@ showList(
   engineListEl,
   enginesIn(params.get("engines")).map((engine) => [linkTo(engine)]),
 );
-if (params.get("reason") === "policy_unreadable") {
+if (areSettingsMissing) {
   // Neither an exception nor the ally's rules can help until somebody repairs the settings.
   document.getElementById("blocked-exception")?.setAttribute("hidden", "");
   document.getElementById("blocked-settings")?.removeAttribute("hidden");

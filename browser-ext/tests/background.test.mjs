@@ -462,6 +462,34 @@ test("every page is blocked when an administrator installed the extension and no
   }
 });
 
+test("settings that arrive after the wait end the block without a word from the browser", async () => {
+  const browser = await startBackground({ installType: "admin" });
+  for (let read = 1; read < SETTINGS_READS; read += 1) {
+    await browser.answer({});
+    browser.endWait();
+    await settled();
+  }
+  await browser.answer({});
+  await browser.navigate("https://docs.rs/");
+  assert.deepEqual(reasons(browser), ["policy_unreadable"]);
+
+  for (const useless of [[{}], [{ domains_deny: "text" }], [undefined, "storage is corrupted"]]) {
+    browser.endWait();
+    await settled();
+    await browser.answer(...useless);
+    await browser.navigate("https://docs.rs/");
+    assert.equal(reasons(browser).at(-1), "policy_unreadable");
+  }
+  browser.endWait();
+  await settled();
+  await browser.answer({ domains_deny: ["managed.example.test"] });
+  browser.redirects.length = 0;
+  await browser.navigate("https://docs.rs/");
+  assert.deepEqual(browser.redirects, []);
+  await browser.navigate("https://managed.example.test/");
+  assert.deepEqual(reasons(browser), ["domain_deny"]);
+});
+
 test("the policy is not read again when the extension stores its own data", async () => {
   const browser = await startBackground();
   await browser.answer({ domains_deny: ["managed.example.test"] });
@@ -519,6 +547,15 @@ test("every page is blocked when the managed policy cannot be read", async () =>
     await browser.answer(...answer);
     await browser.navigate("https://docs.rs/");
     assert.deepEqual(reasons(browser), ["policy_unreadable"]);
+    // Somebody may need help before the settings are repaired. A search there is still judged.
+    for (const url of ["https://988lifeline.org/", "https://findahelpline.com/", "https://www.samaritans.org/"]) {
+      await browser.navigate(url);
+      assert.equal((await browser.ask({ type: "vigil:check_document" }, { url })).blockedUrl, null);
+    }
+    await browser.navigate("https://988lifeline.org.example.test/");
+    assert.deepEqual(reasons(browser), ["policy_unreadable", "policy_unreadable"]);
+    await browser.navigate("https://findahelpline.com/?q=porn+videos");
+    assert.equal(reasons(browser).at(-1), "search_query_keyword_deny");
     const { blockedUrl } = await browser.ask({ type: "vigil:check_document" }, { url: "https://docs.rs/" });
     assert.ok(blockedUrl);
     const { selectors } = await browser.ask({ type: "vigil:get_safe_mode_selectors", host: "docs.rs" });

@@ -14,7 +14,7 @@ const SENTENCES = {
     signed_policy_deny: "The rules that your ally signed block this website.",
     list_missing: "Vigil cannot use its list of websites right now. Until it can, it opens only what your ally approved by name.",
     daemon_silent: "Vigil on this computer did not say whether this website may open. It may not be running, or it needs an update.",
-    policy_unreadable: "The settings of the extension cannot be read. Until they can, it blocks every page.",
+    policy_unreadable: "The settings of the extension are missing or damaged. Until they are repaired, only places to get help open.",
 };
 /** A sentence for `reason`, which comes from the address of the block page and can be anything. */
 export function describeReason(reason) {
