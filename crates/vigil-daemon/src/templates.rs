@@ -12,14 +12,24 @@ pub const CLOSER_SOCKET_TEMPLATE: &str = include_str!("../templates/vigil-closer
 /// The service that runs `vigil-closer` for one order, for `/etc/systemd/system/vigil-closer@.service`.
 pub const CLOSER_SERVICE_TEMPLATE: &str = include_str!("../templates/vigil-closer@.service");
 
+/// The socket of `vigil-rights-check`, for `/etc/systemd/system/vigil-rights-check.socket`.
+pub const RIGHTS_CHECK_SOCKET_TEMPLATE: &str =
+    include_str!("../templates/vigil-rights-check.socket");
+
+/// The service that runs `vigil-rights-check` for one question, for
+/// `/etc/systemd/system/vigil-rights-check@.service`.
+pub const RIGHTS_CHECK_SERVICE_TEMPLATE: &str =
+    include_str!("../templates/vigil-rights-check@.service");
+
 /// Polkit rule denying non-root users from stopping `vigil-daemon` or altering DNS
 /// (`/etc/polkit-1/rules.d/50-vigil-lockdown.rules`).
 pub const POLKIT_RULE_TEMPLATE: &str = include_str!("../templates/50-vigil-lockdown.rules");
 
 /// What [`POLKIT_RULE_TEMPLATE`] was before. Such a file is still Vigil's own.
-pub const EARLIER_POLKIT_RULES: [&str; 1] = [include_str!(
-    "../templates/earlier/50-vigil-lockdown-1.rules"
-)];
+pub const EARLIER_POLKIT_RULES: [&str; 2] = [
+    include_str!("../templates/earlier/50-vigil-lockdown-1.rules"),
+    include_str!("../templates/earlier/50-vigil-lockdown-2.rules"),
+];
 
 /// The managed policy that every Chromium browser starts from: built-in DNS and `DoH` off, `SafeSearch`
 /// on, no proxy, and no private or guest windows, where the extension does not run.
@@ -292,6 +302,7 @@ pub(crate) fn linux_settings(kind: &str) -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::health::RIGHTS_FILES;
 
     fn policy_of(kind: &str) -> Value {
         Value::Object(linux_settings(kind))
@@ -387,7 +398,7 @@ mod tests {
     #[test]
     fn the_polkit_rule_is_kept_when_it_changes() {
         use sha2::{Digest as _, Sha256};
-        let known = "53e78ed3b8a7e3e671716c7235a32d5bc30be938b66476124725426177d2aa3e";
+        let known = "35a8c167e3ef631b8a547e893f6beca17e0fe2b928c31b6f6694a68649149701";
         let digest = Sha256::digest(POLKIT_RULE_TEMPLATE);
         let now: Vec<String> = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(
@@ -428,6 +439,32 @@ mod tests {
         assert!(!socket.iter().any(|line| line.contains("/run/vigil/")));
         assert!(!CLOSER_SOCKET_TEMPLATE.contains("[Install]"));
         assert!(!SYSTEMD_UNIT_TEMPLATE.contains("Requires=vigil-closer"));
+    }
+
+    /// A file that the unit does not show would look as if it did not exist, and the answer could be too good.
+    #[test]
+    fn the_rights_check_sees_every_file_that_it_judges() {
+        let settings = |name: &str| {
+            let lines = RIGHTS_CHECK_SERVICE_TEMPLATE.lines();
+            let mut values = lines.filter_map(|line| line.strip_prefix(name)?.strip_prefix('='));
+            let value = values.next();
+            assert_eq!(values.next(), None, "{name}");
+            value
+        };
+        assert_eq!(settings("TemporaryFileSystem"), Some("/etc:ro"));
+        let shown = settings("BindReadOnlyPaths").expect("paths").split(' ');
+        let shown: Vec<&str> = shown.map(|path| path.trim_start_matches('-')).collect();
+        assert_eq!(shown, RIGHTS_FILES.map(|file| format!("/etc/{file}")));
+        assert_eq!(settings("CapabilityBoundingSet"), Some(""));
+        assert_eq!(settings("AmbientCapabilities"), None);
+        assert_eq!(settings("PrivateUsers"), None);
+
+        let socket: Vec<&str> = RIGHTS_CHECK_SOCKET_TEMPLATE.lines().collect();
+        for needed in ["SocketUser=_vigil", "SocketMode=0600", "Accept=yes"] {
+            assert!(socket.contains(&needed), "{needed}");
+        }
+        assert!(!RIGHTS_CHECK_SOCKET_TEMPLATE.contains("[Install]"));
+        assert!(!SYSTEMD_UNIT_TEMPLATE.contains("Requires=vigil-rights-check"));
     }
 
     #[test]

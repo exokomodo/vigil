@@ -56,6 +56,8 @@ pub mod held_process;
 #[cfg(not(target_os = "linux"))]
 #[path = "held_process_elsewhere.rs"]
 pub mod held_process;
+#[cfg(target_os = "linux")]
+pub mod helper_socket;
 pub mod journal;
 pub mod learning_week;
 pub mod limit_watch;

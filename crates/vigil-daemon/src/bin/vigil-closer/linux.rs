@@ -1,20 +1,17 @@
 //! The connection, and the hold on the process.
 
-use std::fs;
-use std::io::{self, Read as _, Write as _};
-use std::os::fd::AsFd as _;
-use std::os::linux::fs::MetadataExt as _;
+use std::io::{self, Read as _};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rustix::io::Errno;
-use rustix::net::sockopt::socket_peercred;
 use rustix::process::{Pid, Signal, pidfd_send_signal, test_kill_process};
 use vigil_core::{
     CloseOrder, CloserAnswer, CloserRefusal, CloserRequest, MAX_CLOSER_REQUEST_BYTES,
 };
 use vigil_daemon::held_process::{HeldProcess, observe};
+use vigil_daemon::helper_socket::{from_standard_input, is_from_owner, send_line};
 
 /// How long an order may take to arrive.
 const ORDER_TIME: Duration = Duration::from_secs(1);
@@ -31,12 +28,9 @@ const FORCE_TIME: Duration = Duration::from_secs(5);
 ///
 /// Returns [`io::Error`] if standard input is not a socket, or if the answer cannot be sent.
 pub fn serve_standard_input() -> io::Result<()> {
-    let mut stream = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let mut stream = from_standard_input()?;
     let answer = answer(&mut stream, &Closer::default())?;
-    let mut line = serde_json::to_vec(&answer)?;
-    line.push(b'\n');
-    stream.set_write_timeout(Some(ORDER_TIME))?;
-    stream.write_all(&line)
+    send_line(&mut stream, serde_json::to_vec(&answer)?)
 }
 
 /// The log gets the number of the process and the answer, and never its name.
@@ -62,17 +56,6 @@ fn answer(stream: &mut UnixStream, closer: &Closer) -> io::Result<CloserAnswer> 
             CloserAnswer::Refused(refusal)
         }
     })
-}
-
-/// Whether the other end belongs to the account that owns the socket file. The permissions of that file say the same,
-/// and this still holds if they were changed.
-fn is_from_owner(stream: &UnixStream) -> io::Result<bool> {
-    let address = stream.local_addr()?;
-    let Some(path) = address.as_pathname() else {
-        return Ok(false);
-    };
-    let caller = socket_peercred(stream)?;
-    Ok(caller.uid.as_raw() == fs::metadata(path)?.st_uid())
 }
 
 /// Read up to the first line break. Nothing may come after it.

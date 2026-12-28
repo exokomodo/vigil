@@ -17,20 +17,51 @@ const FIRST_PERSON_UID: u32 = 1_000;
 /// User ID of `nobody`.
 const NOBODY_UID: u32 = 65_534;
 
+/// What [`people_lack_root`] reads below `/etc`. The unit of `vigil-rights-check` shows that program these files only.
+pub const RIGHTS_FILES: [&str; 6] = [
+    "passwd",
+    "group",
+    "sudoers",
+    "sudoers.d",
+    "sudoers-rs",
+    "doas.conf",
+];
+
 /// Whether every person with an account on this machine is kept from becoming root, as far as the
 /// account files and the `sudo` rules under `etc` tell.
 ///
 /// `Some(false)` means that somebody was found who is not. `None` means that nobody was found, and that something could
 /// not be read or understood. `/etc/sudoers` is readable by root only, so a daemon that runs as its own user never
-/// says `Some(true)` where `sudo` is installed. Accounts from a directory service are not seen.
+/// gets `Some(true)` where `sudo` is installed. `vigil-rights-check` may read it. Accounts and rules from a directory
+/// service are not seen.
 #[must_use]
 pub fn people_lack_root(etc: &Path) -> Option<bool> {
     let passwd = fs::read_to_string(etc.join("passwd")).ok()?;
     let group = fs::read_to_string(etc.join("group")).ok();
     let sudoers = read_sudoers(etc).ok();
     let lack_root = accounts_lack_root(&passwd, group.as_deref(), sudoers.as_deref());
-    // `doas` does the same as `sudo`, with rules in another format.
-    lack_root.filter(|lack_root| !lack_root || !etc.join("doas.conf").exists())
+    // Rules that are not read here: `doas` has another format, `sudo-rs` can have a file of its own, and some
+    // distributions keep the rules of `sudo` in /usr/etc.
+    let other_rules = [
+        etc.join("doas.conf"),
+        etc.join("sudoers-rs"),
+        etc.with_file_name("usr/etc/sudoers"),
+    ];
+    let none_there = || {
+        let mut found = other_rules.iter().map(|path| path.try_exists());
+        found.all(|there| matches!(there, Ok(false)))
+    };
+    lack_root.filter(|lack_root| !lack_root || none_there())
+}
+
+/// How `vigil-rights-check` says the result of [`people_lack_root`].
+#[must_use]
+pub const fn lack_root_answer(people_lack_root: Option<bool>) -> &'static str {
+    match people_lack_root {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unknown",
+    }
 }
 
 /// The tier that follows from [`people_lack_root`]. What is not known never counts as the higher one.
@@ -96,9 +127,8 @@ fn accounts_lack_root(passwd: &str, group: Option<&str>, sudoers: Option<&str>) 
             return Some(false);
         }
     }
-    let rules = sudoers.unwrap_or_default().replace("\\\n", " ");
-    for line in rules.lines() {
-        match people_with_rights(line, &people) {
+    for line in logical_lines(sudoers.unwrap_or_default()) {
+        match people_with_rights(&line, &people) {
             Some(true) => return Some(false),
             Some(false) => {}
             None => all_understood = false,
@@ -106,6 +136,25 @@ fn accounts_lack_root(passwd: &str, group: Option<&str>, sudoers: Option<&str>) 
     }
     // Without a person there is nobody whose rights could be separate.
     (all_understood && !people.is_empty()).then_some(true)
+}
+
+/// The lines of a `sudo` rule file, each with the ones that continue it. A comment ends with its line, also after a
+/// backslash.
+fn logical_lines(rules: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut unfinished = String::new();
+    for line in rules.lines() {
+        unfinished.push_str(line);
+        if !line.contains('#')
+            && let Some(start) = unfinished.trim_end().strip_suffix('\\')
+        {
+            unfinished = format!("{start} ");
+        } else {
+            lines.push(std::mem::take(&mut unfinished));
+        }
+    }
+    lines.push(unfinished);
+    lines
 }
 
 /// An account that somebody can sign in to.
@@ -122,12 +171,18 @@ fn people_with_rights(line: &str, people: &[Person]) -> Option<bool> {
     let Some(first) = words.next() else {
         return Some(false);
     };
+    // A list of names can have blanks before a comma.
+    let names_follow = words
+        .clone()
+        .next()
+        .is_some_and(|word| word.starts_with(','));
     match first {
-        "root" | "Defaults" => Some(false),
         "ALL" if !people.is_empty() => Some(true),
         "@includedir" | "#includedir" if words.next() == Some("/etc/sudoers.d") => Some(false),
         "@includedir" | "#includedir" | "@include" | "#include" => None,
         name if people.iter().any(|person| person.name == name) => Some(true),
+        _ if names_follow => None,
+        "root" | "Defaults" => Some(false),
         _ => {
             let qualified_default = first
                 .strip_prefix("Defaults")
@@ -139,7 +194,8 @@ fn people_with_rights(line: &str, people: &[Person]) -> Option<bool> {
                 return Some(false);
             }
             let after_hash = first.strip_prefix('#')?;
-            if !after_hash.starts_with(|c: char| c.is_ascii_digit()) {
+            let number = after_hash.strip_prefix('-').unwrap_or(after_hash);
+            if !number.starts_with(|c: char| c.is_ascii_digit()) {
                 return Some(false);
             }
             let is_person = |uid: u32| people.iter().any(|person| person.uid == uid);
@@ -189,6 +245,28 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_is_read_as_sudo_reads_it() {
+        for (rules, expected) in [
+            ("# a comment \\\nsam ALL=(ALL) ALL\n", Some(false)),
+            (
+                "root ALL=(ALL) ALL # why \\\nsam ALL=(ALL) ALL\n",
+                Some(false),
+            ),
+            ("sam \\\n  ALL=(ALL) ALL\n", Some(false)),
+            ("root ALL = /bin/a, \\ \n  /bin/b\n", Some(true)),
+            ("Defaults x += \"a \\\n b\"", Some(true)),
+            ("sam , root ALL=(ALL) ALL\n", Some(false)),
+            ("root , sam ALL=(ALL) ALL\n", None),
+            ("root \\\n , sam ALL=(ALL) ALL\n", None),
+            ("%sudo ,sam ALL=(ALL) ALL\n", None),
+            ("root, sam ALL=(ALL) ALL\n", None),
+            ("#-1, sam ALL=(ALL) ALL\n", None),
+        ] {
+            assert_eq!(judge(PASSWD, GROUP, rules), expected, "{rules}");
+        }
+    }
+
+    #[test]
     fn a_way_to_root_counts_whatever_else_cannot_be_read() {
         let member = GROUP.replace("sudo:x:27:", "sudo:x:27:sam");
         assert_eq!(accounts_lack_root(PASSWD, Some(&member), None), Some(false));
@@ -229,14 +307,38 @@ mod tests {
         assert_eq!(people_lack_root(etc.path()), Some(true));
         assert_eq!(tier(), ProtectionTier::Tier2Hardened);
 
-        fs::write(etc.path().join("doas.conf"), "").expect("write");
-        assert_eq!(people_lack_root(etc.path()), None);
-        assert_eq!(tier(), ProtectionTier::Tier1Standard);
+        for other_rules in ["doas.conf", "sudoers-rs"] {
+            fs::write(etc.path().join(other_rules), "").expect("write");
+            assert_eq!(people_lack_root(etc.path()), None);
+            assert_eq!(tier(), ProtectionTier::Tier1Standard);
+            fs::remove_file(etc.path().join(other_rules)).expect("remove");
+        }
 
         let member = GROUP.replace("sudo:x:27:", "sudo:x:27:sam");
         fs::write(etc.path().join("group"), member).expect("write");
         assert_eq!(people_lack_root(etc.path()), Some(false));
         assert_eq!(tier(), ProtectionTier::Tier1Standard);
+    }
+
+    #[test]
+    fn rules_of_sudo_outside_etc_are_not_overlooked() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let etc = root.path().join("etc");
+        fs::create_dir(&etc).expect("mkdir");
+        fs::write(etc.join("passwd"), PASSWD).expect("write");
+        fs::write(etc.join("group"), GROUP).expect("write");
+        assert_eq!(people_lack_root(&etc), Some(true));
+        let vendor = root.path().join("usr/etc");
+        fs::create_dir_all(&vendor).expect("mkdir");
+        fs::write(vendor.join("sudoers"), SUDOERS).expect("write");
+        assert_eq!(people_lack_root(&etc), None);
+    }
+
+    #[test]
+    fn an_answer_is_one_of_three_words() {
+        assert_eq!(lack_root_answer(Some(true)), "yes");
+        assert_eq!(lack_root_answer(Some(false)), "no");
+        assert_eq!(lack_root_answer(None), "unknown");
     }
 
     #[test]

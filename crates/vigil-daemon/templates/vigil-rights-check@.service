@@ -1,0 +1,54 @@
+# Says yes, no or unknown to one question and then ends: is every person kept from becoming root?
+[Unit]
+Description=Vigil helper that checks administrator rights
+Documentation=https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md
+CollectMode=inactive-or-failed
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/local/libexec/vigil-rights-check
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=10
+TimeoutStopSec=5
+
+# An account that exists only while it runs. The group `root` may read the rules of `sudo`, which have mode 0440. No
+# capability is needed for that
+DynamicUser=yes
+SupplementaryGroups=root
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+
+# Of /etc it sees only what `health.rs` reads. A file that is missing here looks as if it did not exist, so a new one has
+# to be added in both places
+TemporaryFileSystem=/etc:ro
+BindReadOnlyPaths=/etc/passwd /etc/group -/etc/sudoers -/etc/sudoers.d -/etc/sudoers-rs -/etc/doas.conf
+InaccessiblePaths=-/boot -/efi -/media -/mnt -/opt -/srv -/var/cache -/var/lib -/var/log -/var/spool
+
+# Never add PrivateUsers=yes. Every other account would look the same, and the helper could not tell who asks
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@resources @privileged
+UMask=0077

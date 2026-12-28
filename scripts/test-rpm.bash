@@ -34,7 +34,7 @@ make_packages() {
   repack "$2/rpm" +next2 "$3/next2.rpm"
   cp -r "$2/rpm" "$2/before"
   remove_helper "$2/before/files"
-  sed -i '/vigil-closer/d' "$2/before/files.list"
+  sed -i '/vigil-closer/d; /vigil-rights-check/d' "$2/before/files.list"
   repack "$2/before" '~before' "$3/before.rpm"
   for policy in "${other_policies[@]}"; do
     echo ' ' >>"$2/rpm/files${policy}"
