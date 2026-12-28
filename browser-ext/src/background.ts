@@ -59,7 +59,8 @@ interface BrowserEvent {
 
 declare const chrome: {
   runtime: {
-    lastError?: { message?: string };
+    /** Firefox has null here when nothing went wrong. */
+    lastError?: { message?: string } | null;
     getURL(path: string): string;
     connectNative(name: string): NativePort;
     /** Only for a background page, as Firefox has one. Chromium has a service worker, which is not told. */
@@ -158,7 +159,7 @@ function readManagedSettings(): Promise<Record<string, unknown> | null> {
 function isInstalledByAdministrator(): Promise<boolean> {
   return new Promise((resolve) => {
     chrome.management.getSelf((self) => {
-      resolve(chrome.runtime.lastError !== undefined || !self || self.installType === "admin");
+      resolve(Boolean(chrome.runtime.lastError) || !self || self.installType === "admin");
     });
   });
 }

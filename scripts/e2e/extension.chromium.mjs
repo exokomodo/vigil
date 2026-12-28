@@ -252,8 +252,8 @@ const MISTYPED_CHECKS = {
       const [link] = await tab.eval("[...document.querySelectorAll('#blocked-help a')].map((place) => place.href)");
       assert.equal(new URL(link).hostname, "findahelpline.com");
     }
-    // The web server of the test has no certificates.
-    const help = "http://findahelpline.com/";
+    // The web server of the test has no certificates, and Chromium opens some places only with one.
+    const help = "http://988lifeline.org/";
     await (await browser.open(help)).assertShown(help);
   },
 };

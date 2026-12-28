@@ -42,8 +42,10 @@ let starts = 0;
 /**
  * Start the background script as the browser does. `answer` replies to its read of managed storage.
  * Only the one started last works, because the scripts share the global `chrome`.
+ * `noError` is `chrome.runtime.lastError` when nothing went wrong: undefined in Chromium and null in Firefox.
  */
-async function startBackground({ unsupported = false, installType = "development", local = {}, session = {} } = {}) {
+async function startBackground(options = {}) {
+  const { unsupported = false, installType = "development", noError, local = {}, session = {} } = options;
   const reads = [];
   const browserState = { idle: "active", window: { focused: true, tabs: [{ active: true, url: "about:blank" }] } };
   const redirects = [];
@@ -132,9 +134,9 @@ async function startBackground({ unsupported = false, installType = "development
     /** Ends the time that the daemon has to answer. */
     endWait: () => timers.splice(0).forEach((cb) => cb()),
     async answer(items, error) {
-      chrome.runtime.lastError = error ? { message: error } : undefined;
+      chrome.runtime.lastError = error ? { message: error } : noError;
       reads.shift()(items);
-      chrome.runtime.lastError = undefined;
+      chrome.runtime.lastError = noError;
       await settled();
     },
     async navigate(url, frameId = 0) {
@@ -428,6 +430,17 @@ test("an embedded frame is blocked on its own and leaves the tab alone", async (
 
 /** How often the extension asks for its settings before it takes them as missing: every 250 ms for 10 seconds. */
 const SETTINGS_READS = 41;
+
+test("an extension that somebody installed by hand opens pages without managed settings", async () => {
+  for (const [noError, ...answer] of [[undefined, {}], [null, undefined, "Managed storage manifest not found"]]) {
+    for (const installType of ["development", "normal", "sideload"]) {
+      const browser = await startBackground({ installType, noError });
+      await browser.answer(...answer);
+      await browser.navigate("https://docs.rs/");
+      assert.deepEqual(browser.redirects, []);
+    }
+  }
+});
 
 test("settings that arrive late are waited for when an administrator installed the extension", async () => {
   const browser = await startBackground({ installType: "admin" });

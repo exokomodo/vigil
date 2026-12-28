@@ -43,7 +43,7 @@ function readManagedSettings() {
 function isInstalledByAdministrator() {
     return new Promise((resolve) => {
         chrome.management.getSelf((self) => {
-            resolve(chrome.runtime.lastError !== undefined || !self || self.installType === "admin");
+            resolve(Boolean(chrome.runtime.lastError) || !self || self.installType === "admin");
         });
     });
 }
