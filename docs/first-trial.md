@@ -168,8 +168,7 @@ The two guides have the commands. Tick a line only when you saw the last column 
 | ☐ | The first rules, with the test site below | [First rules](./self-hosting.md#4-publish-the-first-rules) | The console shows them in plain words |
 | ☐ | Backups | [Back up](./self-hosting.md#5-back-up) | There is a file, a copy on another computer, and a [log checkpoint](./self-hosting.md#save-a-log-checkpoint) |
 | ☐ | Section 2 of this page: passwords and rights | [Accounts](./linux-hardening.md#1-threat-posture--account-separation-mandatory-for-tier-2) | The user's account can no longer use `sudo` |
-| ☐ | Vigil on the user's computer, with all three keys | [Install the daemon](./linux-hardening.md#2-install-the-daemon) | **Is Protection Working?** in the console says yes |
-| ☐ | Send the computer's lookups through Vigil | [System DNS](./linux-hardening.md#4-point-system-dns-to-127001--lock-browser-doh) | Ordinary sites open, and the test site does not |
+| ☐ | Vigil on the user's computer: install the package, then `sudo vigil-daemon set-up vigil-setup.txt` with the file that the console saves. **Compare the three keys that it shows** with the copies that their owners saved | [Set up with the file](./linux-hardening.md#set-up-with-the-file-from-the-console) | The command says "This computer joined, and its lookups go through Vigil". **Is Protection Working?** in the console says yes. Ordinary sites open, and the test site does not |
 | ☐ | Practise the way back | [Section 1](#1-the-way-back) | You were out, and in again |
 
 The browser extension is optional. It filters searches and single pages, and is installed by hand. Leave it out in the
@@ -314,7 +313,9 @@ These are new. Expect the first snags here, and write them down even if they wor
 
 - **Section 1 as it is written.** It follows from how Vigil works, but nobody has run it from start to end. That is one
   more reason to practise it on the first day.
-- A server with a real domain name and a real certificate, and a computer that reaches it over the internet.
+- A person and a computer on a server with a real domain name and a real certificate. A first test server of that kind
+  runs. So far only its health check, HTTPS, the backup and the download of the lists were looked at.
+- The setup with one command on a computer that somebody uses. It was tried in containers.
 - Alerts through the real ntfy service, and through a mail account with a password.
 - The server guide together with the server's packages, and any of this by people who did not build Vigil.
 - Closing an app, and the notices before it, on a real desktop. Tests use stand-ins for the desktops.
