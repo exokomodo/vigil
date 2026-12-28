@@ -956,9 +956,14 @@ mod tests {
         assert_eq!(unlocked, OfflineAction::Captive15m);
     }
 
+    fn any_secret() -> OfflineSecret {
+        let bytes = std::array::from_fn(|_| UnwrapErr(SysRng).next_u32().to_be_bytes()[0]);
+        OfflineSecret::from_bytes(bytes)
+    }
+
     #[test]
     fn tries_count_on_after_a_restart() {
-        let secret = OfflineSecret::from_bytes([0x42; 32]);
+        let secret = any_secret();
         let new = || OfflineVerifier::new("dev_1", device_short_id("dev_1"), secret.clone());
         let mut verifier = new();
         let challenge = Challenge::next("dev_1", 0).expect("challenge");
@@ -992,7 +997,7 @@ mod tests {
 
     #[test]
     fn a_used_or_foreign_challenge_is_no_try() {
-        let secret = OfflineSecret::from_bytes([0x42; 32]);
+        let secret = any_secret();
         let mut verifier = OfflineVerifier::new("dev_1", device_short_id("dev_1"), secret.clone());
         let challenge = Challenge::next("dev_1", 0).expect("challenge");
         let other = Challenge::next("dev_2", 0).expect("challenge");
