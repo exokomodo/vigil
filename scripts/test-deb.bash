@@ -289,7 +289,7 @@ inside() {
   (umask 077 && head -c 32 /dev/urandom | sha256sum | cut -d ' ' -f 1 >bootstrap)
   password=$(head -c 16 /dev/urandom | sha256sum | cut -d ' ' -f 1)
   systemd-run --quiet --unit vigil-test-server --working-directory /test \
-    /test/vigil-server --db vigil.db --bootstrap-token-file bootstrap
+    /test/vigil-server --db vigil.db --bootstrap-token-file bootstrap --fetch-lists false
   wait_for "the server is healthy" 30 curl -fsS "${server}/api/v1/health"
   curl -fsS "${server}/api/v1/mod/register" -H 'Content-Type: application/json' \
     -H "X-Bootstrap-Token: $(cat bootstrap)" -d "$(jq -n --arg pk "$(cat moderator.pub)" --arg pw "${password}" \

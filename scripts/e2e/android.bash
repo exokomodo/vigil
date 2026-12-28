@@ -99,7 +99,7 @@ echo "${port}" >server.port
 server="http://127.0.0.1:${port}"
 api() { curl -fsS --max-time 10 -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' "${server}/api/v1/$1" "${@:2}"; }
 openssl rand -hex 32 >bootstrap
-vigil-server --listen "127.0.0.1:${port}" --db vigil.db --bootstrap-token-file bootstrap >server.log 2>&1 &
+vigil-server --listen "127.0.0.1:${port}" --db vigil.db --bootstrap-token-file bootstrap --fetch-lists false >server.log 2>&1 &
 wait_for "the server is healthy" 30 curl -fsS "${server}/api/v1/health"
 
 vigilctl keygen --out moderator.key --pub-out moderator.pub >/dev/null

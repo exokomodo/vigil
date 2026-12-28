@@ -120,7 +120,7 @@ struct Args {
 
     /// Fetch the recommended lists of sites once a week, from their publishers and over HTTPS, and make one list of
     /// them for everybody. The publishers see the address of this server, and nothing about a user. Devices use the
-    /// list only if their signed rules name it.
+    /// list only if their signed rules name it. With `false` the server contacts none of them.
     #[arg(
         long,
         value_name = "true|false",
@@ -397,4 +397,25 @@ fn load_cross_check_rules(path: Option<&Path>) -> Result<CrossCheckRules, String
             path.display()
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_are_fetched_unless_the_operator_says_no() {
+        let fetches = |options: &[&str]| {
+            let line = ["vigil-server"].iter().chain(options);
+            Args::try_parse_from(line).map(|args| args.fetch_lists)
+        };
+        assert!(fetches(&[]).expect("no options"));
+        assert!(fetches(&["--fetch-lists", "true"]).expect("on"));
+        assert!(!fetches(&["--fetch-lists", "false"]).expect("off"));
+        assert!(!fetches(&["--fetch-lists=false"]).expect("off"));
+        // Nobody should think that they turned it off when they did not.
+        for unclear in ["--fetch-lists", "--fetch-lists=no", "--no-fetch-lists"] {
+            assert!(fetches(&[unclear]).is_err(), "{unclear}");
+        }
+    }
 }

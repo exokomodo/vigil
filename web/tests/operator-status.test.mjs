@@ -59,7 +59,10 @@ test("lost alerts and an old backup stand out", () => {
 
 test("a list that is old, missing or not fetched is said", () => {
   const lists = (list_sources) => line("Lists of sites", { list_sources });
-  assert.match(lists(null).text, /--fetch-lists true/);
+  assert.match(lists(null).text, /without --fetch-lists false/);
+  assert.doesNotMatch(line("Lists of sites", { list_sources: null, list_made_at: null }).text, /stays in use/);
+  const turnedOff = line("Lists of sites", { list_sources: null, list_made_at: NOW - 86_400 });
+  assert.match(turnedOff.text, /The one from 17 Dec 2026.* stays in use and gets old/);
   const good = { id: "bets", fetched_at: NOW, problem: null };
   const old = { id: "adult", fetched_at: NOW - 86_400, problem: "unreachable" };
   const never = { id: "social", fetched_at: null, problem: null };
@@ -68,6 +71,9 @@ test("a list that is old, missing or not fetched is said", () => {
   assert.equal(badge.tone, "warn");
   assert.match(text, /17 Dec 2026/);
   assert.match(text, /Never fetched: social\. adult was not renewed: it did not answer\./);
+  const failed = lists([{ ...never, problem: "unreachable" }]);
+  assert.equal(failed.badge.word, "None fetched");
+  assert.match(failed.text, /None yet\. social was not renewed: it did not answer/);
   assert.equal(lists([never]).text, "None yet.");
   assert.deepEqual(lists([never]).badge, { tone: "warn", word: "Unknown" });
   assert.match(lists([{ ...old, problem: "a later word" }]).text, /the reason is unknown/);

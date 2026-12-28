@@ -46,7 +46,8 @@ function listLine(status, format) {
     const { list_sources: sources, list_made_at: madeAt } = status;
     const label = "Lists of sites";
     if (sources === null) {
-        return { label, text: "Not fetched by this server. Start it with --fetch-lists true to have it do that." };
+        const kept = madeAt === null ? "" : ` The one from ${localTime(madeAt, format)} stays in use and gets old.`;
+        return { label, text: `This server does not fetch them. Start it without --fetch-lists false to have it do that.${kept}` };
     }
     const missing = sources.filter((source) => source.fetched_at === null).map(({ id }) => id);
     const times = sources.flatMap(({ fetched_at }) => (fetched_at === null ? [] : [fetched_at]));
@@ -60,6 +61,8 @@ function listLine(status, format) {
         return { label, text, badge: { tone: "bad", word: "Not renewed" } };
     }
     const text = facts.join(" ");
+    if (problems.length > 0 && times.length === 0)
+        return { label, text, badge: { tone: "bad", word: "None fetched" } };
     if (problems.length > 0)
         return { label, text, badge: { tone: "warn", word: "Some are old" } };
     return missing.length > 0 ? { label, text, badge: UNKNOWN } : { label, text };
