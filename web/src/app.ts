@@ -21,6 +21,7 @@ import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { type Organization, setupOrganization } from "./organization.js";
 import { setupFirstAccount } from "./first-account.js";
 import { setupModerators } from "./moderators.js";
+import { setupPauseDevice } from "./pause-device.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
 import { setupReadiness } from "./readiness.js";
 import { type RulesToRenew, renewalsHtml } from "./renewals.js";
@@ -417,6 +418,7 @@ const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
 const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
   void loadModeratorKeyHolders(byId<HTMLSelectElement>("mod-checkin-user").value);
 });
+const pauseDevice = setupPauseDevice(answerConsole);
 const releaseDevice = setupReleaseDevice(answerConsole);
 const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
 const limitsEditor = setupLimitsEditor({ request: apiFetch, setStatus });
@@ -537,6 +539,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     publishRules.show(data.moderator_id, users, distinct, data.unlisted_sites ?? []);
     limitsEditor.show(data.moderator_id, users, distinct);
     promptsEditor.show(data.moderator_id, users, distinct);
+    pauseDevice.show(data.moderator_id, users, distinct);
     void releaseDevice.show(data.moderator_id, users, distinct, data.release_keys ?? []);
     addDevice.show(data.moderator_id, users, data.devices);
     void moderators.show(data.moderator_id, users);
@@ -558,6 +561,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     publishRules.showUnavailable();
     limitsEditor.showUnavailable();
     promptsEditor.showUnavailable();
+    pauseDevice.showUnavailable();
     releaseDevice.showUnavailable();
     addDevice.showUnavailable();
     moderators.showUnavailable();
@@ -573,6 +577,7 @@ async function loadDashboard(notice?: string): Promise<void> {
       limitsEditor.clear();
       promptsEditor.clear();
       siteForm.clear();
+      pauseDevice.clear();
       releaseDevice.clear();
       addDevice.clear();
       moderators.clear();
@@ -1749,6 +1754,7 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(publishRules.form, publishRules.submit);
   onSubmit(limitsEditor.form, limitsEditor.submit);
   onSubmit(promptsEditor.form, promptsEditor.submit);
+  onSubmit(pauseDevice.form, pauseDevice.submit);
   onSubmit(releaseDevice.form, releaseDevice.submit);
   onSubmit(addDevice.personForm, addDevice.submitPerson);
   onSubmit(addDevice.deviceForm, addDevice.submitDevice);

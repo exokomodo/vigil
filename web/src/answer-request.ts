@@ -37,7 +37,7 @@ export async function denyRequest(asked: RequestedAccess, page: AnswerConsole): 
   await page.reload(`Denied the request for ${asked.requested_scope}`);
 }
 
-const GRANT_PROBLEMS: Record<GrantProblem, string> = {
+export const GRANT_PROBLEMS: Record<GrantProblem, string> = {
   empty: "Paste the signed grant first.",
   private_key:
     "That looks like a private key, not a signed grant. It was not sent, and it was removed from this page. Never paste your key here.",

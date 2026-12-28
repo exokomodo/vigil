@@ -544,6 +544,36 @@
       </div>
 
       <div class="card">
+        <h2>Pause a Device</h2>
+        <p><strong>Blocking stops, and reporting goes on.</strong> During a pause the device opens blocked websites and apps, and limits on time do not apply. Only a few ways around Vigil stay closed. Its reports, alerts and the record go on, and the pause is in the record. Then the device blocks again by itself. Nobody can end a pause sooner.</p>
+        <p class="muted">The time runs from the moment you sign, not from when the device hears of it. That is at its next check-in, usually within 15 minutes, so a short pause can be over before it begins. So far only Linux computers and Android phones with Vigil take a pause.</p>
+        <form id="pause-form" method="post" class="form-stack">
+          <label>Device
+            <select id="pause-device" name="device" required><option value="">Sign in to load devices…</option></select>
+          </label>
+          <div id="pause-steps" class="form-stack" hidden>
+            <p id="pause-seen" class="muted field-note"></p>
+            <label>How long
+              <select id="pause-length" name="length">
+                <option value="900">15 minutes</option>
+                <option value="1800" selected>30 minutes</option>
+                <option value="3600">1 hour</option>
+              </select>
+            </label>
+            <label>Reason
+              <input id="pause-reason" name="pause_reason" type="text" autocomplete="off" maxlength="200" required />
+            </label>
+            <p class="muted field-note">It is signed with the pause and goes to the device. Write nothing private.</p>
+            <div id="pause-command"></div>
+            <label>Signed pause
+              <textarea id="pause-signed" name="signed_pause" rows="6" autocomplete="off" spellcheck="false" required></textarea>
+            </label>
+            <div class="actions"><button type="submit" class="btn btn-primary">Give This Pause</button></div>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
         <h2>Release a Device</h2>
         <p><strong>A release is final.</strong> At its next contact, usually within 15 minutes, the device checks the signatures itself. Then it stops filtering and reporting, and forgets its key. A Linux computer gets its old settings back. Nobody can take this back. To be protected again, the device has to be set up as a new one. Its record stays.</p>
         <p class="muted">Talk with the person first. Nobody should be pressed into this, neither them nor an ally: a release is not a reward, and keeping it back is not a punishment. Vigil cannot see pressure. If you are not sure, do not sign.</p>

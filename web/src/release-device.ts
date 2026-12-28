@@ -2,7 +2,7 @@
 // They sign with vigilctl. Nothing here takes a private key, and nothing is sent before they confirm it.
 
 import type { AnswerConsole } from "./answer-request.js";
-import { commandBox } from "./approve-panel.js";
+import { commandBox, KEY_STAYS } from "./approve-panel.js";
 import { button, textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import type { KeyHolders, KeyProof } from "./key-checks.js";
@@ -58,8 +58,6 @@ const PROBLEMS: Record<ReleaseProblem, string> = {
 
 const FINAL =
   "This is final. The device then stops filtering and reporting, and nobody can take it back.";
-const KEY_STAYS =
-  "On the computer that has your signing key, run this command. Put the path of your key file in it first, or replace --key with --key-cmd if a password manager holds the key. The key stays with you: never paste it here.";
 const UNKNOWN = "It is not known whether a release waits for signatures, because it could not be loaded.";
 
 export function askQuestion(device: string, person: string, reason: string, threshold: number): string {
