@@ -187,6 +187,8 @@ reported() {
   [[ -n ${report} ]] && jq -e "$2" <<<"${report}"
 }
 
+# The test app is behind Vigil's pages for a long time, and Android would stop such an app until somebody opens it again.
+adb shell settings put global cached_apps_freezer disabled
 adb install "${app}" >/dev/null
 adb install "${probe}" >/dev/null
 ok "the app and the test app are installed"
@@ -285,6 +287,7 @@ wait_for "and it opened nothing" 30 reported "${before}" '.denied == "refused"'
 jq -n --arg challenge "${challenge}" '{challenge: $challenge, action: "captive_15m"}' >code-request.json
 type_code "$(api "mod/devices/$(device .id | jq -r .)/offline-code" -d @code-request.json | jq -r .response_code)"
 wait_for "with the code of the ally the name resolves" 30 reported "${before}" '.vpn and .denied == "resolved"'
+arrived "$(newest_round)" "${denied}" || fail "the relay did not carry a connection to the site that the code opened"
 says "It closes again in" || wait_for "the phone says for how long" 10 says "It closes again in"
 
 step "Look at what the phone reported"

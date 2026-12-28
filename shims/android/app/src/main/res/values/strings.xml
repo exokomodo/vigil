@@ -97,6 +97,7 @@
     <string name="code_use">Use the code</string>
     <string name="code_open">A code opened the filter. It closes again in %1$s.</string>
     <string name="code_accepted">The code is right, and the filter is open.</string>
+    <string name="code_over">The time of the code is over.</string>
     <string name="code_missing">Type the code that your ally gave you.</string>
     <string name="code_wrong">This is not the code for the letters and digits above. Nothing was opened. Go through both again with your ally.</string>
     <string name="code_wait">There were too many wrong codes. You can try again in %1$s.</string>

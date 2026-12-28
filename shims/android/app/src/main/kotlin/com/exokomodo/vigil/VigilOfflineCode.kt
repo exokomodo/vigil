@@ -101,7 +101,9 @@ class VigilOfflineCodeActivity : Activity() {
     private fun showOpen(leftSecs: Long?) {
         val open = findViewById<TextView>(R.id.open)
         open.visibility = if (leftSecs == null) View.GONE else View.VISIBLE
-        if (leftSecs != null) setNewText(open, getString(R.string.code_open, duration(leftSecs)))
+        if (leftSecs != null) return setNewText(open, getString(R.string.code_open, duration(leftSecs)))
+        val said = findViewById<TextView>(R.id.said).text.toString()
+        if (said == getString(R.string.code_accepted)) say(getString(R.string.code_over))
     }
 
     /** In hours and minutes, rounded up, so that it changes once a minute. */
