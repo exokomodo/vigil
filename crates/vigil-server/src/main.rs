@@ -5,17 +5,22 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use tokio::net::TcpListener;
 use vigil_core::CrossCheckRules;
 use vigil_server::backups::BackupDir;
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_ENV, BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::{ServerClock, SystemServerClock};
+use vigil_server::db::{Database, DbError};
 use vigil_server::deadman::spawn_deadman_scheduler;
 use vigil_server::destination::{Destination, DestinationPolicy};
 use vigil_server::dns_gateway::DEFAULT_QUERIES_PER_MINUTE;
 use vigil_server::email_alerts::{MAIL_ACCOUNT_ENV, MailAccount};
 use vigil_server::end_dates::{DEFAULT_HEARTBEAT_RETENTION_DAYS, MIN_HEARTBEAT_RETENTION_DAYS};
+use vigil_server::holds::{
+    EndStatements, Hold, HoldKind, HoldSetter, confirm_as_operator, end_as_operator,
+    list_as_operator, set_as_operator,
+};
 use vigil_server::keys::{
     KeyError, KeySource, SERVER_KEYS_ENV, open_database, open_used_database, replace_lost_keys,
 };
@@ -172,11 +177,64 @@ enum Command {
         name: String,
     },
 
+    /// Stop every deletion of one person's record, because of a court case, an investigation or an order, then exit.
+    ///
+    /// It has no end date. The server may keep running. A copy in the backups is not covered: take one backup out of the
+    /// rotation by hand.
+    SetHold {
+        /// ID of the person (`usr_...`).
+        #[arg(long)]
+        user: String,
+
+        /// `case` is shown to the person and all their allies. `order` is told to nobody: use it if an order forbids
+        /// telling.
+        #[arg(long, value_enum)]
+        kind: OperatorHoldKind,
+    },
+
+    /// List holds, also those that the person or their allies are not told about, then exit.
+    ///
+    /// Do not show the list to anybody. A hold that the person set is hidden from their allies for a reason.
+    ListHolds {
+        /// Only those of this person (`usr_...`).
+        #[arg(long)]
+        user: Option<String>,
+    },
+
+    /// Answer that a hold you set is still needed, then exit. Without an answer it stays as well.
+    KeepHold {
+        /// ID of the hold (`hld_...`).
+        #[arg(long)]
+        id: String,
+    },
+
+    /// End a hold, then exit. Nothing is deleted for 30 days after that.
+    EndHold {
+        /// ID of the hold (`hld_...`).
+        #[arg(long)]
+        id: String,
+
+        /// Say that you read the order and that it no longer applies. A hold of the kind `order` needs this.
+        #[arg(long)]
+        order_has_ended: bool,
+
+        /// Say that the person asked you to end their own hold because they lost its code.
+        #[arg(long)]
+        person_lost_code: bool,
+    },
+
     /// Move the database to other keys because its own are lost, then exit. Stop the server first.
     ///
     /// Uses the key file if there is one, and creates it otherwise. Moderators then have to save
     /// their alert channels again, and every device has to be enrolled again.
     ReplaceLostKeys,
+}
+
+/// The kinds of hold that whoever runs the server can set.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum OperatorHoldKind {
+    Case,
+    Order,
 }
 
 fn run_command(
@@ -206,6 +264,52 @@ fn run_command(
             let id = remove_operator(&db, name, now)?;
             println!("Removed {id} and ended its sessions");
         }
+        Command::SetHold { user, kind } => {
+            let db = open_used_database(db_path, key_source)?;
+            let (kind, told) = match kind {
+                OperatorHoldKind::Case => (
+                    HoldKind::Case,
+                    "The person sees it on their page, and all their allies get an alert.",
+                ),
+                OperatorHoldKind::Order => (
+                    HoldKind::Order,
+                    "Nobody is told about it. Read the order before you tell anybody.",
+                ),
+            };
+            let hold = set_as_operator(&db, user, kind, now)?;
+            println!(
+                "Set {}. Nothing of this person's record is deleted from now on.\n{told}\n\
+                 Backups run out all the same: copy one to another place now, by hand.\n\
+                 Set this hold again if you ever restore a backup from before today.",
+                hold.id
+            );
+        }
+        Command::ListHolds { user } => {
+            let db = open_used_database(db_path, key_source)?;
+            let holds = list_as_operator(&db, user.as_deref(), now)?;
+            println!("{} holds, with those that ended", holds.len());
+            for hold in &holds {
+                println!("{}", hold_line(&db, hold, now)?);
+            }
+        }
+        Command::KeepHold { id } => {
+            let db = open_used_database(db_path, key_source)?;
+            confirm_as_operator(&db, id, now)?;
+            println!("{id} stays. The next question comes in 90 days.");
+        }
+        Command::EndHold {
+            id,
+            order_has_ended,
+            person_lost_code,
+        } => {
+            let db = open_used_database(db_path, key_source)?;
+            let statements = EndStatements {
+                order_has_ended: *order_has_ended,
+                person_lost_code: *person_lost_code,
+            };
+            end_as_operator(&db, id, statements, now)?;
+            println!("Ended {id}. Nothing is deleted for 30 days, or while another hold is on.");
+        }
         Command::ReplaceLostKeys => match replace_lost_keys(db_path, key_source, now)? {
             Some(done) => println!(
                 "The database now belongs to the {key_source}.\n\
@@ -217,6 +321,33 @@ fn run_command(
         },
     }
     Ok(())
+}
+
+/// One hold as a line of text.
+fn hold_line(db: &Database, hold: &Hold, now: u64) -> Result<String, DbError> {
+    let set_by = match hold.set_by {
+        HoldSetter::Person => "the person (their allies are not told)",
+        HoldSetter::Ally => hold.moderator_id.as_deref().unwrap_or("an ally"),
+        HoldSetter::Operator if hold.kind == HoldKind::Order => "the operator (nobody is told)",
+        HoldSetter::Operator => "the operator",
+    };
+    let end = match hold.end() {
+        None => "no end date".to_owned(),
+        Some(end) if hold.is_on(now) => format!("ends {}", db.utc_date(end)?),
+        Some(end) => format!("ended {}", db.utc_date(end)?),
+    };
+    let question = if hold.needs_an_answer(now) {
+        ", STILL NEEDED?"
+    } else {
+        ""
+    };
+    Ok(format!(
+        "{}  {}  {}  set {} by {set_by}, {end}{question}",
+        hold.id,
+        hold.user_id,
+        hold.kind.as_str(),
+        db.utc_date(hold.set_at)?
+    ))
 }
 
 fn assign_primary(

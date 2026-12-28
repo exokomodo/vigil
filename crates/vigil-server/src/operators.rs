@@ -22,7 +22,7 @@ use crate::db::{Database, DbError, OperatorAccount, hash_password};
 use crate::keys::create_private_file;
 use crate::list_fetch::{ListFetcher, ListProblem, next_try_at};
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome};
-use crate::metrics::{Readiness, readiness};
+use crate::metrics::{CheckState, Readiness, readiness};
 use crate::rate_limit::RateLimit;
 
 /// How long an operator stays signed in (12 hours).
@@ -313,6 +313,8 @@ struct ServerStatusResp {
     checks: Readiness,
     /// Null before the first sweep.
     last_sweep_at: Option<u64>,
+    /// Whether deleting on schedule works. It fails, and deletes nothing, if the holds cannot be read.
+    deletions: CheckState,
     database_bytes: u64,
     alerts: AlertCounts,
     last_backup: LastBackupResp,
@@ -362,6 +364,7 @@ async fn status(
         started_at: state.metrics.started_at(),
         checks: readiness(&state),
         last_sweep_at: state.metrics.last_sweep_at(),
+        deletions: state.metrics.deletions(),
         database_bytes: state.db.size_bytes()?,
         alerts: AlertCounts {
             delivered: deliveries.delivered,

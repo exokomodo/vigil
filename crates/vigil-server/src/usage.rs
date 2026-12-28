@@ -57,10 +57,11 @@ pub(crate) fn store_reported(
 ///
 /// Returns [`DbError`] on failure.
 pub fn prune_usage(state: &AppState) -> Result<usize, DbError> {
-    let today = local_day(state.clock.now_unix_ts(), 0);
-    state
-        .db
-        .delete_usage_before(today - i64::from(state.usage_retention_days))
+    let now = state.clock.now_unix_ts();
+    state.db.delete_usage_before(
+        local_day(now, 0) - i64::from(state.usage_retention_days),
+        now,
+    )
 }
 
 #[derive(Debug, Default, Deserialize)]

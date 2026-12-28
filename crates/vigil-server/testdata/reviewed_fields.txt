@@ -205,6 +205,11 @@ column journal_entries.prev_hash TEXT clear
 column journal_entries.received_at INTEGER clear
 column journal_entries.seq INTEGER clear
 column journal_entries.ts INTEGER clear
+column kept_rows.id INTEGER clear
+column kept_rows.kept_at INTEGER clear
+column kept_rows.row_json TEXT private
+column kept_rows.source TEXT clear
+column kept_rows.user_id TEXT clear
 column key_check_challenges.challenge_id TEXT clear
 column key_check_challenges.expires_at INTEGER clear
 column key_check_challenges.issued_at INTEGER clear
@@ -321,6 +326,18 @@ column quorum_requests.required_approvals INTEGER clear
 column quorum_requests.resolved_at INTEGER clear
 column quorum_requests.status TEXT clear
 column quorum_requests.user_id TEXT clear
+column record_holds.code_hash TEXT clear
+column record_holds.confirmed_at INTEGER clear
+column record_holds.ended_at INTEGER clear
+column record_holds.ends_at INTEGER clear
+column record_holds.id TEXT clear
+column record_holds.kind TEXT clear
+column record_holds.moderator_id TEXT clear
+column record_holds.renewals INTEGER clear
+column record_holds.set_at INTEGER clear
+column record_holds.set_by TEXT clear
+column record_holds.told TEXT clear
+column record_holds.user_id TEXT clear
 column record_views.day INTEGER clear
 column record_views.kind TEXT clear
 column record_views.moderator_id TEXT clear
@@ -767,7 +784,12 @@ field HeldPasscodeRecord.holder_id: String
 field HeldPasscodeRecord.id: String
 field HeldPasscodeRecord.kind: String
 field HeldPasscodeView.holder_name: String
+field HoldItem.id: String
+field HoldItem.moderator_name: Option<String>
 field HoldersRecord.holders: Vec<String>
+field HoldsResp.case_note: &'static str
+field HoldsResp.note: &'static str
+field HoldsResp.operator_note: &'static str
 field HostAnswer.host: &'a str
 field HyprlandWindow.address: Option<String>
 field HyprlandWindow.class: Option<String>
@@ -1051,6 +1073,10 @@ field PrepareHeartbeatResponse.payload_json: String
 field PrepareJournalEntriesRequest.records: Vec<serde_json::Value>
 field PrepareJournalEntriesResponse.draft_json: String
 field PrepareJournalEntriesResponse.messages_b64: Vec<String>
+field PrivateHoldReq.code: String
+field PrivateHoldResp.code: Option<String>
+field PrivateHoldResp.operator_note: &'static str
+field PrivateHoldResp.private_note: &'static str
 field PublicHalf.public_key_b64: String
 field PublishedVersion.device_id: Option<String>
 field PublishedVersion.other_key_device_ids: Vec<String>

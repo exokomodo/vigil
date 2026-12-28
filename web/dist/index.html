@@ -482,6 +482,17 @@
       </div>
 
       <div class="card">
+        <h2>Holds: Stop Deleting a Record</h2>
+        <p><strong>If there is a court case or an investigation, or you expect one, delete nothing and ask a lawyer.</strong></p>
+        <p class="muted">Vigil deletes some old records on schedule, such as time in apps. While a hold is on, nothing of this person is deleted, and nothing for 30 days after the last hold ends. Your hold lasts 90 days. All allies of a person together have three periods of 90 days, and each new hold or renewal takes one. If you need longer because of a case, ask whoever runs the server.</p>
+        <p class="muted">A law can stop a deletion, and we may not be allowed to tell you. So this list is never a promise that there is no other hold. Whoever runs the server can see every hold, also one that is hidden from allies. That person can be one of the allies.</p>
+        <h3>Holds You May Know Of</h3>
+        <p class="muted">For the user selected under Daily Ally Check-In. They and all their allies see the same list, and all allies get an alert about each hold and each renewal.</p>
+        <div id="mod-holds"><p class="muted">Select a protected user to see the holds on their record.</p></div>
+        <div class="actions"><button id="mod-hold-set" type="button" class="btn btn-primary" disabled>Set a Hold for 90 Days</button></div>
+      </div>
+
+      <div class="card">
         <h2>Sites That Content Analysis Never Looks At</h2>
         <p><strong>No Vigil client analyses pages yet.</strong> Today the list has one use: on a search engine that is in it, the browser extension does not check a search before it is sent. Searches that are sent are still checked, as on every other site. This applies only where the extension is connected to Vigil on Linux.</p>
         <p class="muted">Once a client does, it will not look at any page of a site that you add here, so adding one loosens the rules. Blocked sites stay blocked. Vigil always leaves out banking, health, password managers, messages and places to get help, as far as it knows them. You cannot take those away.</p>
@@ -900,6 +911,36 @@
         <p><strong>No Vigil client analyses pages yet.</strong> Today the list has one use: on a search engine that is in it, the browser extension does not check a search before it is sent. Searches that are sent are still checked, as on every other site. This applies only where the extension is connected to Vigil on Linux.</p>
         <p class="muted">Your allies can add sites to it in your rules, and see the same list. Once a client analyses pages, it will not look at any page of these sites. Blocked sites stay blocked. Vigil always leaves out banking, health, password managers, messages and places to get help, as far as it knows them, and your allies cannot take those away.</p>
         <div id="user-excluded-sites"><p class="muted">Sign in above to see which sites your allies added.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Holds: Stop Deleting Your Record</h2>
+        <p><strong>If there is a court case or an investigation, or you expect one, delete nothing and ask a lawyer.</strong></p>
+        <p class="muted">Vigil deletes some old records on schedule, such as time in apps. While a hold is on, nothing of yours is deleted, and nothing for 30 days after the last hold ends.</p>
+        <p class="muted">A law can stop a deletion, and we may not be allowed to tell you. So this list is never a promise that there is no other hold.</p>
+        <h3>Holds That Your Allies See Too</h3>
+        <div id="user-holds"><p class="muted">Sign in above to see the holds on your record.</p></div>
+        <h3>A Hold of Your Own</h3>
+        <p>Your allies are not told of it, and it is not in the list above. You get a code, and only that opens it again. Your allies make your sign-in codes, so one of them could open this page as you. Keep the code where no ally finds it.</p>
+        <p class="muted">A precaution lasts 90 days, and you can renew it twice. A hold for a court case or an investigation has no end date.</p>
+        <p><strong>Whoever runs the server can see every hold, also one that is hidden from allies. That person can be one of the allies.</strong></p>
+        <form id="user-hold-form" method="post" class="form-stack">
+          <label>What it is for
+            <select id="user-hold-kind" name="hold_kind">
+              <option value="precaution">A precaution</option>
+              <option value="case">Court case or investigation</option>
+            </select>
+          </label>
+          <button type="submit" class="btn btn-primary">Set a Hold</button>
+        </form>
+        <form id="user-hold-open-form" method="post" class="form-stack">
+          <label>Code of a hold that you set
+            <input id="user-hold-code" name="hold_code" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="hold_...">
+          </label>
+          <button type="submit" class="btn">Open the Hold</button>
+        </form>
+        <p class="muted">If you lost the code, whoever runs the server can end the hold for you.</p>
+        <div id="user-hold-result" class="held-flow" aria-live="polite"></div>
       </div>
 
       <div class="card">

@@ -27,6 +27,7 @@ mod excluded_sites;
 pub mod gaps;
 pub mod grant_limits;
 pub mod held_passcodes;
+pub mod holds;
 pub mod journal;
 pub mod key_checks;
 pub mod keys;

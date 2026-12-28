@@ -48,12 +48,15 @@ depend on a private column is something that #38 would have to undo.
 | The reason for a release | `quorum_requests`, `quorum_approvals` | Everything else, because the server counts signatures |
 | Findings that need usage | `cross_check_findings` | Findings from the home DNS gateway |
 | The name of a device | `devices` | Its ID and platform |
+| Rows that a hold keeps past their end date | `kept_rows` | The person, the table and the time. The text has everything of the row |
 
 ## What stays readable
 
 - **That something happened, and when.** Heartbeats, silences, severity and the kinds of events stay clear. Without
   them the server could not notice that a device went dark, or tell anybody.
 - **Accounts.** Names and emails of moderators and users, and who is assigned to whom.
+- **Holds.** That there is one, its kind and who set it. Without that the server could delete what it has to keep. The operator
+  also sees those that are [hidden from allies](./server.md#hidden-holds).
 - **The audit log**, which has identifiers and no content. [`audit_details.txt`](../../crates/vigil-server/testdata/audit_details.txt)
   lists what each entry may have. Entries of earlier versions stay as they were written. Before that list, those
   about a check-in of the user had the mood.

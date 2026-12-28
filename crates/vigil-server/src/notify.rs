@@ -112,6 +112,14 @@ pub enum NoticeKind {
     BackupsStopped,
     /// The server saw a new copy after [`Self::BackupsStopped`].
     BackupsRunAgain,
+    /// A hold that everybody concerned may know of was set.
+    HoldSet,
+    /// Such a hold was renewed.
+    HoldRenewed,
+    /// Such a hold ends soon.
+    HoldEndsSoon,
+    /// Such a hold ended.
+    HoldEnded,
 }
 
 impl NoticeKind {
@@ -149,6 +157,10 @@ impl NoticeKind {
             Self::WeeklyReviewMissed => "Reminder: a weekly review was missed",
             Self::BackupsStopped => "Backups of the Vigil server have stopped",
             Self::BackupsRunAgain => "Backups of the Vigil server run again",
+            Self::HoldSet => "A hold was set on a record",
+            Self::HoldRenewed => "A hold on a record was renewed",
+            Self::HoldEndsSoon => "A hold on a record ends soon",
+            Self::HoldEnded => "A hold on a record ended",
         }
     }
 }
@@ -182,6 +194,10 @@ impl AlertKind {
             Self::Notice(NoticeKind::WeeklyReviewMissed) => "WEEKLY_REVIEW_MISSED",
             Self::Notice(NoticeKind::BackupsStopped) => "BACKUPS_STOPPED",
             Self::Notice(NoticeKind::BackupsRunAgain) => "BACKUPS_RUN_AGAIN",
+            Self::Notice(NoticeKind::HoldSet) => "HOLD_SET",
+            Self::Notice(NoticeKind::HoldRenewed) => "HOLD_RENEWED",
+            Self::Notice(NoticeKind::HoldEndsSoon) => "HOLD_ENDS_SOON",
+            Self::Notice(NoticeKind::HoldEnded) => "HOLD_ENDED",
         }
     }
 
@@ -405,6 +421,18 @@ pub enum AlertDetails {
     BackupsStopped,
     /// Backups of the server run again.
     BackupsRunAgain,
+    /// A hold was set or renewed.
+    HoldOn {
+        /// Days until it ends, or `None` if it has no end date.
+        days_left: Option<u64>,
+    },
+    /// A hold ends soon.
+    HoldEndsSoon {
+        /// Days until then.
+        days_left: u64,
+    },
+    /// A hold ended.
+    HoldEnded,
     /// The weekly time-use digest. It is the one alert with more text than the sign-in line.
     WeeklyTimeUse {
         /// First day of the week, `YYYY-MM-DD`.
@@ -508,6 +536,8 @@ fn time_between(from: u64, to: u64) -> String {
 }
 
 impl AlertDetails {
+    // One arm for each kind, so that no field is sent without being named here.
+    #[allow(clippy::too_many_lines)]
     fn metadata(&self) -> serde_json::Value {
         match self {
             Self::None
@@ -515,7 +545,10 @@ impl AlertDetails {
             | Self::KeyCheckDue
             | Self::WeeklyReviewMissed
             | Self::BackupsStopped
-            | Self::BackupsRunAgain => serde_json::json!({}),
+            | Self::BackupsRunAgain
+            | Self::HoldEnded => serde_json::json!({}),
+            Self::HoldOn { days_left } => serde_json::json!({ "days_left": days_left }),
+            Self::HoldEndsSoon { days_left } => serde_json::json!({ "days_left": days_left }),
             Self::MissedHeartbeat {
                 elapsed_sec,
                 heartbeat_grace_sec,
@@ -703,11 +736,42 @@ impl AlertDetails {
             Self::NotSentOneByOne { count } => {
                 format!("Alerts that were not sent one by one: {count}. {SIGN_IN}")
             }
+            Self::HoldOn { .. } | Self::HoldEndsSoon { .. } | Self::HoldEnded => {
+                format!("{} {SIGN_IN}", self.hold_text())
+            }
             _ => match self.set_up_again_text() {
                 Some(text) => format!("{text}\n{SIGN_IN}"),
                 None => self.general_body().unwrap_or(SIGN_IN).to_owned(),
             },
         }
+    }
+
+    /// What an alert says about a hold. It is the same whether or not there is another hold, and never says that
+    /// something will be deleted.
+    fn hold_text(&self) -> String {
+        const LAW: &str = "A law can stop a deletion too, and we may not be allowed to tell you.";
+        let days = |count: u64| match count {
+            1 => "1 day".to_owned(),
+            count => format!("{count} days"),
+        };
+        let text = match self {
+            Self::HoldOn { days_left } => {
+                let end = days_left.map_or_else(
+                    || "It has no end date.".to_owned(),
+                    |left| format!("It ends in {}.", days(left)),
+                );
+                format!("While it is on, nothing of this person's record is deleted, also not on schedule. {end}")
+            }
+            Self::HoldEndsSoon { days_left } => format!(
+                "It ends in {}. If there is a court case or an investigation, tell whoever runs the server before \
+                 then. Nothing is deleted for 30 days after the end.",
+                days(*days_left)
+            ),
+            _ => "Nothing is deleted for 30 days after the end. If there is a court case or an investigation, tell \
+                  whoever runs the server now."
+                .to_owned(),
+        };
+        format!("{text} {LAW}")
     }
 
     /// What an alert says about devices that a moderator marked as set up again.

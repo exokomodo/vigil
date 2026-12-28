@@ -18,6 +18,7 @@ use vigil_server::db::{
     AccessRequestRecord, AlertChannelRecord, DEFAULT_ORGANIZATION, Database, DbError, NewDevice,
     PolicyRecord, QuorumRequestRecord,
 };
+use vigil_server::holds::{Hold, HoldKind, HoldSetter, PRECAUTION_SECS};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -152,6 +153,24 @@ fn seed_records(db: &Database, side: &Side) {
         tx.insert_block_suggestion(&id, &side.user, "gambling", None, T0)
     })
     .expect("suggestion");
+    db.in_transaction(|tx| {
+        let hold = Hold {
+            id: id_of(side, "hld"),
+            user_id: side.user.clone(),
+            kind: HoldKind::Precaution,
+            set_by: HoldSetter::Ally,
+            moderator_id: Some(side.moderator.to_owned()),
+            moderator_name: None,
+            set_at: T0,
+            ends_at: Some(T0 + PRECAUTION_SECS),
+            renewals: 0,
+            confirmed_at: T0,
+            ended_at: None,
+            told: String::new(),
+        };
+        tx.insert_hold(&hold, None)
+    })
+    .expect("hold");
     let enrollment_secret = random();
     db.create_mdm_enrollment_secret(&enrollment_secret, &device, side.moderator, T0)
         .expect("enrollment secret");
@@ -262,7 +281,7 @@ impl Harness {
 }
 
 /// Routes that read something by an ID.
-const READS: [&str; 19] = [
+const READS: [&str; 20] = [
     "mod/users/{user}/digest",
     "mod/users/{user}/gaps",
     "mod/users/{user}/usage",
@@ -274,6 +293,7 @@ const READS: [&str; 19] = [
     "mod/users/{user}/block-suggestions",
     "mod/users/{user}/excluded-sites",
     "mod/users/{user}/held-passcodes",
+    "mod/users/{user}/holds",
     "mod/users/{user}/key-checks",
     "mod/users/{user}/moderators",
     "mod/devices/{dev}",
@@ -307,6 +327,9 @@ fn routes_with_ids() -> Vec<(Method, &'static str, Value)> {
             json!({ "to": "2026-01-04", "note": "hello" }),
         ),
         ("mod/users/{user}/login-code", json!({})),
+        ("mod/users/{user}/holds", none.clone()),
+        ("mod/users/{user}/holds/{hld}/renew", none.clone()),
+        ("mod/users/{user}/holds/{hld}/end", none.clone()),
         ("mod/users/{user}/category-lists", none.clone()),
         (
             "mod/users/{user}/block-suggestions/{sug}/answer",
@@ -376,7 +399,9 @@ fn routes_with_ids() -> Vec<(Method, &'static str, Value)> {
     routes
 }
 
-const KINDS: [&str; 8] = ["user", "pol", "dev", "req", "qrm", "udid", "sug", "chn"];
+const KINDS: [&str; 9] = [
+    "user", "pol", "dev", "req", "qrm", "udid", "sug", "chn", "hld",
+];
 
 fn fill_in(text: &str, id: impl Fn(&str) -> String) -> String {
     KINDS.iter().fold(text.to_owned(), |text, kind| {

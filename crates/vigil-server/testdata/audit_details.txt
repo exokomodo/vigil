@@ -41,6 +41,14 @@ HELD_PASSCODE_ENDED: holder_id kind record_id
 HELD_PASSCODE_HANDOVER_SET: handover_to holder_id kind record_id
 HELD_PASSCODE_RECORDED: kind previous_holder_id record_id
 HELD_PASSCODE_REMINDER_SENT: holder_id kind record_id
+HIDDEN_HOLD_CONFIRMED: ends_at hold_id kind user_id
+HIDDEN_HOLD_ENDED: ends_at hold_id kind user_id
+HIDDEN_HOLD_RENEWED: ends_at hold_id kind user_id
+HIDDEN_HOLD_SET: ends_at hold_id kind user_id
+HOLD_CONFIRMED: ends_at hold_id kind user_id
+HOLD_ENDED: ends_at hold_id kind user_id
+HOLD_RENEWED: ends_at hold_id kind user_id
+HOLD_SET: ends_at hold_id kind user_id
 IMAGE_DATA_REMOVED: bytes source values
 JOURNAL_BACKFILL_ACCEPTED: accepted intact_gap_ids last_seq
 KEY_CHECK_FAILED: key_id reason

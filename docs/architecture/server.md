@@ -27,6 +27,7 @@ refuse a database that no server has used:
 | Command | Does |
 | --- | --- |
 | `assign-primary --user <id> --moderator <id>` | [Gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator) |
+| `set-hold --user <id> --kind case\|order`, `list-holds`, `keep-hold --id <id>`, `end-hold --id <id>` | Set, list, confirm and end a [hold](#holds) on one person's record |
 | `create-operator --name <name> --password-file <path>` | [Creates an account](#operator-accounts) that sees how the server is doing, and writes its password to a new file |
 | `remove-operator --name <name>` | Removes that account and ends its sessions |
 | `replace-lost-keys` | [Moves the database to other keys](./trust-and-keys.md#lost-keys) |
@@ -58,6 +59,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `db/gaps.rs` | Tables and queries of the gap ledger |
 | `journal.rs`, `db/journal.rs` | [Journal backfill](#journal-backfill) and the gaps it explains |
 | `end_dates.rs`, `db/end_dates.rs` | [Deleting old heartbeats and ended credentials](#what-is-deleted-on-schedule) |
+| `holds.rs`, `db/holds.rs` | [Holds](#holds), which stop the deletion of one person's record |
 | `usage.rs`, `db/usage.rs` | Receiving, storing, showing and deleting [usage](#usage) |
 | `time_use.rs` | The [weekly time-use digest](#weekly-time-use-digest): outliers, its text, its routes and its weekly alert |
 | `weekly_reviews.rs`, `db/weekly_reviews.rs` | The [weekly review](#weekly-review) by each moderator, and what the user sees of it |
@@ -101,6 +103,8 @@ Step 4 is `upgrade` in `db/user_sign_in.rs`, which adds the moderator whose code
 Step 5 is `upgrade` in `db/organizations.rs`, which adds [organizations](#organizations) and puts every row in the
 default one. It copies `users` to a new table, so foreign keys are off until the upgrade is stored.
 Step 6 is `upgrade` in `db/end_dates.rs`, which notes for every device that none of its heartbeats was deleted so far.
+Step 7 is `upgrade` in `db/holds.rs`, which creates the two tables of [holds](#holds). They are not in the `CREATE` statements of every start:
+a lost table must stop deletions, and an empty one in its place would allow them.
 The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
@@ -124,6 +128,8 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `grant_uses` | What a device last said about [the use of an approval for one use](#approvals-for-one-use). No row means unknown |
 | `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON. [Old ones are deleted](#what-is-deleted-on-schedule) |
 | `heartbeat_deletions` | Before which time the heartbeats of each device were deleted, empty if none were. No row means unknown |
+| `record_holds` | [Holds](#holds): the person, the kind, who set it, when it ends or ended, and the hash of the code of a hold that the person set. A trigger refuses to delete one |
+| `kept_rows` | Rows whose end date has come and that a [hold](#holds) keeps, each as JSON with the table it was in. No route reads them |
 | `tamper_events` | Events reported by devices or created by the server |
 | `device_contacts` | When something first arrived from each device. [A setup can be closed](#closing-a-setup-that-never-finished) only without a row |
 | `closed_setups` | Who closed the entry of a setup that never finished, when, and when the device was heard from after all. Rows are never deleted |
@@ -202,6 +208,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/usage`, `/api/v1/user/{user_id}/time-use`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
 | User's access requests | `POST /api/v1/user/{user_id}/access-requests` | User session. Not a device request, because a device has `/access-requests`. See [Asking for access](#asking-for-access) |
 | User's suggestions | `GET` and `POST /api/v1/user/{user_id}/block-suggestions` | User session. Not a device request, because a person suggests. See [Suggesting what to block](#suggesting-what-to-block) |
+| [Holds](#holds) | `GET` and `POST /api/v1/user/{user_id}/holds`, `POST /api/v1/user/{user_id}/holds/private` | User session. Not a device request, because a person decides |
 | What changed in the user's rules | `/api/v1/user/{user_id}/policy-changes` | User session. Not a device request, for the same reason as the gaps. See [What each version changed](#what-each-version-changed) |
 | Reviews of the user's weeks | `/api/v1/user/{user_id}/weekly-reviews` | User session. Not a device request, because it is about people. See [Weekly review](#weekly-review) |
 | Sites that the user's rules leave out of content analysis | `/api/v1/user/{user_id}/excluded-sites` | User session. Not a device request, because a device has the policy. See [Sites left out of content analysis](#sites-left-out-of-content-analysis) |
@@ -1050,7 +1057,8 @@ password is not printed, because the output of a command can end up in a log tha
 written, no account is created, and without an account no file stays. Delete the file after signing in. A lost password cannot be changed: run `remove-operator`, which also
 ends the sessions, and create the account again. The server can keep running for both.
 
-The operator signs in at `/operator`. `GET /api/v1/operator/status` returns the server's version, start and time, the
+The operator signs in at `/operator`. `GET /api/v1/operator/status` returns the server's version, start and time, whether [deleting on
+schedule](#what-is-deleted-on-schedule) works, the
 [check states](#health-and-metrics), the time of the last sweep, the size of the database, the counts of delivered, failed,
 dropped and waiting alerts, the [age of the last backup](#age-of-the-last-backup), and for each [list of sites that the server
 fetches](#lists-that-the-server-fetches) when that last worked and why not since. What is not known is null or
@@ -1383,6 +1391,7 @@ daemon reports any: hourly time, and limit events
 
 After each sweep the server deletes old rows of these kinds, by its own clock. [Usage](#usage) is the third kind. Everything
 else stays: events, the audit log, silent periods, outages, findings, journals, check-ins, requests, policies and grants.
+A [hold](#holds) keeps all of it for the person it is about.
 
 | Data | Deleted |
 | --- | --- |
@@ -1403,11 +1412,72 @@ An enrollment token also stays while nobody recorded which moderator's key its d
 that out from the tokens.
 
 **The console says that heartbeats were deleted.** Each device in the answers has `heartbeats_deleted`, from
-`heartbeat_deletions`. With `before`, the page says "Older heartbeats were deleted on schedule, before 3 March 2027". A `before` of null means that none was
+`heartbeat_deletions`. With `before`, the page says "Heartbeats from before 3 March 2027 are no longer shown. They were deleted on schedule, unless a hold or a law keeps them". The date is the same with a [hold](#holds), which
+keeps a copy where no route reads it. A `before` of null means that none was
 deleted. If `heartbeats_deleted` itself is null, the page says "unknown".
 
 A shorter time takes effect at the next start, cannot be undone, and nobody is told (#654). Deleted rows can remain in backups, and in
 unused parts of the database file until they are overwritten.
+
+## Holds
+
+While a hold is on, nothing of that person's record is deleted, and nothing for 30 days after the last one ended. Several
+holds are separate. Each has a kind and never a reason, because a reason would be read by people it is not meant for.
+
+| Kind | Set by | Ends | Who is told |
+| --- | --- | --- | --- |
+| Precaution | An ally with an acting role | After 90 days. Two renewals add 90 days each | The person and all allies |
+| Precaution | The person | The same | Nobody. The operator sees it |
+| Case | The operator, with a command | When the operator ends it | The person and all allies |
+| Case | The person | When the person ends it | Nobody. The operator sees it |
+| Order | The operator, with a command | When the operator ends it, in a second step | Nobody |
+
+- **One function decides.** `may_delete_data_of` in `db/holds.rs` answers whether anything of a person may be deleted now. Every
+  deletion on schedule asks it in its own transaction. If it cannot be read whether there is a hold, nothing is deleted, the log has an error, and
+  `deletions` is `failing` on the [page of the operator](#operator-accounts).
+- **A kept row moves.** When its end date comes, a row of a person with a hold goes from its table to `kept_rows`. So every page, sum and digest is
+  the same as without a hold. Whoever runs the server can read the kept rows in the database. They are deleted 30 days after the last hold ended.
+- **Allies share three periods of 90 days**, however many they are: a new precaution takes one, and so does a renewal. Ending one early gives none back.
+  They get three again 90 days after their last precaution ended. A precaution of the person does not count, because a refusal
+  would tell the allies of it.
+- **Whoever set a hold can end it**, and nobody else. An ally needs an acting role for that at the time. If they lose it, the precaution ends by itself.
+- **Notices.** The person sees a visible hold on their page. Their allies also get the alerts `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON` 30 and 7 days before the end, and `HOLD_ENDED`, at `WARN`. A case has no
+  end date. Every 90 days without an answer, its item says `needs_an_answer`, and it stays. For the operator, a line in the
+  log of the server says that a hold ends soon, ended or needs an answer. It names nobody, and `list-holds` says which.
+- **No answer says that there is no hold.** Every answer has a `note`: a law can stop a deletion, and it cannot always be told.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/v1/mod/users/{user_id}/holds` | Any assigned moderator. The holds that are not hidden, until 30 days after their end |
+| `POST` to the same path, and to `/{hold_id}/renew` and `/{hold_id}/end` below it | An acting moderator. Sets a precaution, renews it or ends it. A hidden hold gets the answer of an unknown ID |
+| `GET /api/v1/user/{user_id}/holds` | The person. The same list as for allies, and never their own holds |
+| `POST` to the same path, with `kind` | The person. Sets a precaution or a case, and answers with a code, once |
+| `POST /api/v1/user/{user_id}/holds/private`, with `code` and `action` | The person. `show`, `renew`, `still_needed` or `end` |
+
+### Hidden holds
+
+A person may need to keep evidence against an ally, and a court can forbid telling. So a hold that the person set is hidden from the allies, and an
+order from everybody but the operator.
+
+**An ally makes the codes that a person signs in with**, so whoever is signed in as the person can be an ally. That is why the person's own list does
+not show their holds, and why each opens only with its code. The server has a hash of the code. If it is lost, the operator can end the hold with
+`--person-lost-code`. The person gets no notice before a hidden precaution ends, because allies set the address and make the codes. The
+answer says so.
+
+**The audit log has every step.** The actions of hidden holds begin with `HIDDEN_`, and no list for moderators has them. They are in the
+[log chain](#log-chain), so `vigilctl verify-log` finds a removed one.
+
+What an ally can still find out:
+
+- **That there are entries they do not see.** The numbers of the entries and the count in a checkpoint have gaps. Looking at the person's page for holds, or trying a
+  code, adds a hidden entry too (`HIDDEN_HOLDS_CHECKED`), whether there is a hold or not. So a gap does not show that there is a hold. It can
+  show that somebody looked, and roughly when. Entries about other people leave gaps as well.
+- **That the person signed in**, from the time of the sign-in and from who made the code.
+- **Everything, with access to the server.** An ally who runs the server sees all holds. Every answer says this.
+- An ally who signs in as the person can set a hidden hold themselves. The operator sees it.
+
+What is not covered: the kept rows have no page, a backup made before a hold does not have it, and backups
+[run out](../self-hosting.md#keep-everything-for-a-court-case). Signing out and changing a role delete sessions at once, also during a hold.
 
 ## Dead-man's switch
 
@@ -1745,7 +1815,7 @@ device, devices to check or a device marked as set up again also has what its `m
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `ASKED_TO_GET_IN_TOUCH`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console. The same goes for
 `KEY_CHECK_DUE`, which only the holder of the key gets, for `WEEKLY_REVIEW_MISSED`, which only the moderator who missed the week gets, and for the two [about backups](#when-backups-stop).
@@ -1757,6 +1827,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | --- | --- |
 | Missing device | `elapsed_sec`, `heartbeat_grace_sec`, `last_heartbeat_at`, `last_heartbeat_seq`. If it is [marked as set up again](#a-device-that-was-set-up-again), also `set_up_again` with `moderator_id`, `new_device_id` and `marked_at`, and its body says so |
 | Several missing devices that are marked as set up again | `devices`: for each its `device_id`, `elapsed_sec` and `set_up_again` as above. Its body names each |
+| [Hold](#holds) set, renewed or ending soon | `days_left`, null if it has no end date |
 | Device marked as set up again | `moderator_id`, `new_device_id` |
 | Sequence problem | `incoming_seq`, `last_heartbeat_seq` |
 | Release that was [reported late](./trust-and-keys.md#what-the-server-records) | `reported_late`, `handed_over_at` |
@@ -2153,7 +2224,8 @@ Every entry has the [organization](#organizations) of whoever acted, or else of 
 another organization. The [log chain](#log-chain) does not cover this column. Whoever can change the database could
 hide an entry from the console with it, but `vigilctl verify-log` reads every row whatever the column says.
 
-Entries about anybody else are left out without a note. Whoever has the database file still sees all of them.
+Entries about anybody else are left out without a note, and so are those about [hidden holds](#hidden-holds), whose actions begin
+with `HIDDEN_`. Whoever has the database file still sees all of them.
 
 ### Log chain
 

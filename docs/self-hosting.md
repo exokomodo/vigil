@@ -921,6 +921,33 @@ Once, at the beginning, the moderator also saves the server's public key:
 curl -fsS https://vigil.example.org/api/v1/health | jq -r .server_pk_b64 > vigil-server.pub
 ```
 
+### Keep everything for a court case
+
+If there is a court case or an investigation about a person on this server, or you expect one, **delete nothing and ask a lawyer**.
+Then stop the deletion on schedule for that person. The server may keep running:
+
+```sh
+sudo -u vigil-server vigil-server set-hold --db /var/lib/vigil-server/vigil.db --user usr_... --kind case
+```
+
+- `--kind case` is shown to the person and all their allies. `--kind order` is told to nobody. Use it only if an order forbids telling, and
+  read there whom you may tell.
+- It has no end date. `list-holds` shows all holds, and every 90 days it asks whether yours is still needed. Answer with `keep-hold --id hld_...`.
+  Without an answer it stays.
+- `end-hold --id hld_...` ends it, and nothing is deleted for another 30 days. An order needs `--order-has-ended` as well.
+- **Do not show the list to anybody.** It also has the holds that people set themselves and that their allies may not know of. If you are an ally of
+  somebody here, you see theirs too. Every answer about holds says that.
+
+**Backups run out all the same.** The script above deletes copies older than 30 days. A hold does not change that, and older copies can have what was
+deleted before the hold. So take one copy out of the rotation by hand, and encrypt it like the others:
+
+```sh
+sudo install -d -m 0700 /var/backups/vigil-server-kept
+sudo cp /var/backups/vigil-server/vigil-<date>.db /var/backups/vigil-server-kept/
+```
+
+If you ever restore a backup from before the hold, set the hold again before you start the server.
+
 ## 6. Practise a restore
 
 Do this once after installing, then twice a year. It does not disturb the running server. **An untested backup is a

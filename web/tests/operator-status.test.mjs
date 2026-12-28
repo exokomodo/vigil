@@ -13,6 +13,7 @@ function status(overrides = {}) {
     started_at: NOW - 7200,
     checks: { database: "ok", server_keys: "ok", deadman_sweep: "ok", alert_delivery: "ok" },
     last_sweep_at: NOW - 60,
+    deletions: "ok",
     database_bytes: 25_400_000,
     alerts: { delivered: 3, failed: 0, dropped: 0, waiting: 1 },
     last_backup: { state: "recent", made_at: NOW - 3600 },
@@ -45,6 +46,17 @@ test("what is not known is never shown as working", () => {
     const { badge, text } = line("Last backup", { last_backup: { state } });
     assert.equal(badge.tone, "warn", state);
     assert.ok(text.endsWith("."), state);
+  }
+});
+
+test("a deletion that failed stands out, and an unknown one is not shown as working", () => {
+  const failing = line("Deleting old records", { deletions: "failing" });
+  assert.equal(failing.badge.tone, "bad");
+  assert.match(failing.text, /holds could not be read/);
+  for (const deletions of ["unknown", undefined, "a later word"]) {
+    const { badge, text } = line("Deleting old records", { deletions });
+    assert.equal(badge.word, "Unknown");
+    assert.match(text, /Not known/);
   }
 });
 

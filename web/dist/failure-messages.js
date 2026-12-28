@@ -175,6 +175,39 @@ const WORDINGS = {
             409: "Your review was not saved: you reviewed this week already, or a newer week is over. Press Refresh to see.",
         },
     },
+    mod_holds: {
+        failed: "Which holds there are is unknown, because they could not be loaded.",
+        view: "mod",
+    },
+    mod_change_hold: {
+        failed: "The hold was not changed.",
+        view: "mod",
+        unsure: "the hold was changed",
+        byStatus: {
+            403: "The hold was not changed. Only an ally who may act for this person can set one, and only whoever set it can change it.",
+            409: "The hold was not changed. It has ended, or the allies used their three periods. Load the page again to see.",
+        },
+    },
+    user_holds: {
+        failed: "Which holds there are is unknown, because they could not be loaded.",
+        view: "user",
+    },
+    user_set_hold: {
+        failed: "The hold was not set.",
+        view: "user",
+        secret: true,
+        noAnswer: "The Vigil server did not answer, so there may be a hold whose code nobody has. Set another one to be sure. Whoever runs the server can end the first.",
+    },
+    user_private_hold: {
+        failed: "The hold was not opened or changed.",
+        view: "user",
+        secret: true,
+        unsure: "the hold was changed",
+        byStatus: {
+            404: "No hold opens with this code. Check it for typing mistakes.",
+            409: "The hold was not changed. It has ended, or was renewed twice already. A hold for a court case has no end date.",
+        },
+    },
     user_weekly_reviews: {
         failed: "Who reviewed your week is unknown, because it could not be loaded.",
         view: "user",
