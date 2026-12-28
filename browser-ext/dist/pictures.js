@@ -59,14 +59,19 @@ function hideUnknownPictures() {
     let isOver = false;
     const observer = new MutationObserver((changes) => {
         mark();
+        const added = new Set();
         for (const { target, addedNodes } of changes) {
             const style = styles.get(target);
             // A page often writes its shadow root anew.
             if (style && style.parentNode !== target)
                 target.appendChild(style);
             for (const node of addedNodes)
-                if (node instanceof Element)
-                    lookAt(node);
+                added.add(node);
+        }
+        // While a page loads, each of its elements is reported, and so is the one around it, which has it by now.
+        for (const node of added) {
+            if (node instanceof Element && !(node.parentNode && added.has(node.parentNode)))
+                lookAt(node);
         }
     });
     const mark = () => {
