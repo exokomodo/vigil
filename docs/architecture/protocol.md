@@ -1216,7 +1216,21 @@ code queues an `OFFLINE_UNLOCK_USED` event.
 
 No code releases a device. Code 9 did in earlier versions. It is refused now, and the number is not used again.
 
-`Challenge::next` makes the next challenge. `vigil-ffi` offers it to the apps, but no app uses it yet.
+### Offline codes on a phone
+
+`vigil-ffi` offers all of this to the apps: `Challenge::next` for the next challenge, the try that is saved first, the check
+and what the code opens. No app uses it yet.
+
+What a code opens there is an `OfflineOpening` and not a grant. A phone that is offline may have no confirmed time, so an
+opening does not go by trusted time and counts also when the clock was tampered with.
+
+- It lasts as long as the code says from the moment the code was accepted, by the clock since the phone started. Nobody can
+  set that clock, and it runs during sleep.
+- It ends when the phone restarts, because that clock then begins again. It is also over if the phone cannot tell whether it
+  was restarted. Such a phone accepts no code.
+- A second code never shortens the first. The one that lasts longer stays.
+- It opens what a pause opens, for domains, URLs and apps. Rules against ways around the filter stay in force, as in any
+  pause.
 
 `DaemonAgent` implements both sides of the device flow (`issue_offline_challenge` and
 `redeem_offline_code` in `crates/vigil-daemon/src/agent.rs`), but no `vigil-daemon` command exposes

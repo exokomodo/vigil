@@ -123,7 +123,10 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_verify_blocklist_file` | Check a compiled blocklist in a file against the digest in the policy |
 | `vigil_ffi_check_antibypass` | Check a connection against anti-bypass rules |
 | `vigil_ffi_issue_offline_challenge` | Make the next challenge for an offline code |
-| `vigil_ffi_verify_offline_response` | Check an offline code |
+| `vigil_ffi_begin_offline_try` | Count the try of an offline code, before the code is checked |
+| `vigil_ffi_redeem_offline_code` | Check an offline code after that, and say what it opens and what to report |
+| `vigil_ffi_show_offline_opening` | Say how long what a code opened still lasts |
+| `vigil_ffi_verify_offline_response` | Check an offline code and nothing else |
 | `vigil_ffi_verify_release` | Check a release that several key holders signed |
 | `vigil_ffi_verify_key_holder_change` | Check a change of the key holders and return the new set |
 | `vigil_ffi_resume_clock` | Start trusted time again after a restart |

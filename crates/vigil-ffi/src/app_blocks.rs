@@ -9,6 +9,7 @@ use vigil_core::{
     TamperEventKind, TelemetrySeverity, UnlockGrant,
 };
 
+use crate::offline::OpeningNow;
 use crate::{FfiError, make_clock_health, requests, run_ffi_json};
 
 /// JSON request payload for `vigil_ffi_list_apps_to_check`.
@@ -35,6 +36,9 @@ struct CheckAppsRequest {
     /// The uses of grants that the device has saved. Without them, no single-use grant opens an app.
     #[serde(default)]
     grant_uses: Option<GrantUses>,
+    /// What an offline code opened, if there is something. It counts until it ends, whatever the clock says.
+    #[serde(default)]
+    offline_opening: Option<OpeningNow>,
     trusted_now: u64,
     #[serde(default)]
     clock_tampered: bool,
@@ -74,10 +78,12 @@ fn handle_list(req: ListAppsToCheckRequest) -> ListAppsToCheckResponse {
 fn handle_check(req: CheckAppsRequest) -> CheckAppsResponse {
     let is_first = req.state.is_none();
     let mut state = req.state.unwrap_or_default();
+    let opening = req.offline_opening.as_ref().and_then(OpeningNow::running);
     let now = GrantsNow {
         grants: &req.grants,
         uses: &req.grant_uses.unwrap_or_default(),
         clock: make_clock_health(req.trusted_now, req.clock_tampered),
+        opening: opening.as_ref(),
     };
     let steps = state.check(&req.policy, now, &req.apps, &req.roles, is_first, req.acted);
     CheckAppsResponse {

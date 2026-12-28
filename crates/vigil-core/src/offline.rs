@@ -475,6 +475,27 @@ impl OfflineTries {
         self.0.is_empty()
     }
 
+    /// Count a try that begins at `now_secs`, for a device that checks the code only after it saved this.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OfflineError::RateLimited`] if there were [`DEFAULT_MAX_FAILED_ATTEMPTS_PER_HOUR`] in the last hour.
+    pub fn begin(&mut self, now_secs: u64) -> Result<(), OfflineError> {
+        self.begin_within(now_secs, DEFAULT_MAX_FAILED_ATTEMPTS_PER_HOUR)
+    }
+
+    fn begin_within(&mut self, now_secs: u64, max_tries: usize) -> Result<(), OfflineError> {
+        self.forget_old(now_secs);
+        if self.0.len() >= max_tries {
+            let oldest = self.0.front().copied().unwrap_or(now_secs);
+            return Err(OfflineError::RateLimited {
+                retry_after_secs: RATE_LIMIT_WINDOW_SECS - (now_secs - oldest),
+            });
+        }
+        self.0.push_back(now_secs);
+        Ok(())
+    }
+
     fn forget_old(&mut self, now_secs: u64) {
         for tried_at in &mut self.0 {
             *tried_at = now_secs.min(*tried_at);
@@ -571,14 +592,8 @@ impl OfflineVerifier {
     ///
     /// Returns [`OfflineError::RateLimited`] after too many failed tries.
     pub fn begin_try(&mut self, now_secs: u64) -> Result<(), OfflineError> {
-        if self.recent_failed_attempts(now_secs) >= self.max_failed_attempts_per_hour {
-            let oldest = self.failed_attempts.0.front().copied().unwrap_or(now_secs);
-            return Err(OfflineError::RateLimited {
-                retry_after_secs: RATE_LIMIT_WINDOW_SECS - (now_secs - oldest),
-            });
-        }
-        self.failed_attempts.0.push_back(now_secs);
-        Ok(())
+        self.failed_attempts
+            .begin_within(now_secs, self.max_failed_attempts_per_hour)
     }
 
     /// Check a code after [`Self::begin_try`]. The try no longer counts if the code is right, or if the challenge can

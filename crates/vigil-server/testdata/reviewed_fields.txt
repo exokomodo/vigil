@@ -965,6 +965,7 @@ field OfflineCodeReq.challenge: String
 field OfflineCodeResp.action: String
 field OfflineCodeResp.device_id: String
 field OfflineCodeResp.response_code: String
+field OfflineOpening.boot: String
 field OfflineTries.0: VecDeque<u64>
 field OperationalStatus.dns_proxy_addr: Option<SocketAddr>
 field OperationalStatus.service_state: Option<String>
@@ -1055,6 +1056,11 @@ field QuorumRequestRecord.reason: String
 field QuorumRequestRecord.requested_by: String
 field QuorumRequestRecord.status: String
 field QuorumRequestRecord.user_id: String
+field RedeemOfflineCodeRequest.challenge: String
+field RedeemOfflineCodeRequest.code: String
+field RedeemOfflineCodeRequest.device_id: String
+field RedeemOfflineCodeRequest.offline_secret_b64: String
+field RedeemOfflineCodeResponse.tamper_metadata: serde_json::Value
 field RegisterModeratorReq.display_name: String
 field RegisterModeratorReq.email: String
 field RegisterModeratorReq.password: String
@@ -1120,6 +1126,7 @@ field SignedLogCheckpoint.payload_jcs: String
 field SignedLogCheckpoint.server_pk_b64: String
 field SignedLogCheckpoint.signature_ed25519: String
 field Since.denied: Option<Decision>
+field SinceBoot.boot: String
 field SiteList.sites: Vec<String>
 field SmtpConfig.from: String
 field SmtpConfig.host: String

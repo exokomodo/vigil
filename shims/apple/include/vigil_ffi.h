@@ -59,7 +59,7 @@ char *vigil_ffi_validate_moderator_key(const char *request_json);
  * A tunnel with a relay passes that as relay, so that it remembers which addresses an allowed answer gives for the name.
  * Anything but a standard query with one question gets the action "block" with the reason "not_a_plain_query", and
  * response_packet_b64 is the refusal to give.
- * Request JSON: { policy, grants?, grant_uses?, packet_b64, query_b64?, relay?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
+ * Request JSON: { policy, grants?, grant_uses?, offline_opening?, packet_b64, query_b64?, relay?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_dns_packet(const char *request_json);
 
@@ -67,7 +67,7 @@ char *vigil_ffi_evaluate_dns_packet(const char *request_json);
  * Evaluate a TCP TLS ClientHello or UDP QUIC Initial flow and SNI hostname.
  * When the policy blocks QUIC, a QUIC Initial without a readable name is blocked on every port, with a
  * tamper_kind.
- * Request JSON: { policy, grants?, grant_uses?, payload_b64?, hostname?, dst_ip?, dst_port?, is_udp?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
+ * Request JSON: { policy, grants?, grant_uses?, offline_opening?, payload_b64?, hostname?, dst_ip?, dst_port?, is_udp?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_sni(const char *request_json);
 
@@ -88,7 +88,7 @@ char *vigil_ffi_verify_blocklist_file(const char *request_json);
 /**
  * Evaluate a Layer 3 URL against domain policy, url_path_deny, search_query_deny_lists,
  * and active UnlockGrants.
- * Request JSON: { policy, grants?, grant_uses?, url, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
+ * Request JSON: { policy, grants?, grant_uses?, offline_opening?, url, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_url(const char *request_json);
 
@@ -109,6 +109,28 @@ char *vigil_ffi_issue_offline_challenge(const char *request_json);
  * Request JSON: { device_id, device_short_id_hex, offline_secret_encoded, challenge, response_code, last_consumed_counter?, now_secs }
  */
 char *vigil_ffi_verify_offline_response(const char *request_json);
+
+/**
+ * Count the try of an offline code. Save `tries` of the answer before the code is checked. With `wait_secs` there were too
+ * many, and no code may be checked.
+ * since_boot is { boot, secs }: what tells this start of the device from others, and the seconds since then.
+ * Request JSON: { tries, since_boot }
+ */
+char *vigil_ffi_begin_offline_try(const char *request_json);
+
+/**
+ * Check an offline code after vigil_ffi_begin_offline_try. Save all that the answer has and queue its event before anything
+ * opens. `opening` then goes into each decision as offline_opening: { opening, since_boot }. It is no grant, and ends with
+ * a restart of the device. A refusal has a code: wrong_code, used_up, other_device, start_unknown, no_try_begun or unreadable.
+ * Request JSON: { device_id, offline_secret_b64, challenge, code, consumed_counter, tries, since_boot, opening? }
+ */
+char *vigil_ffi_redeem_offline_code(const char *request_json);
+
+/**
+ * Say in left_secs how long what an offline code opened still lasts, or null if it is over.
+ * Request JSON: { offline_opening }
+ */
+char *vigil_ffi_show_offline_opening(const char *request_json);
 
 /**
  * Check that enough of the pinned key holders signed the release of this device. Only `ok` releases it.
@@ -333,7 +355,7 @@ char *vigil_ffi_list_apps_to_check(const char *request_json);
  * 2. Queue the event, save data.state, and only then suspend data.suspend and open data.open.
  * 3. If there was something to do, look at the apps again and call this with that state and acted = true.
  * Check again after data.check_again_in_secs, because a grant has ended then.
- * Request JSON: { policy, grants?, grant_uses?, trusted_now, clock_tampered?, state?, apps, roles, acted? }
+ * Request JSON: { policy, grants?, grant_uses?, offline_opening?, trusted_now, clock_tampered?, state?, apps, roles, acted? }
  * Response data: { state, suspend, open, grant_to_begin, check_again_in_secs, tamper_kind, tamper_severity, tamper_metadata }
  */
 char *vigil_ffi_check_apps(const char *request_json);
@@ -466,7 +488,7 @@ char *vigil_ffi_relay_next_question(const char *request_json);
  * If data.grant_to_begin is not null, the connection still waits. Begin the use of that grant and call this again with
  * last_try, also if it could not be begun.
  * The error code "no_question" means that the connection ended or was answered already. It is nothing to report.
- * Request JSON: { relay, connection, last_try?, policy, grants?, grant_uses?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
+ * Request JSON: { relay, connection, last_try?, policy, grants?, grant_uses?, offline_opening?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_relay_decide(const char *request_json);
 

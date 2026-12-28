@@ -20,6 +20,7 @@ use crate::dns::SafeSearchMap;
 use crate::input_check::validate_sha256_hex;
 use crate::interrupts::Interrupts;
 use crate::list_sources::is_help_site;
+use crate::offline_opening::RunningOpening;
 use crate::unlisted_sites::{
     PageHost, UnlistedSites, decide_unopened, helper_page, is_learning, section_that_is_there,
     why_open,
@@ -915,6 +916,7 @@ static SAFESEARCH: LazyLock<SafeSearchMap> = LazyLock::new(SafeSearchMap::bundle
 pub struct PolicyEvaluator {
     policy: PolicyBundle,
     grants: Vec<UnlockGrant>,
+    opening: Option<RunningOpening>,
     allow_domains: Vec<String>,
     deny_domains: Vec<String>,
     deny_categories: BTreeSet<String>,
@@ -955,6 +957,7 @@ impl PolicyEvaluator {
         Self {
             policy,
             grants: Vec::new(),
+            opening: None,
             allow_domains,
             deny_domains,
             deny_categories,
@@ -989,6 +992,20 @@ impl PolicyEvaluator {
     pub fn with_grants(mut self, grants: Vec<UnlockGrant>) -> Self {
         self.grants = grants;
         self
+    }
+
+    /// Let what an offline code opened apply, which opens everything. The caller asked for it just now, so it applies
+    /// whatever the clock says: it has a clock of its own.
+    #[must_use]
+    pub fn with_opening(mut self, opening: Option<RunningOpening>) -> Self {
+        self.opening = opening;
+        self
+    }
+
+    /// Why `opening` allows something, if it runs.
+    fn opened(&self) -> Option<Decision> {
+        let grant_id = self.opening.as_ref()?.grant_id.clone();
+        Some(Decision::Allow(DecisionReason::ActiveGrant { grant_id }))
     }
 
     /// Add a single verified [`UnlockGrant`] to this evaluator.
@@ -1131,6 +1148,9 @@ impl PolicyEvaluator {
         blocklist: Option<&BlocklistRef<'_>>,
         clock: ClockHealth,
     ) -> Option<Decision> {
+        if let Some(opened) = self.opened() {
+            return Some(opened);
+        }
         if let Some(grant) = self.active_domain_grants(domain, clock).next() {
             return Some(Decision::Allow(DecisionReason::ActiveGrant {
                 grant_id: grant.grant_id.clone(),
@@ -1327,6 +1347,9 @@ impl PolicyEvaluator {
         local_time: Option<LocalTimeContext>,
         usage: impl Fn(&AppLimit) -> Option<LimitUsage>,
     ) -> Decision {
+        if let Some(opened) = self.opened() {
+            return opened;
+        }
         let trimmed_app = app_id.trim();
         let trusted_now = clock.trusted_now();
         let fail_closed =

@@ -45,6 +45,7 @@ pub mod media;
 pub mod mobileconfig;
 pub mod never_closed;
 pub mod offline;
+pub mod offline_opening;
 pub mod other_profiles;
 pub mod page_exclusions;
 pub mod policy;
@@ -207,6 +208,7 @@ pub use offline::{
     OfflineSecret, OfflineTries, OfflineVerifier, RATE_LIMIT_WINDOW_SECS, compute_response_code,
     derive_offline_secret, device_short_id,
 };
+pub use offline_opening::{OfflineOpening, RunningOpening, SinceBoot};
 pub use other_profiles::{OtherProfiles, OtherProfilesReport};
 pub use policy::{
     AntiBypassConfig, AppLimit, AppSchedule, AppsConfig, CategoriesConfig, Decision,

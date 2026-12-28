@@ -26,6 +26,9 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_verify_blocklist_file(requestJson: String): Pointer?
     fun vigil_ffi_check_antibypass(requestJson: String): Pointer?
     fun vigil_ffi_issue_offline_challenge(requestJson: String): Pointer?
+    fun vigil_ffi_begin_offline_try(requestJson: String): Pointer?
+    fun vigil_ffi_redeem_offline_code(requestJson: String): Pointer?
+    fun vigil_ffi_show_offline_opening(requestJson: String): Pointer?
     fun vigil_ffi_verify_offline_response(requestJson: String): Pointer?
     fun vigil_ffi_verify_release(requestJson: String): Pointer?
     fun vigil_ffi_verify_key_holder_change(requestJson: String): Pointer?
@@ -213,6 +216,18 @@ object VigilNative {
     /** Make the next offline challenge. Save `issued_counter` of the answer before the challenge is shown. */
     fun issueOfflineChallenge(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_issue_offline_challenge(it) }
+
+    /** Count the try of an offline code. Save the answer before the code is checked. */
+    fun beginOfflineTry(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_begin_offline_try(it) }
+
+    /** Check an offline code. Save the answer and queue its event before anything opens. */
+    fun redeemOfflineCode(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_redeem_offline_code(it) }
+
+    /** Say how long what an offline code opened still lasts. */
+    fun showOfflineOpening(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_show_offline_opening(it) }
 
     /** Verify an offline break-glass challenge-response code against `K_offline`. */
     fun verifyOfflineResponse(

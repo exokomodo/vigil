@@ -283,6 +283,21 @@ public final class VigilFFI: Sendable {
         return try invokeRaw(requestJSON, fn: vigil_ffi_issue_offline_challenge)
     }
 
+    /// Count the try of an offline code. Save the answer before the code is checked.
+    public func beginOfflineTry(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_begin_offline_try)
+    }
+
+    /// Check an offline code. Save the answer and queue its event before anything opens.
+    public func redeemOfflineCode(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_redeem_offline_code)
+    }
+
+    /// Say how long what an offline code opened still lasts.
+    public func showOfflineOpening(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_show_offline_opening)
+    }
+
     public func verifyOfflineResponse(requestJSON: String) throws -> String {
         return try invokeRaw(requestJSON, fn: vigil_ffi_verify_offline_response)
     }
