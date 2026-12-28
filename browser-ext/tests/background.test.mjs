@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 
+import { LateRedirects } from "../dist/late-redirects.js";
 import { grantText, newSigner } from "./signing.mjs";
 
 /** Lets everything run that waits for nothing outside of JavaScript. The browser's stand-in answers at once. */
@@ -45,7 +46,8 @@ let starts = 0;
  * `noError` is `chrome.runtime.lastError` when nothing went wrong: undefined in Chromium and null in Firefox.
  */
 async function startBackground(options = {}) {
-  const { unsupported = false, installType = "development", noError, local = {}, session = {} } = options;
+  const { unsupported = false, isFirefox = false, installType = "development", noError } = options;
+  const { local = {}, session = {} } = options;
   const reads = [];
   const browserState = { idle: "active", window: { focused: true, tabs: [{ active: true, url: "about:blank" }] } };
   const redirects = [];
@@ -60,7 +62,7 @@ async function startBackground(options = {}) {
   globalThis.setTimeout = (cb) => void timers.push(cb);
   const chrome = {
     runtime: {
-      getURL: (path) => `chrome-extension://vigil/${path}`,
+      getURL: (path) => `${isFirefox ? "moz" : "chrome"}-extension://vigil/${path}`,
       onMessage: event(),
       onSuspend: event(),
       onSuspendCanceled: event(),
@@ -115,6 +117,7 @@ async function startBackground(options = {}) {
       onHistoryStateUpdated: event(),
       onReferenceFragmentUpdated: event(),
     },
+    webRequest: { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() },
   };
   globalThis.chrome = chrome;
   starts += 1;
@@ -2163,6 +2166,157 @@ test("a step opens in a tab that such a page opened, and tabs are remembered whi
   second.chrome.tabs.onRemoved.fire(1);
   await settled();
   assert.equal(await step(1, second), "page_step", "a new tab may get the number of a closed one");
+});
+
+const isBlockPage = (url) => /^(moz|chrome)-extension:/.test(url);
+
+/**
+ * What becomes of a tab in Firefox after a chain of redirects. `events` says in which order the extension hears of it:
+ * "r0" is the request for the first of `pages`, and "n0" its navigation. `gap` turns pass between them. Every redirect
+ * leads on again if the tab goes to its page later. Returns the address, or null if the extension left the tab alone.
+ */
+async function afterRedirects(pages, events, { gap = 1, methods = [], ids = [], isFirefox = true } = {}) {
+  const browser = await startListed({ isFirefox });
+  const { webNavigation, webRequest } = browser.chrome;
+  const request = (requestId, url, method = "GET") =>
+    webRequest.onBeforeRequest.fire({ tabId: 7, requestId, url, method });
+  const tell = (event, url) => webNavigation[event].fire({ tabId: 7, frameId: 0, url });
+  let followed = 0;
+  /** The tab goes where the extension sent it. */
+  const turn = async () => {
+    await settled();
+    if (browser.redirects.length === followed) return;
+    followed = browser.redirects.length;
+    const { href } = browser.redirects.at(-1).url;
+    const again = pages.includes(href) ? pages.slice(pages.indexOf(href)) : [href];
+    for (const url of again) {
+      if (pages.includes(url)) request(`next ${followed}`, url);
+      tell("onBeforeNavigate", url);
+      await settled();
+    }
+    tell("onCommitted", again.at(-1));
+  };
+  for (const event of events) {
+    const at = Number(event[1]);
+    if (event[0] === "r") request(ids[at] ?? "1", pages[at], methods[at]);
+    else tell("onBeforeNavigate", pages[at]);
+    for (let count = 0; count < gap; count += 1) await turn();
+  }
+  for (let count = 0; count < 12; count += 1) await turn();
+  assert.ok(browser.redirects.length < 5, "it does not go back and forth");
+  return browser.redirects.at(-1)?.url.href ?? null;
+}
+
+/** Every order of `items` in which those of `kept` stay in their order. */
+function orders(items, kept) {
+  if (items.length === 0) return [[]];
+  return items
+    .filter((item) => !kept.includes(item) || item === kept.find((one) => items.includes(one)))
+    .flatMap((item) => orders(items.filter((other) => other !== item), kept).map((rest) => [item, ...rest]));
+}
+
+test("a step opens after redirects, in whatever order Firefox tells of them", async () => {
+  const bank = "https://bank.test/";
+  const chains = [
+    [[SITE_PAGE, STEP_PAGE], ["r0", "r1"], [["n0", "n1"], ["n1"]]],
+    [[SITE_PAGE, `${STEP_PAGE}/first`, STEP_PAGE], ["r0", "r1", "r2"], [["n0", "n1", "n2"], ["n0", "n2"], ["n2"]]],
+    [[SITE_PAGE, bank, STEP_PAGE], ["r0", "r1", "r2"], [["n1", "n2"], ["n2"]]],
+  ];
+  for (const [pages, requests, told] of chains) {
+    for (const navigations of told) {
+      for (const events of orders([...requests, ...navigations], requests)) {
+        for (const gap of [0, 1, 3]) {
+          const name = `${pages} ${events} ${gap}`;
+          assert.ok(!isBlockPage(await afterRedirects(pages, events, { gap })), name);
+        }
+        const unlisted = ["https://unlisted.test/", ...pages.slice(1)];
+        assert.ok(isBlockPage(await afterRedirects(unlisted, events)), `from an unlisted page: ${unlisted} ${events}`);
+      }
+    }
+  }
+});
+
+test("a step stays blocked unless an open site led to it by a plain request", async () => {
+  const [pages, late] = [[SITE_PAGE, STEP_PAGE], ["n1", "r0", "r1"]];
+  assert.equal(await afterRedirects(pages, late), STEP_PAGE);
+  const refused = {
+    "an unlisted page": [["https://unlisted.test/", STEP_PAGE], late],
+    "an unlisted page after a site": [[SITE_PAGE, "https://unlisted.test/", STEP_PAGE], ["n2", "r0", "r1", "r2"]],
+    "another step": [["https://bank.test/", STEP_PAGE], late],
+    "a step before the site": [["https://bank.test/", SITE_PAGE, STEP_PAGE], ["n2", "r0", "r1", "r2"]],
+    "a form": [pages, late, { methods: ["POST", "POST"] }],
+    "an unknown request": [pages, ["n1"]],
+    "no page before it": [pages, ["n1", "r1"]],
+    "a request of its own": [pages, late, { ids: ["1", "2"] }],
+    "another browser": [pages, late, { isFirefox: false }],
+  };
+  for (const [name, args] of Object.entries(refused)) {
+    assert.ok(isBlockPage(await afterRedirects(...args)), name);
+  }
+});
+
+test("a tab that went elsewhere from the block page of a step stays there", async () => {
+  const browser = await startListed({ isFirefox: true });
+  const request = (url) =>
+    browser.chrome.webRequest.onBeforeRequest.fire({ tabId: 7, requestId: "1", url, method: "GET" });
+  await browser.navigate(STEP_PAGE);
+  await settled();
+  const blockPage = browser.redirects[0].url.href;
+  await browser.open(blockPage);
+  await browser.navigate("https://www.google.com/");
+  request(SITE_PAGE);
+  request(STEP_PAGE);
+  for (let turn = 0; turn < 10; turn += 1) await settled();
+  assert.ok(!browser.redirects.some(({ url }) => url.href === STEP_PAGE));
+});
+
+test("the addresses that a tab went to are dropped after a few seconds", () => {
+  const blockPage = "moz-extension://vigil/blocked.html?host=login.test";
+  const timers = [];
+  globalThis.setTimeout = (cb, ms) => void timers.push([cb, ms]);
+  const endWait = () => timers.splice(0).forEach(([cb, ms]) => (assert.equal(ms, 5000), cb()));
+  const redirects = new LateRedirects();
+  const request = (requestId, url) => redirects.request({ tabId: 7, requestId, url, method: "GET" });
+  const block = () => {
+    redirects.block(7, STEP_PAGE, blockPage);
+    redirects.show(7, blockPage);
+  };
+  request("1", SITE_PAGE);
+  redirects.requestEnded({ tabId: 7, requestId: "1" });
+  request("2", SITE_PAGE);
+  // The end of an older request says nothing about the one that runs.
+  redirects.requestEnded({ tabId: 7, requestId: "1" });
+  endWait();
+  request("2", STEP_PAGE);
+  block();
+  assert.deepEqual(redirects.redirected(7)?.origins, [SITE_PAGE], "a slow redirect is still known");
+  endWait();
+  assert.equal(redirects.redirected(7), null, "the step is dropped");
+  redirects.requestEnded({ tabId: 7, requestId: "2" });
+  endWait();
+  block();
+  assert.equal(redirects.redirected(7), null, "the requests are dropped");
+
+  request("3", SITE_PAGE);
+  request("3", STEP_PAGE);
+  const { step } = redirects.redirected(7);
+  assert.equal(redirects.leaveBlock(7, step), true);
+  assert.equal(redirects.leaveBlock(7, step), false);
+  block();
+  assert.equal(redirects.redirected(7), null, "both are dropped once the tab went on");
+});
+
+test("a step without a page before it is blocked at once, however often it is tried", async () => {
+  const browser = await startListed({ isFirefox: true });
+  for (let time = 1; time <= 5; time += 1) {
+    browser.chrome.webRequest.onBeforeRequest.fire({ tabId: 7, requestId: String(time), url: STEP_PAGE, method: "GET" });
+    await browser.navigate(STEP_PAGE);
+    await settled();
+    assert.equal(browser.redirects.length, time);
+    await browser.open(browser.redirects.at(-1).url.href);
+    await settled();
+  }
+  assert.deepEqual(reasons(browser), Array(5).fill("page_step"));
 });
 
 test("what a web page embeds is left to the DNS filter, and what anything else embeds is not", async () => {
