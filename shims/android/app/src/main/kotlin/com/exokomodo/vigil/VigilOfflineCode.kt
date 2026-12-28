@@ -62,7 +62,7 @@ class VigilOfflineCodeActivity : Activity() {
     private fun showChallenge(found: String?) {
         challenge = found
         val view = findViewById<TextView>(R.id.challenge)
-        setNewText(view, found ?: getString(R.string.code_no_challenge))
+        setNewText(view, found?.replace("-", "-$MAY_BREAK") ?: getString(R.string.code_no_challenge))
         // One by one, or a screen reader would try to read them as words.
         view.contentDescription = found?.filter { it != '-' }?.toList()?.joinToString(" ")
         findViewById<View>(R.id.use).isEnabled = found != null
@@ -122,5 +122,10 @@ class VigilOfflineCodeActivity : Activity() {
     /** Only a new text, or a screen reader would read it out each time. */
     private fun setNewText(view: TextView, text: String) {
         if (view.text.toString() != text) view.text = text
+    }
+
+    private companion object {
+        /** A space without width. Android breaks no line between a dash and a digit, and would cut a group in two instead. */
+        const val MAY_BREAK = '\u200B'
     }
 }

@@ -107,7 +107,10 @@ public final class HandOver extends Instrumentation {
     }
 
     private static void read(View view, StringBuilder into) {
-        if (view instanceof TextView) into.append(((TextView) view).getText()).append('\n');
+        if (view instanceof TextView) {
+            // Without what only says where a line may break, and nobody can see.
+            into.append(((TextView) view).getText().toString().replace("\u200B", "")).append('\n');
+        }
         if (!(view instanceof ViewGroup)) return;
         ViewGroup group = (ViewGroup) view;
         for (int place = 0; place < group.getChildCount(); place++) read(group.getChildAt(place), into);
