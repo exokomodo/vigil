@@ -33,8 +33,8 @@ use vigil_core::{
     TelemetryEvent, TelemetrySeverity, UnlockGrant, UsageAggregator, UsageReport, UseReports,
     VerifiedHeartbeatAnswer, VerifiedPolicy, check_device_grant, check_release_holders,
     closes_denied_app, denied_name_to_close, device_short_id, heartbeat_may_be_recorded,
-    records_use, sign_device_request, sign_heartbeat, verify_heartbeat_answer, verify_policy,
-    verify_policy_with_unlisted_sites,
+    name_in_rules, records_use, sign_device_request, sign_heartbeat, verify_heartbeat_answer,
+    verify_policy, verify_policy_with_unlisted_sites,
 };
 
 use crate::ally_requests::AllyRequests;
@@ -1248,8 +1248,24 @@ impl DaemonAgent {
         let notices = self.closing.notices();
         let mut all = notices.to_show();
         all.extend(self.warnings.to_show(notices.account_in_front()));
+        self.name_as_in_rules(&mut all);
         self.offer_to_ask_ally(&mut all, monotonic_secs, wall_unix_ts);
         all
+    }
+
+    /// Give the apps in `notices` the names that the ally wrote, and say which of them the rules always close.
+    fn name_as_in_rules(&self, notices: &mut [NoticeFor]) {
+        let Some(policy) = &self.active_policy else {
+            return;
+        };
+        for notice in notices {
+            notice.always = closes_denied_app(&policy.apps, notice.app.as_str());
+            let name = name_in_rules(&policy.apps, notice.app.as_str());
+            // One that no app ID can hold is told as the device knows the app.
+            if let Some(Ok(name)) = name.map(|name| AppId::try_from(name.to_owned())) {
+                notice.app = name;
+            }
+        }
     }
 
     /// How long after `uptime`, on the clock of [`Look`], the next notice will be over.

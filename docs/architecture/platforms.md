@@ -500,7 +500,9 @@ limits, curfews and `allow_app` grants. A shorter name has to be the same.
 - **If one of them is a program that Vigil never closes, none is closed.** When it is in front, the ally hears `refused`. If it has a name
   that many programs share, such as `wine64-preloader`, a denied app with the same beginning stays open too, and no report says so.
 - The class of a window is never cut, so it has to be the same as in the rule.
-- Reports about time use the cut name. Those about [a denied app](#denied-apps-on-linux) use the name in the rules.
+- Reports about time use the cut name. Those about [a denied app](#denied-apps-on-linux) use the name in the rules. So do the
+  [notices](#the-notice-before-an-app-closes) on the computer (`name_in_rules`). If the rules have several names that mean the
+  app, or only its category, a notice keeps the cut name, because nothing tells which one it is.
 
 On a phone the whole name counts: `com.example.bet` and `com.example.bets` are two apps.
 
@@ -588,7 +590,7 @@ option, so that no app closes without a word on a computer where nobody set up a
 `vigil-daemon show-notices` runs in the session, as the user, asks every three seconds and shows each notice once, over the
 notifications of the desktop (`notice_link.rs`). An account gets only the notices about its own session, and only while that
 session is the last one seen in front. All others, root included, get an empty list. The answer holds a random ID, the kind of news, the name of
-the app and the seconds left. It does not name the limit. The log names neither the app nor the account. The desktop is asked
+the app, the seconds left, and whether the rules always close it. It does not name the limit. The log names neither the app nor the account. The desktop is asked
 not to keep the notification, but some programs that show them, such as `mako`, keep it in their history.
 
 If the socket cannot be opened, notices count as not set up.
@@ -605,8 +607,8 @@ anything.
 - **Only if the time is certain.** There is no warning if the app in front is unknown, the session is idle or locked, the
   server has not confirmed the time since the daemon started, or the local time is unknown. A budget needs
   [an exact count](#what-is-left-of-a-daily-limit), and only the app in front uses it up. There is none for an app that would not be closed.
-- **A message after Vigil closed an app** says that a rule applies and where to ask for more time. The user can see it for a
-  minute at most. It comes for an app that was opened while denied too, and can have
+- **A message after Vigil closed an app** says that a rule applies and where to ask for more time. For an app that the rules
+  always close it says that instead, and does not speak of time. The user can see it for a minute at most. It comes for an app that was opened while denied too, and can have
   [a button](#asking-the-ally-after-an-app-was-closed).
 - `show-notices` skips a kind of news that it does not know, and shows the others.
 

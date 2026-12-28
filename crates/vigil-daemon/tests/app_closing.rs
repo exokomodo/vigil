@@ -1634,6 +1634,81 @@ async fn a_denied_app_with_a_long_name_closes_by_its_whole_name_and_by_what_linu
     }
 }
 
+/// Every notice that the user can see now: its kind, the name of the app, and whether the rules always close it.
+fn named_to_the_user(device: &mut Device) -> Vec<(&'static str, String, bool)> {
+    let all = device.agent.notices(UPTIME + device.now, T0 + device.now);
+    assert_eq!(notices_of(&all, PERSON + 1, START), [], "not for others");
+    let own = notices_of(&all, PERSON, START + device.now * 100);
+    let told = own.into_iter().map(|notice| match notice.news {
+        News::Closing { app, .. } => ("closing", app, false),
+        News::Ending { app, .. } => ("ending", app, false),
+        News::Closed { app, always, .. } => ("closed", app, always),
+    });
+    told.map(|(kind, app, always)| (kind, app.as_str().to_owned(), always))
+        .collect()
+}
+
+#[tokio::test]
+async fn all_notices_name_an_app_as_the_rules_do() {
+    let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let budget = |apps: &[&str]| AppsConfig {
+        limits: vec![AppLimit {
+            apps: names(apps),
+            ..budget_of(7)
+        }],
+        ..AppsConfig::default()
+    };
+    let curfew = |apps: &[&str]| AppsConfig {
+        schedules: vec![AppSchedule {
+            apps: names(apps),
+            ..curfew_after(9)
+        }],
+        ..AppsConfig::default()
+    };
+    let denied = |apps: &[&str]| AppsConfig {
+        deny: names(apps),
+        close_denied: true,
+        ..AppsConfig::default()
+    };
+    let beta = "gnome-calculator-beta";
+    for (apps, name, always) in [
+        (budget(&[LONG_NAME]), LONG_NAME, false),
+        (curfew(&[LONG_NAME]), LONG_NAME, false),
+        (denied(&[LONG_NAME]), LONG_NAME, true),
+        (denied(&[CUT_NAME]), CUT_NAME, true),
+        // It can be either.
+        (denied(&[beta, LONG_NAME]), CUT_NAME, true),
+        (budget(&[beta, LONG_NAME]), CUT_NAME, false),
+    ] {
+        let mut calculator = Program::start(CUT_NAME, 5);
+        let mut device = Device::with_apps(apps).await;
+        device.agent.give_notices();
+        let mut kinds = Vec::new();
+        for _ in 0..60 {
+            device.look(Some(&calculator));
+            for (kind, app, _) in named_to_the_user(&mut device) {
+                assert_eq!(app, name, "{kind}");
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+            // The last look at a notice that is over finds something to close.
+            if kinds.contains(&"closing") && named_to_the_user(&mut device).is_empty() {
+                break;
+            }
+        }
+        let expected: &[&str] = if always {
+            &["closing"]
+        } else {
+            &["ending", "closing"]
+        };
+        assert_eq!(kinds, expected);
+        device.close(&mut calculator);
+        let closed = ("closed", name.to_owned(), always);
+        assert_eq!(named_to_the_user(&mut device), [closed]);
+    }
+}
+
 #[tokio::test]
 async fn limits_curfews_and_grants_know_an_app_by_its_long_name() {
     let named = |name: &str| vec![name.to_owned()];

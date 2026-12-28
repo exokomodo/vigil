@@ -450,16 +450,16 @@ mod shown {
     }
 
     /// A notification.
-    struct Message {
-        title: String,
-        text: String,
+    pub(super) struct Message {
+        pub(super) title: String,
+        pub(super) text: String,
         secs: u64,
         urgency: u8,
         /// Whether it has the button [`ASK`].
         has_button: bool,
     }
 
-    fn message_for(news: &News, has_button: bool) -> Message {
+    pub(super) fn message_for(news: &News, has_button: bool) -> Message {
         let (title, text, secs, urgency) = match news {
             News::Closing { app, secs_left } => (
                 format!("{} closes in {secs_left} seconds", app.as_str()),
@@ -477,10 +477,13 @@ mod shown {
                 MESSAGE_SECS,
                 CRITICAL,
             ),
-            News::Closed { app, .. } => (
+            News::Closed { app, always, .. } => (
                 format!("{} was closed", app.as_str()),
-                "One of your rules applies to it now. You can ask for more time in the Vigil console, under Ask for \
-                 Time in an App.",
+                if *always {
+                    "Your rules do not allow this app. You can ask your ally for it in the Vigil console."
+                } else {
+                    "One of your rules applies now. You can ask for more time in the Vigil console."
+                },
                 if has_button {
                     LONG_MESSAGE_SECS
                 } else {
@@ -491,9 +494,10 @@ mod shown {
             ),
         };
         let about_button = if has_button {
-            "\n\nIf you want to talk, press the button. Everyone who is your ally in Vigil then sees that you want to \
-             talk, when you asked, and that it came from one of your devices. It is marked \"tempted\", like a \
-             check-in. It does not say that an app was closed. Vigil may report that separately."
+            // GNOME's list of notifications cuts off what comes after six lines. The end has to be what matters least.
+            "\nTo talk, press the button. That does not say that an app was closed. Vigil may report that separately. \
+             All your allies see that you want to talk, when you asked, and that it came from one of your devices, \
+             marked \"tempted\"."
         } else {
             ""
         };
@@ -541,7 +545,7 @@ mod tests {
 
     use vigil_core::AppId;
 
-    use super::shown::{Became, Shown, ask_ally, read_notices, words_for};
+    use super::shown::{Became, Shown, ask_ally, message_for, read_notices, words_for};
     use super::*;
     use crate::ally_requests::{AllyAnswer, AllyState, ally_calls};
     use crate::notices::{News, Notice};
@@ -572,11 +576,12 @@ mod tests {
             {"id":"b","kind":"from_a_newer_daemon","app":"supertux","more":[1]},
             {"id":"c"},
             {"id":"d","kind":"ending","app":"supertux","secs_left":290},
-            {"id":"e","kind":"closed","app":"supertux"}
+            {"id":"e","kind":"closed","app":"supertux"},
+            {"id":"f","kind":"closed","app":"supertux","always":true,"from_a_newer_daemon":1}
         ]"#;
         let read = read_notices(json).expect("a list");
         let ids: Vec<&str> = read.iter().map(|notice| notice.id.as_str()).collect();
-        assert_eq!(ids, ["a", "d", "e"]);
+        assert_eq!(ids, ["a", "d", "e", "f"]);
         assert_eq!(read[0], notice("a"));
         let again = serde_json::to_vec(&read).expect("json");
         assert_eq!(read_notices(&again).expect("a list"), read);
@@ -589,6 +594,7 @@ mod tests {
         for expected in [
             "supertux closes in 47 seconds",
             "About 5 minutes left for supertux",
+            "supertux was closed",
             "supertux was closed",
         ] {
             let (serial, _, texts) = peer.asked();
@@ -647,7 +653,32 @@ mod tests {
             news: News::Closed {
                 app: AppId::try_from("supertux".to_owned()).expect("app id"),
                 asks_ally,
+                always: false,
             },
+        }
+    }
+
+    #[test]
+    fn the_message_about_a_closed_app_fits_and_speaks_of_time_only_if_time_was_the_reason() {
+        for always in [false, true] {
+            let news = News::Closed {
+                app: AppId::try_from("gnome-calculator".to_owned()).expect("app id"),
+                asks_ally: true,
+                always,
+            };
+            for has_button in [false, true] {
+                let message = message_for(&news, has_button);
+                assert_eq!(message.title, "gnome-calculator was closed");
+                let text = message.text;
+                assert_eq!(text.contains("more time"), !always, "{text}");
+                // What GNOME's list of notifications shows of the older text, which was too long, was about 320 characters.
+                assert!(text.len() <= 310, "{}: {text}", text.len());
+                let promise =
+                    "That does not say that an app was closed. Vigil may report that separately.";
+                let end = text.find(promise).map(|at| at + promise.len());
+                assert_eq!(end.is_some(), has_button);
+                assert!(end.is_none_or(|end| end <= 200), "{text}");
+            }
         }
     }
 

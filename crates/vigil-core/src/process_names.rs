@@ -1,5 +1,7 @@
 //! Whether a program is the one that a rule names, on a system that keeps only the beginning of a long name.
 
+use crate::policy::AppsConfig;
+
 /// Longest process name that Linux keeps in `/proc/<pid>/comm`, in bytes. A longer one is cut there.
 pub const LINUX_PROCESS_NAME_LEN: usize = 15;
 
@@ -23,6 +25,20 @@ impl AppNames {
         let rule = rule.trim();
         rule == app || (self == Self::LinuxProcesses && kept_by_linux(rule).as_deref() == Some(app))
     }
+}
+
+/// The whole name of `app` as the ally wrote it, for telling the user about it. `app` is as a Linux computer knows it.
+///
+/// Every rule in `apps` counts, also one that is not reached. `None` if none names the app, for example because only a
+/// category covers it. `None` too if rules have several names that mean it, because nothing tells which one it is. What
+/// Linux keeps is right for all of them.
+#[must_use]
+pub fn name_in_rules<'a>(apps: &'a AppsConfig, app: &str) -> Option<&'a str> {
+    let is_name = |name: &&str| !name.starts_with("category:");
+    let meant = |name: &&str| AppNames::LinuxProcesses.means(name, app);
+    let mut names = apps.targets().filter(is_name).filter(meant);
+    let first = names.next()?;
+    names.all(|name| name == first).then_some(first)
 }
 
 /// The app ID of a program whose whole name is `name`, if Linux cuts that name. `None` if it keeps all of it.
@@ -89,6 +105,53 @@ mod tests {
         // A blank at the cut is not part of an app ID.
         assert!(LINUX.means("some long names x", "some_long_names"));
         assert!(LINUX.means("abcdefghijklmn op", "abcdefghijklmn"));
+    }
+
+    fn strings(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    /// Rules with `denied` in the list, `limited` in a limit and `at_night` in a curfew.
+    fn rules(denied: &[&str], limited: &[&str], at_night: &[&str]) -> AppsConfig {
+        let limit = serde_json::json!({"id": "l", "apps": limited, "mode": "strict"});
+        let curfew = serde_json::json!({
+            "id": "c", "apps": at_night, "days": ["mon"], "block_start_local": "20:00",
+            "block_end_local": "21:00", "timezone": "UTC",
+        });
+        AppsConfig {
+            deny: strings(denied),
+            limits: vec![serde_json::from_value(limit).expect("limit")],
+            schedules: vec![serde_json::from_value(curfew).expect("curfew")],
+            ..AppsConfig::default()
+        }
+    }
+
+    #[test]
+    fn an_app_gets_the_name_that_the_rules_have_for_it_if_there_is_only_one() {
+        let (long, cut, beta) = (
+            "gnome-calculator",
+            "gnome-calculato",
+            "gnome-calculator-beta",
+        );
+        for (rules, expected) in [
+            (rules(&[" gnome-calculator "], &[], &[]), Some(long)),
+            (rules(&[], &["chess", long], &[]), Some(long)),
+            (rules(&[], &[], &[long]), Some(long)),
+            (rules(&[long], &[long], &["category:games"]), Some(long)),
+            (rules(&[cut], &[], &[]), Some(cut)),
+            // It can be either.
+            (rules(&[long, beta], &[], &[]), None),
+            (rules(&[], &[beta], &[long]), None),
+            (rules(&[long], &[], &[cut]), None),
+            (rules(&["chess"], &["category:games"], &[]), None),
+            (rules(&[], &[], &[]), None),
+        ] {
+            assert_eq!(name_in_rules(&rules, cut), expected, "{rules:?}");
+        }
+        assert_eq!(
+            name_in_rules(&rules(&[], &["category:browsers"], &[]), "category_browse"),
+            None
+        );
     }
 
     #[test]

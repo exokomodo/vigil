@@ -111,6 +111,7 @@ impl Warnings {
                     until,
                     shown_until: now + SHOWN_FOR,
                     asks_ally: false,
+                    always: false,
                 },
                 about: Some(ending.warned),
             });
@@ -137,6 +138,7 @@ impl Warnings {
                 until: now,
                 shown_until: now + SHOWN_FOR,
                 asks_ally: false,
+                always: false,
             },
             about: None,
         });
@@ -249,7 +251,8 @@ mod tests {
             own,
             [News::Closed {
                 app: app("game"),
-                asks_ally: false
+                asks_ally: false,
+                always: false,
             }],
             "the last time"
         );

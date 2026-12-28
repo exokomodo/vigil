@@ -74,21 +74,13 @@ pub fn categorize_app(app: &AppId) -> (AppCategory, bool) {
 /// there can mean it. [`AppNames::LinuxProcesses`](crate::AppNames::LinuxProcesses) compares the two. The class of a window is never cut.
 #[must_use]
 pub fn identify_app(process: &AppId, window_class: Option<&AppId>, apps: &AppsConfig) -> AppId {
-    let targets = || {
-        let limited = apps.limits.iter().flat_map(|limit| &limit.apps);
-        let scheduled = apps.schedules.iter().flat_map(|schedule| &schedule.apps);
-        limited
-            .chain(scheduled)
-            .chain(&apps.deny)
-            .map(|target| target.trim())
-    };
     let named = |app: &AppId| {
-        targets()
+        apps.targets()
             .find(|target| target.eq_ignore_ascii_case(app.as_str()))
             .and_then(|target| AppId::try_from(target.to_owned()).ok())
     };
     let named_and_cut = |process: &AppId| {
-        targets()
+        apps.targets()
             .filter_map(kept_by_linux)
             .find(|kept| kept.eq_ignore_ascii_case(process.as_str()))
             .and_then(|kept| AppId::try_from(kept).ok())
