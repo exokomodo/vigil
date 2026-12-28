@@ -1271,6 +1271,46 @@ What the chain proves is in [trust-and-keys.md](./trust-and-keys.md#what-the-log
 
 `prev_hash` is the hash of the entry before it, or of the start for entry 1. Hashes are lowercase hex.
 
+### Lists of removed entries
+
+Nothing removes an entry yet (#654). This is the format that a deletion has to use, and `vigilctl verify-log` accepts
+no other. `crates/vigil-core/src/log_removals.rs` holds it.
+
+- **The place of a removed entry stays**: its number, `prev_hash` and `entry_hash`, in the table
+  `removed_log_entries`. The format of the entries and of the checkpoints is the same as before.
+- **The deletion writes an audit entry** into the same chain, after the entries that it removed. `actor_type` is
+  `system`, `target_id` is a random ID of the deletion (`del_` and 32 hex digits), and nothing in it names a person. The
+  action is `RECORD_DELETED` for the record of one person, or `LOG_ENTRIES_EXPIRED` for entries whose time was up.
+
+Its details are the list:
+
+| Field | Content |
+| --- | --- |
+| `entries` | How many entries of the chain were removed |
+| `removed` | Their numbers, as ascending runs of a first and a last number: `[[3,5],[9,9]]`. Runs that touch are one run |
+| `older_audit_rows`, `older_event_rows` | How many rows from before the chain were removed. They have no numbers |
+| `started_by` | `person`, `operator` or `schedule` |
+
+The list has the numbers and no kinds, so it says no more about a removed entry than the gap in the chain does.
+
+A verifier refuses the log if:
+
+- an entry was removed and no list has it, or two lists have it
+- a list has an entry that is still there, or one that does not come before the list
+- a count differs from the numbers, or from the rows outside the chain that are gone
+- a list has a field or a form that is not in this section
+- no checkpoint covers the entry with the list. That is either the checkpoint that somebody kept, or the latest one in the
+  database, signed with the same server key and matching the chain
+
+**Whoever writes a list has to sign a checkpoint directly afterwards**, without waiting for the next hour. Until then,
+`verify-log` refuses the log. After the [server's keys were replaced](./trust-and-keys.md#lost-keys), a checkpoint of the
+old key cannot vouch for a later deletion, so use a newer one with the new key.
+
+An older `vigilctl` reports a removed entry as missing, so moderators need the new one
+[before the first deletion](../upgrades.md#upgrade-order).
+
+### Checkpoints
+
 A checkpoint is a `SignedLogCheckpoint`:
 
 | Field | Content |

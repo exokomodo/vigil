@@ -57,6 +57,7 @@ KEY_HOLDER_CHANGE_APPROVED: counted_approvers lapsed_approvers quorum_id require
 KEY_HOLDER_CHANGE_NOT_COMPLETED: counted_approvers lapsed_approvers quorum_id required_approvals
 KEY_HOLDER_CHANGE_REQUESTED: device_id required_approvals
 KEY_PROVEN: key_id
+LOG_ENTRIES_EXPIRED: entries older_audit_rows older_event_rows removed started_by
 MDM_AUTHENTICATE: device_id udid
 MDM_COMMAND_NOT_DELIVERED: command_uuid queued_by reason request_type udid
 MDM_COMMAND_QUEUED: request_type udid
@@ -88,6 +89,7 @@ OPERATOR_LOGIN_LIMITED: window_secs
 OPERATOR_LOGOUT: sessions_ended
 OPERATOR_REMOVED: operator_id
 POLICY_PUBLISHED: device_id sha256 user_id version
+RECORD_DELETED: entries older_audit_rows older_event_rows removed started_by
 RECORD_VIEWED: kind
 RELEASED_DEVICE_REFUSED: further_refusals
 RELEASE_KEYS_REPORTED: expected key_ids threshold version

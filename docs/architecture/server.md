@@ -153,6 +153,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `audit_log` | Administrative and security actions |
 | `log_chain` | One row: where the [log chain](#log-chain) starts, how many entries it has and the hash of the last one |
 | `log_checkpoint` | One row: the latest signed checkpoint of the chain |
+| `removed_log_entries` | The number and hashes of each entry of the chain whose row [a deletion removed](./protocol.md#lists-of-removed-entries). Nothing writes it yet |
 | `mdm_enrollments` | Apple devices known to the MDM endpoints |
 | `mdm_enrollment_secrets` | Hashes of MDM enrollment secrets, with the device and Apple UDID each belongs to |
 | `mdm_signing_certificates` | Fingerprint of the identity certificate pinned to each MDM enrollment secret |
@@ -2310,7 +2311,9 @@ vigilctl verify-log --db vigil.db --checkpoint vigil-log-checkpoint.json --serve
 ```
 
 It prints how many entries the checkpoint covers, how many came later and how many older rows are not covered, or
-says what is wrong and exits with an error. Copy a database with SQLite's backup command, or copy its `-wal`
+says what is wrong and exits with an error. `result` says in words whether a deletion removed entries, and `deletions`
+has each one, with its random ID, its time (`removed_at`), who started it (`person`, `operator` or `schedule`) and how
+many entries it removed. Copy a database with SQLite's backup command, or copy its `-wal`
 file too. Without that file the latest entries are absent, and the log looks truncated. So does a database
 restored from a backup that is older than the checkpoint.
 

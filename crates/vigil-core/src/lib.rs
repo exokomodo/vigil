@@ -42,6 +42,7 @@ pub mod known_sites;
 pub mod limit_reports;
 pub mod list_sources;
 pub mod log_chain;
+pub mod log_removals;
 pub mod media;
 pub mod mobileconfig;
 pub mod never_closed;
@@ -198,6 +199,7 @@ pub use log_chain::{
     LOG_ENTRY_DOMAIN_PREFIX, LOG_START_DOMAIN_PREFIX, LogChainError, LogCheckpoint, LogRow,
     SignedLogCheckpoint, sign_log_checkpoint, verify_log_checkpoint,
 };
+pub use log_removals::{LogRemoval, RemovalKind, RemovalList, RemovalListError, RemovalStarter};
 pub use media::{RemovedMedia, contains_binary_data, contains_image, remove_media};
 pub use mobileconfig::{
     DEFAULT_APP_BUNDLE_ID, DEFAULT_DNS_PROXY_BUNDLE_ID, DEFAULT_FILTER_EXTENSION_BUNDLE_ID,
