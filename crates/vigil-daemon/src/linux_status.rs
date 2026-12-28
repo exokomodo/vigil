@@ -385,7 +385,7 @@ impl Findings {
         match &self.device {
             Device::NotCounted(kept) => {
                 advice.issue(
-                    "The server did not count the release, so your ally sees this computer as tampered with",
+                    "Vigil has ended here, but the server did not count the release, so your ally sees this computer as tampered with",
                     &["Tell your ally that this computer was released and that the server did not count it."],
                 );
                 if let Some(kept) = kept {
