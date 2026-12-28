@@ -18,6 +18,7 @@ use crate::alert_retries::send_again;
 use crate::backups;
 use crate::cross_check;
 use crate::db::{DbError, DeviceRecord, TamperEventRecord};
+use crate::end_dates::{prune_ended_credentials, prune_heartbeats};
 use crate::held_passcodes::send_reminders;
 use crate::notify::{AlertDetails, AlertMessage, SEVERAL_DEVICES, SetUpAgainNote, StillMissing};
 use crate::time_use::send_weekly_digests;
@@ -349,7 +350,7 @@ pub(crate) fn sweep_overdue_after_secs(interval: Duration) -> u64 {
 }
 
 /// Spawn a periodic background tokio task executing [`sweep_deadman_switch`] every `interval`. It also
-/// updates the gap ledger, sends the counts of repeated alerts with [`send_summaries`], sends undelivered alerts again with [`send_again`], sends the weekly digests of [`send_weekly_digests`], cross-checks signals with [`cross_check::sweep`], calls [`prune_usage`] and [`Database::forget_use_times`](crate::db::Database::forget_use_times), looks at the backups with [`backups::watch`], sends the reminders of [`send_reminders`], stores those of key check-ups with [`Database::queue_key_check_reminders`](crate::db::Database::queue_key_check_reminders), records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
+/// updates the gap ledger, sends the counts of repeated alerts with [`send_summaries`], sends undelivered alerts again with [`send_again`], sends the weekly digests of [`send_weekly_digests`], cross-checks signals with [`cross_check::sweep`], calls [`prune_usage`], [`prune_heartbeats`], [`prune_ended_credentials`] and [`Database::forget_use_times`](crate::db::Database::forget_use_times), looks at the backups with [`backups::watch`], sends the reminders of [`send_reminders`], stores those of key check-ups with [`Database::queue_key_check_reminders`](crate::db::Database::queue_key_check_reminders), records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
 /// head of the log when [`Database::sign_log_checkpoint_if_due`](crate::db::Database::sign_log_checkpoint_if_due)
 /// says it is time to.
 ///
@@ -427,6 +428,12 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
             }
             if let Err(err) = prune_usage(&state) {
                 tracing::error!(error = %err, "deleting old usage failed");
+            }
+            if let Err(err) = prune_heartbeats(&state) {
+                tracing::error!(error = %err, "deleting old heartbeats failed");
+            }
+            if let Err(err) = prune_ended_credentials(&state) {
+                tracing::error!(error = %err, "deleting ended sessions, codes and tokens failed");
             }
             if let Err(err) = state.db.forget_use_times(state.clock.now_unix_ts()) {
                 tracing::error!(error = %err, "forgetting the times of old uses failed");

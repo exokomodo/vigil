@@ -1392,7 +1392,8 @@ Wait. If you did not cause it, somebody is guessing. That does not
 
 ### The disk is full
 
-`df -h` shows it. The server keeps its records for good, except for [usage](./architecture/server.md#usage). Move old
+`df -h` shows it. The server keeps its records for good, except for [what it deletes on schedule](./architecture/server.md#what-is-deleted-on-schedule), such as
+heartbeats after 90 days. `--heartbeat-retention-days` changes that number, to 30 at least. Move old
 backups to another computer or give the server more space. Do not delete anything in `/var/lib/vigil-server`.
 
 ### Something looks like a security problem

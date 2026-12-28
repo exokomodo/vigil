@@ -268,6 +268,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/release-device.js", get(web::release_device_js))
         .route("/assets/release-text.js", get(web::release_text_js))
         .route("/assets/rule-changes.js", get(web::rule_changes_js))
+        .route("/assets/end-dates.js", get(web::end_dates_js))
         .route("/assets/excluded-sites.js", get(web::excluded_sites_js))
         .route("/assets/session-forms.js", get(web::session_forms_js))
         .route("/assets/styles.css", get(web::styles_css))

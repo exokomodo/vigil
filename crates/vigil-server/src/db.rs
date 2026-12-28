@@ -12,6 +12,7 @@ mod check_in_asks;
 mod closed_setups;
 mod cross_check;
 mod device_enrollers;
+mod end_dates;
 mod fetched_lists;
 mod gaps;
 mod grant_pickups;
@@ -56,6 +57,7 @@ pub use assigned_request::{ApprovedRequest, AssignedRequest, OwnRequest, StoredA
 pub use block_suggestions::BlockSuggestionRecord;
 pub use closed_setups::SetupClosure;
 pub use device_enrollers::{DeviceEnroller, Enroller};
+pub use end_dates::DeletedHeartbeats;
 pub use fetched_lists::{FetchedList, StoredSource, StoredText};
 pub use grant_pickups::RefusedGrant;
 pub use grant_uses::ReportedUse;
@@ -178,7 +180,7 @@ fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
 /// [`UPGRADES`].
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
 /// also be safe on a new database, which starts at version 0 with the current tables.
@@ -191,6 +193,7 @@ const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [
     usage::upgrade,
     user_sign_in::upgrade,
     organizations::upgrade,
+    end_dates::upgrade,
 ];
 
 /// Why a change to a user's moderator assignments was refused.
@@ -347,6 +350,9 @@ pub struct DeviceRecord {
     /// [`Self::deadman_state`].
     #[serde(default)]
     pub set_up_again: Option<SetUpAgain>,
+    /// Which of its heartbeats were deleted on schedule. `None` if the server does not know.
+    #[serde(default)]
+    pub heartbeats_deleted: Option<DeletedHeartbeats>,
 }
 
 impl DeviceRecord {
@@ -1660,6 +1666,7 @@ impl Database {
         tx.execute_batch(backup_watch::SCHEMA)?;
         tx.execute_batch(weekly_reviews::SCHEMA)?;
         tx.execute_batch(unlisted_sites::SCHEMA)?;
+        tx.execute_batch(end_dates::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {
             step(&tx)?;
@@ -2503,8 +2510,9 @@ impl Database {
     #[allow(clippy::missing_panics_doc)]
     pub fn create_device(&self, dev: &NewDevice<'_>) -> Result<DeviceRecord, DbError> {
         let offline_secret_enc = encrypt_secret(&self.master_key, dev.offline_secret.as_bytes());
-        let conn = self.conn.lock().expect("db lock");
-        conn.execute(
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO devices (
                 id, user_id, name, platform, device_pk_b64, offline_secret_enc,
                 protection_tier, last_heartbeat_at, last_heartbeat_seq,
@@ -2524,6 +2532,11 @@ impl Database {
                 to_i64(dev.enrolled_at),
             ],
         )?;
+        tx.execute(
+            "INSERT INTO heartbeat_deletions (device_id, deleted_before) VALUES (?1, NULL)",
+            params![dev.id],
+        )?;
+        tx.commit()?;
 
         Ok(DeviceRecord {
             id: dev.id.to_owned(),
@@ -2544,6 +2557,7 @@ impl Database {
             setup_closable: true,
             setup_closed: None,
             set_up_again: None,
+            heartbeats_deleted: Some(DeletedHeartbeats { before: None }),
         })
     }
 
@@ -4904,6 +4918,11 @@ fn map_device(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRecord> {
             .map(|json| serde_json::from_str(&json))
             .transpose()
             .map_err(|e| rusqlite::Error::FromSqlConversionFailure(17, Type::Text, Box::new(e)))?,
+        heartbeats_deleted: r
+            .get::<_, Option<String>>(18)?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(18, Type::Text, Box::new(e)))?,
     })
 }
 
@@ -4915,9 +4934,11 @@ fn setup_columns() -> String {
          (SELECT json_object('closed_at', c.closed_at, 'closed_by', c.closed_by,
                              'closed_by_name', m.display_name, 'reopened_at', c.reopened_at)
           FROM closed_setups c JOIN moderators m ON m.id = c.closed_by WHERE c.device_id = d.id),
+         {},
          {}",
         setup_closable(),
-        set_up_again::LATEST_MARK
+        set_up_again::LATEST_MARK,
+        end_dates::DELETED_HEARTBEATS
     )
 }
 

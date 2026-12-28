@@ -22,6 +22,7 @@ pub mod destination;
 pub mod device_names;
 pub mod dns_gateway;
 pub mod email_alerts;
+pub mod end_dates;
 mod excluded_sites;
 pub mod gaps;
 pub mod grant_limits;
@@ -72,6 +73,7 @@ use crate::clock::{ServerClock, SystemServerClock};
 use crate::db::Database;
 use crate::dns_gateway::{DEFAULT_QUERIES_PER_MINUTE, DnsGateway, query_limiter};
 use crate::email_alerts::EmailCodes;
+use crate::end_dates::{DEFAULT_HEARTBEAT_RETENTION_DAYS, MIN_HEARTBEAT_RETENTION_DAYS};
 use crate::list_fetch::ListFetcher;
 use crate::login::PasswordChecker;
 use crate::metrics::{MetricsToken, ServerMetrics};
@@ -111,6 +113,8 @@ pub struct AppState {
     pub bootstrap_token: Option<BootstrapToken>,
     /// Days that reported usage is kept.
     pub usage_retention_days: u32,
+    /// Days that heartbeats are kept.
+    pub heartbeat_retention_days: u32,
     /// Rules that compare the signals of a device.
     pub cross_check_rules: Arc<CrossCheckRules>,
     /// Operational counters since the server started.
@@ -161,6 +165,7 @@ impl AppState {
             password_checker: PasswordChecker::default(),
             bootstrap_token: None,
             usage_retention_days: DEFAULT_USAGE_RETENTION_DAYS,
+            heartbeat_retention_days: DEFAULT_HEARTBEAT_RETENTION_DAYS,
             cross_check_rules: Arc::new(CrossCheckRules::bundled()),
             metrics,
             metrics_token: None,
@@ -195,6 +200,13 @@ impl AppState {
     #[must_use]
     pub fn with_usage_retention_days(mut self, days: u32) -> Self {
         self.usage_retention_days = days;
+        self
+    }
+
+    /// Keep heartbeats for `days`, and never for fewer than [`MIN_HEARTBEAT_RETENTION_DAYS`].
+    #[must_use]
+    pub fn with_heartbeat_retention_days(mut self, days: u32) -> Self {
+        self.heartbeat_retention_days = days.max(MIN_HEARTBEAT_RETENTION_DAYS);
         self
     }
 

@@ -22,7 +22,8 @@ version newer than `SCHEMA_VERSION` is refused. Therefore:
 - **Test the upgrade.** Create a database file with the old schema, open it with `Database::open`, and use it.
   `tests/schema_upgrades.rs` is the pattern.
 - **Never drop or rewrite rows** in `tamper_events`, `heartbeats`, `audit_log` or `policies` to make a change fit.
-  They are the record that people rely on.
+  They are the record that people rely on. Heartbeats end only [on schedule](../../docs/architecture/server.md#what-is-deleted-on-schedule).
+  A new reader of `heartbeats` has to give the same answer after that, with a case in `tests/end_dates.rs`.
 - **`gaps` and `server_outages` have triggers** that refuse deletes and later changes. Never drop or loosen them. A new
   column on `gaps` that is set when a gap opens belongs in `gaps_only_closed_once`.
 
