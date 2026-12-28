@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { appNote, askForApp, whyNoApps } from "../dist/ask-app-time.js";
+import { appNote, askForApp, closedApps, setupAskAppTime, whyNoApps } from "../dist/ask-app-time.js";
 import { askForAccess } from "../dist/ask-access.js";
 import { HttpError } from "../dist/failure-messages.js";
 
@@ -116,4 +116,85 @@ test("the note says that a device blocks an app only while its report says so", 
   assert.match(note("linux", ["blocked"], { closes, limits }, "missing"), /unknown whether this device does/);
   assert.match(note("linux", ["blocked"], { closes, limits: { ...limits, problem: "refused" } }), /not reliably close/);
   assert.match(note("ios", ["blocked"]), /blocks no apps on an iPhone/);
+});
+
+/** A summary with one device, whose rules in version 2 block one app and limit another. */
+function closing(known = {}, { report, ...device } = {}) {
+  const apps = [
+    { app: "org.example.game", restrictions: ["blocked", "warned"] },
+    { app: "org.example.chat", restrictions: ["limited"] },
+  ];
+  return {
+    user_id: "usr_1",
+    devices: [{ id: "dev_1", name: "Desk", platform: "linux", deadman_state: "healthy", setup_closed: null, ...device }],
+    apps_to_ask_for: [{ device_id: "dev_1", policy_version: 2, apps, closes_denied: true, ...known }],
+    limit_enforcement: report ? [{ device_id: "dev_1", reported_at: 1, report }] : [],
+  };
+}
+
+test("the user sees which blocked apps close, also before the computer reported that it does", () => {
+  const report = { policy_version: 2 };
+  for (const [summary, expected] of [
+    [closing({}, { report }), /^Desk: Vigil closes these apps, as version 2/],
+    [closing(), /unknown whether this computer does that already/],
+    [closing({}, { report: { policy_version: 1 } }), /unknown whether this computer does that already/],
+    [closing({}, { report, deadman_state: "missing" }), /unknown whether this computer does that already/],
+    [closing({}, { report: { ...report, problem: "no_answer" } }), /not reliably close apps, but it may still/],
+  ]) {
+    const [{ text, apps }, ...more] = closedApps(summary);
+    assert.match(text, expected);
+    assert.match(text, /Work that is not saved can be lost/);
+    assert.deepEqual(apps, ["org.example.game"]);
+    assert.deepEqual(more, []);
+  }
+});
+
+test("no app is listed if none closes, and unknown is not none", () => {
+  const { apps_to_ask_for: _, ...withoutApps } = closing();
+  for (const [summary, expected] of [
+    [closing({ closes_denied: false }), /Nothing: .*does not say that a computer closes them/],
+    [closing({ apps: [{ app: "a", restrictions: ["limited"] }] }), /Nothing: .*blocks no app by name/],
+    [closing({ policy_version: null, apps: null, closes_denied: false }), /no rules/],
+    [closing({ apps: null, closes_denied: false }), /cannot read .* unknown/],
+    [closing({ closes_denied: undefined }), /unknown/],
+    [withoutApps, /unknown/],
+    [closing({}, { platform: "android" }), /None of your devices is a Linux computer/],
+    [closing({}, { deadman_state: "unenrolled" }), /None of your devices is a Linux computer/],
+  ]) {
+    const [{ text, apps }, ...more] = closedApps(summary);
+    assert.match(text, expected);
+    assert.doesNotMatch(text, /Vigil closes these/);
+    assert.deepEqual([apps, more], [[], []]);
+  }
+});
+
+test("the page lists the apps as text, and forgets them when the summary is gone", (t) => {
+  const element = () => ({
+    textContent: "",
+    value: "",
+    children: [],
+    append(...children) {
+      this.children.push(...children);
+    },
+    replaceChildren(...children) {
+      this.children = children;
+    },
+    addEventListener() {},
+    shown() {
+      return [this.textContent, ...this.children.map((child) => child.shown())].join("\n");
+    },
+  });
+  const elements = {};
+  const getElementById = (id) => (elements[id] ??= element());
+  globalThis.document = { getElementById, createElement: element };
+  t.after(() => delete globalThis.document);
+
+  const view = setupAskAppTime(page());
+  const summary = closing({ apps: [{ app: "<b>game</b>", restrictions: ["blocked"] }] });
+  view.show(summary);
+  const box = elements["user-closed-apps"];
+  assert.equal(box.children[1].children[0].textContent, "<b>game</b>");
+  view.showUnavailable();
+  assert.doesNotMatch(box.shown(), /game/);
+  assert.match(box.shown(), /unknown which apps close/);
 });

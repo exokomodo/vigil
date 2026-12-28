@@ -484,6 +484,9 @@ under a curfew or warns about, and any other is a 422, because an approval would
 whether that policy has [`apps.close_denied`](./protocol.md#closing-denied-apps). `apps` is `null` if
 there is no policy or the server cannot read it. `apps_to_ask_for` in `crates/vigil-core/src/app_requests.rs` decides.
 
+- **The user sees which apps close before the first one does.** Under **Apps That Vigil Closes** the console lists, for each Linux
+  computer, the apps in `apps.deny` of rules with `closes_denied`, and says that work which is not saved can be lost. It also says
+  whether the computer reported that it can close apps under these rules.
 - **A grant names one app, never a category.** For a rule about a category, the list has the apps of that category in
   which the device has reported time. One that was never used, or that the device sorts into no category, is missing.
 - **The form says whether the device enforces the rule**, from its latest reports about
