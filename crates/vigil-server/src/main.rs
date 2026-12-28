@@ -320,7 +320,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!(
             "\nNo moderator exists yet. Registering the first one needs this bootstrap token:\n\n  \
              {token}\n\n\
-             Send it in the {BOOTSTRAP_TOKEN_HEADER} header of POST /api/v1/mod/register.\n\
+             Open the web console and choose \"Create your account with a setup token\", or send the token in\n\
+             the {BOOTSTRAP_TOKEN_HEADER} header of POST /api/v1/mod/register.\n\
              It stops working once a moderator is registered, and a restart before then replaces it.\n"
         );
     }

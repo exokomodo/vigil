@@ -26,6 +26,7 @@ const RULES_RENEW_JS: &str = include_str!("../../../web/dist/rules-renew.js");
 const RENEW_RULES_JS: &str = include_str!("../../../web/dist/renew-rules.js");
 const RULES_SETUP_JS: &str = include_str!("../../../web/dist/rules-setup.js");
 const STARTER_RULES_JS: &str = include_str!("../../../web/dist/starter-rules.js");
+const FIRST_ACCOUNT_JS: &str = include_str!("../../../web/dist/first-account.js");
 const MODERATORS_JS: &str = include_str!("../../../web/dist/moderators.js");
 const READINESS_JS: &str = include_str!("../../../web/dist/readiness.js");
 const KEY_TEXT_JS: &str = include_str!("../../../web/dist/key-text.js");
@@ -545,6 +546,11 @@ pub async fn rules_setup_js() -> Response {
 /// Serve the module that makes and signs the first rules.
 pub async fn starter_rules_js() -> Response {
     script(STARTER_RULES_JS)
+}
+
+/// Serve the module that creates the first account of a server or an organization.
+pub async fn first_account_js() -> Response {
+    script(FIRST_ACCOUNT_JS)
 }
 
 /// Serve the module that registers moderators and gives them a role.

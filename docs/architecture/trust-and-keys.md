@@ -252,6 +252,9 @@ supplied token needs at least 32 printable characters without spaces. Create one
 `openssl rand -hex 32`. If it is too short, unreadable or given in both places, the server does not
 start.
 
+The console has a form for this, **Create your account with a setup token**, below its sign-in form. It is there on every
+server, so it does not show whether a moderator exists.
+
 The token registers one moderator and authorizes nothing else. It stops working as soon as a moderator
 exists, and the server then ignores both settings, so they can be removed. A registration that fails,
 for example because of a malformed public key, does not use it up. The token is not written to the

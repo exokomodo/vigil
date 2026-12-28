@@ -18,6 +18,7 @@ import { holdersHtml, setupKeyChecks } from "./key-checks.js";
 import { lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { setupOrganization } from "./organization.js";
+import { setupFirstAccount } from "./first-account.js";
 import { setupModerators } from "./moderators.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { setupReadiness } from "./readiness.js";
@@ -139,6 +140,11 @@ const answerConsole = {
 const addDevice = setupAddDevice({ request: apiFetch, setStatus, reload: loadDashboard });
 const alertChannels = setupAlertChannels({ request: apiFetch, setStatus });
 const moderators = setupModerators(answerConsole);
+// Nobody is signed in yet, and the token stands in for a session.
+const firstAccount = setupFirstAccount({ request: (path, init) => apiFetch(path, init, null), setStatus }, (email) => {
+    loginEmail.value = email;
+    loginPassword.focus();
+});
 const readiness = setupReadiness({ request: apiFetch });
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
 const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
@@ -996,6 +1002,7 @@ function renderUserUnavailable() {
 function showSessionControls() {
     const modSession = byId("mod-session");
     syncModeratorSession({ form: loginForm, password: loginPassword, session: modSession }, loginForm, sessionToken !== null);
+    firstAccount.showWhenSignedOut(sessionToken !== null);
     syncUserSession({
         form: userLoginForm,
         code: userLoginCode,
@@ -1308,6 +1315,7 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(releaseDevice.form, releaseDevice.submit);
     onSubmit(addDevice.personForm, addDevice.submitPerson);
     onSubmit(addDevice.deviceForm, addDevice.submitDevice);
+    onSubmit(firstAccount.form, firstAccount.submit);
     onSubmit(moderators.registerForm, moderators.submitRegister);
     onSubmit(moderators.roleForm, moderators.submitRole);
     onSubmit(alertChannels.form, alertChannels.submit);
