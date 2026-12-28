@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::policy::{LimitMode, PolicyBundle, targets_app};
+use crate::process_names::AppNames;
 use crate::usage_collect::{SENSITIVE_APP_ID, UNNAMED_BROWSER_APP_ID};
 
 /// What a policy does about an app. This says nothing about whether a device carries it out.
@@ -60,7 +61,7 @@ pub fn apps_to_ask_for<'a>(
             let categories: Vec<&str> = categories.into_iter().collect();
             let mut found: BTreeSet<AppRestriction> = rules
                 .iter()
-                .filter(|(targets, _)| targets_app(targets, app, &categories))
+                .filter(|(targets, _)| targets_app(targets, app, &categories, AppNames::Whole))
                 .map(|(_, restriction)| *restriction)
                 .collect();
             if apps.deny.iter().any(|denied| denied.trim() == app) {

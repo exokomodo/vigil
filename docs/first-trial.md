@@ -245,13 +245,12 @@ choose 30 minutes.
 | ☐ | Switch it on again | It reports by itself. **Silent Periods** keeps the time, with a likely cause |
 
 **The app.** Choose a harmless one, such as the calculator. While it is open, run `ps -e` in a terminal and look for it in the
-last column. **Vigil needs the name exactly as it is there**, which is not always the name in the menu. Linux cuts it off after
-15 characters, so the calculator of GNOME is `gnome-calculato`, without the last letter. The one of KDE is `kcalc`. A longer name
-closes nothing, and nothing says so ([#677](https://github.com/exokomodo/vigil/issues/677)). Then close the app. The ally adds
-the name to the rules from before they were signed:
+last column. **Vigil needs the name of the program**, which is not always the name in the menu: the calculator of KDE is `kcalc`,
+and the one of GNOME is `gnome-calculator`. `ps -e` cuts a name off after 15 characters. Vigil understands the whole name and the one
+that is cut. Then close the app. The ally adds the name to the rules from before they were signed:
 
 ```sh
-vigilctl block --app gnome-calculato --policy rules-next.json --out rules-edit.json
+vigilctl block --app gnome-calculator --policy rules-next.json --out rules-edit.json
 ```
 
 Then they add `"*.example.org"` to `deny` in the new file, and go on with step 2 of

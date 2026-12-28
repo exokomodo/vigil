@@ -51,6 +51,7 @@ pub mod page_exclusions;
 pub mod policy;
 pub mod policy_changes;
 pub mod policy_version;
+pub mod process_names;
 pub mod profiles;
 pub mod protocol;
 pub mod quic;
@@ -109,7 +110,7 @@ pub use categories::{CategoryListState, CategoryReport};
 pub use clock::{ClockGuard, ClockHealth, ClockTamperReason, DEFAULT_MAX_WALL_DRIFT_SECS};
 pub use close_denied::{
     CloseDeniedError, check_close_denied, closed_with_contents, closes_any_denied_app,
-    closes_denied_app, is_shared_name,
+    closes_denied_app, denied_name_to_close, is_shared_name,
 };
 pub use close_order::{
     CLOSER_VERSION, CloseOrder, CloserAnswer, CloserMessage, CloserRefusal, CloserRequest,
@@ -224,6 +225,7 @@ pub use policy_changes::{
 pub use policy_version::{
     FREE_POLICY_VERSIONS, MAX_POLICY_VERSION_STEP, PolicyVersionTooHigh, check_policy_version_step,
 };
+pub use process_names::{AppNames, LINUX_PROCESS_NAME_LEN, app_id_text, kept_by_linux};
 pub use profiles::{
     StarterProfileKind, StarterProfileMetadata, build_starter_policy, starter_profile_catalog,
 };

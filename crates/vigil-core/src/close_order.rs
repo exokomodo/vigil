@@ -10,15 +10,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::never_closed::is_never_closed;
+use crate::process_names::LINUX_PROCESS_NAME_LEN;
 
 /// Version of the messages between the daemon and the helper. The helper refuses any other one.
 pub const CLOSER_VERSION: u32 = 1;
 
 /// Longest message that the helper reads, in bytes, without the line break that ends it.
 pub const MAX_CLOSER_REQUEST_BYTES: usize = 1024;
-
-/// Longest process name that Linux keeps, in bytes.
-const MAX_PROCESS_NAME_BYTES: usize = 15;
 
 /// One message to the helper, as a line of JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,7 +144,7 @@ impl CloseOrder {
             && i32::try_from(self.pid).is_ok()
             && STANDARD
                 .decode(&self.comm_b64)
-                .is_ok_and(|comm| (1..=MAX_PROCESS_NAME_BYTES).contains(&comm.len()))
+                .is_ok_and(|comm| (1..=LINUX_PROCESS_NAME_LEN).contains(&comm.len()))
     }
 
     /// Why `process` must not be ended for this order, or `None` if it may be.

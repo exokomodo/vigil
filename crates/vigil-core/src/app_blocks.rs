@@ -19,6 +19,7 @@ use crate::policy::{
     AppSchedule, LimitMode, LimitSchedule, PolicyBundle, PolicyEvaluator, UnlockGrant, WEEK,
     blocked_minutes,
 };
+use crate::process_names::AppNames;
 use crate::sensitive_apps::{
     BASELINE_BANKING_APPS, BASELINE_HEALTHCARE_APPS, BASELINE_LOCK_SCREEN_APPS,
     BASELINE_PASSWORD_MANAGERS, matches_any_pattern,
@@ -509,7 +510,9 @@ impl<'a> Lifts<'a> {
     fn to_begin(&self, app: &str) -> Option<String> {
         let mut unused = self.unused.iter();
         unused
-            .find(|grant| grant.opens_app_at(app, self.device_id.as_deref(), self.now))
+            .find(|grant| {
+                grant.opens_app_at(app, self.device_id.as_deref(), self.now, AppNames::Whole)
+            })
             .map(|grant| grant.grant_id.clone())
     }
 
@@ -890,6 +893,28 @@ mod tests {
         phone.policy.apps = AppsConfig::default();
         assert_eq!(phone.check(), "");
         assert!(phone.is_open(BET));
+    }
+
+    #[test]
+    fn an_app_whose_name_begins_like_another_one_is_another_app() {
+        // The first 15 bytes are the same, which is all that Linux would keep of the name of a process.
+        let (short, long) = ("com.example.bet", "com.example.bets");
+        let apps = |deny: &str| AppsConfig {
+            deny: vec![deny.to_owned()],
+            ..AppsConfig::default()
+        };
+        let mut phone = Phone::new(policy_with(apps(long)), &[short, long]);
+        phone.check();
+        assert!(phone.is_open(short) && !phone.is_open(long));
+        let mut phone = Phone::new(policy_with(apps(short)), &[short, long]);
+        phone.grants = vec![grant(
+            "grt_1",
+            GrantScope::AllowApp(long.to_owned()),
+            600,
+            false,
+        )];
+        phone.check();
+        assert!(!phone.is_open(short) && phone.is_open(long));
     }
 
     #[test]

@@ -1598,6 +1598,96 @@ async fn a_denied_app_closes_each_time_it_is_opened_and_the_ally_hears_of_it_onc
     assert_eq!(device.told().await[1..], [counted]);
 }
 
+/// What Linux keeps of [`LONG_NAME`].
+const CUT_NAME: &str = "gnome-calculato";
+const LONG_NAME: &str = "gnome-calculator";
+
+/// The apps that the reports about denied apps name, each with how often it closed and stayed open.
+async fn named_to_the_ally(device: &mut Device) -> Vec<(String, u64, u64)> {
+    device.beat().await;
+    let db = &device.world.state.db;
+    let events = db.list_tamper_events_for_user("usr_sam", 100);
+    let events = events.expect("events").into_iter();
+    let told = events.filter(|event| event.kind.starts_with("DENIED_APP_"));
+    let told = told.map(|event| {
+        let report: Value = serde_json::from_str(&event.metadata_json).expect("metadata");
+        let times = |key: &str| report[key].as_u64().expect("a count");
+        let app = report["app"].as_str().expect("an app").to_owned();
+        (app, times("times_closed"), times("times_not_closed"))
+    });
+    told.collect()
+}
+
+#[tokio::test]
+async fn a_denied_app_with_a_long_name_closes_by_its_whole_name_and_by_what_linux_keeps() {
+    for denied in [LONG_NAME, CUT_NAME] {
+        let mut device = closing_denied(&[denied]).await;
+        let mut calculator = Program::start(CUT_NAME, device.now + 1);
+        device.look_with_class(Some(&calculator), Some("org.gnome.Calculator"));
+        device.close(&mut calculator);
+        let told = named_to_the_ally(&mut device).await;
+        assert_eq!(told, [(denied.to_owned(), 1, 0)]);
+
+        let shorter = Program::start("gnome-calculat", device.now + 1);
+        device.look(Some(&shorter));
+        assert!(!device.has_job(), "another program");
+    }
+}
+
+#[tokio::test]
+async fn limits_curfews_and_grants_know_an_app_by_its_long_name() {
+    let named = |name: &str| vec![name.to_owned()];
+    let curfew = AppSchedule {
+        apps: named(LONG_NAME),
+        ..curfew()
+    };
+    let cool_down = AppLimit {
+        apps: named(LONG_NAME),
+        ..cool_down()
+    };
+    for (limits, curfews) in [(Vec::new(), vec![curfew]), (vec![cool_down], Vec::new())] {
+        for (granted, closes) in [
+            (None, true),
+            (Some(LONG_NAME), false),
+            (Some("chess"), true),
+        ] {
+            let mut device = Device::new(limits.clone(), curfews.clone()).await;
+            device.look(None);
+            let mut calculator = Program::start(CUT_NAME, device.now + 1);
+            device.look(Some(&calculator));
+            calculator.end();
+            device.look(None);
+            if let Some(app) = granted {
+                let scope = GrantScope::AllowApp(app.to_owned());
+                let id = device.agent.device_id();
+                device.world.grant(id, "grt_app", scope);
+                device.beat().await;
+            }
+            let calculator = Program::start(CUT_NAME, device.now + 1);
+            device.look(Some(&calculator));
+            assert_eq!(device.has_job(), closes, "{limits:?} {granted:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_program_that_must_stay_is_not_closed_for_a_name_with_the_same_beginning() {
+    let mut device = closing_denied(&["xdg-desktop-portrait"]).await;
+    let portal = Program::start("xdg-desktop-por", device.now + 1);
+    for _ in 0..6 {
+        device.now += 15;
+        let mut front = portal.front();
+        portal.name.clone_into(&mut front.name);
+        device.look_at(front, portal.name, None);
+        assert_eq!(device.notices(), NO_NOTICE);
+        assert!(!device.has_job());
+    }
+    let refused = Some(problem_with_denied_apps(LimitProblemReason::Refused));
+    assert_eq!(device.shown().await, refused);
+    let told = named_to_the_ally(&mut device).await;
+    assert_eq!(told, [("xdg-desktop-portrait".to_owned(), 0, 1)]);
+}
+
 #[tokio::test]
 async fn a_denied_app_that_runs_already_gets_one_notice() {
     let mut game = Program::start(GAME, 5);

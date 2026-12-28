@@ -16,7 +16,7 @@ use uuid::Uuid;
 use vigil_core::usage::{MAX_USAGE_EVENTS, local_day};
 use vigil_core::usage_collect::{categorize_app, reported_attributes};
 use vigil_core::{
-    AppCategory, AppId, AppLimit, ClockHealth, DEFAULT_MAX_WALL_DRIFT_SECS, Decision,
+    AppCategory, AppId, AppLimit, AppNames, ClockHealth, DEFAULT_MAX_WALL_DRIFT_SECS, Decision,
     DecisionReason, LimitKind, LimitUsage, LocalTimeContext, PolicyEvaluator, SendOrder,
     UNNAMED_BROWSER_APP_ID, UsageAttributes, UsageEvent, UsageEventId, UsageEventName,
     closes_denied_app, take_out,
@@ -810,7 +810,7 @@ impl DayCounters {
         let now = at.now();
         let covered = self.apps.iter().filter(|(id, day)| {
             let categories: Vec<&str> = day.categories.iter().map(String::as_str).collect();
-            limit.applies_to(id, &categories)
+            limit.applies_to(id, &categories, AppNames::LinuxProcesses)
         });
         let mut usage = LimitUsage::default();
         for (id, day) in covered {
@@ -830,7 +830,7 @@ impl DayCounters {
     fn counted_secs(&self, limit: &AppLimit) -> u64 {
         let covered = self.apps.iter().filter(|(id, day)| {
             let categories: Vec<&str> = day.categories.iter().map(String::as_str).collect();
-            limit.applies_to(id, &categories)
+            limit.applies_to(id, &categories, AppNames::LinuxProcesses)
         });
         let in_apps: u64 = covered.map(|(_, day)| day.foreground_secs).sum();
         in_apps + self.website_secs(limit)
@@ -849,7 +849,13 @@ impl DayCounters {
             AppId::try_from(id.trim().to_owned())
                 .is_ok_and(|id| categorize_app(&id).0 == AppCategory::Browsers)
         });
-        if !names_one || limit.applies_to(unnamed, &[AppCategory::Browsers.as_str()]) {
+        if !names_one
+            || limit.applies_to(
+                unnamed,
+                &[AppCategory::Browsers.as_str()],
+                AppNames::LinuxProcesses,
+            )
+        {
             return 0;
         }
         let in_front = self.apps.get(unnamed).map_or(0, |day| day.foreground_secs);
@@ -865,7 +871,9 @@ impl DayCounters {
     fn website_secs_in(&self, browser: &str, limit: &AppLimit) -> u64 {
         let categories = self.websites.get(browser).into_iter().flatten();
         categories
-            .filter(|(category, _)| limit.counts_websites(browser, **category))
+            .filter(|(category, _)| {
+                limit.counts_websites(browser, **category, AppNames::LinuxProcesses)
+            })
             .map(|(_, secs)| secs)
             .sum()
     }
