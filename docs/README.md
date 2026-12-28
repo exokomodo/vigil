@@ -14,6 +14,7 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 ## Running a Server
 
 - [Running a Vigil server](./self-hosting.md): install, HTTPS, first moderator, first rules, backup and restore, recovery, upgrades, common problems
+- [The first thirty days](./first-trial.md): a checklist for a user and an ally who try Vigil on a real computer
 
 ## Moderator Guides
 
