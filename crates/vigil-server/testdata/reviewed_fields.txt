@@ -965,6 +965,7 @@ field OfflineCodeReq.challenge: String
 field OfflineCodeResp.action: String
 field OfflineCodeResp.device_id: String
 field OfflineCodeResp.response_code: String
+field OfflineTries.0: VecDeque<u64>
 field OperationalStatus.dns_proxy_addr: Option<SocketAddr>
 field OperationalStatus.service_state: Option<String>
 field OperatorLoginReq.name: String

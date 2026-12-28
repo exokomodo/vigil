@@ -1204,7 +1204,9 @@ Offline codes let a moderator approve something when the device cannot reach the
 
 The console offers all four.
 
-Five failed attempts in an hour block further attempts until the oldest one expires. Each accepted
+Five failed attempts in an hour block further attempts until the oldest one expires. The hour is measured with a clock
+that nobody can set. The device saves each attempt before it checks the code, and after a restart counts the saved ones
+as made at that moment. Each accepted
 code queues an `OFFLINE_UNLOCK_USED` event.
 
 No code releases a device. Code 9 did in earlier versions. It is refused now, and the number is not used again.
