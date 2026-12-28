@@ -111,6 +111,9 @@ fn check_coverage(dashboard: &Value, summary: &Value) {
     let limits = &dashboard["limit_enforcement"];
     assert_eq!(limits[0]["report"]["problem"], "helper_missing");
     assert_eq!(&summary["limit_enforcement"], limits);
+    let connections = &dashboard["unnamed_connections"];
+    assert_eq!(connections[0]["report"]["udp"], 41);
+    assert_eq!(&summary["unnamed_connections"], connections);
     assert_eq!(summary["app_blocks"], dashboard["app_blocks"]);
     assert_eq!(
         strings(&summary["key_checks"]["holders"], "state"),
@@ -161,6 +164,7 @@ fn check_event_kinds(events: &Value) {
             "DAEMON_KILLED_RESTARTED",
             "FIREWALL_RULE_TAMPER",
             "OFFLINE_UNLOCK_USED",
+            "UNNAMED_CONNECTIONS",
         ])
     );
     assert_eq!(

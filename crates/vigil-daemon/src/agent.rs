@@ -3,10 +3,12 @@
 //! signed `UnlockGrant` verification, offline break-glass unlocks, and clean unenrollment.
 
 mod ask_ally;
+mod connections;
 mod find_server;
 mod list_delivery;
 mod release;
 
+use self::connections::Connections;
 use self::list_delivery::ListDelivery;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -444,6 +446,8 @@ pub struct DaemonAgent {
     denied_apps: DeniedApps,
     /// Whether the server's last answer said that it reads reports about them.
     server_reads_denied_apps: bool,
+    /// Connections that no allowed DNS answer explains.
+    connections: Connections,
     /// What happened that the server has not acknowledged, signed and chained. `None` without a state
     /// directory, or if the journal there could not be opened.
     journal: Option<Journal>,
@@ -578,6 +582,7 @@ impl DaemonAgent {
         agent.categories_reported = state.categories_reported;
         agent.limit_watch = state.limit_watch;
         agent.denied_apps = state.denied_apps;
+        agent.resume_connections(state.connection_count, saved_at, wall_now_unix_ts);
         agent.limit_watch.start(agent.usage_sampled_at);
         agent.closing = AppClosing::with_notices(state.notices);
         agent.ally_requests = state.ally_requests;
@@ -793,6 +798,11 @@ impl DaemonAgent {
         {
             dns_proxy = dns_proxy.with_server_host(host);
         }
+        let connections = Connections::new(
+            &*firewall_backend,
+            &opts.nft_config.daemon_user,
+            &opts.server_url,
+        );
         Self {
             server_url: opts.server_url.trim_end_matches('/').to_owned(),
             http: http_client(),
@@ -871,6 +881,7 @@ impl DaemonAgent {
             server_reads_limits: false,
             denied_apps: DeniedApps::default(),
             server_reads_denied_apps: false,
+            connections,
             journal: None,
             answer_record: AnswerRecord::default(),
         }
@@ -1157,6 +1168,7 @@ impl DaemonAgent {
             .clone_from(&self.categories_reported);
         state.limit_watch.clone_from(&self.limit_watch);
         state.denied_apps.clone_from(&self.denied_apps);
+        state.connection_count.clone_from(&self.connections.count);
         state.notices.clone_from(self.closing.notices());
         state.ally_requests.clone_from(&self.ally_requests);
         state.warned.clone_from(self.warnings.given());
@@ -1493,7 +1505,10 @@ impl DaemonAgent {
             tracing::error!(error = %err, "could not apply the policy that waited for its lists");
         }
         let list_reported = self.recheck_lists();
-        let reported = self.report_categories() | self.report_limits() | self.report_denied_apps();
+        let reported = self.report_categories()
+            | self.report_limits()
+            | self.report_denied_apps()
+            | self.look_at_connections_if_due(self.usage_sampled_at);
         if self.collect_telemetry() || self.usage_unsaved || list_reported || reported {
             self.usage_unsaved = !self.save_at(self.usage_sampled_at);
         }
@@ -2572,8 +2587,7 @@ impl DaemonAgent {
         let began = Instant::now();
         let clock_health = self.check_clock(monotonic_secs, wall_unix_ts);
         let trusted_now = clock_health.trusted_now();
-        let firewall_tamper_remediated = self.check_firewall(trusted_now);
-
+        let firewall_tamper_remediated = self.check_firewall(trusted_now, monotonic_secs);
         let health_flags = self.measure_health().await;
         let clock_was_unknown = !self.clock.is_confirmed();
 
@@ -2706,9 +2720,9 @@ impl DaemonAgent {
     }
 
     /// Repair the firewall rules if they were changed, and return whether they were. Rules that cannot be read
-    /// are reported.
-    fn check_firewall(&mut self, now: u64) -> bool {
-        match self.reconcile_firewall(now) {
+    /// are reported. Then count the connections that they let through until `uptime`.
+    fn check_firewall(&mut self, now: u64, uptime: u64) -> bool {
+        let remediated = match self.reconcile_firewall(now) {
             Ok(remediated) => {
                 self.firewall_unreadable = false;
                 remediated
@@ -2717,7 +2731,9 @@ impl DaemonAgent {
                 self.report_unreadable_firewall(&err, now);
                 false
             }
-        }
+        };
+        self.count_connections(uptime);
+        remediated
     }
 
     /// Note what the server reads, and forget the usage in `sent` if `answer` confirms that it stored it.
@@ -2735,6 +2751,7 @@ impl DaemonAgent {
         self.server_reads_categories = answer.reads_category_reports;
         self.server_reads_limits = answer.reads_limit_reports;
         self.server_reads_denied_apps = answer.reads_denied_app_reports;
+        self.connections.server_reads = answer.reads_unnamed_connections;
         // The version in the answer also confirms that the usage in the heartbeat was stored. Without
         // it, the usage is sent again.
         self.server_usage_version = answer.usage_schema_version.unwrap_or(0);

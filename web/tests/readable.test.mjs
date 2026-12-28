@@ -22,6 +22,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     appBlocksHtml,
     lateReleaseHtml,
     limitEnforcementHtml,
+    unnamedConnectionsHtml,
     unlistedSitesHtml,
     hiddenPicturesHtml,
     deviceLabels,
@@ -338,6 +339,27 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     assert.match(aged(TS, 60), /Old list/);
     assert.match(aged(null, 0), /unknown how old the list is/);
     assert.doesNotMatch(html(report("not_named")), /uploaded/);
+  });
+
+  test(`${name}: connections without a site name are a number or unknown, and never none by default`, () => {
+    const device = { deadman_state: "healthy" };
+    const html = (report, changes) =>
+      unnamedConnectionsHtml({ device_id: "dev_1", reported_at: TS, report }, { ...device, ...changes }, LONDON);
+    const counted = { connections: 12, udp: 30, days: 1 };
+    assert.match(html(counted), /badge-info">42<.*In a day: 12 over TCP and 30 over UDP\..*Calls, games.*23 Dec 2026/);
+    const none = html({ connections: 0, udp: 0, days: 3 });
+    assert.match(none, />0<.*In 3 days/);
+    assert.doesNotMatch(none, /No lookup|nobody counted/);
+    assert.match(html({ ...counted, not_counted_secs: 7_200 }), />At least 42<.*For 2h of that, nobody counted/);
+    for (const [shown, why] of [
+      [unnamedConnectionsHtml(undefined, device), /has not reported/],
+      [html(null), /could not count/],
+      [html(counted, { deadman_state: "missing" }), /silent/],
+    ]) {
+      assert.match(shown, /badge-warn">Unknown</);
+      assert.match(shown, why);
+      assert.doesNotMatch(shown, /\b(0|42)\b/);
+    }
   });
 
   test(`${name}: app limits are enforced only if a current report says so`, () => {

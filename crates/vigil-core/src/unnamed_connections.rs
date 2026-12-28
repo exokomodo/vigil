@@ -8,6 +8,9 @@ use crate::tcp_relay::{Greeting, read_first_bytes};
 
 const DAY_SECS: u64 = 24 * 3_600;
 
+/// Shorter times without counting are not reported. Every start of a computer has a few seconds of them.
+const MISSED_SECS_TO_REPORT: u64 = 5 * 60;
+
 /// Why nobody can say which site a connection is for.
 ///
 /// No rule for a site can decide on such a connection. The rules for addresses and ports do, and the setting for QUIC. The
@@ -48,6 +51,14 @@ pub struct UnnamedConnections {
     /// When the count began. `None` before the first call.
     #[serde(default)]
     since: Option<u64>,
+    /// Seconds in which connections could be made and nobody counted them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    missed_secs: u64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // `serde` asks for a reference.
+const fn is_zero(secs: &u64) -> bool {
+    *secs == 0
 }
 
 /// The metadata of `UNNAMED_CONNECTIONS`. It has numbers only: no address and no app.
@@ -63,6 +74,10 @@ pub struct UnnamedConnectionsReport {
     pub unreadable: Option<u64>,
     /// The whole days that the number is for. More than one if the device was off.
     pub days: u64,
+    /// For how many seconds of that time the device could not count, if it was five minutes or more. There may have been
+    /// more connections then. Left out by a client that does not measure it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_counted_secs: Option<u64>,
 }
 
 impl UnnamedConnectionsReport {
@@ -80,8 +95,36 @@ impl UnnamedConnectionsReport {
 }
 
 impl UnnamedConnections {
-    /// Add those since the last call. Returns what to report now: once a day, and also if there were none, so that a
-    /// device that does not count is not taken for one without any.
+    /// The TCP connections since [`Self::since`].
+    #[must_use]
+    pub const fn connections(&self) -> u64 {
+        self.connections
+    }
+
+    /// The UDP flows since [`Self::since`].
+    #[must_use]
+    pub const fn udp(&self) -> u64 {
+        self.udp
+    }
+
+    /// When the count began. `None` if it has not.
+    #[must_use]
+    pub const fn since(&self) -> Option<u64> {
+        self.since
+    }
+
+    /// For how many seconds since then nobody counted, if that is long enough to be reported.
+    #[must_use]
+    pub fn not_counted_secs(&self) -> Option<u64> {
+        (self.missed_secs >= MISSED_SECS_TO_REPORT).then_some(self.missed_secs)
+    }
+
+    /// Nobody counted for `secs`.
+    pub const fn miss(&mut self, secs: u64) {
+        self.missed_secs = self.missed_secs.saturating_add(secs);
+    }
+
+    /// Add those since the last call. Returns what to report now, as [`Self::take_report`] does.
     pub fn add(
         &mut self,
         connections: u64,
@@ -89,24 +132,40 @@ impl UnnamedConnections {
         unreadable: Option<u64>,
         now: u64,
     ) -> Option<UnnamedConnectionsReport> {
+        self.count(connections, udp, unreadable, now);
+        self.take_report(now)
+    }
+
+    /// Add those since the last call, for a later report.
+    pub fn count(&mut self, connections: u64, udp: u64, unreadable: Option<u64>, now: u64) {
         self.connections = self.connections.saturating_add(connections);
         self.udp = self.udp.saturating_add(udp);
         if let Some(more) = unreadable {
             self.unreadable = Some(self.unreadable.unwrap_or(0).saturating_add(more));
         }
         // A clock that was put right can be behind.
-        let since = self.since.map_or(now, |since| since.min(now));
-        self.since = Some(since);
-        let days = (now - since) / DAY_SECS;
-        (days > 0).then(|| {
-            self.since = Some(now);
-            UnnamedConnectionsReport {
-                connections: std::mem::take(&mut self.connections),
-                udp: std::mem::take(&mut self.udp),
-                unreadable: self.unreadable.take(),
-                days,
-            }
-        })
+        self.since = Some(self.since.map_or(now, |since| since.min(now)));
+    }
+
+    /// What to report now, after which the count begins again: once a day, and also if there were none, so that a device
+    /// that does not count is not taken for one without any.
+    pub fn take_report(&mut self, now: u64) -> Option<UnnamedConnectionsReport> {
+        let days = now.saturating_sub(self.since?) / DAY_SECS;
+        if days == 0 {
+            return None;
+        }
+        let report = UnnamedConnectionsReport {
+            connections: self.connections,
+            udp: self.udp,
+            unreadable: self.unreadable,
+            days,
+            not_counted_secs: self.not_counted_secs(),
+        };
+        *self = Self {
+            since: Some(now),
+            ..Self::default()
+        };
+        Some(report)
     }
 }
 
@@ -187,12 +246,41 @@ mod tests {
     }
 
     #[test]
+    fn a_report_says_for_how_long_nobody_counted() {
+        for (missed, said) in [(299, None), (300, Some(300))] {
+            let mut state = UnnamedConnections::default();
+            assert_eq!(state.add(0, 0, None, T0), None);
+            state.miss(missed - 1);
+            state.miss(1);
+            let saved = serde_json::to_string(&state).expect("json");
+            state = serde_json::from_str(&saved).expect("state");
+            let report = state.add(0, 0, None, T0 + DAY_SECS).expect("a day later");
+            assert_eq!(report.not_counted_secs, said);
+            let next = state
+                .add(0, 0, None, T0 + 2 * DAY_SECS)
+                .expect("two days later");
+            assert_eq!(next.not_counted_secs, None);
+        }
+    }
+
+    #[test]
+    fn a_state_and_a_report_from_before_it_was_measured_stay_as_they_were() {
+        let state = r#"{"connections":1,"udp":2,"since":3}"#;
+        let read: UnnamedConnections = serde_json::from_str(state).expect("state");
+        assert_eq!(serde_json::to_string(&read).expect("json"), state);
+        let report = r#"{"connections":1,"udp":2,"days":3}"#;
+        let read: UnnamedConnectionsReport = serde_json::from_str(report).expect("report");
+        assert_eq!(serde_json::to_string(&read).expect("json"), report);
+    }
+
+    #[test]
     fn the_server_accepts_the_reports_at_their_severity() {
         let report = UnnamedConnectionsReport {
             connections: 1,
             udp: 1,
             unreadable: Some(1),
             days: 1,
+            not_counted_secs: None,
         };
         let rule = report.kind().report_rule();
         assert!(rule.device_may_report);

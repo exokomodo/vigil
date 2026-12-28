@@ -19,6 +19,7 @@
 //! - The files that set that extension up in a browser (`extension_setup`);
 //! - Whether a browser runs without it (`extension_watch`);
 //! - Which app sessions a sample of the foreground starts, continues and ends (`app_sessions`);
+//! - How many connections go to addresses that no allowed DNS answer named (`connection_watch`);
 //! - Which process may be closed because its app is denied (`app_closing`);
 //! - The compiled list behind the policy's denied categories (`category_list`);
 //! - The check whether people on the device can become root (`health`);
@@ -43,6 +44,7 @@ pub mod browsers;
 pub mod category_list;
 #[cfg(unix)]
 pub mod closer_link;
+pub mod connection_watch;
 pub mod denied_apps;
 #[cfg(target_os = "linux")]
 pub mod desktop_front;

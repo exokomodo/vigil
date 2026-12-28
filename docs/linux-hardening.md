@@ -501,7 +501,7 @@ If something seems wrong, begin here:
 sudo vigil-daemon status
 ```
 
-The first line is the answer. It also says if an ally [paused blocking](./first-trial.md#week-2-asking-and-answering) and until when. A pause is no fault, and reports to the server go on. Below it are the facts: whether the service runs, whether lookups are answered, the version of the rules, the last report that the server confirmed, and whether the computer was released. If something is wrong, the end says what to do.
+The first line is the answer. It also says if an ally [paused blocking](./first-trial.md#week-2-asking-and-answering) and until when. A pause is no fault, and reports to the server go on. Below it are the facts: whether the service runs, whether lookups are answered, the version of the rules, the last report that the server confirmed, how many [connections no lookup explains](#5-declarative-nftables-inet-vigil--drift-watchdog), and whether the computer was released. If something is wrong, the end says what to do.
 
 "Unknown" means that the command could not find out. It does not mean that all is well. Every account can run it without `sudo`, but then most of it is unknown, because only `root` may read what Vigil saved. Before the setup and after a release it then says that Vigil may not be set up here or may have been released. It cannot tell this from a computer where somebody stopped Vigil and changed where lookups go. An administrator can find out with `sudo`. The account for [today's screen time](#todays-screen-time) also sees the last report, the firewall rules and a running pause. Without that account, the firewall rules are unknown for everybody. The command shows no key, no website and no name of a category. The protection level is only in the console.
 
@@ -659,6 +659,8 @@ Vigil does not add a `bridge` table of its own. The daemon cannot tell which bri
 
 If `table inet vigil` is ever flushed or altered out-of-band, `FirewallWatchdog::verify_and_reconcile` atomically re-applies the expected ruleset and dispatches a `HIGH_TAMPER: FIREWALL_RULE_TAMPER` alert to the Moderator. It checks before each heartbeat, and compares what the rules mean, not how they are written. For this it briefly loads a second table named `inet vigil_expected`, which filters nothing.
 
+**Connections that no lookup explains.** Another table, `inet vigil_connections`, blocks nothing. With it the daemon counts connections to addresses that did not come from an allowed lookup. The ally gets the number once a day, without any address. Calls, games and file sharing make such connections too, so [read what an ordinary number is](./architecture/platforms.md#connections-that-no-lookup-explains) before you ask about it. "Unknown" means that the daemon could not count.
+
 ---
 
 ## 6. Adversarial Verification Checklist (Run as Protected User)
@@ -692,7 +694,7 @@ Execute every check below from the **non-`sudo` daily user** account. `dig` and 
 
 | Setting | After a release |
 | --- | --- |
-| Firewall table `inet vigil` | Removed |
+| Firewall tables `inet vigil` and `inet vigil_connections` | Removed |
 | `/etc/resolv.conf` | The file kept in `/etc/vigil/resolv.conf.before` is back, if the settings are still those of [section 4](#system-resolver) |
 | Browser policies | Removed if they are what this version installs, with or without a search engine. For the Firefox browsers, what an earlier version installed counts too. A Firefox policy from before, kept as `policies.json.before-vigil`, is back |
 | Files of the browser extension | Removed for every browser. The extension itself stays, so remove it in the browser |

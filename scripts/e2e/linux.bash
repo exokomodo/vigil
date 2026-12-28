@@ -258,6 +258,30 @@ wait_for "the table is back" 10 nft list table inet vigil
 direct_dns_is_blocked repaired || fail "the repaired rules do not block"
 ok "the repaired rules block again"
 
+step "Count connections that no lookup explains"
+connections() { vigil-daemon status --json --state-dir "${work}/state" --usage-socket "${work}/run/usage.sock" || true; }
+counted() { connections | jq -e --argjson tcp "$1" --argjson udp "$2" '[.unnamed_connections, .unnamed_udp] == [$tcp, $udp]'; }
+connect() { setpriv --reuid 65534 --regid 65534 --clear-groups timeout 1 bash -c "echo >/dev/$1/$2" 2>/dev/null || true; }
+wait_for "there are none yet" 30 counted 0 0
+[[ $(lookup "${proxy}" outside.test udp) == "${upstream}" ]] || fail "the proxy does not say where the outside is"
+connect tcp "${upstream}/9000"
+connect udp "${upstream}/9000"
+connect tcp "192.168.77.1/9000"
+seq=$(device last_heartbeat_seq)
+wait_for "the device goes on reporting" 30 heartbeat_after "$((seq + 1))"
+counted 0 0 >/dev/null || fail "it counts a connection that a lookup explains, or a private address: $(connections)"
+ok "a connection that a lookup explains is not counted"
+connect tcp 192.0.2.77/9000
+connect udp 192.0.2.77/9000
+wait_for "a connection to an address that no lookup gave is counted" 30 counted 1 1
+nft delete table inet vigil_connections
+wait_for "the rules that count are back after somebody removed them" 30 nft list table inet vigil_connections
+removed_counter() { api mod/events | jq -e 'any(.[]; .metadata_json | contains("inet vigil_connections"))'; }
+wait_for "the server knows that they were removed" 30 removed_counter
+counted 1 1 >/dev/null || fail "the count was lost: $(connections)"
+! grep -F 192.0.2.77 daemon.log state/state.json || fail "an address was written down"
+ok "no address is in the log or in the saved state"
+
 step "Apply a temporary grant"
 vigilctl sign-grant --device-id "${device_id}" --scope domain:denied.test --ttl-secs 600 --reason "end-to-end test" \
   --key moderator.key --out grant.json >/dev/null
@@ -428,6 +452,9 @@ wait "${daemon}" || status=$?
 ((status == 143)) || fail "it ended with ${status}, so systemd would take the stop for a release"
 direct_dns_is_blocked stopped || fail "stopping the daemon removed the rules"
 ok "it ends with 143 and leaves the rules in place"
+# As if a day had passed, so that the next start reports the number.
+jq -c '.connection_count.count.since -= 86400' state/state.json >later.json
+cat later.json >state/state.json
 
 step "Leave the system alone without a release"
 enabled="${system}/etc/systemd/system/multi-user.target.wants/vigil-daemon.service"
@@ -456,6 +483,8 @@ step "Release the device and restore the system"
 start_daemon
 seq=$(device last_heartbeat_seq)
 wait_for "it reports again" 30 heartbeat_after "${seq}"
+unnamed() { api mod/dashboard | jq -e '.unnamed_connections[0].report | .connections == 1 and .udp == 1 and .days == 1'; }
+wait_for "the ally gets the number of connections that no lookup explains, once a day" 30 unnamed
 vigilctl sign-release --device-id "${device_id}" --holders-version 1 --reason "end-to-end test" \
   --key moderator.key --out release.json >/dev/null
 request=$(jq '{envelope: .}' release.json | api "mod/devices/${device_id}/unenroll-quorum" -d @- | jq -r .quorum.id)
@@ -468,6 +497,7 @@ wait "${daemon}" || status=$?
 ((status == 0)) || fail "it ended with ${status}, so systemd would start it again"
 event CLEAN_UNENROLL >/dev/null || fail "the server has no CLEAN_UNENROLL event"
 ! nft list table inet vigil >/dev/null 2>&1 || fail "the firewall rules are still there"
+! nft list table inet vigil_connections >/dev/null 2>&1 || fail "connections are still counted"
 resolves "${upstream}:53" released.test || fail "direct DNS is still blocked"
 ok "the server knows, and the firewall rules are gone"
 status 0 --json | jq -e '.state == "released" and .release == "reported"' >/dev/null || fail "it does not say that it was released"

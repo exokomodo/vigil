@@ -1433,6 +1433,7 @@ async fn checkpoint(
         agent.report_browsers(survey_browsers(Path::new("/")), look.as_ref());
     }
     agent.follow_pause(uptime, unix_now());
+    agent.note_unwatched_before_start(computer_up_secs());
     agent.checkpoint();
     utc_offset_min
 }
@@ -1749,6 +1750,7 @@ fn linux_snapshot(portal_url: Option<&str>, agent: &DaemonAgent) -> Result<Vec<u
             agent.last_heartbeat_ack_at(),
             None,
             PauseState::Unknown,
+            agent.unnamed_connections().cloned(),
         )),
         heartbeat_from_daemon: None,
         pause_from_daemon: agent.pause(),

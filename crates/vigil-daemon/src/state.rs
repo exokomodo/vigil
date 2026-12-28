@@ -15,6 +15,7 @@ use vigil_core::{
 
 use crate::ally_requests::AllyRequests;
 use crate::app_limits::AppLimitTracker;
+use crate::connection_watch::ConnectionCount;
 use crate::denied_apps::DeniedApps;
 use crate::journal::{JOURNAL_FILE, Journal};
 use crate::learning_week::LearningWeek;
@@ -221,6 +222,9 @@ pub struct DaemonState {
     /// What became of the denied apps that were open.
     #[serde(default)]
     pub denied_apps: DeniedApps,
+    /// The connections that no allowed DNS answer explains, since the last report.
+    #[serde(default)]
+    pub connection_count: ConnectionCount,
     /// The notices that running programs got before they are closed.
     #[serde(default)]
     pub notices: Notices,
@@ -285,6 +289,7 @@ impl DaemonState {
             categories_reported: None,
             limit_watch: LimitWatch::default(),
             denied_apps: DeniedApps::default(),
+            connection_count: ConnectionCount::default(),
             notices: Notices::default(),
             ally_requests: AllyRequests::default(),
             warned: Vec::new(),

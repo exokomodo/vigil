@@ -783,20 +783,24 @@ refuses the whole heartbeat.
 
 ### Connections to addresses without a name
 
-The Android app reports `UNNAMED_CONNECTIONS` once a day, with the number of allowed connections and UDP flows to public addresses [that no DNS
-answer named](./platforms.md#connections-without-a-site-name). Some apps do this on their own, so it is `INFO`. The rule is in
+The Android app and the Linux daemon report `UNNAMED_CONNECTIONS` once a day, with the number of allowed connections and UDP flows to
+public addresses that no DNS answer named, on [Android](./platforms.md#connections-without-a-site-name) and on
+[Linux](./platforms.md#connections-that-no-lookup-explains). Some apps do this on their own, so it is `INFO`. The rule is in
 `crates/vigil-core/src/unnamed_connections.rs`. The metadata has numbers only, no addresses, ports or apps:
 
 | Field | Values |
 | --- | --- |
 | `connections` | How many TCP connections there were |
 | `udp` | How many UDP flows there were. Calls between two phones are among them, so a high number can be harmless |
-| `unreadable` | How many TCP connections to public addresses the phone ended, because nobody could read which site they were for. Left out by an app from before this number |
-| `days` | The whole days that the number is for. More than 1 if the phone was off when the day ended |
+| `unreadable` | How many TCP connections to public addresses the phone ended, because nobody could read which site they were for. The Linux daemon ends none and leaves this out, and so does an app from before this number |
+| `days` | The whole days that the number is for. More than 1 if the device was off when the day ended |
+| `not_counted_secs` | For how many seconds of that time the device was on and could not count, if it was 300 or more. There may have been more connections then. Android does not measure it and leaves it out |
 
-A day without any is reported with 0. **All are left out if the app could not count**, which does not mean none.
+A day without any is reported with 0. **All are left out if the device could not count**, which does not mean none.
 
-Upgrade the server before the app, for the reason given under [Other users and profiles](#other-users-and-profiles).
+Upgrade the server before the app, for the reason given under [Other users and profiles](#other-users-and-profiles). The Linux
+daemon waits for a server that says `reads_unnamed_connections` in its heartbeat response. Until then it goes on counting, and
+the first report is for all those days.
 
 ### Content findings
 
@@ -1122,7 +1126,7 @@ journal that does not verify is refused with 409 and nothing in it is stored. Wh
 ## Server time anchor
 
 The heartbeat response (`HeartbeatResponse`) contains `server_unix_ts`, `latest_policy_version`,
-`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_extension_reports`, `reads_browser_versions`, `reads_category_reports`, `reads_limit_reports`, `reads_grant_uses`, `reads_ally_requests`, `reads_denied_app_reports`, sometimes `next_heartbeat_sec`, and a server signature over the device ID, time and policy
+`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_extension_reports`, `reads_browser_versions`, `reads_category_reports`, `reads_limit_reports`, `reads_grant_uses`, `reads_ally_requests`, `reads_denied_app_reports`, `reads_unnamed_connections`, sometimes `next_heartbeat_sec`, and a server signature over the device ID, time and policy
 version. The enrollment response carries the same kind of signature.
 
 `next_heartbeat_sec` is the server's wish for [a sooner heartbeat](./server.md#dead-mans-switch). The signature of the

@@ -177,6 +177,11 @@ async fn seed_healthy_device(moderator: &Moderator, user_id: &str) -> Result<()>
                 TelemetrySeverity::Warn,
                 json!({ "policy_version": 1, "problem": "helper_missing" }),
             ),
+            event(
+                TamperEventKind::UnnamedConnections,
+                TelemetrySeverity::Info,
+                json!({ "connections": 3, "udp": 41, "days": 1 }),
+            ),
         ])
         .await?;
 
