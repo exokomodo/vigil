@@ -2,7 +2,7 @@
 // The server says which apps those are, and refuses any other.
 
 import { type AskConsole, type AskResult, type OwnDevice, deviceOptionsHtml, sendRequest, usableDevices } from "./ask-access.js";
-import type { AppBlockStatus, LimitEnforcement } from "./readable.js";
+import { type AppBlockStatus, type LimitEnforcement, deviceLabels } from "./readable.js";
 import { textEl } from "./elements.js";
 
 /** `AppRestriction` in crates/vigil-core/src/app_requests.rs. */
@@ -108,6 +108,51 @@ export function appNote(summary: AppSummary, known: DeviceApps, device: OwnDevic
     : "It is unknown what your rules say about this app.";
 }
 
+export interface ClosedApps {
+  text: string;
+  apps: string[];
+}
+
+const ONLY_LINUX = "None of your devices is a Linux computer. So far, only those close apps that your rules block by name.";
+const IF_CLOSED =
+  "An app closes soon after you open it. One that already runs closes 60 seconds after a notice. Work that is not saved can be lost, so save it before then.";
+
+/** What closing blocked apps means on one Linux computer, and which apps that is about. */
+function closedOn(summary: AppSummary, known: DeviceApps, device: OwnDevice): ClosedApps {
+  const none = (text: string): ClosedApps => ({ text, apps: [] });
+  if (known.policy_version === null) return none("There are no rules for this computer yet, so it closes no app.");
+  const rules = `version ${known.policy_version} of your rules`;
+  if (known.apps === null) return none(`The server cannot read ${rules}, so it is unknown which apps close.`);
+  // An answer without this field says nothing about closing.
+  if (known.closes_denied === undefined) return none("It is unknown whether your rules close the apps that they block.");
+  const apps = known.apps.filter(({ restrictions }) => restrictions.includes("blocked")).map(({ app }) => app);
+  if (apps.length === 0) return none(`Nothing: ${rules} blocks no app by name.`);
+  if (!known.closes_denied) {
+    return none(`Nothing: ${rules} blocks apps by name, but does not say that a computer closes them.`);
+  }
+  const closes = closesApps(summary, known, device);
+  if (closes) return { text: `Vigil closes these apps, as ${rules} says. ${IF_CLOSED}`, apps };
+  const how =
+    closes === false
+      ? "This computer last reported that it does not reliably close apps, but it may still close them."
+      : "It is unknown whether this computer does that already. It may start at any time.";
+  return { text: `By ${rules}, Vigil closes these apps. ${how} ${IF_CLOSED}`, apps };
+}
+
+/** For each Linux computer of the user, the apps that Vigil closes because the rules block them by name. */
+export function closedApps(summary: AppSummary): ClosedApps[] {
+  const computers = usableDevices(summary.devices).filter(({ platform }) => platform === "linux");
+  if (computers.length === 0) return [{ text: ONLY_LINUX, apps: [] }];
+  const label = deviceLabels(summary.devices);
+  return computers.map((device) => {
+    const known = summary.apps_to_ask_for?.find(({ device_id }) => device_id === device.id);
+    const { text, apps } = known
+      ? closedOn(summary, known, device)
+      : { text: "It is unknown which apps close on this computer.", apps: [] };
+    return { text: `${label(device.id)}: ${text}`, apps };
+  });
+}
+
 export async function askForApp(userId: string, ask: AppAsk, page: AskConsole): Promise<AskResult> {
   const { deviceId, app, seconds, reason } = ask;
   const wrong = app ? null : NO_APP;
@@ -128,7 +173,19 @@ export function setupAskAppTime(page: AskConsole) {
   const duration = find<HTMLSelectElement>("user-app-duration");
   const reason = find<HTMLTextAreaElement>("user-app-reason");
   const result = find<HTMLParagraphElement>("user-app-result");
+  const closed = find<HTMLDivElement>("user-closed-apps");
   let summary: AppSummary | null = null;
+
+  function showClosed(loaded: AppSummary): void {
+    closed.replaceChildren(
+      ...closedApps(loaded).flatMap(({ text, apps }) => {
+        if (apps.length === 0) return [textEl("p", text)];
+        const list = document.createElement("ul");
+        list.append(...apps.map((name) => textEl("li", name)));
+        return [textEl("p", text), list];
+      })
+    );
+  }
 
   function appsOf(id: string): DeviceApps | undefined {
     return summary?.apps_to_ask_for?.find(({ device_id }) => device_id === id);
@@ -168,12 +225,14 @@ export function setupAskAppTime(page: AskConsole) {
 
   function show(loaded: AppSummary): void {
     summary = loaded;
+    showClosed(loaded);
     setDevices(usableDevices(loaded.devices), "No device to ask for");
   }
 
   function showUnavailable(): void {
     summary = null;
     result.hidden = true;
+    closed.replaceChildren(textEl("p", "Not loaded, so it is unknown which apps close.", "muted"));
     setDevices([], "Devices not loaded");
   }
 
