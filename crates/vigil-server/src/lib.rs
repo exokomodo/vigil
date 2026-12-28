@@ -47,6 +47,7 @@ pub mod rate_limit;
 mod readiness;
 pub mod refusals;
 pub mod release;
+mod renewals;
 pub mod reported;
 mod request_page;
 pub mod set_up_again;

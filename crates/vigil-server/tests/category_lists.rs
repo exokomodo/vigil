@@ -466,3 +466,87 @@ async fn the_console_learns_when_the_list_of_a_reported_policy_was_uploaded() {
         assert_eq!(coverage[0].list_uploaded_at, uploaded_at, "{version}");
     }
 }
+
+#[tokio::test]
+async fn an_ally_is_asked_once_a_month_to_renew_rules_with_an_old_list_and_before_they_end() {
+    let h = Harness::new().await;
+    let asked = async |id: &str, role: &str, days: u64| {
+        h.clock.set(T0 + days * 86_400);
+        let session = h.moderator(id, SAM, role);
+        let db = &h.state.db;
+        db.create_moderator_session(&format!("{session}2"), id, T0, T0 + 400 * 86_400)
+            .expect("session");
+        let url = format!("{}/api/v1/mod/dashboard", h.base_url);
+        let request = h.http.get(url).bearer_auth(format!("{session}2"));
+        let answer: Value = request
+            .send()
+            .await
+            .expect("send")
+            .json()
+            .await
+            .expect("json");
+        let rules = answer["rules_to_renew"].as_array().expect("rules").clone();
+        let parts = |rules: Value| {
+            assert_eq!(rules["user_id"], SAM);
+            let reason = rules["reason"].as_str().expect("reason").to_owned();
+            let known = |name: &str| rules[name].is_u64();
+            (
+                reason,
+                rules["version"].as_u64(),
+                [known("list_made_at"), known("newer_list_made_at")],
+            )
+        };
+        rules.into_iter().map(parts).collect::<Vec<_>>()
+    };
+    let due = |reason: &str, version, lists| vec![(reason.to_owned(), Some(version), lists)];
+    let ends_in =
+        |days: u64| move |policy: &mut PolicyBundle| policy.expires_at = T0 + days * 86_400;
+
+    // Without a device too, because the first one cannot join with rules that have ended.
+    let (old, new) = (list("old.test"), list("new.test"));
+    h.store_fetched(&old);
+    h.store_edited(None, 1, &old.1, ends_in(90));
+    assert_eq!(asked("mod_1", "primary", 45).await, []);
+    h.store_fetched(&new);
+    h.device("dev_sam", SAM);
+    h.device("dev_sam_2", SAM);
+    assert_eq!(asked("mod_2", "primary", 29).await, []);
+    let with_newer = [true, true];
+    assert_eq!(
+        asked("mod_3", "backup", 30).await,
+        due("newer_list", 1, with_newer)
+    );
+    assert_eq!(
+        asked("mod_4", "viewer", 30).await,
+        [],
+        "a viewer cannot sign"
+    );
+    assert_eq!(
+        asked("mod_5", "primary", 60).await,
+        due("newer_list", 1, with_newer)
+    );
+    assert_eq!(
+        asked("mod_6", "primary", 61).await,
+        due("ends_soon", 1, with_newer)
+    );
+    assert_eq!(
+        asked("mod_7", "primary", 90).await,
+        due("ended", 1, with_newer)
+    );
+
+    // Renewed with the newest list, and later with one that an ally made: no list here is newer than that.
+    h.store_edited(None, 2, &new.1, ends_in(200));
+    assert_eq!(asked("mod_8", "primary", 100).await, []);
+    h.store_edited(None, 3, &list("own.test").1, ends_in(200));
+    assert_eq!(asked("mod_9", "primary", 100).await, []);
+    assert_eq!(
+        asked("mod_10", "primary", 180).await,
+        due("ends_soon", 3, [false, false])
+    );
+
+    // One device has rules of its own. The other still has those for all.
+    h.store_edited(Some("dev_sam"), 4, &new.1, ends_in(181));
+    let both = asked("mod_11", "primary", 180).await;
+    let versions: Vec<_> = both.iter().map(|(_, version, _)| *version).collect();
+    assert_eq!(versions, [Some(4), Some(3)], "what ends first comes first");
+}

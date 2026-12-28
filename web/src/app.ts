@@ -23,6 +23,7 @@ import { setupFirstAccount } from "./first-account.js";
 import { setupModerators } from "./moderators.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
 import { setupReadiness } from "./readiness.js";
+import { type RulesToRenew, renewalsHtml } from "./renewals.js";
 import { type ModeratorViews, recordViewText } from "./record-views.js";
 import { type DeviceEnroller, enrollerHtml, setUpHtml } from "./device-enroller.js";
 import { setupLimitsEditor } from "./limits-editor.js";
@@ -228,6 +229,8 @@ interface DashboardResponse {
   app_blocks?: AppBlockStatus[];
   unlisted_sites?: UnlistedSitesStatus[];
   pending_requests: AccessRequestSummary[];
+  // Missing from a server that does not know it.
+  rules_to_renew?: RulesToRenew[];
   running_approvals: RunningApproval[];
   recent_events: EventSummary[];
   events_not_shown: number;
@@ -504,6 +507,12 @@ async function loadDashboard(notice?: string): Promise<void> {
     const distinct = withDistinctNames(data.devices);
     renderModeratorKpis(data);
     renderTriage(byId<HTMLDivElement>("triage-list"), data.triage, data.devices);
+    const userNames = new Map(users.map((user) => [user.id, user.display_name || user.id]));
+    byId<HTMLDivElement>("rules-to-renew").innerHTML = renewalsHtml(
+      data.rules_to_renew,
+      (id) => userNames.get(id) ?? id,
+      deviceLabels(data.devices)
+    );
     populateModeratorUsers(users, data.digests ?? []);
     syncOfflineRoleControls(users);
     renderDevices(
@@ -610,6 +619,7 @@ function renderModeratorUnavailable(): void {
     byId<HTMLElement>(`mod-kpi-${id}`).textContent = UNKNOWN;
   }
   renderTriage(byId<HTMLDivElement>("triage-list"), undefined, []);
+  byId<HTMLDivElement>("rules-to-renew").innerHTML = renewalsHtml(undefined, String, String);
   latestBackupLoad++;
   byId<HTMLParagraphElement>("last-backup").textContent = "Not loaded, so it is not known when the last backup was made.";
   renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), undefined);
