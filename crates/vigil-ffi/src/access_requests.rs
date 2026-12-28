@@ -93,6 +93,7 @@ fn handle_show(req: &ShowAccessRequestsRequest) -> ShowAccessRequestsResponse {
         grants: &req.grants,
         uses: req.grant_uses.as_ref().unwrap_or(&no_uses),
         clock: make_clock_health(req.trusted_now, req.clock_tampered),
+        opening: None,
     };
     ShowAccessRequestsResponse {
         requests: show_requests(&req.requests, now),

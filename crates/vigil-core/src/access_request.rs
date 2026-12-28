@@ -577,6 +577,7 @@ mod tests {
             grants,
             uses,
             clock,
+            opening: None,
         };
         show_requests(&[request], now).remove(0).state
     }

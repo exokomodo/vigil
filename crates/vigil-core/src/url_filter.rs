@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::ClockHealth;
 use crate::content::ContentCategory;
+use crate::offline_opening::RunningOpening;
 use crate::policy::{GrantScope, PolicyBundle, UnlockGrant, normalize_domain};
 
 /// Bundled `CC0-1.0` search-query keyword deny lists from `data/explicit-terms.toml`.
@@ -268,6 +269,7 @@ impl UrlFilterDecision {
 pub struct UrlFilterEvaluator {
     policy: PolicyBundle,
     grants: Vec<UnlockGrant>,
+    opening: Option<RunningOpening>,
     normalized_path_denies: Vec<(String, String)>,
     active_keyword_lists: Vec<(String, Vec<String>)>,
 }
@@ -311,6 +313,7 @@ impl UrlFilterEvaluator {
         Self {
             policy,
             grants: Vec::new(),
+            opening: None,
             normalized_path_denies,
             active_keyword_lists,
         }
@@ -323,10 +326,24 @@ impl UrlFilterEvaluator {
         self
     }
 
+    /// Let what an offline code opened apply, as in [`crate::PolicyEvaluator::with_opening`].
+    #[must_use]
+    pub fn with_opening(mut self, opening: Option<RunningOpening>) -> Self {
+        self.opening = opening;
+        self
+    }
+
     /// Evaluate a URL string against active grants, `keywords.url_path_deny`,
     /// and `keywords.search_query_deny_lists`.
     #[must_use]
     pub fn evaluate_url(&self, raw_url: &str, clock: ClockHealth) -> UrlFilterDecision {
+        if let Some(opening) = &self.opening {
+            return UrlFilterDecision::Allow {
+                detail: UrlDecisionReason::ActiveGrant {
+                    grant_id: opening.grant_id.clone(),
+                },
+            };
+        }
         let parsed = parse_url(raw_url);
         let trusted_now = clock.trusted_now();
         let grants_permitted =

@@ -17,6 +17,7 @@ mod app_blocks;
 mod device;
 mod journal;
 mod lists;
+mod offline;
 mod other_profiles;
 mod relay;
 mod unnamed_connections;
@@ -29,6 +30,7 @@ use std::path::PathBuf;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use lists::{GivenList, VerifyBlocklistFileRequest, handle_verify_blocklist_file};
+use offline::OpeningNow;
 use serde::{Deserialize, Serialize};
 use vigil_core::{
     AntiBypassDetector, Blocklist, BlocklistRef, Challenge, ClientQuery, ClockHealth,
@@ -180,6 +182,9 @@ struct EvaluateDnsRequest {
     /// begun or after it is over. Without them, a caller must leave such grants out itself.
     #[serde(default)]
     grant_uses: Option<GrantUses>,
+    /// What an offline code opened, if there is something. It counts until it ends, whatever the clock says.
+    #[serde(default)]
+    offline_opening: Option<OpeningNow>,
     /// Raw DNS wire-format query or response packet encoded as standard base64.
     packet_b64: String,
     /// The query that `packet_b64` came back for, before Rust changed it. With it, both are checked, and the answer
@@ -236,6 +241,9 @@ struct EvaluateSniRequest {
     /// begun or after it is over. Without them, a caller must leave such grants out itself.
     #[serde(default)]
     grant_uses: Option<GrantUses>,
+    /// What an offline code opened, if there is something. It counts until it ends, whatever the clock says.
+    #[serde(default)]
+    offline_opening: Option<OpeningNow>,
     /// Optional raw TLS `ClientHello` records (TCP) or QUIC Initial datagram (UDP), standard base64.
     #[serde(default)]
     payload_b64: Option<String>,
@@ -296,6 +304,9 @@ struct EvaluateUrlRequest {
     /// begun or after it is over. Without them, a caller must leave such grants out itself.
     #[serde(default)]
     grant_uses: Option<GrantUses>,
+    /// What an offline code opened, if there is something. It counts until it ends, whatever the clock says.
+    #[serde(default)]
+    offline_opening: Option<OpeningNow>,
     url: String,
     #[serde(default)]
     domain_categories: Vec<String>,
@@ -783,7 +794,10 @@ fn evaluate_dns_packet(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
     let asked = msg.questions.first().map_or("", |q| q.name.as_str());
     let clock = make_clock_health(req.trusted_now, req.clock_tampered);
     let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
-    let evaluator = PolicyEvaluator::new(req.policy.clone()).with_grants(req.grants);
+    let opening = req.offline_opening.as_ref().and_then(OpeningNow::running);
+    let evaluator = PolicyEvaluator::new(req.policy.clone())
+        .with_grants(req.grants)
+        .with_opening(opening);
     let antibypass = AntiBypassDetector::new(req.policy.anti_bypass.clone());
     let blocklist = GivenList {
         b64: req.lists_blk_b64.as_deref(),
@@ -1054,7 +1068,10 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
 
     // Evaluate SNI hostname against Layer 2 domain policy + lists.blk + UnlockGrants.
     if let Some(ref sni) = extracted_sni {
-        let evaluator = PolicyEvaluator::new(req.policy).with_grants(req.grants);
+        let opening = req.offline_opening.as_ref().and_then(OpeningNow::running);
+        let evaluator = PolicyEvaluator::new(req.policy)
+            .with_grants(req.grants)
+            .with_opening(opening);
         let blocklist = GivenList {
             b64: req.lists_blk_b64.as_deref(),
             path: req.lists_blk_path.as_deref(),
@@ -1122,7 +1139,10 @@ fn handle_evaluate_url(req: EvaluateUrlRequest) -> Result<EvaluateUrlResponse, S
     let clock = make_clock_health(req.trusted_now, req.clock_tampered);
     let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
 
-    let domain_eval = PolicyEvaluator::new(req.policy.clone()).with_grants(req.grants.clone());
+    let opening = req.offline_opening.as_ref().and_then(OpeningNow::running);
+    let domain_eval = PolicyEvaluator::new(req.policy.clone())
+        .with_grants(req.grants.clone())
+        .with_opening(opening.clone());
     let blocklist = GivenList {
         b64: req.lists_blk_b64.as_deref(),
         path: req.lists_blk_path.as_deref(),
@@ -1151,7 +1171,9 @@ fn handle_evaluate_url(req: EvaluateUrlRequest) -> Result<EvaluateUrlResponse, S
     }
 
     // 2. Check Layer 3 URL-path & search-query keyword rules.
-    let url_eval = UrlFilterEvaluator::new(req.policy).with_grants(req.grants);
+    let url_eval = UrlFilterEvaluator::new(req.policy)
+        .with_grants(req.grants)
+        .with_opening(opening);
     let decision = url_eval.evaluate_url(&req.url, clock);
     let allowed = decision.is_allowed();
     if allowed

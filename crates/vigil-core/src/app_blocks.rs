@@ -14,6 +14,7 @@ use crate::antibypass::{TamperEventKind, TelemetrySeverity};
 use crate::clock::ClockHealth;
 use crate::device_clock::ANCHOR_MARGIN_SECS;
 use crate::grant_use::GrantUses;
+use crate::offline_opening::RunningOpening;
 use crate::policy::{
     AppSchedule, LimitMode, LimitSchedule, PolicyBundle, PolicyEvaluator, UnlockGrant, WEEK,
     blocked_minutes,
@@ -197,6 +198,8 @@ pub struct GrantsNow<'a> {
     pub uses: &'a GrantUses,
     /// Trusted time.
     pub clock: ClockHealth,
+    /// What an offline code opened, if it runs now. It opens every app, whatever the clock says.
+    pub opening: Option<&'a RunningOpening>,
 }
 
 /// What the phone has to do now.
@@ -479,6 +482,7 @@ struct Lifts<'a> {
     uses: &'a GrantUses,
     device_id: Option<String>,
     now: u64,
+    opening_ends_in: Option<u64>,
 }
 
 impl<'a> Lifts<'a> {
@@ -494,11 +498,12 @@ impl<'a> Lifts<'a> {
             uses: now.uses,
             device_id: policy.device_id.clone(),
             now: trusted_now,
+            opening_ends_in: now.opening.map(|opening| opening.left_secs),
         }
     }
 
     fn lift(&self, app: &str) -> bool {
-        self.running.app_grants_at(app, self.now).next().is_some()
+        self.opening_ends_in.is_some() || self.running.app_grants_at(app, self.now).next().is_some()
     }
 
     fn to_begin(&self, app: &str) -> Option<String> {
@@ -512,11 +517,12 @@ impl<'a> Lifts<'a> {
     fn next_end<'b>(&self, apps: impl Iterator<Item = &'b String>) -> Option<u64> {
         let ends = apps.filter_map(|app| {
             let grants = self.running.app_grants_at(app, self.now);
-            grants.map(|grant| self.end_of(grant)).max()
+            // A grant still applies in its last second, and trusted time may stand still for a moment first.
+            let ends_in =
+                |grant| self.end_of(grant).saturating_sub(self.now) + 1 + ANCHOR_MARGIN_SECS;
+            grants.map(ends_in).max().max(self.opening_ends_in)
         });
-        // A grant still applies in its last second, and trusted time may stand still for a moment first.
         ends.min()
-            .map(|end| end.saturating_sub(self.now) + 1 + ANCHOR_MARGIN_SECS)
     }
 
     fn end_of(&self, grant: &UnlockGrant) -> u64 {
@@ -610,6 +616,7 @@ mod tests {
         grants: Vec<UnlockGrant>,
         uses: GrantUses,
         clock: ClockHealth,
+        opening: Option<RunningOpening>,
         saved: Option<String>,
         last: AppBlockSteps,
     }
@@ -627,6 +634,7 @@ mod tests {
                 grants: Vec::new(),
                 uses: GrantUses::default(),
                 clock: ClockHealth::Verified { trusted_now: NOW },
+                opening: None,
                 saved: None,
                 last: AppBlockSteps::default(),
             }
@@ -670,6 +678,7 @@ mod tests {
                 grants: &self.grants,
                 uses: &self.uses,
                 clock: self.clock,
+                opening: self.opening.as_ref(),
             };
             let is_first = self.saved.is_none();
             let steps = state.check(&self.policy, now, &apps, &self.roles, is_first, acted);
@@ -942,6 +951,29 @@ mod tests {
         };
         phone.check();
         assert!(!phone.is_open(BET));
+    }
+
+    #[test]
+    fn an_offline_code_opens_all_apps_until_it_ends_whatever_the_clock_says() {
+        let mut phone = Phone::new(policy(), &[BET, GAME]);
+        phone.policy.enforcement.fail_closed_on_clock_tamper = true;
+        phone.clock = ClockHealth::Tampered {
+            reason: ClockTamperReason::WallDriftExceeded { drift_secs: 3_600 },
+            trusted_now: NOW,
+            detected_wall_ts: NOW + 3_600,
+        };
+        phone.check();
+        assert!(!phone.is_open(BET) && !phone.is_open(GAME));
+        phone.opening = Some(RunningOpening {
+            grant_id: "grt_offline_1".to_owned(),
+            left_secs: 900,
+        });
+        phone.check();
+        assert!(phone.is_open(BET) && phone.is_open(GAME));
+        assert_eq!(phone.last.check_again_in_secs, Some(900));
+        phone.opening = None;
+        phone.check();
+        assert!(!phone.is_open(BET) && !phone.is_open(GAME));
     }
 
     #[test]
