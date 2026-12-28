@@ -1110,7 +1110,9 @@ release, it keeps the signed release and the key holders it was checked with in 
 directory. The unit's `ExecStopPost` runs `vigil-daemon restore-system` as root each time the daemon ends
 (`system_restore.rs`). It does nothing while the directory holds a device, or if there is no such release, and it
 verifies the release again before it changes anything. The files it may change are fixed. A resolver, a browser
-policy or a Polkit rule whose contents are not what this version of Vigil installs is reported and left alone. The result goes to the system journal and to
+policy or a Polkit rule whose contents are not what this version of Vigil installs is reported and left alone. It also
+removes the link that starts the unit with the computer, which the daemon's account cannot. A state that is missing
+without a verified release leaves the unit enabled, so it fails and is restarted where everybody can see it. The result goes to the system journal and to
 `/var/log/vigil-releases.jsonl`. The [Linux guide](../linux-hardening.md#7-after-a-release) lists each setting.
 Enrolling again removes `release.json`.
 
