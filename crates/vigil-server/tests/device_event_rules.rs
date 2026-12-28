@@ -922,12 +922,22 @@ async fn a_report_about_blocked_apps_alerts_only_about_a_problem_and_the_latest_
 #[tokio::test]
 async fn the_number_of_connections_without_a_name_is_kept_and_alerts_nobody() {
     let h = harness();
+    let devices = h.state.db.list_devices_for_user("usr_sam");
+    let devices = devices.expect("devices");
+    let latest = || json!(h.state.db.unnamed_connections(&devices).expect("latest"));
+    assert_eq!(latest(), json!([]), "a silent device is left out");
+
     let kind = TamperEventKind::UnnamedConnections;
     let numbers = json!({ "connections": 12, "udp": 3, "days": 1 });
-    let report = event("evt_1", kind, TelemetrySeverity::Info, numbers);
+    let report = event("evt_1", kind, TelemetrySeverity::Info, numbers.clone());
     h.heartbeat(1, &[report]).await;
+    assert_eq!(
+        latest(),
+        json!([{ "device_id": LAPTOP, "reported_at": T0, "report": numbers }])
+    );
     let report = event("evt_2", kind, TelemetrySeverity::Info, json!({}));
     h.heartbeat(2, &[report]).await;
+    assert_eq!(latest()[0]["report"], json!(null), "unknown, not none");
     let stored = pair("UNNAMED_CONNECTIONS", "INFO");
     assert_eq!(h.stored_kinds(), [stored.clone(), stored]);
     let stored: Vec<Value> = h.stored().iter().map(metadata).collect();

@@ -78,6 +78,8 @@ pub enum Link {
     HidesAllyRequests,
     /// The server is from before it read reports about denied apps.
     HidesDeniedApps,
+    /// The server is from before it read reports about connections without a site name.
+    HidesUnnamedConnections,
     /// The server is from before it signed its whole answers.
     HidesAnswerSignature,
     /// Something in the server's answers is changed.
@@ -151,6 +153,9 @@ async fn forward(
                 if now == Link::HidesDeniedApps {
                     rename_field(&mut answer[..n], b"reads_denied_app_reports", b"unknown_field_of_a_later");
                 }
+                if now == Link::HidesUnnamedConnections {
+                    rename_field(&mut answer[..n], b"reads_unnamed_connections", b"unknown_field_of_a_later1");
+                }
                 if now == Link::HidesAllyRequests {
                     rename_field(&mut answer[..n], b"reads_ally_requests", b"unknown_field_later");
                 }
@@ -160,6 +165,7 @@ async fn forward(
                         | Link::HidesGrantUses
                         | Link::HidesAllyRequests
                         | Link::HidesDeniedApps
+                        | Link::HidesUnnamedConnections
                         | Link::HidesAnswerSignature
                 ) {
                     rename_field(&mut answer[..n], b"answer_sig_ed25519", b"unknown_field_late");

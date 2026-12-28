@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tokio::net::UdpSocket;
@@ -13,7 +13,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{
-    AntiBypassDetector, Blocklist, BypassFinding, ClientQuery, ClockHealth, Decision,
+    AddressNames, AntiBypassDetector, Blocklist, BypassFinding, ClientQuery, ClockHealth, Decision,
     DecisionReason, DnsMessage, MAX_DNS_MESSAGE_LEN, PageHost, PictureHost, PolicyBundle,
     PolicyEvaluator, RCODE_NOERROR, SafeSearchMap, TYPE_A, TelemetryCounters, TelemetryEvent,
     UnlockGrant, build_nxdomain_response, build_query, build_safesearch_cname_response,
@@ -240,6 +240,10 @@ pub struct DnsProxy {
     grant_ledger: GrantLedger,
     server_host: Option<String>,
     learning: LearningNotes,
+    /// The addresses in the answers that were let through.
+    names: Mutex<AddressNames>,
+    /// `names` counts its seconds from here.
+    started: Instant,
     /// Whether a verified release ended filtering. Never set back.
     released: AtomicBool,
 }
@@ -311,6 +315,8 @@ impl DnsProxy {
             grant_ledger: GrantLedger::default(),
             server_host: None,
             learning: LearningNotes::default(),
+            names: Mutex::default(),
+            started: Instant::now(),
             released: AtomicBool::new(false),
         }
     }
@@ -328,6 +334,16 @@ impl DnsProxy {
     pub fn with_server_host(mut self, host: &str) -> Self {
         self.server_host = Some(normalize_domain(host));
         self
+    }
+
+    /// Whether an answer that was let through lately had `address`.
+    #[allow(clippy::missing_panics_doc)]
+    #[must_use]
+    pub fn has_named(&self, address: IpAddr) -> bool {
+        let names = self.names.lock().expect("dns names lock");
+        !names
+            .of(address, self.started.elapsed().as_secs())
+            .is_empty()
     }
 
     fn is_server_host(&self, name: &str) -> bool {
@@ -646,6 +662,12 @@ impl DnsProxy {
         if self.blocks_alias(&question.name, &targets, now_ts) {
             return Ok(build_nxdomain_response(query_packet)?);
         }
+
+        // Before anybody gets the answer, so that no connection comes first. An address that cannot be read explains none.
+        let now = self.started.elapsed().as_secs();
+        let mut names = self.names.lock().expect("dns names lock");
+        let _ = names.remember(&parsed_resp, now);
+        drop(names);
 
         // A name that does not exist is no site to approve.
         if parsed_resp.header.rcode() == RCODE_NOERROR {

@@ -35,7 +35,7 @@ use vigil_core::{
     AppBlockReport, AppLimitReport, BrowserProblem, BrowserReport, BrowserResolution,
     CategoryReport, ExtensionState, GrantScope, LogChainError, MAX_HEARTBEAT_GRACE_SECS,
     OfflineSecret, PictureRule, SignedEnvelope, SignedLogCheckpoint, TamperEventKind,
-    TelemetrySeverity,
+    TelemetrySeverity, UnnamedConnectionsReport,
 };
 
 use crate::gaps::{GapPage, SilenceSummary};
@@ -529,6 +529,17 @@ pub struct LimitEnforcement {
     pub reported_at: u64,
     /// What it said. `None` if the report could not be read.
     pub report: Option<AppLimitReport>,
+}
+
+/// What a device last reported about connections to addresses that no DNS answer named.
+#[derive(Debug, Clone, Serialize)]
+pub struct UnnamedConnectionsStatus {
+    /// The device.
+    pub device_id: String,
+    /// When the server received the report.
+    pub reported_at: u64,
+    /// The numbers. `None` if the device could not count, or if the report could not be read. That does not mean none.
+    pub report: Option<UnnamedConnectionsReport>,
 }
 
 /// What a device last reported about the apps that its policy blocks.
@@ -4421,6 +4432,29 @@ impl Database {
         Ok(reports
             .map(|latest| LimitEnforcement {
                 report: AppLimitReport::from_metadata(&latest.kind, &latest.metadata_json),
+                device_id: latest.device_id,
+                reported_at: latest.received_at,
+            })
+            .collect())
+    }
+
+    /// The latest report about connections that no DNS answer explains, from each of `devices`. A device that never sent
+    /// one is left out.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Sqlite`] if the query fails.
+    ///
+    /// # Panics
+    /// Panics if the internal `SQLite` mutex is poisoned.
+    pub fn unnamed_connections(
+        &self,
+        devices: &[DeviceRecord],
+    ) -> Result<Vec<UnnamedConnectionsStatus>, DbError> {
+        let kind = TamperEventKind::UnnamedConnections;
+        let reports = self.latest_reports(devices, [kind, kind])?.into_iter();
+        Ok(reports
+            .map(|latest| UnnamedConnectionsStatus {
+                report: serde_json::from_str(&latest.metadata_json).ok(),
                 device_id: latest.device_id,
                 reported_at: latest.received_at,
             })

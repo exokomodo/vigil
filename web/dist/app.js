@@ -32,7 +32,7 @@ import { deletedHeartbeatsHtml } from "./end-dates.js";
 import { setupExcludedSites, setupSiteForm } from "./excluded-sites.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
-import { browserCoverageHtml, canModeratorAct, checkInTimeHtml, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, lateReleaseHtml, eventKindHtml, formatDuration, isSetupClosed, appBlocksHtml, unlistedSitesHtml, hiddenPicturesHtml, limitEnforcementHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
+import { browserCoverageHtml, canModeratorAct, checkInTimeHtml, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, lateReleaseHtml, eventKindHtml, formatDuration, isSetupClosed, appBlocksHtml, unlistedSitesHtml, hiddenPicturesHtml, limitEnforcementHtml, unnamedConnectionsHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
 import { setupReleaseDevice } from "./release-device.js";
 import { releaseKeysHtml } from "./release-keys.js";
 import { runningPausesHtml } from "./running-pauses.js";
@@ -246,7 +246,7 @@ async function loadDashboard(notice) {
         byId("rules-to-renew").innerHTML = renewalsHtml(data.rules_to_renew, (id) => userNames.get(id) ?? id, deviceLabels(data.devices));
         populateModeratorUsers(users, data.digests ?? []);
         syncOfflineRoleControls(users);
-        renderDevices(data.devices, userRoles(users), data.release_keys ?? [], data.browser_coverage ?? [], data.category_coverage ?? [], data.limit_enforcement ?? [], data.device_enrollers ?? [], data.app_blocks ?? [], data.unlisted_sites ?? [], data.running_pauses);
+        renderDevices(data.devices, userRoles(users), data.release_keys ?? [], data.browser_coverage ?? [], data.category_coverage ?? [], data.limit_enforcement ?? [], data.unnamed_connections ?? [], data.device_enrollers ?? [], data.app_blocks ?? [], data.unlisted_sites ?? [], data.running_pauses);
         renderRequests(data.pending_requests, distinct, users, data.moderator_id);
         byId("approvals-list").innerHTML = runningApprovalsHtml(data.running_approvals, distinct, Date.now() / 1000);
         renderEvents(data);
@@ -584,6 +584,12 @@ function limitsOf(device, limits) {
         return "";
     return limitEnforcementHtml(limits.find((l) => l.device_id === device.id), device);
 }
+function connectionsOf(device, statuses) {
+    // Nothing counts them on the other platforms.
+    if (device.deadman_state === "unenrolled" || !["linux", "android"].includes(device.platform))
+        return "";
+    return unnamedConnectionsHtml(statuses.find((s) => s.device_id === device.id), device);
+}
 function appBlocksOf(device, blocks) {
     // Only the Android app blocks apps. On an iPhone, Vigil has nothing that could.
     if (device.deadman_state === "unenrolled")
@@ -595,7 +601,7 @@ function appBlocksOf(device, blocks) {
         return "";
     return appBlocksHtml(blocks.find((b) => b.device_id === device.id), device);
 }
-function renderDevices(devices, roles, releaseKeys, coverage, categories, limits, enrollers, appBlocks, unlisted, runningPauses) {
+function renderDevices(devices, roles, releaseKeys, coverage, categories, limits, connections, enrollers, appBlocks, unlisted, runningPauses) {
     const tbody = byId("devices-tbody");
     if (devices.length === 0) {
         tbody.innerHTML = `<tr><td colspan="7" class="muted">No enrolled devices yet.</td></tr>`;
@@ -604,7 +610,7 @@ function renderDevices(devices, roles, releaseKeys, coverage, categories, limits
     tbody.innerHTML = devices
         .map((d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${runningPausesHtml(d, runningPauses)}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${unlistedOf(d, unlisted)}${picturesOf(d, unlisted, coverage)}${limitsOf(d, limits)}${appBlocksOf(d, appBlocks)}${setUpHtml(d, devices, Date.now() / 1000)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${runningPausesHtml(d, runningPauses)}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${unlistedOf(d, unlisted)}${picturesOf(d, unlisted, coverage)}${limitsOf(d, limits)}${connectionsOf(d, connections)}${appBlocksOf(d, appBlocks)}${setUpHtml(d, devices, Date.now() / 1000)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
         <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}${setUpAgainHtml(d, devices)}${setUpAgainFormHtml(d, devices, roles.get(d.user_id))}</td>
@@ -973,6 +979,7 @@ function renderUserSummary(summary) {
             ${unlistedOf(d, summary.unlisted_sites ?? [])}
             ${picturesOf(d, summary.unlisted_sites ?? [], summary.browser_coverage ?? [])}
             ${limitsOf(d, summary.limit_enforcement ?? [])}
+            ${connectionsOf(d, summary.unnamed_connections ?? [])}
             ${setUpHtml(d, summary.devices, Date.now() / 1000)}
             ${enrollerHtml(d.id, summary.device_enrollers ?? [], d.deadman_state === "unenrolled")}
             ${appBlocksOf(d, summary.app_blocks ?? [])}

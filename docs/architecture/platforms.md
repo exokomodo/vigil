@@ -351,7 +351,8 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   connection (the `forward` chain). Loopback and the `_vigil` user are exempt in `output` only. An approved
   VPN endpoint is allowed in both. Guests that are bridged onto the local network, or that use `macvlan`, are
   neither sent nor routed by the host, so the table does not filter them. The
-  [Linux guide](../linux-hardening.md) has the details and the reason there is no `bridge` table.
+  [Linux guide](../linux-hardening.md) has the details and the reason there is no `bridge` table. A second table
+  [counts connections that no lookup explains](#connections-that-no-lookup-explains) and blocks nothing.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
 - With `--browser-socket` or `VIGIL_BROWSER_SOCKET`, a local socket for the browser extension (`browser_link.rs`).
   It sends the last time that the server signed, the signed policy in force, the signed `allow_domain` and
@@ -1082,6 +1083,43 @@ licence that allows its use was found, in two searches in December 2026.
 - **Advertising for alcohol on other websites, and pictures of it,** are not covered. Neither are videos and posts on
   social networks.
 
+### Connections that no lookup explains
+
+The daemon counts new connections to public addresses that no DNS answer of its proxy named (`connection_watch.rs`,
+`agent/connections.rs`). It blocks none of them, and a pause does not stop the count. The ally gets
+[two numbers once a day](./protocol.md#connections-to-addresses-without-a-name), and `vigil-daemon status` shows those since the last report.
+
+A second table, `inet vigil_connections`, writes the address and the source port of each new TCP connection and UDP flow into
+sets that forget them after five minutes. It covers IPv4, IPv6 and every port, for traffic that the host sends or routes. Its
+chains come after those of `inet vigil`, so what is blocked there is not counted. The daemon reads the sets once a minute and
+before each heartbeat, and compares them with the addresses in the answers that its proxy let through. The proxy remembers an answer
+before it returns it, so no app can be faster. Names are kept as [on Android](#connections-without-a-site-name): for an
+hour at least and a day at most, for 2,048 addresses. **No address or port leaves the daemon**, and none is logged or saved.
+
+**Left out:** loopback, link-local, private and provider networks, multicast, the server if its URL has an address, and what the
+`_vigil` user sends, which includes the lookups at the upstream resolver. Only TCP and UDP count. Guests that are bridged or use
+`macvlan` are [not seen](../linux-hardening.md#5-declarative-nftables-inet-vigil--drift-watchdog). A TCP connection that was open before
+the daemon started is not counted. An attempt counts, whether or not anybody answers.
+
+**When it cannot count**, the number is unknown and never 0. That is reported once after five minutes, as a report without
+numbers. A report also says for how long nobody counted, if it was five minutes or more: because the daemon did not run while
+the computer was on, a set was full (65,535 connections in five minutes), or the daemon looked too late. If the table is removed or changed, it is
+loaded again and `FIREWALL_RULE_TAMPER` names it.
+
+**What an ordinary number is.** These are estimates from how the programs work. Nobody has measured them on real desktops.
+
+| Cause | What to expect |
+| --- | --- |
+| Browsing, mail and updates | None to a few in a day |
+| An app that uses an address for longer than its name is remembered, or from before the daemon started | A few after each start |
+| An approved VPN with an address in place of a name | A few in a day |
+| Video and voice calls | About 5 to 50 UDP flows for each call, because the other side is named by its address |
+| Chat apps with addresses of their own | Up to hundreds in a day |
+| Online games, BitTorrent, Syncthing and Tailscale | Hundreds to many thousands in a day |
+| Containers and virtual machines that ask another resolver | Everything that they connect to |
+
+So a number alone is no finding, and it alerts nobody. A change from what is usual for this computer is worth a question.
+
 ### Firewall checks and DNS routing
 
 Before each heartbeat, `FirewallWatchdog` compares the live table with the expected one. `nft` rewrites rules
@@ -1091,7 +1129,7 @@ it. The second table has the `dormant` flag, so it filters nothing. Packet count
 of a set's elements are ignored, and any other difference is reported as `FIREWALL_RULE_TAMPER` and undone. That
 includes a missing table, a removed, added or moved rule, a changed set element and a table switched to dormant.
 The event says whether loading the rules again worked. If the table cannot be read at all, that is reported once
-until it can. Other tables are not checked.
+until it can. Of the other tables, only the one that [counts connections](#connections-that-no-lookup-explains) is checked.
 
 The daemon does not redirect DNS traffic. The system resolver has to be pointed at the proxy, as the
 [Linux guide](../linux-hardening.md) describes. Forwarded DNS is rejected, not redirected to the proxy, so a

@@ -1,0 +1,57 @@
+table inet vigil_connections {
+	set tcp_v4 {
+		type ipv4_addr . inet_service
+		size 65535	# count 2
+		flags dynamic,timeout
+		timeout 5m
+		elements = { 203.0.113.9 . 48520 expires 4m56s983ms,
+			     203.0.113.9 . 48532 expires 4m57s990ms }
+	}
+
+	set tcp_v6 {
+		type ipv6_addr . inet_service
+		size 65535	# count 1
+		flags dynamic,timeout
+		timeout 5m
+		elements = { 2001:db8::9 . 47308 expires 4m58s993ms }
+	}
+
+	set udp_v4 {
+		type ipv4_addr . inet_service
+		size 65535	# count 2
+		flags dynamic,timeout
+		timeout 5m
+		elements = { 203.0.113.9 . 38599 expires 4m59s993ms,
+			     203.0.113.9 . 47314 expires 4m59s996ms }
+	}
+
+	set udp_v6 {
+		type ipv6_addr . inet_service
+		size 65535
+		flags dynamic,timeout
+		timeout 5m
+	}
+
+	chain record {
+		meta l4proto != { tcp, udp } return
+		tcp flags & (fin | syn | rst | ack) != syn return
+		meta l4proto udp ct state { established, related } return
+		add @tcp_v4 { ip daddr . tcp sport } return
+		add @tcp_v6 { ip6 daddr . tcp sport } return
+		add @udp_v4 { ip daddr . udp sport } return
+		add @udp_v6 { ip6 daddr . udp sport } return
+		counter packets 0 bytes 0 comment "vigil-not-recorded"
+	}
+
+	chain output {
+		type filter hook output priority filter + 10; policy accept;
+		oifname "lo" accept
+		meta skuid 1 accept
+		jump record
+	}
+
+	chain forward {
+		type filter hook forward priority filter + 10; policy accept;
+		jump record
+	}
+}

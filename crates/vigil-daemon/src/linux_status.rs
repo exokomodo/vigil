@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use vigil_core::usage::local_day;
-use vigil_core::{CategoryListState, CategoryReport, EnforcementConfig, PolicyBundle};
+use vigil_core::{
+    CategoryListState, CategoryReport, EnforcementConfig, PolicyBundle, UnnamedConnections,
+};
 
 use crate::state::{
     DaemonState, PauseState, StateError, read_release_proof, read_saved, uncounted_release,
@@ -52,6 +54,8 @@ pub struct Enrolled {
     pub category_gaps: Option<usize>,
     /// Whether blocking was paused when the daemon last looked. It counts only while the daemon runs.
     pub pause: PauseState,
+    /// The connections since the last report that no lookup explains. `None` if that is unknown.
+    pub connections: Option<UnnamedConnections>,
 }
 
 impl Enrolled {
@@ -63,6 +67,7 @@ impl Enrolled {
         heartbeat_at: Option<u64>,
         categories: Option<&CategoryReport>,
         pause: PauseState,
+        connections: Option<UnnamedConnections>,
     ) -> Self {
         let current = categories
             .filter(|report| policy.is_some_and(|p| p.policy_version == report.policy_version));
@@ -75,6 +80,7 @@ impl Enrolled {
             ),
             category_gaps: current.and_then(category_gaps),
             pause,
+            connections,
         }
     }
 
@@ -92,6 +98,7 @@ impl Enrolled {
             state.last_heartbeat_ack_at,
             categories,
             state.pause,
+            state.connection_count.so_far().cloned(),
         )
     }
 }
@@ -297,6 +304,19 @@ pub struct LinuxStatusReport {
     pub category_gaps: Option<usize>,
     /// Whether the daemon found its firewall rules in force at its last check.
     pub firewall_enforced: Option<bool>,
+    /// How many TCP connections went to addresses that no allowed lookup gave, since `unnamed_since`. `None` if that is
+    /// unknown.
+    #[serde(default)]
+    pub unnamed_connections: Option<u64>,
+    /// The same for UDP.
+    #[serde(default)]
+    pub unnamed_udp: Option<u64>,
+    /// When that count began (Unix seconds).
+    #[serde(default)]
+    pub unnamed_since: Option<u64>,
+    /// For how many seconds since then nobody counted, if it was five minutes or more.
+    #[serde(default)]
+    pub unnamed_not_counted_secs: Option<u64>,
     /// Whether an ally paused blocking.
     pub paused: Option<bool>,
     /// When the pause ends (Unix seconds).
@@ -377,6 +397,12 @@ impl Findings {
         }
     }
 
+    /// `None` also while the service does not run, because nobody counts then.
+    fn connections(&self) -> Option<&UnnamedConnections> {
+        let enrolled = self.enrolled().filter(|_| self.runs() != Some(false))?;
+        enrolled.connections.as_ref()
+    }
+
     /// The end of a pause, such as `until 14:35`.
     fn pause_end(&self) -> Option<String> {
         let PauseState::Until(until) = self.pause() else {
@@ -447,7 +473,12 @@ impl Findings {
             PauseState::None => (Some(false), None),
             PauseState::Until(until) => (Some(true), Some(until)),
         };
+        let connections = self.connections();
         LinuxStatusReport {
+            unnamed_connections: connections.map(UnnamedConnections::connections),
+            unnamed_udp: connections.map(UnnamedConnections::udp),
+            unnamed_since: connections.and_then(UnnamedConnections::since),
+            unnamed_not_counted_secs: connections.and_then(UnnamedConnections::not_counted_secs),
             paused,
             paused_until,
             platform: "linux".to_owned(),
@@ -757,6 +788,10 @@ impl Findings {
             ),
             format!("Firewall rules: {firewall}"),
             format!("Denied kinds of websites: {}", self.categories()),
+            format!(
+                "Connections that no lookup explains: {}",
+                self.connections_line()
+            ),
             "Protection level: unknown here. Your ally sees it in the console".to_owned(),
         ]);
         lines
@@ -803,6 +838,24 @@ impl Findings {
             (None, None, Device::Unreadable(Unreadable::NotAllowed)) => NOT_READABLE.to_owned(),
             (None, None, _) => UNKNOWN.to_owned(),
         }
+    }
+
+    fn connections_line(&self) -> String {
+        let Some(count) = self.connections() else {
+            return match self.device {
+                Device::Unreadable(Unreadable::NotAllowed) => NOT_READABLE.to_owned(),
+                _ => UNKNOWN.to_owned(),
+            };
+        };
+        let numbers = format!("{} and {} over UDP", count.connections(), count.udp());
+        let since = count.since().and_then(|since| self.now.checked_sub(since));
+        let since = since.map_or_else(String::new, |secs| {
+            format!(" in the last {}", duration(secs))
+        });
+        let missed = count.not_counted_secs().map_or_else(String::new, |secs| {
+            format!(". Nobody counted for {} of that", duration(secs))
+        });
+        format!("{numbers}{since}{missed}")
     }
 
     fn categories(&self) -> String {
@@ -890,6 +943,51 @@ mod tests {
         );
         assert_eq!(end(NOW - 1, Some(0)), None);
         assert_eq!(paused(NOW - 1, None).pause(), PauseState::Unknown);
+    }
+
+    #[test]
+    fn the_number_of_connections_is_known_or_said_to_be_unknown() {
+        let findings = |service: Option<&str>, connections| Findings {
+            service_state: service.map(str::to_owned),
+            device: Device::Enrolled(Enrolled::new(
+                Rules::None,
+                None,
+                None,
+                None,
+                PauseState::None,
+                connections,
+            )),
+            ..paused(NOW, None)
+        };
+        let mut count = UnnamedConnections::default();
+        count.count(3, 40, None, NOW - 7_200);
+        let line = |findings: Findings| {
+            let text = findings.report(None).text();
+            let line = text.lines().find_map(|line| {
+                line.strip_prefix("Connections that no lookup explains: ")
+                    .map(str::to_owned)
+            });
+            line.expect("line")
+        };
+        let known = findings(Some("active"), Some(count.clone()));
+        let report = known.clone().report(None);
+        assert_eq!(report.unnamed_connections, Some(3));
+        assert_eq!(report.unnamed_udp, Some(40));
+        assert_eq!(report.unnamed_since, Some(NOW - 7_200));
+        assert_eq!(line(known), "3 and 40 over UDP in the last 2 h 00 min");
+        count.miss(600);
+        assert_eq!(
+            line(findings(None, Some(count.clone()))),
+            "3 and 40 over UDP in the last 2 h 00 min. Nobody counted for 10 min of that"
+        );
+        for unknown in [
+            findings(Some("active"), None),
+            findings(Some("inactive"), Some(count)),
+        ] {
+            assert_eq!(unknown.clone().report(None).unnamed_connections, None);
+            assert_eq!(line(unknown), UNKNOWN);
+        }
+        assert_eq!(line(paused(NOW, None)), NOT_READABLE);
     }
 
     #[test]

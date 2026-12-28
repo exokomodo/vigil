@@ -17,6 +17,8 @@ use vigil_core::{
     known_doh_ipv4, known_doh_ipv6,
 };
 
+use crate::connection_watch::InMemoryConnections;
+
 /// Errors produced when applying, inspecting, or flushing firewall rules.
 #[derive(Debug, thiserror::Error)]
 pub enum FirewallError {
@@ -56,12 +58,6 @@ impl Default for NftablesConfig {
         }
     }
 }
-
-/// First line of the table as `nft` lists it, and as [`render_nftables_ruleset`] opens it.
-const TABLE_HEADER: &str = "table inet vigil {";
-
-/// Header of the reference table that [`NftablesBackend::expected_listing`] loads for a moment.
-const REFERENCE_HEADER: &str = "table inet vigil_expected {";
 
 /// Marks a table whose chains see no packets. `nft` prints it on a line of its own.
 const DORMANT_FLAG: &str = "flags dormant";
@@ -347,28 +343,6 @@ fn write_vpn_rules(out: &mut String, allowed_vpn_endpoints: &[String]) {
     );
 }
 
-/// `ruleset` as the reference table: the same sets, chains and rules in a table that filters nothing.
-fn reference_ruleset(ruleset: &str) -> String {
-    ruleset
-        .replace(
-            TABLE_HEADER,
-            &format!("{REFERENCE_HEADER}\n    {DORMANT_FLAG};"),
-        )
-        .replace(
-            "table inet vigil\n",
-            &format!("{}\n", REFERENCE_HEADER.trim_end_matches(" {")),
-        )
-}
-
-/// The listing of a reference table as if it had been loaded as the live one.
-fn listing_as_live(reference_listing: &str) -> String {
-    reference_listing
-        .replacen(REFERENCE_HEADER, TABLE_HEADER, 1)
-        .lines()
-        .filter(|line| line.trim() != DORMANT_FLAG)
-        .fold(String::new(), |out, line| out + line + "\n")
-}
-
 /// Reduce a ruleset listing to what it means: indentation, blank lines, line breaks inside a set and
 /// the order of a set's elements are dropped. Everything else is kept, in order.
 fn canonical_listing(listing: &str) -> String {
@@ -438,6 +412,12 @@ pub trait FirewallBackend: Send + Sync {
     ///
     /// Returns [`FirewallError`] if deletion fails.
     fn flush_vigil_table(&self) -> Result<(), FirewallError>;
+
+    /// The table that [`ConnectionWatch`](crate::connection_watch::ConnectionWatch) keeps, or `None` if this system
+    /// cannot record connections.
+    fn connection_table(&self) -> Option<Arc<dyn FirewallBackend>> {
+        None
+    }
 }
 
 /// Production Linux `nftables` backend invoking the `nft` binary atomically via stdin.
@@ -475,27 +455,45 @@ fn is_missing_table(output: &Output) -> bool {
         && String::from_utf8_lossy(&output.stderr).contains("No such file or directory")
 }
 
-impl FirewallBackend for NftablesBackend {
-    fn apply_ruleset(&self, ruleset: &str) -> Result<(), FirewallError> {
+/// A table of the family `inet`, by its name.
+pub(crate) struct NftTable(&'static str);
+
+/// The rules that decide.
+const RULES: NftTable = NftTable("vigil");
+
+/// The rules that only record connections. A table of its own, because its contents change all the time and a
+/// problem with it must not keep [`RULES`] from being loaded.
+pub(crate) const CONNECTIONS: NftTable = NftTable("vigil_connections");
+
+impl NftTable {
+    fn load(ruleset: &str) -> Result<(), FirewallError> {
         nft_stdout(&run_nft(&["-f", "-"], ruleset)?).map(drop)
     }
 
-    fn read_active_ruleset(&self) -> Result<Option<String>, FirewallError> {
-        // `-s` leaves out packet counters. The text format is used because the JSON format of
-        // nftables 1.0.9 does not show that a table is dormant.
-        let output = run_nft(&["-s", "list", "table", "inet", "vigil"], "")?;
+    /// What `nft` prints about the table with `options`. `None` if there is no such table.
+    fn list(&self, options: &[&str]) -> Result<Option<String>, FirewallError> {
+        let output = run_nft(&[options, &["list", "table", "inet", self.0]].concat(), "")?;
         if is_missing_table(&output) {
             return Ok(None);
         }
         nft_stdout(&output).map(Some)
     }
 
+    fn delete(&self) -> Result<(), FirewallError> {
+        let output = run_nft(&["delete", "table", "inet", self.0], "")?;
+        if is_missing_table(&output) {
+            return Ok(());
+        }
+        nft_stdout(&output).map(drop)
+    }
+
     /// `nft` rewrites rules when it lists them, so the generated text never equals a listing. The
     /// kernel and `nft` therefore produce the expected listing as well, from a second table that is
     /// dormant, so it filters nothing.
     fn expected_listing(&self, ruleset: &str) -> Result<String, FirewallError> {
-        self.apply_ruleset(&reference_ruleset(ruleset))?;
-        let reference = ["table", "inet", "vigil_expected"];
+        Self::load(&self.reference_ruleset(ruleset))?;
+        let name = format!("{}_expected", self.0);
+        let reference = ["table", "inet", &name];
         let listing = run_nft(&[&["-s", "list"], &reference[..]].concat(), "");
         // Listed or not, the reference has served its purpose. The next load replaces a leftover.
         if let Err(err) = run_nft(&[&["delete"], &reference[..]].concat(), "")
@@ -503,15 +501,86 @@ impl FirewallBackend for NftablesBackend {
         {
             tracing::warn!(error = %err, "could not remove the nftables reference table");
         }
-        nft_stdout(&listing?).map(|listing| listing_as_live(&listing))
+        nft_stdout(&listing?).map(|listing| self.listing_as_live(&listing))
+    }
+
+    /// First line of the table as `nft` lists it, and as its ruleset opens it.
+    fn header(&self) -> String {
+        format!("table inet {} {{", self.0)
+    }
+
+    /// The same for the reference table that [`Self::expected_listing`] loads for a moment.
+    fn reference_header(&self) -> String {
+        format!("table inet {}_expected {{", self.0)
+    }
+
+    /// `ruleset` as the reference table: the same sets, chains and rules in a table that filters nothing.
+    fn reference_ruleset(&self, ruleset: &str) -> String {
+        let reference = self.reference_header();
+        ruleset
+            .replace(&self.header(), &format!("{reference}\n    {DORMANT_FLAG};"))
+            .replace(
+                &format!("table inet {}\n", self.0),
+                &format!("{}\n", reference.trim_end_matches(" {")),
+            )
+    }
+
+    /// The listing of a reference table as if it had been loaded as the live one.
+    pub(crate) fn listing_as_live(&self, reference_listing: &str) -> String {
+        reference_listing
+            .replacen(&self.reference_header(), &self.header(), 1)
+            .lines()
+            .filter(|line| line.trim() != DORMANT_FLAG)
+            .fold(String::new(), |out, line| out + line + "\n")
+    }
+}
+
+impl FirewallBackend for NftablesBackend {
+    fn apply_ruleset(&self, ruleset: &str) -> Result<(), FirewallError> {
+        NftTable::load(ruleset)
+    }
+
+    fn read_active_ruleset(&self) -> Result<Option<String>, FirewallError> {
+        // `-s` leaves out packet counters. The text format is used because the JSON format of
+        // nftables 1.0.9 does not show that a table is dormant.
+        RULES.list(&["-s"])
+    }
+
+    fn expected_listing(&self, ruleset: &str) -> Result<String, FirewallError> {
+        RULES.expected_listing(ruleset)
+    }
+
+    /// The table that records connections goes too. Neither stays because the other could not be deleted.
+    fn flush_vigil_table(&self) -> Result<(), FirewallError> {
+        let connections = CONNECTIONS.delete();
+        RULES.delete().and(connections)
+    }
+
+    fn connection_table(&self) -> Option<Arc<dyn FirewallBackend>> {
+        cfg!(target_os = "linux").then(|| Arc::new(ConnectionTable) as Arc<dyn FirewallBackend>)
+    }
+}
+
+/// The table `inet vigil_connections` of `nftables`.
+#[derive(Debug, Clone, Copy)]
+struct ConnectionTable;
+
+impl FirewallBackend for ConnectionTable {
+    fn apply_ruleset(&self, ruleset: &str) -> Result<(), FirewallError> {
+        NftTable::load(ruleset)
+    }
+
+    /// With its counter and what it recorded.
+    fn read_active_ruleset(&self) -> Result<Option<String>, FirewallError> {
+        CONNECTIONS.list(&[])
+    }
+
+    fn expected_listing(&self, ruleset: &str) -> Result<String, FirewallError> {
+        CONNECTIONS.expected_listing(ruleset)
     }
 
     fn flush_vigil_table(&self) -> Result<(), FirewallError> {
-        let output = run_nft(&["delete", "table", "inet", "vigil"], "")?;
-        if is_missing_table(&output) {
-            return Ok(());
-        }
-        nft_stdout(&output).map(drop)
+        CONNECTIONS.delete()
     }
 }
 
@@ -520,6 +589,7 @@ impl FirewallBackend for NftablesBackend {
 #[derive(Debug, Default, Clone)]
 pub struct InMemoryFirewallBackend {
     inner: Arc<Mutex<InMemoryFirewallState>>,
+    connections: Option<Arc<InMemoryConnections>>,
 }
 
 #[derive(Debug, Default)]
@@ -534,6 +604,15 @@ impl InMemoryFirewallBackend {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// One that also records the connections that a test makes in `connections`.
+    #[must_use]
+    pub fn recording(connections: Arc<InMemoryConnections>) -> Self {
+        Self {
+            connections: Some(connections),
+            ..Self::default()
+        }
     }
 
     /// Simulate an adversarial `nft flush ruleset` / `nft delete table inet vigil`.
@@ -590,7 +669,14 @@ impl FirewallBackend for InMemoryFirewallBackend {
         let mut guard = self.inner.lock().expect("fw lock");
         guard.active_ruleset = None;
         guard.flush_count += 1;
-        Ok(())
+        self.connections
+            .iter()
+            .try_for_each(|table| table.flush_vigil_table())
+    }
+
+    fn connection_table(&self) -> Option<Arc<dyn FirewallBackend>> {
+        let table = Arc::clone(self.connections.as_ref()?);
+        Some(table)
     }
 }
 
@@ -1079,7 +1165,7 @@ mod tests {
         }
 
         fn expected_listing(&self, _: &str) -> Result<String, FirewallError> {
-            Ok(listing_as_live(captured::REFERENCE))
+            Ok(RULES.listing_as_live(captured::REFERENCE))
         }
 
         fn flush_vigil_table(&self) -> Result<(), FirewallError> {
@@ -1141,7 +1227,7 @@ mod tests {
     #[test]
     fn the_reference_table_holds_the_same_rules_and_never_touches_the_live_one() {
         let rendered = render_nftables_ruleset(&sample_policy(), &NftablesConfig::default());
-        let reference = reference_ruleset(&rendered);
+        let reference = RULES.reference_ruleset(&rendered);
         assert_eq!(reference.matches("table inet vigil_expected").count(), 3);
         assert_eq!(reference.matches("table inet vigil").count(), 3);
         assert_eq!(reference.matches(DORMANT_FLAG).count(), 1);

@@ -25,6 +25,10 @@ const EVENT_LABELS: Record<string, string> = {
   not_blocked: "Not blocked",
   incomplete: "List lacks well-known sites",
   not_covered: "Not covered",
+  connections: "TCP connections",
+  udp: "UDP flows",
+  days: "Days",
+  not_counted_secs: "Not counted for",
   reapplied: "Rules put back",
   reapply_error: "Error putting rules back",
   reported_metadata: "Reported details",
@@ -125,6 +129,14 @@ export interface LimitEnforcement {
   device_id: string;
   reported_at: number;
   report: { policy_version: number; limit_id?: string; problem?: string } | null;
+}
+
+/** How many connections of a device went to addresses that no allowed DNS answer named. */
+export interface UnnamedConnectionsStatus {
+  device_id: string;
+  reported_at: number;
+  // `null` if the device could not count, or the report could not be read.
+  report: { connections: number; udp: number; days: number; not_counted_secs?: number } | null;
 }
 
 export interface AppBlockStatus {
@@ -663,6 +675,41 @@ export function limitEnforcementHtml(
     return unknown(`The device is silent. Before that it reported that it enforces them. ${when}`);
   }
   return line("badge-ok", "Enforced", `The device reported that it can enforce strict limits. ${when}`);
+}
+
+/**
+ * How many connections went to addresses that no allowed DNS answer named, as a device last reported it. A number alone is no
+ * finding, so it never looks like one. Whatever is missing is unknown, and never none.
+ */
+export function unnamedConnectionsHtml(
+  status: UnnamedConnectionsStatus | undefined,
+  device: { deadman_state: string },
+  format: TimeFormat = {}
+): string {
+  const line = (badge: string, word: string, text: string): string =>
+    `<div>Connections to addresses without a site name <span class="badge ${badge}">${word}</span> ${text}</div>`;
+  const unknown = (text: string): string => line("badge-warn", "Unknown", text);
+  if (!status) return unknown("This device has not reported how many there were. It does so once a day if its version of Vigil can count them.");
+
+  const { report } = status;
+  const when = `<span class="muted">Reported ${timeHtml(status.reported_at, format)}.</span>`;
+  if (!report) return unknown(`The device could not count them. ${when}`);
+  if (device.deadman_state === "missing") {
+    return unknown(`The device is silent, so its last report says nothing about now. ${when}`);
+  }
+  const total = report.connections + report.udp;
+  const missed = report.not_counted_secs;
+  const days = report.days === 1 ? "a day" : `${report.days} days`;
+  const gap = missed === undefined ? "" : ` For ${formatDuration(missed)} of that, nobody counted, so there may have been more.`;
+  const meaning =
+    total === 0
+      ? ""
+      : " No lookup that Vigil let through gave these addresses. Calls, games and file sharing do this too, so compare the number with other days before you ask about it.";
+  return line(
+    "badge-info",
+    `${missed === undefined ? "" : "At least "}${total}`,
+    `In ${days}: ${report.connections} over TCP and ${report.udp} over UDP.${gap}${meaning} ${when}`
+  );
 }
 
 /**

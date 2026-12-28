@@ -1227,6 +1227,7 @@ field UnlockGrantRecord.payload_jcs: String
 field UnlockGrantRecord.reason: String
 field UnlockGrantRecord.scope_json: String
 field UnlockGrantRecord.signature_b64: String
+field UnnamedConnectionsStatus.device_id: String
 field UploadCategoryListResp.categories: Vec<String>
 field UploadCategoryListResp.payload_sha256: String
 field UpsertAlertChannelReq.config: serde_json::Value

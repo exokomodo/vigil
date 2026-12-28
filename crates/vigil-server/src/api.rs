@@ -37,8 +37,8 @@ use crate::db::{
     CheckInRecord, DbError, DeviceApps, DeviceEnroller, DeviceEventOutcome, DeviceRecord,
     LimitEnforcement, ModeratorAssignment, ModeratorRecord, ModeratorViews, NewDevice,
     NewHeartbeat, PolicyRecord, RecordKind, RefusedGrant, TamperEventRecord, TriageItem,
-    UnlistedSitesStatus, UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction,
-    is_acting_role, version_enforces_unlisted_sites,
+    UnlistedSitesStatus, UnlockGrantRecord, UnnamedConnectionsStatus, UserRecord, WindowSummary,
+    WriteTransaction, is_acting_role, version_enforces_unlisted_sites,
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::DestinationError;
@@ -1191,6 +1191,8 @@ struct DashboardResp {
     category_coverage: Vec<CategoryCoverage>,
     /// What each device last reported about enforcing app limits.
     limit_enforcement: Vec<LimitEnforcement>,
+    /// What each device last reported about connections that no lookup explains.
+    unnamed_connections: Vec<UnnamedConnectionsStatus>,
     /// Who enrolled each device.
     device_enrollers: Vec<DeviceEnroller>,
     /// What each device last reported about apps that the policy blocks.
@@ -1237,6 +1239,7 @@ async fn mod_dashboard(
     let browser_coverage = state.db.browser_coverage(&devices)?;
     let category_coverage = state.db.category_coverage(&devices)?;
     let limit_enforcement = state.db.limit_enforcement(&devices)?;
+    let unnamed_connections = state.db.unnamed_connections(&devices)?;
     let device_enrollers = state.db.device_enrollers(&devices)?;
     let app_blocks = state.db.app_blocks(&devices)?;
     let unlisted_sites = state.db.unlisted_sites_status(&devices)?;
@@ -1260,6 +1263,7 @@ async fn mod_dashboard(
         browser_coverage,
         category_coverage,
         limit_enforcement,
+        unnamed_connections,
         device_enrollers,
         app_blocks,
         unlisted_sites,
@@ -1996,6 +2000,8 @@ struct UserSummaryResp {
     category_coverage: Vec<CategoryCoverage>,
     /// What each device last reported about enforcing app limits.
     limit_enforcement: Vec<LimitEnforcement>,
+    /// What each device last reported about connections that no lookup explains.
+    unnamed_connections: Vec<UnnamedConnectionsStatus>,
     /// Who enrolled each device.
     device_enrollers: Vec<DeviceEnroller>,
     /// What each device last reported about apps that the policy blocks.
@@ -2313,6 +2319,7 @@ async fn user_summary(
         browser_coverage: state.db.browser_coverage(&devices)?,
         category_coverage: state.db.category_coverage(&devices)?,
         limit_enforcement: state.db.limit_enforcement(&devices)?,
+        unnamed_connections: state.db.unnamed_connections(&devices)?,
         device_enrollers: state.db.device_enrollers(&devices)?,
         app_blocks: state.db.app_blocks(&devices)?,
         unlisted_sites: state.db.unlisted_sites_status(&devices)?,
@@ -2864,6 +2871,7 @@ async fn device_heartbeat(
         reads_grant_uses: true,
         reads_ally_requests: true,
         reads_denied_app_reports: true,
+        reads_unnamed_connections: true,
         next_heartbeat_sec,
         answer_sig_ed25519: None,
     };

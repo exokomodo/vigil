@@ -1,0 +1,54 @@
+table inet vigil_connections_expected {
+	flags dormant
+
+	set tcp_v4 {
+		type ipv4_addr . inet_service
+		size 65535
+		flags dynamic,timeout
+		timeout 5m
+	}
+
+	set tcp_v6 {
+		type ipv6_addr . inet_service
+		size 65535
+		flags dynamic,timeout
+		timeout 5m
+	}
+
+	set udp_v4 {
+		type ipv4_addr . inet_service
+		size 65535
+		flags dynamic,timeout
+		timeout 5m
+	}
+
+	set udp_v6 {
+		type ipv6_addr . inet_service
+		size 65535
+		flags dynamic,timeout
+		timeout 5m
+	}
+
+	chain record {
+		meta l4proto != { tcp, udp } return
+		tcp flags & (fin | syn | rst | ack) != syn return
+		meta l4proto udp ct state { established, related } return
+		add @tcp_v4 { ip daddr . tcp sport } return
+		add @tcp_v6 { ip6 daddr . tcp sport } return
+		add @udp_v4 { ip daddr . udp sport } return
+		add @udp_v6 { ip6 daddr . udp sport } return
+		counter comment "vigil-not-recorded"
+	}
+
+	chain output {
+		type filter hook output priority filter + 10; policy accept;
+		oifname "lo" accept
+		meta skuid 1 accept
+		jump record
+	}
+
+	chain forward {
+		type filter hook forward priority filter + 10; policy accept;
+		jump record
+	}
+}

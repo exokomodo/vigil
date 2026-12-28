@@ -39,6 +39,7 @@ import {
   type UnlistedSitesStatus,
   type AppBlockStatus,
   type LimitEnforcement,
+  type UnnamedConnectionsStatus,
   browserCoverageHtml,
   type SetupClosure,
   canModeratorAct,
@@ -57,6 +58,7 @@ import {
   unlistedSitesHtml,
   hiddenPicturesHtml,
   limitEnforcementHtml,
+  unnamedConnectionsHtml,
   localTime,
   moodBadgeHtml,
   namedHtml,
@@ -229,6 +231,7 @@ interface DashboardResponse {
   browser_coverage?: BrowserCoverage[];
   category_coverage?: CategoryCoverage[];
   limit_enforcement?: LimitEnforcement[];
+  unnamed_connections?: UnnamedConnectionsStatus[];
   device_enrollers?: DeviceEnroller[];
   app_blocks?: AppBlockStatus[];
   unlisted_sites?: UnlistedSitesStatus[];
@@ -255,6 +258,7 @@ interface UserPortalSummary {
   browser_coverage?: BrowserCoverage[];
   category_coverage?: CategoryCoverage[];
   limit_enforcement?: LimitEnforcement[];
+  unnamed_connections?: UnnamedConnectionsStatus[];
   device_enrollers?: DeviceEnroller[];
   app_blocks?: AppBlockStatus[];
   unlisted_sites?: UnlistedSitesStatus[];
@@ -530,6 +534,7 @@ async function loadDashboard(notice?: string): Promise<void> {
       data.browser_coverage ?? [],
       data.category_coverage ?? [],
       data.limit_enforcement ?? [],
+      data.unnamed_connections ?? [],
       data.device_enrollers ?? [],
       data.app_blocks ?? [],
       data.unlisted_sites ?? [],
@@ -933,6 +938,15 @@ function limitsOf(device: DeviceSummary, limits: LimitEnforcement[]): string {
   );
 }
 
+function connectionsOf(device: DeviceSummary, statuses: UnnamedConnectionsStatus[]): string {
+  // Nothing counts them on the other platforms.
+  if (device.deadman_state === "unenrolled" || !["linux", "android"].includes(device.platform)) return "";
+  return unnamedConnectionsHtml(
+    statuses.find((s) => s.device_id === device.id),
+    device
+  );
+}
+
 function appBlocksOf(device: DeviceSummary, blocks: AppBlockStatus[]): string {
   // Only the Android app blocks apps. On an iPhone, Vigil has nothing that could.
   if (device.deadman_state === "unenrolled") return "";
@@ -953,6 +967,7 @@ function renderDevices(
   coverage: BrowserCoverage[],
   categories: CategoryCoverage[],
   limits: LimitEnforcement[],
+  connections: UnnamedConnectionsStatus[],
   enrollers: DeviceEnroller[],
   appBlocks: AppBlockStatus[],
   unlisted: UnlistedSitesStatus[],
@@ -967,7 +982,7 @@ function renderDevices(
     .map(
       (d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${runningPausesHtml(d, runningPauses)}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${unlistedOf(d, unlisted)}${picturesOf(d, unlisted, coverage)}${limitsOf(d, limits)}${appBlocksOf(d, appBlocks)}${setUpHtml(d, devices, Date.now() / 1000)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${runningPausesHtml(d, runningPauses)}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${unlistedOf(d, unlisted)}${picturesOf(d, unlisted, coverage)}${limitsOf(d, limits)}${connectionsOf(d, connections)}${appBlocksOf(d, appBlocks)}${setUpHtml(d, devices, Date.now() / 1000)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
         <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}${setUpAgainHtml(d, devices)}${setUpAgainFormHtml(d, devices, roles.get(d.user_id))}</td>
@@ -1387,6 +1402,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
             ${unlistedOf(d, summary.unlisted_sites ?? [])}
             ${picturesOf(d, summary.unlisted_sites ?? [], summary.browser_coverage ?? [])}
             ${limitsOf(d, summary.limit_enforcement ?? [])}
+            ${connectionsOf(d, summary.unnamed_connections ?? [])}
             ${setUpHtml(d, summary.devices, Date.now() / 1000)}
             ${enrollerHtml(d.id, summary.device_enrollers ?? [], d.deadman_state === "unenrolled")}
             ${appBlocksOf(d, summary.app_blocks ?? [])}

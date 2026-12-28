@@ -1,6 +1,7 @@
 // The two ends of the DNS test in linux.bash, without packages to install.
 //
-//   dns.mjs serve <address> <answer> <file>    answer every A question, and write its name to <file>
+//   dns.mjs serve <address> <answer> <file>    answer every A question, and write its name to <file>.
+//                                              The address of outside.test is <address>
 //   dns.mjs lookup <address:port> <name> <udp|tcp>    print the first A record, or the error
 import { appendFileSync } from "node:fs";
 import dgram from "node:dgram";
@@ -39,13 +40,14 @@ function framed(message) {
 }
 
 function serve(host, address, file) {
+  const answer = (message) => reply(message, questionName(message) === "outside.test" ? host : address, file);
   const udp = dgram.createSocket("udp4");
-  udp.on("message", (message, from) => udp.send(reply(message, address, file), from.port, from.address));
+  udp.on("message", (message, from) => udp.send(answer(message), from.port, from.address));
   udp.bind(53, host);
   net
     .createServer((socket) => {
       socket.on("error", () => socket.destroy());
-      socket.once("data", (data) => socket.end(framed(reply(data.subarray(2), address, file))));
+      socket.once("data", (data) => socket.end(framed(answer(data.subarray(2)))));
     })
     .listen(53, host);
 }
