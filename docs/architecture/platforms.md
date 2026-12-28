@@ -503,7 +503,9 @@ limits, curfews and `allow_app` grants. A shorter name has to be the same.
   rule or a grant for one of them applies to them all.
 - **If one of them is a program that Vigil never closes, none is closed.** When it is in front, the ally hears `refused`. If it has a name
   that many programs share, such as `wine64-preloader`, a denied app with the same beginning stays open too, and no report says so.
-- The class of a window and the ID of a Flatpak package are never cut, so they have to be the same as in the rule.
+- The class of a window and the ID of a Flatpak package are never cut, so they have to be the same as in the rule. If the name
+  of a process is the beginning of its package's ID, the ID decides, and a rule for another app with that beginning does not
+  apply.
 - Reports about time use the cut name. Those about [a denied app](#denied-apps-on-linux) use the name in the rules. So do the
   [notices](#the-notice-before-an-app-closes) on the computer (`name_in_rules`). If the rules have several names that mean the
   app, or only its category, a notice keeps the cut name, because nothing tells which one it is.
@@ -525,7 +527,9 @@ An app can go by the name of its process, by the ID of its Flatpak package and b
 1. Password managers, banking, health and lock screens, from the fixed lists in `sensitive_apps.rs`. They are reported by
    category only, and the list of apps cannot take one out of them.
 2. Browsers, from a fixed list.
-3. `social` and `video`, from [`data/app-list.toml`](../../data/app-list.toml). The whole name has to match.
+3. `social` and `video`, from [`data/app-list.toml`](../../data/app-list.toml). The whole name has to match, or what Linux
+   keeps of a long process name. What is left of a long ID does not match, because apps of one maker often begin alike. A
+   name that programs of another kind have too, such as `dragon`, is left out.
 4. Anything else is `uncategorized`. The [weekly time use](./server.md#weekly-time-use-digest) in the console names these
    apps to the user and their moderators.
 

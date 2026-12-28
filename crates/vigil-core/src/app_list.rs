@@ -5,10 +5,8 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
+use crate::process_names::kept_by_linux;
 use crate::usage::AppCategory;
-
-/// Bytes of a process name that Linux keeps.
-const PROCESS_NAME_LEN: usize = 15;
 
 #[derive(Deserialize)]
 struct AppList {
@@ -22,14 +20,20 @@ static APPS: LazyLock<BTreeMap<String, AppCategory>> = LazyLock::new(|| {
         .into_iter()
         .flat_map(|(category, names)| names.into_iter().map(move |name| (name, category)))
         .flat_map(|(name, category)| {
-            let cut = name.get(..PROCESS_NAME_LEN).unwrap_or(&name).to_owned();
-            [(cut, category), (name, category)]
+            let cut = cut_process_name(&name).map(|cut| (cut, category));
+            cut.into_iter().chain([(name, category)])
         })
         .collect()
 });
 
+/// What Linux keeps of a listed process name. `None` if it keeps all of it, or if `name` is a package ID: one maker's
+/// apps often begin alike, so what is left of an ID can be an app of another kind.
+fn cut_process_name(name: &str) -> Option<String> {
+    kept_by_linux(name).filter(|_| !name.contains('.'))
+}
+
 /// The category of a lowercase app ID in the bundled list, or `None` if the list does not know it. The
-/// whole ID has to match, or its first 15 bytes where Linux cut a process name.
+/// whole ID has to match, or what Linux keeps of a long process name.
 #[must_use]
 pub fn listed_category(app_norm: &str) -> Option<AppCategory> {
     APPS.get(app_norm).copied()
@@ -81,7 +85,7 @@ mod tests {
         let mut seen = BTreeMap::new();
         for (category, names) in file().categories {
             for name in names {
-                let cut = name.get(..PROCESS_NAME_LEN).unwrap_or(&name).to_owned();
+                let cut = cut_process_name(&name).unwrap_or_else(|| name.clone());
                 if let Some((other, other_category)) = seen.insert(cut, (name.clone(), category)) {
                     assert_ne!(other, name);
                     assert_eq!(other_category, category, "{other} and {name}");
@@ -101,6 +105,12 @@ mod tests {
             ("jellyfinmedia", None),
             ("vlc-helper", None),
             ("dragonfly", None),
+            // A tool for dragging files has this name too.
+            ("dragon", None),
+            // Other apps of the same makers: train times and music.
+            ("de.schmidhuberj", None),
+            ("de.schmidhuberj.diebahn", None),
+            ("org.tordini.fla", None),
             ("", None),
         ] {
             assert_eq!(listed_category(name), category, "{name}");

@@ -3,7 +3,11 @@
 #
 # Common Linux apps, sorted into the categories of app-categories.toml. Each name is the process name, the
 # Snap name or the Flatpak ID of an app, in lowercase. The whole name has to match. Linux cuts process names
-# to 15 bytes, and the lookup in crates/vigil-core/src/app_list.rs allows for that, so write names in full.
+# to 15 bytes, and the lookup in crates/vigil-core/src/app_list.rs allows for that, so write names in full. It does
+# not cut names with a dot, because the apps of one maker can begin alike.
+#
+# A limit can close what is listed here, so a wrong match can cost somebody their work. Leave out a name that a
+# program of another kind has too, such as `dragon`, which is a video player and a tool for dragging files.
 #
 # Only apps whose main purpose is the category belong here. Chat apps are `messaging` and are not listed, and
 # websites in a browser are not apps. Never list a browser, or an app for passwords, banking or health.
@@ -50,7 +54,6 @@ video = [
     "com.github.rafostar.clapper",
     "haruna",
     "org.kde.haruna",
-    "dragon",
     "dragonplayer",
     "org.kde.dragonplayer",
     "parole",

@@ -78,6 +78,7 @@ pub fn categorize_app(app: &AppId) -> (AppCategory, bool) {
 ///
 /// A process whose long name Linux cut goes by what is left, also if the policy has the whole name, because several names
 /// there can mean it. [`AppNames::LinuxProcesses`](crate::AppNames::LinuxProcesses) compares the two. The class of a window is never cut.
+/// If what is left is the beginning of the package's own ID, that ID says which app it is, and nothing is guessed.
 #[must_use]
 pub fn identify_app(
     process: &AppId,
@@ -91,7 +92,11 @@ pub fn identify_app(
             .and_then(|target| AppId::try_from(target.to_owned()).ok())
     };
     let named_and_cut = |process: &AppId| {
+        let is_id = |id: &AppId| {
+            kept_by_linux(id.as_str()).is_some_and(|id| id.eq_ignore_ascii_case(process.as_str()))
+        };
         apps.targets()
+            .filter(|_| !package.is_some_and(is_id))
             .filter_map(kept_by_linux)
             .find(|kept| kept.eq_ignore_ascii_case(process.as_str()))
             .and_then(|kept| AppId::try_from(kept).ok())
@@ -557,6 +562,15 @@ mod tests {
             "org.example.Feed"
         );
         assert_eq!(found("keepassxc", "org.example.Vault", &[]), "keepassxc");
+
+        // The ID tells apart two apps whose processes have the same name.
+        let (calculator, calculus) = ("org.gnome.Calculator", "org.gnome.Calculus");
+        let process = "org.gnome.Calcu";
+        assert_eq!(found(process, calculator, &[calculator]), calculator);
+        assert_eq!(found(process, calculus, &[calculator]), calculus);
+        // A process with a name of its own can still be the one that a rule means.
+        let own = "gnome-calculato";
+        assert_eq!(found(own, calculator, &["gnome-calculator"]), own);
     }
 
     fn seconds_of(report: &UsageReport, app_id: &str, domain: Option<&str>) -> Vec<(u64, u32)> {
