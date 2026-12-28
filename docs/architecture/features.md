@@ -79,7 +79,7 @@ the crate named in the section heading.
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
-| F-060 | Moderator accounts and sessions | Implemented | `src/api.rs`, `src/db.rs`, `src/login.rs`. Moderators and users can end their sessions. No route changes a password or disables an account |
+| F-060 | Moderator accounts and sessions | Implemented | `src/api.rs`, `src/db.rs`, `src/login.rs`. Moderators and users can end their sessions. No route disables an account |
 | F-061 | Safe first-moderator bootstrap | Implemented | `src/bootstrap.rs`, `src/api.rs` (`mod_register`). Needs a one-time token |
 | F-062 | User portal sign-in with single-use codes | Implemented | `src/api.rs` (`user_login`, `user_session`), `src/db/user_sign_in.rs`. The console loads the summary again after a reload. When a moderator loses the role, [the sessions that their codes opened end](server.md#what-outlasts-a-role) |
 | F-063 | Separate operator role | Partial | `src/operators.rs`, `src/db/operators.rs`, `web/src/operator.ts`, `web/src/operator-status.ts`. An account made by a command on the machine signs in at `/operator` and [sees only the state of the server](./server.md#operator-accounts). Planned in #39: inviting moderators, seeing their accounts, turning off a sign-in. Whoever controls the machine can still open the database (#38) |
@@ -113,6 +113,7 @@ the crate named in the section heading.
 | F-080 | Organizations | Implemented | `src/organizations.rs`, `src/db/organizations.rs`, `web/src/organization.ts`, `crates/vigil-cli/src/organization.rs`. The server [keeps them apart](./server.md#organizations). An operator adds one, and its moderators name it, in the console or with `vigilctl organization`. What the whole server still shares is listed there |
 | F-081 | Subscriptions on the hosted service | Planned | #47 |
 | F-119 | Moderator assignment roles, with a read-only `viewer` | Implemented | `src/api.rs` (`ensure_moderator_signing_role`), `src/db.rs` (`check_assignment_change`), `web/src/app.ts` |
+| F-166 | Changing a password, and recovery of a moderator who forgot it | Implemented | `src/moderator_password.rs`, `src/main.rs` (`create-recovery-code` command), `vigilctl sign-recovery`, `web/src/password.ts`. [Signing key or operator code](./server.md#a-forgotten-password). A lost signing key is not replaced (#71) |
 | F-120 | Recovery of a user without a moderator | Implemented | `src/main.rs` (`assign-primary` command) |
 | F-124 | Versioned schema upgrades | Implemented | `src/db.rs` (`SCHEMA_VERSION`, `UPGRADES`). Upgrades a database in place in one transaction, and refuses one from a newer release. Releases before this one do not check. The daemon refuses a `state.json` from a newer daemon. |
 | F-121 | Limits on grant lifetimes | Partial | `crates/vigil-core/src/grant_limits.rs`. The server and `vigilctl` refuse longer grants. Devices do not check |
@@ -134,7 +135,7 @@ the crate named in the section heading.
 | F-093 | Solo exit with a 14-day delay | Planned | #29 |
 | F-094 | Key generation, and policy, grant and release signing | Implemented | `crates/vigil-cli/src/main.rs`, `crates/vigil-cli/src/release.rs`. The key comes from a file or a command (`src/signing_key.rs`, `src/key_command.rs`) |
 | F-095 | Keys that suit password managers | Partial | `crates/vigil-core/src/key_text.rs`, `web/src/key-setup.ts`. One kind of key for everybody who signs, whether they set the rules or only help to release a device. The protected person has none. Saving was tried in Chromium and Firefox on Linux. `vigilctl` reads and stores keys through [commands you give it](../signing-key-storage.md). Not every recipe there was run |
-| F-122 | Console sign-in that suits password managers | Partial | `web/dist/index.html`, `web/src/app.ts`. No form to change a password. Tried only in Chromium (#67) |
+| F-122 | Console sign-in that suits password managers | Partial | `web/dist/index.html`, `web/src/app.ts`. Tried only in Chromium (#67) |
 | F-096 | Passkey sign-in | Planned | #68 |
 | F-097 | Key rotation and recovery | Planned | #71 |
 | F-123 | Guided handover of partner-held passcodes | Partial | `web/src/held-passcodes.ts`, `crates/vigil-server/src/held_passcodes.rs`. For iPhone, iPad, Windows, macOS and Linux. Records what the partner says and does not check the device. No iOS client enrolls itself yet, so an iPhone needs a device record made through the API |

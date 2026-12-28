@@ -20,6 +20,7 @@ use vigil_server::db::{
 };
 use vigil_server::deadman::{spawn_deadman_scheduler, sweep_deadman_switch};
 use vigil_server::destination::DestinationPolicy;
+use vigil_server::moderator_password::{announce_sign_in_changes, create_recovery_code};
 use vigil_server::notify::{AlertDetails, AlertDispatcher, AlertKind, AlertMessage, NoticeKind};
 use vigil_server::{AppState, generate_master_key};
 
@@ -577,4 +578,32 @@ async fn only_alerts_that_are_raised_once_are_sent_again() {
     h.to.outcomes();
     h.after(60).await;
     assert_eq!(h.to.outcomes(), []);
+}
+
+#[tokio::test]
+async fn a_changed_sign_in_reaches_a_channel_that_did_not_take_it_at_first() {
+    let h = harness().await;
+    h.to.refuse("colleague", 2, None);
+    create_recovery_code(&h.state.db, ALLY, MISSED).expect("code");
+    announce_sign_in_changes(&h.state).await.expect("announce");
+    h.state.dispatcher.idle().await;
+    assert_eq!(
+        h.to.outcomes(),
+        [pair("ally", true), pair("colleague", false)]
+    );
+
+    h.after(60).await;
+    assert_eq!(h.to.outcomes(), [pair("colleague", false)]);
+    h.after(120).await;
+    let texts = h.to.texts();
+    assert_eq!(texts.len(), 1);
+    let (channel, accepted, text) = &texts[0];
+    assert!(channel == "colleague" && *accepted);
+    assert!(text.contains("could not be delivered when it was raised"));
+    // It is not told which moderator it was: the channel's owner may share nobody with them any more.
+    assert!(!text.contains(ALLY));
+
+    h.after(LONGEST_RETRY_WAIT_SECS).await;
+    assert_eq!(h.to.outcomes(), []);
+    assert_eq!(h.audited("ALERT_DELIVERED_LATE").len(), 1);
 }

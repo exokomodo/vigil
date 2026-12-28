@@ -27,11 +27,11 @@ Decide who runs it:
 - **Someone the group trusts with its records.** Most of what the server stores is
   [not encrypted](./architecture/private-data.md), so the operator can read it. Do not
   open the database out of curiosity, and guard backups like the server itself.
-- **Two moderators are safer than one.** Vigil cannot reset a moderator's password or replace a lost signing key
-  ([Accounts and keys](#accounts-and-keys)).
+- **Two moderators are safer than one.** Vigil cannot replace a lost signing key ([Accounts and keys](#accounts-and-keys)), and the
+  second one is told when somebody gets into the account of the first.
 
 The first moderator creates their account in the console, with a token that you give them. Moderators register the
-others there. Nobody can change a password today. The installation is manual, unless you use the
+others there. The installation is manual, unless you use the
 [Debian package](#with-the-debian-package) or the [Fedora package](#with-the-fedora-package).
 
 ## 1. Install the server
@@ -434,7 +434,7 @@ register as the moderator.
 
 **The moderator creates the account**, on their own device. They open `https://vigil.example.org/`, choose **Create your
 account with a setup token**, and enter the token, their name, their public key, their email address and a new password.
-The password cannot be changed later, so it should come from their password manager. You never see it. Then they sign in.
+The password should come from their password manager. You never see it. Then they sign in.
 
 Once they are signed in, the token is worthless. [Remove it](#remove-the-bootstrap-token).
 
@@ -442,7 +442,7 @@ Once they are signed in, the token is worthless. [Remove it](#remove-the-bootstr
 
 This does the same without the console. Skip it if the moderator has an account.
 
-**The moderator types the password.** It needs at least 15 characters and cannot be changed later, so it should come
+**The moderator types the password.** It needs at least 15 characters. It should come
 from their password manager and you should not see it. Sit together and let them type it.
 
 Do the rest of this section, and the next one, in one `bash` terminal on the server. It asks for the details without
@@ -1196,14 +1196,27 @@ cannot be used to take someone over. The change is written to the log.
 
 ### A moderator forgot their password
 
-**Nobody can reset it**, the operator included.
+**If they still have their signing key**, they need nothing from you. In the console, under **Forgot your password?**,
+they get a challenge, sign it on their own computer with the command that the page shows, and choose a new password.
 
-- **If another moderator can still sign in**, they register a new account for that person, with a new email address
-  and a new signing key, and [assign it as a backup](#add-a-second-moderator), both under **Other Moderators** in the console. If the lost account was `primary`, it
-  keeps that role and cannot be removed. The devices still obey the lost account's signing key, so the moderator
-  should keep that key, or set the devices up again under the new account.
-- **If nobody can sign in**, there is no way back into this server. `assign-primary` refuses, because the user still
-  has a moderator. Start again with a new database, and set up every device again.
+**If they lost the key as well**, you can create a code that lets them choose a new password. Whoever has the code can
+get into their account, so check in person or by phone that it is really them who asked. The server has to be running:
+
+```sh
+sudo -u vigil-server vigil-server create-recovery-code --db /var/lib/vigil-server/vigil.db \
+  --email ally@example.org
+```
+
+Give them the code in person. They enter it under **Forgot your password?** with their email address. It starts to
+work 24 hours after the server has sent alerts about it, and ends 3 days after you created it. If they still can sign in,
+they can cancel it by changing their password.
+
+The server does not keep this quiet. It [tells](./architecture/server.md#who-is-told) the moderator, the user and the
+user's other moderators that you created the code, and again when it is used. Tell them yourself as well: an alert
+can [fail to arrive](./architecture/trust-and-keys.md#recovering-a-moderators-sign-in). If you are the person being
+protected, do not create one: ask somebody else to run the server.
+
+A new password does not bring back a lost key. See the next section.
 
 ### A moderator lost their signing key
 

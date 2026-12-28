@@ -28,7 +28,7 @@ use uuid::Uuid;
 use vigil_core::{TamperEventKind, TelemetrySeverity};
 
 use crate::alert_retries::{Attempt, RETRIED_KINDS};
-use crate::db::{AlertChannelRecord, Database};
+use crate::db::{AlertChannelRecord, Database, SignInChange};
 use crate::destination::{
     CONNECT_TIMEOUT, Destination, DestinationError, DestinationPolicy, HttpEndpoint,
 };
@@ -102,6 +102,8 @@ pub enum NoticeKind {
     WeeklyTimeUseDigest,
     /// Alerts that were not sent one by one, because too many of them were waiting.
     MoreAlerts,
+    /// A moderator's password was changed or recovered, or a recovery code was created.
+    ModeratorSignInChanged,
     /// A moderator tests one of their own channels.
     ChannelTest,
     /// A moderator has not proven their signing key for a while. Only they get it.
@@ -152,6 +154,7 @@ impl NoticeKind {
             }
             Self::WeeklyTimeUseDigest => "Weekly time-use digest",
             Self::MoreAlerts => "More alerts than were sent one by one",
+            Self::ModeratorSignInChanged => "The sign-in of a moderator changed",
             Self::ChannelTest => "Test: Vigil alerts reach you here",
             Self::KeyCheckDue => "Reminder: check that you still have your signing key",
             Self::WeeklyReviewMissed => "Reminder: a weekly review was missed",
@@ -198,6 +201,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::HoldRenewed) => "HOLD_RENEWED",
             Self::Notice(NoticeKind::HoldEndsSoon) => "HOLD_ENDS_SOON",
             Self::Notice(NoticeKind::HoldEnded) => "HOLD_ENDED",
+            Self::Notice(NoticeKind::ModeratorSignInChanged) => "MODERATOR_SIGN_IN_CHANGED",
         }
     }
 
@@ -443,6 +447,18 @@ pub enum AlertDetails {
         /// app, a website or anything a person or device wrote.
         summary: String,
     },
+    /// The way a moderator signs in changed.
+    ModeratorSignIn {
+        /// The moderator whose sign-in it is.
+        moderator_id: String,
+        /// What happened.
+        change: SignInChange,
+        /// When it happened.
+        changed_at: u64,
+    },
+    /// As [`Self::ModeratorSignIn`], sent again to a channel that did not take it. Which moderator it was is in the
+    /// console.
+    LateModeratorSignIn,
 }
 
 /// What the alert about a silent device says about a mark that it was set up again.
@@ -635,12 +651,33 @@ impl AlertDetails {
             Self::Repeated { count, from, to } => {
                 serde_json::json!({ "repeated": count, "from": from, "to": to })
             }
+            Self::Late { .. }
+            | Self::LateMissing(_)
+            | Self::ModeratorSignIn { .. }
+            | Self::LateModeratorSignIn => self.more_metadata(),
+            Self::NotSentOneByOne { count } => serde_json::json!({ "alert_count": count }),
+            Self::WeeklyTimeUse { from, to, .. } => serde_json::json!({ "from": from, "to": to }),
+        }
+    }
+
+    /// The metadata of alerts about a sign-in, and of those sent again.
+    fn more_metadata(&self) -> serde_json::Value {
+        match self {
             Self::Late { heard_since } => {
                 serde_json::json!({ "sent_again": true, "heard_since": heard_since })
             }
             Self::LateMissing(ids) => serde_json::json!({ "sent_again": true, "device_ids": ids }),
-            Self::NotSentOneByOne { count } => serde_json::json!({ "alert_count": count }),
-            Self::WeeklyTimeUse { from, to, .. } => serde_json::json!({ "from": from, "to": to }),
+            Self::LateModeratorSignIn => serde_json::json!({ "sent_again": true }),
+            Self::ModeratorSignIn {
+                moderator_id,
+                change,
+                changed_at,
+            } => serde_json::json!({
+                "moderator_id": moderator_id,
+                "change": change,
+                "changed_at": changed_at,
+            }),
+            _ => serde_json::json!({}),
         }
     }
 
@@ -739,7 +776,7 @@ impl AlertDetails {
             Self::HoldOn { .. } | Self::HoldEndsSoon { .. } | Self::HoldEnded => {
                 format!("{} {SIGN_IN}", self.hold_text())
             }
-            _ => match self.set_up_again_text() {
+            _ => match self.text_before_sign_in() {
                 Some(text) => format!("{text}\n{SIGN_IN}"),
                 None => self.general_body().unwrap_or(SIGN_IN).to_owned(),
             },
@@ -774,8 +811,9 @@ impl AlertDetails {
         format!("{text} {LAW}")
     }
 
-    /// What an alert says about devices that a moderator marked as set up again.
-    fn set_up_again_text(&self) -> Option<String> {
+    /// What an alert about devices set up again, several silent devices or a changed sign-in says before the line about
+    /// the console.
+    fn text_before_sign_in(&self) -> Option<String> {
         match self {
             Self::MissedHeartbeat { set_up_again, .. } => {
                 set_up_again.as_ref().map(SetUpAgainNote::text)
@@ -800,6 +838,11 @@ impl AlertDetails {
                 "{moderator_id} marked it as set up again as {new_device_id}. Vigil cannot check that. The alerts \
                  about the silence go on. If you think that this is wrong, talk to them."
             )),
+            Self::ModeratorSignIn {
+                moderator_id,
+                change,
+                ..
+            } => Some(sign_in_text(moderator_id, *change)),
             _ => None,
         }
     }
@@ -808,7 +851,7 @@ impl AlertDetails {
     const fn general_body(&self) -> Option<&'static str> {
         Some(match self {
             Self::Test => "Someone pressed the test button. Nothing happened on a device.",
-            // This and the next three can arrive days late, so they must stay true.
+            // This and the next four can arrive days late, so they must stay true.
             Self::KeyCheckDue => {
                 "This is a routine reminder about your own signing key, not about a person or a device. Your key \
                  still works. A key that nobody used for months may be gone when it is needed, so please show that you \
@@ -833,6 +876,11 @@ impl AlertDetails {
                 "This is about the server, not about a person or a device. Backups of its database had stopped, and \
                  the server found a new one. You need not do anything."
             }
+            Self::LateModeratorSignIn => {
+                "This alert could not be delivered when it was raised. A moderator's password was changed or recovered, \
+                 or a recovery code was created for them. It is about you or a moderator you share a person with. Sign \
+                 in to the Vigil console to see who it was. If you did not expect this, ask them in person or by phone."
+            }
             _ => return None,
         })
     }
@@ -843,6 +891,26 @@ impl AlertDetails {
             _ => None,
         }
     }
+}
+
+/// What the alert about a changed sign-in says.
+fn sign_in_text(moderator_id: &str, change: SignInChange) -> String {
+    let what = match change {
+        SignInChange::PasswordChanged => "changed their password",
+        SignInChange::RecoveredWithKey => {
+            "set a new password after proving that they have their signing key"
+        }
+        SignInChange::RecoveryCodeCreated => {
+            "can get a new password with a recovery code that whoever runs the server created. It works from 24 \
+             hours after this alert at the earliest, and they can cancel it by changing their password"
+        }
+        SignInChange::RecoveredWithCode => {
+            "got a new password with a recovery code from whoever runs the server"
+        }
+    };
+    format!(
+        "Moderator {moderator_id} {what}. If you did not expect this, ask them in person or by phone."
+    )
 }
 
 /// What the alert about a new device says.
@@ -2128,7 +2196,29 @@ impl AlertDispatcher {
         user_id: &str,
         alert: &AlertMessage,
     ) -> Deliveries {
-        let mut deliveries = self.start_channel_deliveries(origin, db, user_id, alert);
+        let found = Self::user_channels(db, user_id, alert);
+        self.dispatch_to(origin, db, found, alert).await
+    }
+
+    /// Dispatch `alert` as [`Self::dispatch_for_user`] does, to the channels of `moderator_ids`.
+    pub async fn dispatch_for_moderators(
+        &self,
+        db: &Database,
+        moderator_ids: &[String],
+        alert: &AlertMessage,
+    ) -> Deliveries {
+        let found = Self::moderator_channels(db, moderator_ids, alert);
+        self.dispatch_to(Origin::Server, db, found, alert).await
+    }
+
+    async fn dispatch_to(
+        &self,
+        origin: Origin,
+        db: &Database,
+        found: (Vec<AlertChannelRecord>, Vec<(String, String)>),
+        alert: &AlertMessage,
+    ) -> Deliveries {
+        let mut deliveries = self.start_channel_deliveries(origin, db, found, alert);
         deliveries.errors.extend(self.dispatch(alert).await);
         deliveries
     }
@@ -2197,20 +2287,31 @@ impl AlertDispatcher {
                 return (Vec::new(), vec![(user_id.to_owned(), err.to_string())]);
             }
         };
+        let moderator_ids: Vec<String> = assignments.into_iter().map(|a| a.moderator_id).collect();
+        Self::moderator_channels(db, &moderator_ids, alert)
+    }
+
+    /// The enabled channels of `moderator_ids` that `alert` meets the severity of, and for each list that
+    /// could not be read, the moderator and the error.
+    fn moderator_channels(
+        db: &Database,
+        moderator_ids: &[String],
+        alert: &AlertMessage,
+    ) -> (Vec<AlertChannelRecord>, Vec<(String, String)>) {
         let mut errors = Vec::new();
         let mut found = Vec::new();
-        for assignment in assignments {
-            match db.list_alert_channels(&assignment.moderator_id) {
+        for moderator_id in moderator_ids {
+            match db.list_alert_channels(moderator_id) {
                 Ok(channels) => {
                     found.extend(channels.into_iter().filter(|c| c.takes(alert.severity)));
                 }
                 Err(err) => {
                     tracing::error!(
-                        moderator_id = assignment.moderator_id,
+                        moderator_id,
                         error = %err,
                         "failed to load moderator alert channels"
                     );
-                    errors.push((assignment.moderator_id, err.to_string()));
+                    errors.push((moderator_id.clone(), err.to_string()));
                 }
             }
         }
@@ -2239,10 +2340,9 @@ impl AlertDispatcher {
         &self,
         origin: Origin,
         db: &Database,
-        user_id: &str,
+        (channels, errors): (Vec<AlertChannelRecord>, Vec<(String, String)>),
         alert: &AlertMessage,
     ) -> Deliveries {
-        let (channels, errors) = Self::user_channels(db, user_id, alert);
         let mut deliveries = Deliveries {
             errors,
             running: Vec::new(),

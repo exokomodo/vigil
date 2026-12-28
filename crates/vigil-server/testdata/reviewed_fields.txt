@@ -273,10 +273,20 @@ column moderator_assignments.created_at INTEGER clear
 column moderator_assignments.moderator_id TEXT clear
 column moderator_assignments.role TEXT clear
 column moderator_assignments.user_id TEXT clear
+column moderator_recovery_codes.change_id INTEGER clear
+column moderator_recovery_codes.code_hash TEXT clear
+column moderator_recovery_codes.expires_at INTEGER clear
+column moderator_recovery_codes.moderator_id TEXT clear
 column moderator_sessions.created_at INTEGER clear
 column moderator_sessions.expires_at INTEGER clear
 column moderator_sessions.moderator_id TEXT clear
 column moderator_sessions.token_hash TEXT clear
+column moderator_sign_in_changes.announced_at INTEGER clear
+column moderator_sign_in_changes.change_kind TEXT clear
+column moderator_sign_in_changes.changed_at INTEGER clear
+column moderator_sign_in_changes.id INTEGER clear
+column moderator_sign_in_changes.moderator_id TEXT clear
+column moderator_sign_in_changes.proof_hash TEXT clear
 column moderators.created_at INTEGER clear
 column moderators.display_name TEXT clear
 column moderators.email TEXT clear
@@ -567,6 +577,10 @@ field CategoryCoverage.device_id: String
 field CategoryReport.incomplete: Option<BTreeSet<String>>
 field CategoryReport.not_blocked: BTreeSet<String>
 field ChainStart.chain_id: String
+field ChallengeReq.email: String
+field ChallengeResp.challenge: String
+field ChangePasswordReq.current_password: String
+field ChangePasswordReq.new_password: String
 field CheckAntiBypassRequest.dst_host: Option<String>
 field CheckAntiBypassRequest.dst_ip: Option<String>
 field CheckAntiBypassResponse.finding: Option<vigil_core::BypassFinding>
@@ -992,6 +1006,8 @@ field ModeratorRecord.password_hash: String
 field ModeratorRecord.signing_key_id: String
 field ModeratorRecord.signing_pk_b64: String
 field ModeratorReview.moderator: String
+field ModeratorSignInChange.change_kind: String
+field ModeratorSignInChange.display_name: String
 field ModeratorViews.display_name: String
 field NextJournalUploadResponse.journal: String
 field NotedName.allow: String
@@ -1100,6 +1116,14 @@ field QuorumRequestRecord.reason: String
 field QuorumRequestRecord.requested_by: String
 field QuorumRequestRecord.status: String
 field QuorumRequestRecord.user_id: String
+field RecoverWithCodeReq.code: String
+field RecoverWithCodeReq.email: String
+field RecoverWithCodeReq.new_password: String
+field RecoverWithKeyReq.challenge: String
+field RecoverWithKeyReq.new_password: String
+field RecoverWithKeyReq.signature_ed25519: String
+field RecoveryChallenge.challenge_id: String
+field RecoveryChallenge.email: String
 field RedeemOfflineCodeRequest.challenge: String
 field RedeemOfflineCodeRequest.code: String
 field RedeemOfflineCodeRequest.device_id: String

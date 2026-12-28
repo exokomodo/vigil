@@ -26,6 +26,7 @@ use vigil_server::keys::{
 };
 use vigil_server::list_fetch::{FETCH_LISTS_BY_DEFAULT, ListFetcher, spawn_list_fetcher};
 use vigil_server::metrics::{METRICS_TOKEN_ENV, MetricsToken};
+use vigil_server::moderator_password::create_recovery_code;
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::operators::{create_operator, remove_operator};
 use vigil_server::public_address::PublicAddress;
@@ -223,6 +224,17 @@ enum Command {
         person_lost_code: bool,
     },
 
+    /// Create a code with which a moderator who lost both their password and their signing key sets a new
+    /// password, then exit.
+    ///
+    /// The server has to be running: the code starts to work 24 hours after it has alerted the moderator and
+    /// everybody who shares a user with them. The code is printed once and ends after 3 days.
+    CreateRecoveryCode {
+        /// Email address that the moderator signs in with.
+        #[arg(long)]
+        email: String,
+    },
+
     /// Move the database to other keys because its own are lost, then exit. Stop the server first.
     ///
     /// Uses the key file if there is one, and creates it otherwise. Moderators then have to save
@@ -309,6 +321,18 @@ fn run_command(
             };
             end_as_operator(&db, id, statements, now)?;
             println!("Ended {id}. Nothing is deleted for 30 days, or while another hold is on.");
+        }
+        Command::CreateRecoveryCode { email } => {
+            let db = open_used_database(db_path, key_source)?;
+            let code = create_recovery_code(&db, email, now)?;
+            println!("{code}");
+            eprintln!(
+                "Give this code to the moderator in person. They enter it in the console under \
+                 \"Forgot your password?\".\n\
+                 It starts to work 24 hours after the running server has sent alerts about it, and ends \
+                 3 days from now. Until it is used, the moderator can cancel it by changing their \
+                 password. The user and the other moderators can see that you created it."
+            );
         }
         Command::ReplaceLostKeys => match replace_lost_keys(db_path, key_source, now)? {
             Some(done) => println!(

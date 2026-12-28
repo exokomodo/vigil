@@ -737,6 +737,11 @@ fn remaining_calls() -> Vec<Call> {
             "mod/key-checks/answer",
             json!({ "signature": "" }),
         ),
+        call(
+            Method::POST,
+            "mod/password",
+            json!({ "current_password": "", "new_password": "" }),
+        ),
         call(Method::POST, "mod/users", json!({ "display_name": "New" })),
         call(
             Method::PATCH,
@@ -792,7 +797,7 @@ fn remaining_calls() -> Vec<Call> {
     calls
 }
 
-/// The moderator routes that the source registers, apart from the two that need no session.
+/// The moderator routes that the source registers, apart from those that need no session.
 fn registered_routes() -> Vec<String> {
     let sources = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).expect("src");
     let files = sources.map(|entry| entry.expect("entry").path());
@@ -804,11 +809,14 @@ fn registered_routes() -> Vec<String> {
                 .iter()
                 .any(|prefix| text.starts_with(prefix))
         });
-        // Sign-in and sign-up have no session yet, and Apple devices send an enrollment secret.
+        // Sign-in, sign-up and account recovery have no session yet, and Apple devices send an enrollment secret.
         let with_session = quoted.filter(|path| {
             ![
                 "/api/v1/mod/login",
                 "/api/v1/mod/register",
+                "/api/v1/mod/recover/challenge",
+                "/api/v1/mod/recover/key",
+                "/api/v1/mod/recover/code",
                 "/api/v1/mdm/checkin",
                 "/api/v1/mdm/connect",
             ]
