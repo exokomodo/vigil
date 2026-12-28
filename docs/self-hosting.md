@@ -763,6 +763,27 @@ To change only time limits for apps, no text editor is needed. Choose `rules.sig
 Limits for Apps**. The page changes the limits, shows what gets looser and stricter, and gives you a new file and the
 command that signs it. This keeps the end date, so it does not renew the rules. Then rename the two new files as in step 4.
 
+### Check the server's list
+
+An ally who uses the list that the server fetched can check it on their own computer. This needs `vigilctl` and no key:
+
+1. Open the page `/lists` of the server, and save the newest list. The browser calls it `server-lists.blk`.
+2. Make a list from the same sources:
+
+   ```sh
+   vigilctl fetch-lists --out own-lists.blk
+   ```
+
+3. Compare the two. `--policy` takes the signed rules, and refuses the comparison if they name another list:
+
+   ```sh
+   vigilctl compare-lists --list server-lists.blk --own own-lists.blk --policy vigil-rules.signed.json
+   ```
+
+It says for each category how many sites only one of the lists blocks. A few are normal, because the sources change every
+day. It warns if more than a tenth differ, or if the list blocks a place to get help. `--examples 10` names some of the
+sites, which can be explicit.
+
 ## 5. Back up
 
 A backup has two parts, kept in different places:

@@ -1716,6 +1716,53 @@ fn cli_fetch_lists_compiles_a_checked_list_and_prepares_the_policy() {
 }
 
 #[test]
+fn cli_compare_lists_says_what_differs_and_refuses_a_list_that_the_rules_do_not_name() {
+    let dir = unique_temp_dir("compare-lists");
+    let path = |name: &str| dir.join(name).to_str().expect("path utf8").to_owned();
+    let compile = |name: &str, sites: &str| {
+        let text = path(&format!("{name}.txt"));
+        fs::write(&text, sites).expect("write");
+        let (list, input) = (path(name), format!("gambling={text}"));
+        let (printed, _) = run_shown(&["compile-lists", "--input", &input, "--out", &list]);
+        let summary: Value = serde_json::from_str(&printed).expect("summary");
+        let digest = summary["payload_sha256"].as_str().expect("digest");
+        (list, digest.to_owned())
+    };
+    let (theirs, digest) = compile("theirs.blk", "bets.test\nmore.test\n");
+    let (own, own_digest) = compile("own.blk", "bets.test\nmissing.test\n");
+    let rules = path("rules.json");
+    let write_rules = |digest: Option<&str>| {
+        let args = ["init-policy", "--user-id", "usr_01", "--format", "json"];
+        let mut policy: Value = serde_json::from_str(&run_shown(&args).0).expect("policy");
+        policy["categories"] = serde_json::json!({ "deny": ["gambling"] });
+        if let Some(digest) = digest {
+            policy["categories"]["list_bundle_sha256"] = digest.into();
+        }
+        fs::write(&rules, policy.to_string()).expect("write");
+    };
+    let base = ["compare-lists", "--list", &theirs, "--own", &own];
+    let with_rules = [&base[..], &["--policy", &rules]].concat();
+
+    write_rules(Some(&digest));
+    let (text, _) = run_shown(&with_rules);
+    assert!(text.starts_with(&format!("The digest of the list is {digest}\ngambling:\n")));
+    assert!(text.contains("1 of 2 sites of your list are not blocked by the other  WARNING"));
+    assert!(!text.contains("missing.test"), "names are asked for");
+    let (text, _) = run_shown(&[&with_rules[..], &["--examples", "3"]].concat());
+    assert!(text.contains("    missing.test\n") && text.contains("    more.test\n"));
+
+    write_rules(Some(&own_digest));
+    assert_refused(&with_rules, "these rules name another list");
+    write_rules(None);
+    assert_refused(&with_rules, "these rules name no list");
+    assert_refused(
+        &["compare-lists", "--list", &rules, "--own", &own],
+        "is not an intact list",
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_compile_known_sites_makes_a_list_and_says_what_to_expect() {
     use std::fmt::Write as _;
 

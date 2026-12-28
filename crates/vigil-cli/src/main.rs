@@ -1,6 +1,7 @@
 //! `vigilctl` — Operator and Moderator CLI for Vigil.
 
 mod block_choices;
+mod compare_lists;
 mod fetch_lists;
 mod key_command;
 mod known_sites;
@@ -337,6 +338,10 @@ enum Commands {
     /// Download the recommended lists of sites, check them and compile them into one `lists.blk`.
     FetchLists(fetch_lists::FetchLists),
 
+    /// Compare a list that somebody else made, such as the server's, with one that you made. They are never exactly the
+    /// same for long, because the sources change. This says how much they differ in each category.
+    CompareLists(compare_lists::CompareLists),
+
     /// Compile the list of known sites, for rules that block every site that nobody listed, or hide pictures there. Its
     /// digest goes into `unlisted_sites.list_sha256`, or into `safesearch.known_sites_sha256` for pictures only.
     CompileKnownSites(known_sites::CompileKnownSites),
@@ -626,6 +631,7 @@ fn run(cli: Cli) -> Result<(), String> {
         } => cmd_compile_lists(&inputs, &category, &out),
         Commands::Organization(command) => organization::run(&command),
         Commands::FetchLists(args) => fetch_lists::run(&args, unix_now_secs()),
+        Commands::CompareLists(args) => compare_lists::run(&args),
         Commands::CompileKnownSites(args) => known_sites::run(&args, unix_now_secs()),
         Commands::VerifyLists {
             file,

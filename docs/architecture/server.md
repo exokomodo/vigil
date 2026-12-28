@@ -179,7 +179,7 @@ All routes are registered in `build_router` in `api.rs`.
 | --- | --- | --- |
 | Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/rules-renew`, `/operator`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
 | Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles`, `/api/v1/block-choices` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
-| Licences of the lists of sites | `/lists`, `/lists/gpl-3.0.txt`, `/lists/texts/{sha256}` | None, because devices get these lists without anybody signing in. Nothing about a user. The original texts are limited to 30 an hour for each source address |
+| Licences of the lists of sites | `/lists`, `/lists/gpl-3.0.txt`, `/lists/texts/{sha256}`, `/lists/compiled/{sha256}` | None, because devices get these lists without anybody signing in. Nothing about a user. A list that a moderator uploaded is not found there. The original texts and the lists are limited to 30 downloads an hour together for each source address |
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session, or in the same header the setup token of an [organization](#adding-an-organization) |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
@@ -874,6 +874,8 @@ Later rules name a newer list only if somebody signs that, on the [page for rene
   most 104 MB, and 47 MB afterwards. Without the lists it used at most 31 MB.
 - **Licences:** some lists are under the GPL. The page `/lists` has the licence, the credits and the original texts of every
   list that is kept.
+- **Checking the server:** `/lists/compiled/{sha256}` gives anybody the compiled list, and `vigilctl compare-lists` says how
+  it differs from one that the ally [made themselves](../self-hosting.md#check-the-servers-list).
 - **Privacy:** the publishers see the address of the server, and nothing about a user.
 
 #### Who opened a record
