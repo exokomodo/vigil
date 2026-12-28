@@ -97,6 +97,15 @@
             android:theme="@android:style/Theme.DeviceDefault.DayNight"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- Where the user types a code from the ally when there is no network. Only the start screen opens it -->
+        <activity
+            android:name=".VigilOfflineCodeActivity"
+            android:exported="false"
+            android:label="@string/code_title"
+            android:parentActivityName=".VigilUsageAccessActivity"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Enrollment and heartbeats: at each alarm, after a boot and after an update of the app -->
         <receiver
             android:name=".VigilHeartbeatReceiver"

@@ -131,6 +131,7 @@ object VigilNative {
         policyJson: String,
         grantsJson: String = "[]",
         grantUsesJson: String? = null,
+        offlineOpeningJson: String? = null,
         packet: ByteArray,
         query: ByteArray? = null,
         relay: Long? = null,
@@ -148,6 +149,7 @@ object VigilNative {
         req.putOpt("relay", relay)
         req.putOpt("lists_blk_path", listPath)
         req.putOpt("grant_uses", grantUsesJson?.let(::JSONObject))
+        req.putOpt("offline_opening", offlineOpeningJson?.let(::JSONObject))
         return invokeJson(req.toString()) { lib.vigil_ffi_evaluate_dns_packet(it) }
     }
 
@@ -156,6 +158,7 @@ object VigilNative {
         policyJson: String,
         grantsJson: String = "[]",
         grantUsesJson: String? = null,
+        offlineOpeningJson: String? = null,
         payload: ByteArray? = null,
         hostname: String? = null,
         dstIp: String? = null,
@@ -183,6 +186,7 @@ object VigilNative {
         }
         req.putOpt("lists_blk_path", listPath)
         req.putOpt("grant_uses", grantUsesJson?.let(::JSONObject))
+        req.putOpt("offline_opening", offlineOpeningJson?.let(::JSONObject))
         return invokeJson(req.toString()) { lib.vigil_ffi_evaluate_sni(it) }
     }
 
@@ -414,6 +418,7 @@ object VigilNative {
             .put("clock_tampered", now.clockTampered)
         req.putOpt("lists_blk_path", now.listPath)
         req.putOpt("grant_uses", now.grantUsesJson?.let(::JSONObject))
+        req.putOpt("offline_opening", now.offlineOpeningJson?.let(::JSONObject))
         return invokeJson(req.toString()) { lib.vigil_ffi_relay_decide(it) }
     }
 

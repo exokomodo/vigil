@@ -187,6 +187,8 @@ reported() {
   [[ -n ${report} ]] && jq -e "$2" <<<"${report}"
 }
 
+# The test app is behind Vigil's pages for a long time, and Android would stop such an app until somebody opens it again.
+adb shell settings put global cached_apps_freezer disabled
 adb install "${app}" >/dev/null
 adb install "${probe}" >/dev/null
 ok "the app and the test app are installed"
@@ -270,6 +272,24 @@ says "Approved until" || wait_for "the phone says until when" 5 says "Approved u
 wait_for "after the end of the approval the name is blocked again" 90 reported "$(newest_round)" '.denied == "refused"'
 wait_for "the phone says that the time is over" 10 says "The time is over"
 
+step "Open the filter with a code"
+type_code() {
+  echo "$1" >code.new
+  mv code.new code
+}
+type_code "open the page"
+wait_for "the phone shows what to read out to the ally" 30 grep -qxE '([0-9A-Z]{4}-){4}[0-9A-Z]{4}' screen.txt
+challenge=$(grep -xE '([0-9A-Z]{4}-){4}[0-9A-Z]{4}' screen.txt)
+type_code "1-0000-0000"
+wait_for "a wrong code is refused" 30 says "This is not the code"
+before=$(($(newest_round) + 1))
+wait_for "and it opened nothing" 30 reported "${before}" '.denied == "refused"'
+jq -n --arg challenge "${challenge}" '{challenge: $challenge, action: "captive_15m"}' >code-request.json
+type_code "$(api "mod/devices/$(device .id | jq -r .)/offline-code" -d @code-request.json | jq -r .response_code)"
+wait_for "with the code of the ally the name resolves" 30 reported "${before}" '.vpn and .denied == "resolved"'
+arrived "$(newest_round)" "${denied}" || fail "the relay did not carry a connection to the site that the code opened"
+says "It closes again in" || wait_for "the phone says for how long" 10 says "It closes again in"
+
 step "Look at what the phone reported"
 # The heartbeats after the enrollment follow each other for 15 seconds at most. Only an alarm brings one after that.
 wait_for "an alarm brought another heartbeat" 240 device ".last_heartbeat_at > $(($(date +%s) + 30))"
@@ -282,5 +302,8 @@ has_event '.metadata_json | contains("no moderator key is pinned")' || fail "the
 ! has_event '.kind == "VPN_LOCKDOWN_REVOKED" or .kind == "CLOCK_TAMPER" or .kind == "POLICY_ROLLBACK_ATTEMPT"' ||
   fail "the phone reported a lost protection"
 ok "no lock is missing and no protection was lost"
+has_event '.kind == "OFFLINE_UNLOCK_USED" and (.metadata_json | contains("captive_15m"))' ||
+  fail "the ally was not told that a code was used"
+ok "the ally sees that a code was used"
 
 printf '\nAll checks passed in %s s.\n' "${SECONDS}"

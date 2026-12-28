@@ -102,6 +102,9 @@ class VigilUsageAccessActivity : Activity() {
         findViewById<Button>(R.id.ask).setOnClickListener {
             startActivity(Intent(this, VigilAskActivity::class.java))
         }
+        findViewById<Button>(R.id.offline_code).setOnClickListener {
+            startActivity(Intent(this, VigilOfflineCodeActivity::class.java))
+        }
     }
 
     override fun onResume() {
@@ -153,6 +156,7 @@ class VigilUsageAccessActivity : Activity() {
         )
         setNewText(R.id.protection, getString(protection.text))
         show(R.id.ask, protection != VigilProtection.NOT_SET_UP)
+        show(R.id.offline_code, protection != VigilProtection.NOT_SET_UP)
         val contact = VigilHeartbeatReceiver.lastContactUnixSecs(this)?.let {
             val format = DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME
             getString(R.string.status_last_contact, DateUtils.formatDateTime(this, it * 1_000L, format))

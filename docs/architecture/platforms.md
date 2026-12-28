@@ -63,6 +63,8 @@ run proves this, with the real `vigil-server` and `vigilctl`:
 - Two names resolve for the test app before that, through the VPN. When a new policy blocks one of them, only the other one still resolves.
 - [Asking the ally](#asking-the-ally-on-android) works for a whole round. A request that is typed on the phone's page reaches the ally and opens
   nothing. The site opens once the ally signed, the page says until when, and the site is blocked again after that.
+- [A code from the ally](#offline-codes-on-android) works for a whole round. The phone shows what to read out, refuses a wrong code, and opens
+  the blocked site with the code from the server. The ally's list of events says that a code was used.
 - The relay carries TCP connections and UDP of the test app. A TLS connection that names the blocked site does not arrive any more, on
   a port that is not 443. One that names the other site does.
 
@@ -1238,6 +1240,7 @@ cargo build --release -p vigil-daemon
 - `VigilFilterWatch.kt` and `VigilFilterNotice.kt` tell the user when the filter is not running.
 - `VigilStatus.kt` says for the start screen whether the phone is protected and who the ally is.
 - `VigilAsk.kt` and `VigilRequests.kt` let the user [ask the ally](#asking-the-ally-on-android) and show how each request stands.
+- `VigilOfflineCode.kt` and `VigilOfflineCodes.kt` take [a code from the ally](#offline-codes-on-android) when there is no network.
 - `VigilOtherProfiles.kt` reports users and profiles that Vigil does not cover.
 - `VigilAppBlocks.kt` and `VigilAndroidApps.kt` suspend the apps that the policy blocks at every hour.
 - `VigilUnnamedConnections.kt` reports once a day how many connections and UDP flows went to
@@ -1333,6 +1336,23 @@ filter, for a time and with a reason. Rust (`access_request.rs`) checks and make
   be typed in its `xn--` form.
 
 A pause changes nothing about heartbeats and reports.
+
+### Offline codes on Android
+
+"Use a code from your ally" on the start screen leads to a page that needs no network. It shows a challenge of 20 letters and digits to
+read out to the ally, and takes the [code](protocol.md#offline-codes-on-a-phone) that the ally gets for it from the console or `vigilctl`.
+Rust makes the challenge, checks the code and says what it opens.
+
+- **What a code opens is no grant.** The app keeps it in the state of the device, apart from the grants, and nothing that the server
+  says about grants changes it. Rust looks at it again for each decision and after each start of the app.
+- **It ends on time without a clock that the user can set.** The time counts from the moment the code was accepted. After a restart of
+  the phone it is over. Android's count of its starts (`BOOT_COUNT`) tells one start from another. If Android does not give it, no code
+  opens anything.
+- **Websites close at that second for new connections, and open ones are looked at again once a minute.** Apps close with the next check,
+  which comes a minute after the end at most while the phone is awake. The alarm can come later while the phone sleeps.
+- **The ally is told.** `OFFLINE_UNLOCK_USED` is on disk before anything opens, and goes out once there is a network. Heartbeats go on
+  as in any pause.
+- **A challenge stays the same until its code was used**, also after a restart, so the user can close the page during the call.
 
 ### Locks and heartbeats on Android
 

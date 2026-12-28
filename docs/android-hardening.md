@@ -118,7 +118,7 @@ Once `VigilDeviceAdminReceiver.applyTier2HardeningLocks` runs with a pinned key,
 ## 5. End Vigil on the Phone
 
 The locks come off when enough of the [key holders](./architecture/trust-and-keys.md#release) sign a release. With the QR code
-above that takes two people. Otherwise only a factory reset ends Vigil. The app has no screen for offline codes.
+above that takes two people. Otherwise only a factory reset ends Vigil. A code from the ally opens the filter for a day at most and never ends Vigil.
 
 1. The moderator signs the release with `vigilctl sign-release`, another key holder adds a signature with `vigilctl cosign`, and both send it
    to the server. [`trust-and-keys.md`](./architecture/trust-and-keys.md#release) has the steps.

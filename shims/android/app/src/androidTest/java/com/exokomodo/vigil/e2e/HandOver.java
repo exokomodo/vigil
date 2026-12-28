@@ -20,7 +20,8 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * Gives the Vigil app the settings from a QR code the way Android's setup does at its end, which `adb` cannot. Later, when
- * the computer says so, it fills in the app's page for a request to the ally, and tells the computer what the page says.
+ * the computer says so, it fills in the app's pages for a request to the ally and for an offline code, and tells the computer
+ * what they say.
  *
  * It runs in the process of the Vigil app, and never finishes, because Android would end that process with it. It uses the
  * views of the page only, and none of the app's own code.
@@ -57,21 +58,48 @@ public final class HandOver extends Instrumentation {
     }
 
     private void ask(String address) {
-        Activity page = startActivitySync(
-                new Intent()
-                        .setClassName(getTargetContext(), "com.exokomodo.vigil.VigilAskActivity")
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        Activity page = open("VigilAskActivity");
         runOnMainSync(() -> {
             ((EditText) find(page, "address")).setText(address);
             ((EditText) find(page, "reason")).setText("The test needs it");
             find(page, "send").performClick();
         });
-        while (true) {
-            StringBuilder shown = new StringBuilder();
-            runOnMainSync(() -> read(find(page, "list"), shown));
-            exchange("POST /screen", shown.toString());
+        while (exchange("GET /code", "").isEmpty()) {
+            tellWhatStandsIn(find(page, "list"));
             pause();
         }
+        useCodes();
+    }
+
+    /** Type each code that the computer has. The first thing that it says only opens the page. */
+    private void useCodes() {
+        Activity page = open("VigilOfflineCodeActivity");
+        String last = "";
+        while (true) {
+            String code = exchange("GET /code", "");
+            if (code.contains("-") && !code.equals(last)) {
+                last = code;
+                runOnMainSync(() -> {
+                    ((EditText) find(page, "code")).setText(code);
+                    find(page, "use").performClick();
+                });
+            }
+            tellWhatStandsIn(page.findViewById(android.R.id.content));
+            pause();
+        }
+    }
+
+    private void tellWhatStandsIn(View part) {
+        StringBuilder shown = new StringBuilder();
+        runOnMainSync(() -> read(part, shown));
+        exchange("POST /screen", shown.toString());
+    }
+
+    private Activity open(String page) {
+        return startActivitySync(
+                new Intent()
+                        .setClassName(getTargetContext(), "com.exokomodo.vigil." + page)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     private View find(Activity page, String name) {
@@ -79,7 +107,10 @@ public final class HandOver extends Instrumentation {
     }
 
     private static void read(View view, StringBuilder into) {
-        if (view instanceof TextView) into.append(((TextView) view).getText()).append('\n');
+        if (view instanceof TextView) {
+            // Without what only says where a line may break, and nobody can see.
+            into.append(((TextView) view).getText().toString().replace("\u200B", "")).append('\n');
+        }
         if (!(view instanceof ViewGroup)) return;
         ViewGroup group = (ViewGroup) view;
         for (int place = 0; place < group.getChildCount(); place++) read(group.getChildAt(place), into);

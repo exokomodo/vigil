@@ -82,10 +82,18 @@ internal class VigilEventQueue(
      *
      * A new entry of a severity that is not in [EVICTED_FIRST] is on disk before this returns, so it
      * survives the process being killed. Everything else, a repeat that only raises a count
-     * included, is written asynchronously.
+     * included, is written asynchronously, unless it has to be [onDisk].
+     *
+     * Returns whether nothing went wrong that is known by then.
      */
     @Synchronized
-    fun add(kind: String, severity: String, detail: String, metadata: JSONObject? = null) {
+    fun add(
+        kind: String,
+        severity: String,
+        detail: String,
+        metadata: JSONObject? = null,
+        onDisk: Boolean = false,
+    ): Boolean {
         val event = Event(nowUnixSecs(), kind, severity, detail.take(MAX_DETAIL_CHARS), metadata?.toString())
         if (event.unixSecs != currentUnixSecs) {
             currentKeys.clear()
@@ -113,12 +121,14 @@ internal class VigilEventQueue(
         for ((droppedKey, count) in dropped) {
             editor.putLong(droppedKey, prefs.getLong(droppedKey, 0L) + count)
         }
-        if (!isNew || event.severity in EVICTED_FIRST) {
+        if (!onDisk && (!isNew || event.severity in EVICTED_FIRST)) {
             editor.apply()
-        } else if (!editor.commit()) {
-            // Only the log can say so: an event about it would go to the same file.
-            Log.e(LOG_TAG, "Could not store a ${event.severity} ${event.kind} event")
+            return true
         }
+        if (editor.commit()) return true
+        // Only the log can say so: an event about it would go to the same file.
+        Log.e(LOG_TAG, "Could not store a ${event.severity} ${event.kind} event")
+        return false
     }
 
     /**

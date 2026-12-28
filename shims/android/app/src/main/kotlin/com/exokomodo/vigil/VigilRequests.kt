@@ -81,13 +81,17 @@ internal class VigilRequests(
             try {
                 val waits = synchronized(lock) { waiting() } ?: return
                 if (byItself && !waits.optBoolean("try_again", true)) return
-                if (waits.stringOrNull("result") == NO_ANSWER) {
+                var unknownSince: Long? = null
+                if (waits.has(FIRST_TRY)) {
                     val hasArrived = lookFor(waits)
                     if (hasArrived == true) return keep(JSONObject())
-                    // It could reach the ally twice. The user can decide to risk that.
-                    if (hasArrived == null && byItself) return
+                    if (hasArrived == null) {
+                        // It could reach the ally twice. The user can decide to risk that.
+                        if (byItself) return
+                        unknownSince = waits.getLong(FIRST_TRY)
+                    }
                 }
-                sendOnce(waits)
+                sendOnce(waits, unknownSince)
             } catch (failure: Exception) {
                 log("a request was not sent: ${failure.javaClass.simpleName}")
             } catch (failure: LinkageError) {
@@ -96,22 +100,27 @@ internal class VigilRequests(
         }
     }
 
-    private fun sendOnce(waits: JSONObject) {
+    /** [unknownSince] is when the first try was of which nobody knows whether it arrived, if there is one. */
+    private fun sendOnce(waits: JSONObject, unknownSince: Long?) {
         val request = waits.getJSONObject("request")
         // On disk first. If the app ends before the answer, nobody knows whether it arrived.
-        val tried = JSONObject().put("request", request).put("first_try_at", now().trustedNow).put("result", NO_ANSWER)
+        val tried = JSONObject()
+            .put("request", request)
+            .put(FIRST_TRY, unknownSince ?: now().trustedNow)
+            .put("result", NO_ANSWER)
         synchronized(lock) {
             keep(tried)
             isSending = true
         }
         try {
-            settle(tried, request)
+            settle(tried, request, isUnknown = unknownSince != null)
         } finally {
             synchronized(lock) { isSending = false }
         }
     }
 
-    private fun settle(tried: JSONObject, request: JSONObject) {
+    /** [isUnknown] says that an earlier try may have arrived. What became of this one does not change that. */
+    private fun settle(tried: JSONObject, request: JSONObject, isUnknown: Boolean) {
         val reply = send(PATH, request.toString().toByteArray()) ?: VigilReply.NotConnected("not enrolled")
         val answer = reply as? VigilReply.Answer
         val settled = VigilNative.dataOf(
@@ -123,11 +132,10 @@ internal class VigilRequests(
             ),
         )
         if (settled.getString("result") != "sent") {
-            keep(
-                JSONObject(tried.toString())
-                    .put("result", settled.getString("result"))
-                    .put("try_again", settled.getBoolean("try_again")),
-            )
+            val next = JSONObject(tried.toString()).put("try_again", settled.getBoolean("try_again"))
+            if (!isUnknown) next.put("result", settled.getString("result"))
+            if (next.getString("result") != NO_ANSWER) next.remove(FIRST_TRY)
+            keep(next)
             return
         }
         keep(JSONObject())
@@ -197,7 +205,7 @@ internal class VigilRequests(
         val unconfirmed = JSONObject()
             .put("requested_scope", request.getString("requested_scope"))
             .put("requested_ttl_s", request.getLong("requested_ttl_s"))
-            .put("first_try_at", waits.getLong("first_try_at"))
+            .put("first_try_at", waits.getLong(FIRST_TRY))
         return show(list, unconfirmed).getBoolean("has_arrived")
     }
 
@@ -258,6 +266,9 @@ internal class VigilRequests(
     companion object {
         private const val PATH = "/api/v1/access-requests"
         private const val NO_ANSWER = "no_answer"
+
+        /** Trusted time of the first try that may have arrived. Not there if none can have. */
+        private const val FIRST_TRY = "first_try_at"
 
         /** The file is damaged. Rust does not know this one, because it is about this phone. */
         const val UNREADABLE = "unreadable"

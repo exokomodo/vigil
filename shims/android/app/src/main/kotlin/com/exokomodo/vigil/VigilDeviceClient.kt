@@ -62,6 +62,9 @@ internal interface VigilPhoneRelease {
 internal interface VigilDeviceFacts {
     /** Seconds since boot, sleep included. */
     fun monotonicSecs(): Long
+
+    /** Tells this start of the phone from all others. Empty if Android does not say. */
+    fun boot(): String
     fun wallUnixSecs(): Long
     fun deviceName(): String
     fun osVersion(): String
@@ -173,6 +176,19 @@ internal class VigilDeviceClient(
     /** Whether it was reported that the saved uses, or the list of what to report about them, cannot be read. */
     private var usesUnreadable = false
 
+    /** The codes that the ally gives when the server cannot be reached. */
+    val offlineCodes = VigilOfflineCodes(
+        state = { saved.takeUnless { released } },
+        change = ::change,
+        stateLock = stateLock,
+        sinceBoot = { JSONObject().put("boot", facts.boot()).put("secs", facts.monotonicSecs()) },
+        events = events,
+        log = log,
+    )
+
+    /** When the last check of the apps wants the next one, because what opens an app has ended then. */
+    private var checkAppsInSecs: Long? = null
+
     /** Failures since the last good answer. */
     private var failures = 0
 
@@ -227,7 +243,9 @@ internal class VigilDeviceClient(
     /** A minute after the first failure, because the network is often not there yet after a boot. Then longer. */
     private fun retrySecs(): Long {
         failures += 1
-        return (SHORTEST_WAIT_SECS shl (failures - 1).coerceAtMost(3)).coerceAtMost(LONGEST_RETRY_SECS)
+        val wait = (SHORTEST_WAIT_SECS shl (failures - 1).coerceAtMost(3)).coerceAtMost(LONGEST_RETRY_SECS)
+        // Without a connection too, an app has to close in time.
+        return minOf(wait, checkAppsInSecs ?: wait).coerceAtLeast(SHORTEST_WAIT_SECS)
     }
 
     /** Report why the device could not reach its server, once until a heartbeat arrives or the reason changes. */
@@ -489,7 +507,7 @@ internal class VigilDeviceClient(
 
         val policy = VigilRuntimeState.policy()
         // These two first, because they can have something to report.
-        var grantEndsInSecs = appBlocks.check()
+        checkAppsInSecs = appBlocks.check()
         val timeInApps = usage.collect(reading.getLong("trusted_now"))
         val reportedAt = reading.getLong("trusted_now")
         val grantUses = reportGrantUses(reportedAt).takeIf { serverReadsGrantUses }
@@ -575,7 +593,7 @@ internal class VigilDeviceClient(
         if (answered.getBoolean("fetch_grants")) {
             fetchGrants(answered.getLong("trusted_now"))
             // Now, so that a grant opens an app at once. A report about it goes out with another heartbeat.
-            grantEndsInSecs = appBlocks.check()
+            checkAppsInSecs = appBlocks.check()
         }
 
         // A wrong clock must not hold this back. It is the server's time, or later if that was not accepted, so
@@ -589,7 +607,7 @@ internal class VigilDeviceClient(
         val more = if (acknowledged) clockWasSettled || policyChanged || !events.isEmpty() else batch.moreAfterRefusal
         if (more) return null
         val wait = answered.getLong("next_heartbeat_sec")
-        return minOf(wait, grantEndsInSecs ?: wait).coerceAtLeast(SHORTEST_WAIT_SECS)
+        return minOf(wait, checkAppsInSecs ?: wait).coerceAtLeast(SHORTEST_WAIT_SECS)
     }
 
     private fun journalOwner() = VigilJournal.Owner(state().getString("device_id"), state().getString("device_pk_b64"))
@@ -1193,6 +1211,7 @@ internal class VigilDeviceClient(
     private fun hold(state: JSONObject) {
         saved = state
         VigilRuntimeState.useGrantUses(state.optJSONObject("grant_uses"))
+        VigilRuntimeState.useOfflineOpening(offlineCodes.opening())
     }
 
     private fun JSONObject.with(name: String, value: Any): JSONObject = JSONObject(toString()).put(name, value)

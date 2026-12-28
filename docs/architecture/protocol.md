@@ -1220,7 +1220,7 @@ No code releases a device. Code 9 did in earlier versions. It is refused now, an
 ### Offline codes on a phone
 
 `vigil-ffi` offers all of this to the apps: `Challenge::next` for the next challenge, the try that is saved first, the check
-and what the code opens. No app uses it yet.
+and what the code opens. The [Android app](platforms.md#offline-codes-on-android) uses it, and no Apple app does.
 
 What a code opens there is an `OfflineOpening` and not a grant. A phone that is offline may have no confirmed time, so an
 opening does not go by trusted time and counts also when the clock was tampered with.

@@ -177,6 +177,7 @@ private fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA
 internal class TestFacts : VigilDeviceFacts {
     var monotonic = 1_000L
     var wall = Kat.now
+    var bootName = "4"
     var measured = VigilMeasuredHealth(tunnelRunning = true, lockedDown = true, deviceOwnerLocks = true, dnsAnswers = true)
 
     fun pass(secs: Long) {
@@ -185,6 +186,7 @@ internal class TestFacts : VigilDeviceFacts {
     }
 
     override fun monotonicSecs() = monotonic
+    override fun boot() = bootName
     override fun wallUnixSecs() = wall
     override fun deviceName() = "phone"
     override fun osVersion() = "14"
