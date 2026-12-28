@@ -33,8 +33,13 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 /// Time between two looks at what is due.
 const LOOK_EVERY: Duration = Duration::from_secs(3_600);
 
+/// Shortest time between two looks. Only a server without a list looks more often than [`LOOK_EVERY`].
+const LOOK_AT_MOST_EVERY: Duration = Duration::from_secs(60);
+
 const FETCH_EVERY_SECS: u64 = 7 * 86_400;
 const TRY_AGAIN_AFTER_SECS: u64 = 86_400;
+/// The first break after a failure while there is no list. Each further failure doubles it, up to [`TRY_AGAIN_AFTER_SECS`].
+const FIRST_TRY_AGAIN_AFTER_SECS: u64 = 300;
 
 /// Why a source gave no new list. The operator sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -236,14 +241,33 @@ impl ListFetcher {
         outcome
     }
 
+    /// How long to wait before the next look. A server that never had a list looks again when the next try is due.
+    #[must_use]
+    pub fn next_look(&self, state: &AppState) -> Duration {
+        // What cannot be read waits as long as usual, so that a failing database never leads to more requests.
+        if !matches!(state.db.newest_fetched_list(), Ok(None)) {
+            return LOOK_EVERY;
+        }
+        let now = state.clock.now_unix_ts();
+        let mut wait = LOOK_EVERY;
+        for source in self.sources() {
+            if let Ok(Some(past)) = state.db.list_source(&source.id) {
+                let due_in = next_try_at(&past, false, now) - now;
+                wait = wait.min(Duration::from_secs(due_in));
+            }
+        }
+        wait.max(LOOK_AT_MOST_EVERY)
+    }
+
     async fn fetch_and_compile(&self, state: &Arc<AppState>) -> Result<(), ListFetchError> {
+        let has_list = state.db.newest_fetched_list()?.is_some();
         for index in 0..self.sources().len() {
             let source = &self.sources()[index];
             let past = state.db.list_source(&source.id)?;
-            if past
-                .as_ref()
-                .is_some_and(|past| !is_due(past, state.clock.now_unix_ts()))
-            {
+            if past.as_ref().is_some_and(|past| {
+                let now = state.clock.now_unix_ts();
+                next_try_at(past, has_list, now) > now
+            }) {
                 continue;
             }
             let outcome = match self.download(source).await {
@@ -353,7 +377,7 @@ impl ListFetcher {
             let Some(text) = state.db.list_text(&stored.sha256)? else {
                 continue;
             };
-            // Without this source, its categories would be open. So there is no new list, and it is fetched again in a day.
+            // Without this source, its categories would be open. So there is no new list, and it is fetched again later.
             let summary = match compiler.add(source, &text) {
                 Ok(summary) => summary,
                 Err(err) => {
@@ -421,26 +445,38 @@ fn compare_kept(
     Ok(compared)
 }
 
-/// A week after a good answer, and a day after a bad one.
-fn is_due(past: &StoredSource, now: u64) -> bool {
-    let wait = if past.problem.is_some() {
-        TRY_AGAIN_AFTER_SECS
-    } else {
-        FETCH_EVERY_SECS
+/// When a source is due, or `now` if it is due already: a week after a good answer, and a day after a bad one. A server
+/// that has no list yet tries a failed source again sooner.
+pub(crate) fn next_try_at(past: &StoredSource, has_list: bool, now: u64) -> u64 {
+    let wait = match past.problem {
+        None => FETCH_EVERY_SECS,
+        Some(_) if has_list => TRY_AGAIN_AFTER_SECS,
+        Some(_) => {
+            // Nine doublings are more than a day already.
+            let doublings = past.failures.saturating_sub(1).min(9);
+            (FIRST_TRY_AGAIN_AFTER_SECS << doublings).min(TRY_AGAIN_AFTER_SECS)
+        }
     };
     // A time in the future comes from a clock that was wrong.
-    past.tried_at > now || now - past.tried_at >= wait
+    if past.tried_at > now {
+        now
+    } else {
+        past.tried_at.saturating_add(wait).max(now)
+    }
 }
 
 /// Keep the lists up to date until the task is stopped.
 pub fn spawn_list_fetcher(state: Arc<AppState>, fetcher: ListFetcher) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(LOOK_EVERY);
         loop {
-            ticker.tick().await;
-            if let Err(err) = fetcher.fetch_due(&state).await {
-                tracing::error!(error = %err, "the lists of sites could not be renewed");
-            }
+            let wait = match fetcher.fetch_due(&state).await {
+                Ok(()) => fetcher.next_look(&state),
+                Err(err) => {
+                    tracing::error!(error = %err, "the lists of sites could not be renewed");
+                    LOOK_EVERY
+                }
+            };
+            tokio::time::sleep(wait).await;
         }
     })
 }

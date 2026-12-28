@@ -20,7 +20,7 @@ use crate::api::{ApiError, extract_bearer_token, generate_random_token};
 use crate::backups::LastBackupResp;
 use crate::db::{Database, DbError, OperatorAccount, hash_password};
 use crate::keys::create_private_file;
-use crate::list_fetch::{ListFetcher, ListProblem};
+use crate::list_fetch::{ListFetcher, ListProblem, next_try_at};
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome};
 use crate::metrics::{Readiness, readiness};
 use crate::rate_limit::RateLimit;
@@ -299,6 +299,8 @@ struct ListSourceResp {
     fetched_at: Option<u64>,
     /// Why the last attempt failed. Null if it did not, or if there was none.
     problem: Option<ListProblem>,
+    /// From when the server tries again. Null if the last attempt did not fail.
+    next_try_at: Option<u64>,
 }
 
 /// Everything that an operator can see. States, counts, sizes and times of the server itself. A new field must not
@@ -326,6 +328,8 @@ fn list_sources(state: &AppState) -> Result<Option<Vec<ListSourceResp>>, DbError
     let Some(fetcher) = &state.list_fetcher else {
         return Ok(None);
     };
+    let has_list = state.db.newest_fetched_list()?.is_some();
+    let now = state.clock.now_unix_ts();
     let sources = fetcher.sources().iter().map(|source| {
         let stored = state.db.list_source(&source.id)?;
         Ok(ListSourceResp {
@@ -333,6 +337,10 @@ fn list_sources(state: &AppState) -> Result<Option<Vec<ListSourceResp>>, DbError
             fetched_at: stored
                 .as_ref()
                 .and_then(|s| Some(s.text.as_ref()?.fetched_at)),
+            next_try_at: stored
+                .as_ref()
+                .filter(|s| s.problem.is_some())
+                .map(|s| next_try_at(s, has_list, now)),
             problem: stored.and_then(|s| s.problem),
         })
     });

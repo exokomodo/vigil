@@ -6,6 +6,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -14,7 +15,9 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
+use serde_json::{Value, json};
 use tower::ServiceExt;
+use uuid::Uuid;
 use vigil_core::{
     BlocklistRef, ListSource, ListSources, ModeratorKeypair, ServerKeypair, StarterProfileKind,
     build_starter_policy, sign_policy,
@@ -24,6 +27,7 @@ use vigil_server::db::{Database, FetchedList, PolicyRecord};
 use vigil_server::destination::{DestinationPolicy, HostResolver};
 use vigil_server::list_fetch::{ListFetcher, ListProblem};
 use vigil_server::notify::AlertDispatcher;
+use vigil_server::operators::create_operator;
 use vigil_server::{AppState, build_app, generate_master_key};
 
 const T0: u64 = 1_797_600_000;
@@ -126,8 +130,7 @@ impl Harness {
             clock.clone(),
             AlertDispatcher::new(),
         );
-        let allowed = vec![format!("http://{address}").parse().expect("destination")];
-        let fetcher = ListFetcher::new(sources(address), DestinationPolicy::new(allowed));
+        let fetcher = Self::fetcher_of(sources(address), address);
         let state = Arc::new(state.with_list_fetcher(fetcher.clone()));
         Self {
             app: build_app(Arc::clone(&state)),
@@ -137,6 +140,42 @@ impl Harness {
             address,
             fetcher,
         }
+    }
+
+    fn fetcher_of(sources: ListSources, address: SocketAddr) -> ListFetcher {
+        let allowed = vec![format!("http://{address}").parse().expect("destination")];
+        ListFetcher::new(sources, DestinationPolicy::new(allowed))
+    }
+
+    /// What `/api/v1/operator/status` answers an operator.
+    async fn operator_status(&self) -> Value {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let file = directory.path().join("password");
+        let name = Uuid::new_v4().simple().to_string();
+        create_operator(&self.state.db, &name, &file, T0).expect("operator");
+        let password = std::fs::read_to_string(file).expect("password file");
+        let body = json!({ "name": name, "password": password.trim() });
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/operator/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let answer = self.json(request).await;
+        let token = answer["token"].as_str().expect("token");
+        let request = Request::builder()
+            .uri("/api/v1/operator/status")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("request");
+        self.json(request).await
+    }
+
+    async fn json(&self, request: Request<Body>) -> Value {
+        let response = self.app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await;
+        serde_json::from_slice(&body.expect("body")).expect("json")
     }
 
     async fn fetch(&self) {
@@ -569,4 +608,102 @@ async fn whoever_gets_a_list_can_read_its_licences_and_save_the_original_texts()
     assert_eq!(h.get(&text).await.0, StatusCode::TOO_MANY_REQUESTS);
     h.clock.advance(3_600);
     assert_eq!(h.get(&text).await.0, StatusCode::OK);
+}
+
+/// Both sources fail, so there is no list.
+async fn without_a_list() -> Harness {
+    let h = Harness::new().await;
+    for name in ["adult", "bets"] {
+        h.site
+            .set(name, Answer::Status(StatusCode::INTERNAL_SERVER_ERROR));
+    }
+    h.fetch().await;
+    assert_eq!(h.state.db.newest_fetched_list().expect("db"), None);
+    h
+}
+
+fn secs(secs: u64) -> Duration {
+    Duration::from_secs(secs)
+}
+
+#[tokio::test]
+async fn without_a_list_a_failed_fetch_is_tried_again_after_growing_breaks_up_to_a_day() {
+    let h = without_a_list().await;
+    assert_eq!(h.requests(), 2);
+    let breaks = [
+        300, 600, 1_200, 2_400, 4_800, 9_600, 19_200, 38_400, 76_800, DAY, DAY, DAY,
+    ];
+    for (round, wait) in breaks.into_iter().enumerate() {
+        // The fetcher of a server that started again knows no more than the database, and waits the same.
+        let restarted = Harness::fetcher_of(sources(h.address), h.address);
+        let before = h.requests();
+        assert_eq!(
+            restarted.next_look(&h.state),
+            secs(wait.min(3_600)),
+            "{round}"
+        );
+        h.clock.advance(wait - 1);
+        restarted.fetch_due(&h.state).await.expect("fetch");
+        assert_eq!(h.requests(), before, "{round}");
+        assert_eq!(restarted.next_look(&h.state), secs(60), "{round}");
+        h.clock.advance(1);
+        restarted.fetch_due(&h.state).await.expect("fetch");
+        assert_eq!(h.requests(), before + 2, "{round}");
+    }
+}
+
+#[tokio::test]
+async fn once_there_is_a_list_the_usual_waits_count_again() {
+    let h = without_a_list().await;
+    h.clock.advance(300);
+    h.site.text("adult", ADULT);
+    h.fetch().await;
+    assert_eq!(h.blocks(["adult.test"]), [true]);
+    assert_eq!(h.requests(), 4);
+    assert_eq!(h.fetcher.next_look(&h.state), secs(3_600));
+
+    // The source that still fails waits a day now, each time.
+    for requests in [5, 6] {
+        h.clock.advance(DAY - 1);
+        h.fetch().await;
+        assert_eq!(h.requests(), requests - 1);
+        h.clock.advance(1);
+        h.fetch().await;
+        assert_eq!(h.requests(), requests);
+    }
+
+    // The other one waits a week, and its failures are not counted any more.
+    let adult = h.state.db.list_source("adult").expect("db").expect("tried");
+    assert_eq!((adult.failures, adult.problem), (0, None));
+    h.clock.advance(5 * DAY - 1);
+    h.fetch().await;
+    assert_eq!(h.requests(), 7);
+    h.clock.advance(1);
+    h.fetch().await;
+    assert_eq!(h.requests(), 8);
+}
+
+#[tokio::test]
+async fn the_operator_sees_the_failed_try_and_when_the_next_one_is() {
+    let h = without_a_list().await;
+    let next = async |h: &Harness| {
+        let status = h.operator_status().await;
+        let sources = status["list_sources"].as_array().expect("sources");
+        assert_eq!(sources[0]["problem"], "bad_answer");
+        sources[0]["next_try_at"].as_u64().expect("a time")
+    };
+    assert_eq!(next(&h).await, T0 + 300);
+    h.clock.advance(300);
+    h.fetch().await;
+    assert_eq!(next(&h).await, T0 + 300 + 600);
+
+    // One that is overdue is due now.
+    h.clock.advance(700);
+    assert_eq!(next(&h).await, T0 + 1_000);
+
+    h.site.text("adult", ADULT);
+    h.fetch().await;
+    let status = h.operator_status().await;
+    assert_eq!(status["list_sources"][0]["next_try_at"], Value::Null);
+    assert_eq!(status["list_sources"][1]["next_try_at"], T0 + 1_000 + DAY);
 }

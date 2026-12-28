@@ -16,7 +16,7 @@ function status(overrides = {}) {
     database_bytes: 25_400_000,
     alerts: { delivered: 3, failed: 0, dropped: 0, waiting: 1 },
     last_backup: { state: "recent", made_at: NOW - 3600 },
-    list_sources: [{ id: "bets", fetched_at: NOW - 3600, problem: null }],
+    list_sources: [{ id: "bets", fetched_at: NOW - 3600, problem: null, next_try_at: null }],
     list_made_at: NOW - 3000,
     list_remake_failed: false,
     ...overrides,
@@ -64,16 +64,18 @@ test("a list that is old, missing or not fetched is said", () => {
   const turnedOff = line("Lists of sites", { list_sources: null, list_made_at: NOW - 86_400 });
   assert.match(turnedOff.text, /The one from 17 Dec 2026.* stays in use and gets old/);
   const good = { id: "bets", fetched_at: NOW, problem: null };
-  const old = { id: "adult", fetched_at: NOW - 86_400, problem: "unreachable" };
+  const old = { id: "adult", fetched_at: NOW - 86_400, problem: "unreachable", next_try_at: NOW + 300 };
   const never = { id: "social", fetched_at: null, problem: null };
   assert.equal(lists([good]).badge, undefined);
   const { text, badge } = lists([good, old, never]);
   assert.equal(badge.tone, "warn");
   assert.match(text, /17 Dec 2026/);
-  assert.match(text, /Never fetched: social\. adult was not renewed: it did not answer\./);
-  const failed = lists([{ ...never, problem: "unreachable" }]);
+  assert.match(text, /Never fetched: social\. adult was not renewed: it did not answer\. The server tries again after 18 Dec 2026/);
+  const failed = lists([{ ...never, problem: "unreachable", next_try_at: null }]);
   assert.equal(failed.badge.word, "None fetched");
   assert.match(failed.text, /None yet\. social was not renewed: it did not answer/);
+  assert.match(failed.text, /When the server tries again is unknown\./);
+  assert.match(lists([{ ...old, next_try_at: NOW }]).text, /tries again soon\./);
   assert.equal(lists([never]).text, "None yet.");
   assert.deepEqual(lists([never]).badge, { tone: "warn", word: "Unknown" });
   assert.match(lists([{ ...old, problem: "a later word" }]).text, /the reason is unknown/);
