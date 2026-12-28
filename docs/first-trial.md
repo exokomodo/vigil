@@ -1,0 +1,339 @@
+# The First Thirty Days: a Checklist
+
+This page is for two people who want to try Vigil for thirty days on a real Linux computer. You need not have read
+anything else first. It says what to agree on, what to set up, what to try each week and what should happen.
+
+- **The user** is the person whose computer is filtered.
+- **The ally** signs the rules, is told when protection stops, and approves requests. The console and the other pages
+  also say *moderator*.
+- **The operator** keeps the server running. The ally can be the operator. **The user must not be**: whoever runs the
+  server can stop the alerts.
+
+**Nobody has done this yet.** Most single steps were tried in containers, not on real computers over days.
+[Steps nobody has tried](#steps-nobody-has-tried) lists what is new. Do not begin on a computer that somebody needs for
+work the next morning.
+
+Read sections 1 and 2 together **before you install anything**.
+
+## 1. The way back
+
+With Vigil, the computer asks a program of Vigil for the address of every website. If that program stops or
+fails, **no website opens at all**. This section gets the computer online again.
+
+Print it, or save it on a phone. You cannot open this page on a computer without internet.
+
+**The user cannot do this alone.** It needs the administrator password, which the ally holds. Agree now how the ally
+helps on a bad day: in person, or by reading the password out over the phone and changing it afterwards.
+
+### First, look
+
+Press Ctrl+Alt+F3 for a text screen, and sign in with the administrator account. Ctrl+Alt+F1 or F2 goes back to the
+desktop. If you signed in as `root`, leave out `sudo` below.
+
+```sh
+sudo systemctl status vigil-daemon
+sudo journalctl -u vigil-daemon -n 50
+```
+
+Often a restart is enough:
+
+```sh
+sudo systemctl restart vigil-daemon
+```
+
+If only some sites fail, the filter works and the rules block them. If all sites fail right after new rules arrived,
+the list of sites may still be missing. Wait a minute, then read the second command's output again.
+
+### Then, take Vigil out of the way
+
+Do the steps in this order. If you remove the firewall rules first, Vigil puts them back.
+
+1. Stop Vigil, and keep it from starting with the computer:
+
+   ```sh
+   sudo systemctl disable --now vigil-daemon.service
+   ```
+
+2. Remove its firewall rules. They stay when Vigil stops. "No such file or directory" means that they are gone already:
+
+   ```sh
+   sudo nft delete table inet vigil
+   ```
+
+3. Unlock the file that says whom to ask for addresses, and put the earlier one back:
+
+   ```sh
+   sudo chattr -i /etc/resolv.conf
+   sudo ls -l /etc/vigil/resolv.conf.before
+   sudo cp -P --remove-destination /etc/vigil/resolv.conf.before /etc/resolv.conf
+   ```
+
+   If the second command finds no file, write a new one instead of the third. `9.9.9.9` is a public service. Your
+   router's address works too:
+
+   ```sh
+   echo "nameserver 9.9.9.9" | sudo tee /etc/resolv.conf
+   ```
+
+   If you set this in NetworkManager or `systemd-resolved` during the setup, change it back there.
+
+4. Open a website. If it still fails, restart the computer and try once more. If it fails then too, the cause is
+   probably not Vigil.
+
+**This is a break, not the end.** Vigil keeps its files, and the ally gets an alert that the computer is missing, once a
+day until it reports again. That is intended. Do not delete anything in `/var/lib/vigil`: it is how the server knows this
+computer.
+
+**To go on after the repair**, as administrator:
+
+```sh
+sudo systemctl enable --now vigil-daemon.service
+sudo rm /etc/resolv.conf
+printf "nameserver 127.0.0.1\noptions edns0\n" | sudo tee /etc/resolv.conf
+sudo chattr +i /etc/resolv.conf
+```
+
+The console should show the computer as reporting again within 15 minutes, with the silent time under **Silent Periods**.
+
+**Practise this once on the first day**, while you sit together: out, open a website, and in again.
+
+## 2. Who holds what
+
+Fill this in before you start. Nobody can reset the things marked with a star.
+
+| What | Who holds it | Why it matters |
+| --- | --- | --- |
+| Administrator password of the user's computer | The ally, and a copy in a sealed envelope with somebody you can both reach | Without it nobody can do section 1 |
+| Password for the disk, if it is encrypted, and for the computer's own settings (BIOS) | The user knows the first one. The ally keeps the second | The computer does not start without the first |
+| Ally's signing key ★ | The ally only, in a password manager or on paper, in two places | It signs rules, approvals and releases. A lost key cannot be replaced yet ([#71](https://github.com/exokomodo/vigil/issues/71)) |
+| Ally's password for the console ★ | The ally's password manager | It cannot be changed or reset yet ([#283](https://github.com/exokomodo/vigil/issues/283)) |
+| Two more signing keys ★ | Two other people you trust, each with an account on the server | See below |
+| Administrator password of the server | The operator, never the user | Whoever has it can stop the alerts and read most records |
+| The server's key file and the password of the backups | The operator, in a password manager, not beside the backups | A backup is of little use without them |
+
+**Three key holders, not one.** It takes two signatures to release a computer for good. The computer learns whose keys
+count when it is set up. With only one key holder you cannot release it, and adding another later takes at least 14 days.
+With three, one lost key does no harm. The other two only have to be reachable at the end.
+
+### So that nobody locks themselves out
+
+Do these in this order on the user's computer:
+
+- [ ] Make a backup of the user's own files.
+- [ ] Give the computer an administrator that is not the user's own account: a password for `root` (`sudo passwd root`), or a
+      second account with `sudo`. The ally types the password.
+- [ ] **Sign in with it on the text screen** (Ctrl+Alt+F3) and run `sudo true`, or sign in as `root`. Do not go on
+      before this works.
+- [ ] Put the copy in the envelope, and check that it is the right one.
+- [ ] Only now take the administrator rights away from the user's account.
+- [ ] Restart, and check that both accounts can still sign in.
+
+### Agree on this, in writing
+
+- [ ] **The user can end the trial at any time, without giving a reason.** The ally and a second key holder then sign the
+      release the same day. The user cannot leave alone yet
+      ([#29](https://github.com/exokomodo/vigil/issues/29)), so this promise has to come from people.
+- [ ] What gets blocked, and which app may be closed in the test.
+- [ ] What the ally does after an alert: ask first, and assume nothing. Many alerts in a trial are the software's fault.
+- [ ] When you talk each week, for example on Sunday evening.
+- [ ] Who can read what. The operator can read most of what the server stores.
+      [Private data](./architecture/private-data.md) has the list.
+
+## 3. What you need
+
+- **The user's computer**, with Debian 13, Ubuntu 24.04, Fedora or Arch Linux. Other systems are not ready:
+  [section 8](#8-what-does-not-work-yet).
+- **A computer that stays on** for the server, a domain name, and the ports 80 and 443 open to it.
+- **The ally's own computer**, with `vigilctl`, the program that signs. A phone for the alerts.
+- **A build of the current `main` branch.** There is no release to use yet. **Do not use 0.2.0.** Build the packages with
+  `make build/deb/server` and `make build/deb`, or the ones for your system, from the same commit. Write the commit down:
+
+  ```sh
+  git rev-parse HEAD
+  ```
+
+- **An afternoon together** for the setup, and about half an hour each week.
+
+## 4. Set it up, in this order
+
+The two guides have the commands. Tick a line only when you saw the last column yourself.
+
+| | Step | Guide | How you know that it worked |
+| --- | --- | --- | --- |
+| ☐ | Install the server and save its keys | [Install](./self-hosting.md#1-install-the-server) | The key file is in the password manager |
+| ☐ | Domain and certificate | [HTTPS](./self-hosting.md#2-put-https-in-front) | A phone on mobile data opens the console, without a warning |
+| ☐ | The ally's account and key | [First moderator](./self-hosting.md#3-register-the-first-moderator) | The ally signs out and in again with the saved password |
+| ☐ | The user, and how alerts reach the ally | [Person and alerts](./self-hosting.md#add-the-protected-person-and-an-alert-channel) | A test alert appears on the ally's phone. Choose the setting `INFO`, or requests do not arrive |
+| ☐ | The two other key holders | [Second moderator](./self-hosting.md#add-a-second-moderator) | Both can sign in, and have a role for the user |
+| ☐ | The first rules, with the test site below | [First rules](./self-hosting.md#4-publish-the-first-rules) | The console shows them in plain words |
+| ☐ | Backups | [Back up](./self-hosting.md#5-back-up) | There is a file, a copy on another computer, and a [log checkpoint](./self-hosting.md#save-a-log-checkpoint) |
+| ☐ | Section 2 of this page: passwords and rights | [Accounts](./linux-hardening.md#1-threat-posture--account-separation-mandatory-for-tier-2) | The user's account can no longer use `sudo` |
+| ☐ | Vigil on the user's computer, with all three keys | [Install the daemon](./linux-hardening.md#2-install-the-daemon) | **Is Protection Working?** in the console says yes |
+| ☐ | Send the computer's lookups through Vigil | [System DNS](./linux-hardening.md#4-point-system-dns-to-127001--lock-browser-doh) | Ordinary sites open, and the test site does not |
+| ☐ | Practise the way back | [Section 1](#1-the-way-back) | You were out, and in again |
+
+The browser extension is optional. It filters searches and single pages, and is installed by hand. Leave it out in the
+first week, so that you know which part causes a problem.
+
+**The test site.** Never test with a site that is really a problem for the user. `example.net` exists for tests and
+holds nothing. In the file with the rules, put it into `deny` under `domains`, as `"*.example.net"`.
+
+**Nights.** With the profile `standard` the ally gets an alert after 4 hours of silence. **A computer that is off or asleep
+all night therefore causes an alert every night.** Vigil cannot tell a night from somebody switching it off. Decide
+together:
+
+- leave the computer on at night, or
+- sign a longer time. Set `heartbeat_grace_sec` in the rules to `43200`, which is 12 hours. The ally then also hears
+  12 hours later when something is really wrong.
+
+## 5. What to try each week
+
+Write down what happened each time, also when it went well. "Up to 15 minutes" is the time between two reports of the
+computer.
+
+### Week 1: does it hold still?
+
+| | Try this | This should happen |
+| --- | --- | --- |
+| ☐ | The user opens `https://example.net` | The browser says that it cannot find the site. Other sites open as before |
+| ☐ | The user works as usual for some days: mail, video calls, printer, games | Nothing breaks. If something does, write it down. This is the most useful part of the trial |
+| ☐ | Restart the computer | Sites open again without any help. The ally may see an event that Vigil was restarted |
+| ☐ | Try the [checks for the user](./linux-hardening.md#6-adversarial-verification-checklist-run-as-protected-user), except those about a release or for the ally | Each does what the table there says. The ally sees some of them as events |
+| ☐ | The ally looks at the console once | **Is Protection Working?** says yes. If `sudo` is installed, the level says "Standard". That is known |
+
+### Week 2: asking and answering
+
+| | Try this | This should happen |
+| --- | --- | --- |
+| ☐ | **Approval.** The ally makes a code under **Create Sign-In Code**. The user signs in with it within 15 minutes and asks for `example.net` for 15 minutes under **Ask for Access** | The ally's phone shows that there is a request, not what for |
+| ☐ | The ally opens the request, runs the command that is shown, and pastes the answer | The site opens for the user after up to 15 minutes. The user's page says whether the computer has the approval |
+| ☐ | Wait until the time is over | The site is blocked again, a minute or so later. A page that is still open may stay |
+| ☐ | The user asks again and the ally says no | The user sees the answer. The site stays blocked |
+| ☐ | **Pause.** The ally pauses the filter for 15 minutes, as below | `example.net` opens. The computer goes on reporting. Afterwards the site is blocked again |
+
+There is no button for a pause yet. The ally first
+[signs in on the command line](./self-hosting.md#sign-in-on-the-command-line), then finds the computer's ID with the first
+command and puts it into the second line:
+
+```bash
+api /api/v1/mod/devices | jq -r '.[] | "\(.id)  \(.name)"'
+DEVICE_ID=dev_...
+vigilctl sign-grant --device-id "$DEVICE_ID" --scope pause_all --ttl-secs 900 \
+  --reason "Trial: a pause of 15 minutes" --key signing-key.txt --out pause.json
+api "/api/v1/mod/devices/$DEVICE_ID/grants" -d @pause.json | jq
+```
+
+The 15 minutes run from the moment of signing, and the computer may take that long to hear of it. If you see nothing, use
+`1800`.
+
+### Week 3: an app, a day off and new rules
+
+| | Try this | This should happen |
+| --- | --- | --- |
+| ☐ | **New rules.** The ally [renews the rules](./self-hosting.md#change-or-renew-the-rules), and adds `"*.example.org"` and an app to close, as below | The console says what gets stricter. After up to 15 minutes the computer shows the new version, and `example.org` is blocked |
+| ☐ | **An app that closes.** The user opens that app, with nothing unsaved in it | It closes within about half a minute. If you set up notices, a message says so. The ally sees it under **Apps That Vigil Closes** |
+| ☐ | Let the app run while the ally publishes rules that name it | With notices set up: a message, then it closes after a minute. Without: it stays open until it is closed and opened again |
+| ☐ | **A day off.** Switch the computer off for 24 hours | The ally gets an alert that the computer is missing, after 4 hours or the time you chose, and again each day |
+| ☐ | Switch it on again | It reports by itself. **Silent Periods** keeps the time, with a likely cause |
+
+**The app.** Choose a harmless one, such as the calculator, and close it before you read on. Vigil needs the name of the
+program, which is not always the name in the menu. The ally adds it to the rules with `vigilctl block --app`;
+`vigilctl block --help` shows how. On most modern desktops (Wayland), first set up
+[screen time in the session](./linux-hardening.md#screen-time-in-a-wayland-session), or Vigil does not know which app is
+open. [Notices](./linux-hardening.md#notices-before-an-app-closes) are a second step. **Closing an app can lose unsaved
+work.** Vigil does not save anything first.
+
+### Week 4: care, and the end
+
+| | Try this | This should happen |
+| --- | --- | --- |
+| ☐ | **Update.** Make a backup. Build the newest `main`, and update [in this order](./upgrades.md#upgrade-order): server, `vigilctl`, the user's computer | The computer goes on as the same one, with the same rules. The ally gets an alert that Vigil was restarted |
+| ☐ | **Restore.** [Practise it](./self-hosting.md#6-practise-a-restore) with the newest backup | The two checks print `"valid": true` and `"status": "ok"`. The real server is not disturbed. For the first check you need the [log checkpoint](./self-hosting.md#save-a-log-checkpoint) from before that backup |
+| ☐ | Answer the [questions at the end](#at-the-end) | |
+| ☐ | **Release**, on the last day. The ally and a second key holder [sign it](./self-hosting.md#release-a-device) | After up to 15 minutes the console shows **Released**. `example.net` opens, and sites still open after a restart |
+
+Two builds of `main` can have the same version number. The package manager may then say that there is nothing to do. On
+Debian and Ubuntu use `sudo apt install --reinstall ./file.deb`, and on Fedora `sudo dnf reinstall ./file.rpm`.
+
+If you want to go on after the thirty days, release the computer all the same if you can, and set it up again. The release
+is the step you have to rely on, so it should not be the one that nobody tried.
+
+## 6. Write down every snag
+
+A snag is anything that surprised you, took too long, or needed a second try. Write it down **the same day**. Both of you
+keep a table:
+
+| Day | Who | What I wanted | What happened | Minutes lost | Solved by |
+| --- | --- | --- | --- | --- | --- |
+| 3 | User | Print a page | The printer was not found | 20 | Not yet |
+| | | | | | |
+| | | | | | |
+
+Each week, go through it together. Whatever is Vigil's fault becomes [an issue](https://github.com/exokomodo/vigil/issues).
+Two rules for that:
+
+- **An issue is public. Name no person, site or app**, and paste no logs or pictures that show one.
+- **If you found a way around the filter, do not write an issue.** Tell us [privately](../SECURITY.md).
+
+## 7. Stop at any time
+
+- **For a moment:** ask for a pause, as in week 2.
+- **For good:** the ally and a second key holder [release the computer](./self-hosting.md#release-a-device). That puts the
+  settings back. Then remove the package, as the [Linux guide](./linux-hardening.md#7-after-a-release) says. Otherwise Vigil
+  is started again with the computer and fills the log
+  ([#293](https://github.com/exokomodo/vigil/issues/293)). It filters nothing any more.
+- **If something is broken**, or the server is gone: [section 1](#1-the-way-back), as administrator. The computer works
+  again, but the server goes on calling it missing until it is released.
+
+Afterwards give the user their administrator rights back, and change the password that was in the envelope. Decide together
+what happens to the server's records and backups.
+
+## 8. What does not work yet
+
+- **Only Linux.** On a Mac, on Windows and on an iPhone, Vigil filters nothing. The Android app has only run in an
+  emulator, and there is no way to install it for daily use
+  ([#576](https://github.com/exokomodo/vigil/issues/576)).
+- **The user has no way out alone** ([#29](https://github.com/exokomodo/vigil/issues/29)).
+- **No password can be changed, and no lost key replaced** ([#283](https://github.com/exokomodo/vigil/issues/283),
+  [#71](https://github.com/exokomodo/vigil/issues/71)).
+- **There is no button for a pause**, and no place on the computer for the offline codes that the console can make.
+- **A computer with `sudo` always shows the level "Standard"**, even if the user has no rights
+  ([#630](https://github.com/exokomodo/vigil/issues/630)).
+- **Time limits for social media and video** count no Linux app
+  ([#291](https://github.com/exokomodo/vigil/issues/291)). Limits for an app that you name do work.
+- **The browser extension is in no store**, and has to be installed by hand
+  ([#202](https://github.com/exokomodo/vigil/issues/202)).
+- **A computer that is set up a second time** gets a second entry. The old one stays in the console as missing. The ally
+  can mark it as set up again ([#594](https://github.com/exokomodo/vigil/issues/594)).
+
+The [list of features](./architecture/features.md) has everything else.
+
+## Steps nobody has tried
+
+These are new. Expect the first snags here, and write them down even if they work.
+
+- **Section 1 as it is written.** It follows from how Vigil works, but nobody has run it from start to end. That is one
+  more reason to practise it on the first day.
+- A server with a real domain name and a real certificate, and a computer that reaches it over the internet.
+- Alerts through the real ntfy service, and through a mail account with a password.
+- The server guide together with the server's packages, and any of this by people who did not build Vigil.
+- Closing an app, and the notices before it, on a real desktop. Tests use stand-ins for the desktops.
+- A computer that sleeps, moves between networks and is off for a day. In tests, silence lasted minutes.
+- The login page of a café or a hotel. It may not open while Vigil filters.
+- Thirty days in a row, of anything.
+
+## At the end
+
+Both answer alone first, then compare:
+
+1. Would you go on using it? Why, or why not?
+2. What was the worst moment?
+3. What did you stop doing, or do elsewhere, because of Vigil?
+4. Did an alert ever say something false, or say nothing when it should have?
+5. Would you hand this page to a friend? What would you have to explain?
+
+Write the answers into [#639](https://github.com/exokomodo/vigil/issues/639), without names, sites or apps.
+
+## License
+
+This documentation is dedicated to the public domain by **ExoKomodo (2026)** under **[CC0 1.0 Universal](../data/LICENSE)** (`CC0-1.0`).
