@@ -1,0 +1,38 @@
+{
+  "about": "The pauses that the page at /pause-sign signs. The key is public, so never use it.",
+  "device_id": "dev_laptop",
+  "key_id": "modkey_ELpoLIrRNROXHotW",
+  "key_text": "vigil_mod_v1_248H248H248H248H248H248H248H248H248H248H248H248H248T6H4J28",
+  "moderator_id": "mod_ally",
+  "now": 1797600000,
+  "random": "00ff00ff00ff00ff",
+  "signed": [
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"device_id\":\"dev_laptop\",\"expires_at\":1797600900,\"grant_id\":\"grt_1797600000_00ff00ff00ff00ff\",\"issued_by_moderator_id\":\"mod_ally\",\"not_before\":1797600000,\"reason\":\"A download\",\"scope\":{\"type\":\"pause_filtering\"},\"single_use\":false}",
+        "signature_ed25519": "2OoYVLBbvuS5bY005bwJ80aTXvKYqpF3Y6WgXBNFOvSBjpjXc5NFYW96Q-R-oW4yKU0f52KrV1QIfgJOGyrXBg"
+      },
+      "reason": "A download",
+      "seconds": 900
+    },
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"device_id\":\"dev_laptop\",\"expires_at\":1797601800,\"grant_id\":\"grt_1797600000_00ff00ff00ff00ff\",\"issued_by_moderator_id\":\"mod_ally\",\"not_before\":1797600000,\"reason\":\"Sam's \\\"big\\\" file: 4 GB \\\\ <b> ø 🙂\",\"scope\":{\"type\":\"pause_filtering\"},\"single_use\":false}",
+        "signature_ed25519": "rR_qIrMGR4hPvOLzRziyxvQDLaC-DVGwsIIPKS6VmDPCVaGyxnEvGSmyt2rPoHz5AO74RXVqc73Hjdg7V_bKCQ"
+      },
+      "reason": "Sam's \"big\" file: 4 GB \\ <b> ø 🙂",
+      "seconds": 1800
+    },
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"device_id\":\"dev_laptop\",\"expires_at\":1797603600,\"grant_id\":\"grt_1797600000_00ff00ff00ff00ff\",\"issued_by_moderator_id\":\"mod_ally\",\"not_before\":1797600000,\"reason\":\"学校\",\"scope\":{\"type\":\"pause_filtering\"},\"single_use\":false}",
+        "signature_ed25519": "InfH66keO5STnLWDD2fOelv5U5P-YpytUY-u55ecgZ7vyxsAXlsQtThdZQsJtEA4lndmRX9upKOJJ-IJ-EB9Ag"
+      },
+      "reason": "学校",
+      "seconds": 3600
+    }
+  ]
+}

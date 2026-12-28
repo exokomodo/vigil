@@ -77,7 +77,7 @@ test("a pause is sent as it was signed, after the moderator confirmed it", async
 test("anything but a running pause of this device is refused and not sent", async () => {
   for (const [pasted, problem, words] of [
     ["", "empty", /signed pause first/],
-    ["hello", "not_a_grant", /not a signed grant/],
+    ["hello", "not_a_grant", /not a signed pause/],
     [signedPause({ device_id: "dev_other" }), "other_device", /another device/],
     [signedPause({ scope: { type: "unenroll" } }), "other_scope", /not a pause/],
     [signedPause({ scope: { type: "travel_window" } }), "other_scope", /not a pause/],

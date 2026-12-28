@@ -5,7 +5,6 @@ import fs from "node:fs";
 import { KeyTextError } from "../dist/key-text.js";
 import { readRules } from "../dist/publish-rules.js";
 import {
-  canonicalJson,
   closesDeniedApps,
   firstRules,
   hasHours,
@@ -16,6 +15,7 @@ import {
   withChoices,
   withList,
 } from "../dist/starter-rules.js";
+import { canonicalJson } from "../dist/signing.js";
 
 const known = JSON.parse(
   fs.readFileSync(new URL("../../crates/vigil-server/testdata/starter_rules_kat.json", import.meta.url), "utf8")

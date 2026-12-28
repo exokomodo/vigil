@@ -181,16 +181,22 @@ export function setupKeyChecks(page: KeyChecksConsole, onProven: () => void) {
     command.textContent = "";
   }
 
-  async function show(): Promise<void> {
+  /** Shows the last proof. Gives the ID of the moderator's key, null if it is not known, or nothing if a later load began. */
+  async function show(): Promise<string | null | undefined> {
     startButton.disabled = false;
     const load = ++latestLoad;
     let html: string;
+    let keyId: string | null = null;
     try {
-      html = proofHtml(await page.request<KeyProof>(OWN));
+      const proof = await page.request<KeyProof>(OWN);
+      html = proofHtml(proof);
+      keyId = proof.key_id;
     } catch (err) {
       html = escapeHtml(reportFailure("load_key_check", err));
     }
-    if (load === latestLoad) own.innerHTML = html;
+    if (load !== latestLoad) return undefined;
+    own.innerHTML = html;
+    return keyId;
   }
 
   function showUnavailable(): void {

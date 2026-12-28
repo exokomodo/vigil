@@ -1,5 +1,5 @@
-//! The pages for the first rules and for renewing them: they are served with a policy that lets them send nothing, and
-//! they make and sign the same rules as vigil-core.
+//! The pages for the first rules, for renewing them and for a pause: they are served with a policy that lets them send
+//! nothing, and they make and sign the same rules and the same pause as vigil-core.
 
 use std::sync::Arc;
 
@@ -9,9 +9,9 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use vigil_core::{
-    BlockChoices, ModeratorKeypair, PolicyBundle, ServerKeypair, StarterProfileKind,
-    block_app_category, build_starter_policy, moderator_key_text, sign_policy,
-    starter_profile_catalog,
+    BlockChoices, GrantScope, ModeratorKeypair, PolicyBundle, ServerKeypair, StarterProfileKind,
+    UnlockGrant, block_app_category, build_starter_policy, moderator_key_text, sign_grant,
+    sign_policy, starter_profile_catalog, verify_grant,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
@@ -19,8 +19,12 @@ use vigil_server::list_fetch::{ListFacts, SourceFacts};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
-const PAGES: [&str; 2] = ["/rules-setup", "/rules-renew"];
-const SCRIPTS: [&str; 8] = [
+const PAGES: [&str; 3] = ["/rules-setup", "/rules-renew", "/pause-sign"];
+const SCRIPTS: [&str; 12] = [
+    include_str!("../../../web/dist/pause-sign.js"),
+    include_str!("../../../web/dist/sign-pause.js"),
+    include_str!("../../../web/dist/signing.js"),
+    include_str!("../../../web/dist/signing-page.js"),
     include_str!("../../../web/dist/rules-renew.js"),
     include_str!("../../../web/dist/renew-rules.js"),
     include_str!("../../../web/dist/grant-text.js"),
@@ -308,6 +312,13 @@ fn the_scripts_use_nothing_that_sends_or_stores() {
             "indexedDB",
             "cookie",
             "location",
+            "opener",
+            "window.name",
+            "window.open",
+            "history",
+            "clipboard",
+            "BroadcastChannel",
+            "import(",
             "postMessage",
             "console.",
             "innerHTML",
@@ -337,6 +348,17 @@ async fn only_the_key_is_offered_to_a_password_manager() {
     );
     assert_eq!(renew.matches("type=\"password\"").count(), 1);
 
+    let (_, _, pause) = send("GET", "/pause-sign").await;
+    assert_eq!(pause.matches("<form ").count(), 1);
+    assert!(pause.contains("<form id=\"pause-sign-form\" method=\"post\""));
+    assert_eq!(pause.matches("<input ").count(), 3);
+    assert_eq!(
+        pause.matches("autocomplete=\"current-password\"").count(),
+        1
+    );
+    assert_eq!(pause.matches("type=\"password\"").count(), 1);
+    assert_eq!(pause.matches("autocomplete=\"off\"").count(), 1);
+
     assert_eq!(inputs.len(), 3);
     assert!(has(inputs[0], "sign-person", "off"));
     assert!(has(inputs[1], "sign-key-name", "username"));
@@ -344,4 +366,51 @@ async fn only_the_key_is_offered_to_a_password_manager() {
     assert!(inputs[2].contains("type=\"password\""));
     assert_eq!(page.matches("<form ").count(), 1);
     assert!(page.contains("<form id=\"sign-form\" method=\"post\""));
+}
+
+/// What `web/tests/sign-pause.test.mjs` checks the script of the page for a pause against.
+fn known_pauses() -> Value {
+    let key = ModeratorKeypair::from_secret_bytes(&[0x11; 32]);
+    let random = "00ff00ff00ff00ff";
+    let signed: Vec<Value> = [
+        (900, "A download"),
+        (1800, "Sam's \"big\" file: 4 GB \\ <b> \u{f8} \u{1f642}"),
+        (3600, "\u{5b66}\u{6821}"),
+    ]
+    .into_iter()
+    .map(|(seconds, reason)| {
+        let grant = UnlockGrant {
+            grant_id: format!("grt_{T0}_{random}"),
+            device_id: "dev_laptop".to_owned(),
+            issued_by_moderator_id: "mod_ally".to_owned(),
+            scope: GrantScope::PauseFiltering,
+            reason: reason.to_owned(),
+            not_before: T0,
+            expires_at: T0 + seconds,
+            single_use: false,
+        };
+        let envelope = sign_grant(&grant, &key).expect("signed");
+        let verified = verify_grant(&envelope, key.public_key()).expect("verified");
+        assert_eq!(verified.grant, grant);
+        json!({ "seconds": seconds, "reason": reason, "envelope": envelope })
+    })
+    .collect();
+    json!({
+        "about": "The pauses that the page at /pause-sign signs. The key is public, so never use it.",
+        "now": T0,
+        "key_text": *moderator_key_text(&key),
+        "key_id": key.key_id(),
+        "device_id": "dev_laptop",
+        "moderator_id": "mod_ally",
+        "random": random,
+        "signed": signed,
+    })
+}
+
+#[test]
+fn the_page_for_a_pause_signs_what_vigil_core_signs() {
+    let stored: Value =
+        serde_json::from_str(include_str!("../testdata/pause_kat.json")).expect("json");
+    let known = known_pauses();
+    assert!(known == stored, "pause_kat.json should be:\n{known:#}");
 }

@@ -55,6 +55,11 @@ const PROMPT_RULES_JS: &str = include_str!("../../../web/dist/prompt-rules.js");
 const PROMPTS_EDITOR_JS: &str = include_str!("../../../web/dist/prompts-editor.js");
 const RULES_FILE_JS: &str = include_str!("../../../web/dist/rules-file.js");
 const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
+const PAUSE_SIGN_HTML: &str = include_str!("../../../web/dist/pause-sign.html");
+const PAUSE_SIGN_JS: &str = include_str!("../../../web/dist/pause-sign.js");
+const SIGN_PAUSE_JS: &str = include_str!("../../../web/dist/sign-pause.js");
+const SIGNING_JS: &str = include_str!("../../../web/dist/signing.js");
+const SIGNING_PAGE_JS: &str = include_str!("../../../web/dist/signing-page.js");
 const PAUSE_DEVICE_JS: &str = include_str!("../../../web/dist/pause-device.js");
 const RELEASE_DEVICE_JS: &str = include_str!("../../../web/dist/release-device.js");
 const RELEASE_TEXT_JS: &str = include_str!("../../../web/dist/release-text.js");
@@ -545,6 +550,38 @@ pub async fn rules_renew_js() -> Response {
 /// Serve the module that makes the next version of signed rules.
 pub async fn renew_rules_js() -> Response {
     script(RENEW_RULES_JS)
+}
+
+/// Serve the page on which a moderator signs a pause that they chose in the console.
+///
+/// Like [`rules_setup`] it takes a private key and may send nothing. It is the same for everybody: which pause to sign is
+/// in the part of the address that a browser does not send.
+pub async fn pause_sign() -> Response {
+    (
+        [(header::CONTENT_SECURITY_POLICY, KEY_SETUP_CSP)],
+        Html(PAUSE_SIGN_HTML),
+    )
+        .into_response()
+}
+
+/// Serve the script of the page for signing a pause.
+pub async fn pause_sign_js() -> Response {
+    script(PAUSE_SIGN_JS)
+}
+
+/// Serve the module that makes and signs a pause.
+pub async fn sign_pause_js() -> Response {
+    script(SIGN_PAUSE_JS)
+}
+
+/// Serve the module that signs a payload in the browser.
+pub async fn signing_js() -> Response {
+    script(SIGNING_JS)
+}
+
+/// Serve the module that the pages for signing share.
+pub async fn signing_page_js() -> Response {
+    script(SIGNING_PAGE_JS)
 }
 
 /// JSON for a `<script>` element. Nothing in it can end the element.

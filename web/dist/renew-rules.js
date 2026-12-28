@@ -2,7 +2,8 @@
 // against vigil-core with the same known answers as starter-rules.ts. Nothing here sends or stores anything.
 import { holdsPrivateKey, parseObject, readEnvelope } from "./grant-text.js";
 import { decodeSigningKey, isSignedWith, publicHalf } from "./key-text.js";
-import { canonicalJson, signedMessage, sitesIn } from "./starter-rules.js";
+import { POLICY_PREFIX, canonicalJson, signedMessage } from "./signing.js";
+import { sitesIn } from "./starter-rules.js";
 const DAY_SECS = 86_400;
 /** Days for which renewed rules are valid, like the first ones. */
 const VALID_DAYS = 90;
@@ -71,7 +72,7 @@ export async function isSignedByKey({ envelope }, keyText) {
         const { publicKey, keyId } = await publicHalf(seed);
         if (keyId !== envelope.moderator_key_id)
             return false;
-        return await isSignedWith(publicKey, await signedMessage(envelope.payload_jcs), envelope.signature_ed25519);
+        return await isSignedWith(publicKey, await signedMessage(POLICY_PREFIX, envelope.payload_jcs), envelope.signature_ed25519);
     }
     finally {
         seed.fill(0);

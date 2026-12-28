@@ -1,17 +1,13 @@
 // The page on which an ally signs their last rules again, with new dates and the newest list of sites. It takes the
-// signing key, so it may send nothing: see rules-setup.ts.
+// signing key, so it may send nothing: see signing-page.ts.
 
 import type { BlockChoice } from "./block-choices.js";
 import { saveRulesLink, textEl } from "./elements.js";
 import { type OldRules, type OlderLists, type Renewal, ageOf, isSignedByKey, readOldRules, renew } from "./renew-rules.js";
-import { type SiteList, signRules, signingProblem } from "./starter-rules.js";
+import { randomText, signingProblem } from "./signing.js";
+import { byId, startSigningPage } from "./signing-page.js";
+import { type SiteList, signRules } from "./starter-rules.js";
 import { showStatus } from "./status.js";
-
-function byId<T extends HTMLElement>(id: string): T {
-  const el = document.getElementById(id);
-  if (!el) throw new Error(`Missing element #${id}`);
-  return el as T;
-}
 
 const LARGEST_RULES = 2 * 1024 * 1024;
 
@@ -35,11 +31,6 @@ let latestRead = 0;
 
 function say(message: string, isError = false): void {
   showStatus(byId<HTMLDivElement>("renew-status"), message, isError);
-}
-
-function randomText(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(8));
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function day(unixSecs: number): string {
@@ -146,31 +137,9 @@ async function sign(): Promise<void> {
     say("The rules are signed, and your key is no longer on this page. Now save them");
     result.querySelector("h2")?.focus();
   } catch (err) {
-    say(signingProblem(err), true);
+    say(signingProblem(err, "vigilctl sign-policy"), true);
   }
 }
 
-let pending = false;
-form.addEventListener("submit", (ev) => {
-  ev.preventDefault();
-  if (pending) return;
-  pending = true;
-  void sign().finally(() => {
-    pending = false;
-  });
-});
 oldFile.addEventListener("change", () => void readChosen());
-window.addEventListener("pagehide", () => {
-  key.value = "";
-});
-
-if (window.isSecureContext) {
-  form.hidden = false;
-  say("Nothing is signed until you press the button.");
-  void readChosen();
-} else {
-  say(
-    "Open this page over HTTPS. On an unencrypted connection, someone on the network could change the page and read your key.",
-    true
-  );
-}
+startSigningPage({ form, key, say, sign, start: () => void readChosen() });

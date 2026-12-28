@@ -1,14 +1,10 @@
 // The page on which an ally chooses and signs the first rules for somebody. It takes the signing key, so it may send
 // nothing: the signed rules leave it as a file that the ally saves, and publishes on the main page.
 import { saveRulesLink, textEl } from "./elements.js";
+import { randomText, signingProblem } from "./signing.js";
+import { byId, startSigningPage } from "./signing-page.js";
 import { showStatus } from "./status.js";
-import { closesDeniedApps, firstRules, hasHours, isInProfile, isUserId, listText, signRules, signingProblem, userInAddress, withChoices, withList, } from "./starter-rules.js";
-function byId(id) {
-    const el = document.getElementById(id);
-    if (!el)
-        throw new Error(`Missing element #${id}`);
-    return el;
-}
+import { closesDeniedApps, firstRules, hasHours, isInProfile, isUserId, listText, signRules, userInAddress, withChoices, withList, } from "./starter-rules.js";
 const form = byId("sign-form");
 const person = byId("sign-person");
 const profile = byId("sign-profile");
@@ -36,10 +32,6 @@ const boxes = new Map();
 let payload = null;
 function say(message, isError = false) {
     showStatus(byId("sign-status"), message, isError);
-}
-function randomText() {
-    const bytes = crypto.getRandomValues(new Uint8Array(8));
-    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 /** Where a choice works, because no choice works everywhere. */
 function whereItWorks(choice) {
@@ -123,37 +115,25 @@ async function sign() {
         result.querySelector("h2")?.focus();
     }
     catch (err) {
-        say(signingProblem(err), true);
+        say(signingProblem(err, "vigilctl sign-policy"), true);
     }
 }
-let pending = false;
-form.addEventListener("submit", (ev) => {
-    ev.preventDefault();
-    if (pending)
-        return;
-    pending = true;
-    void sign().finally(() => {
-        pending = false;
-    });
-});
 profile.addEventListener("change", () => {
     tickProfile();
     show();
 });
 person.addEventListener("input", show);
-window.addEventListener("pagehide", () => {
-    key.value = "";
+startSigningPage({
+    form,
+    key,
+    say,
+    sign,
+    start: () => {
+        person.value = userInAddress(document.URL) ?? "";
+        profile.replaceChildren(...profiles.map(({ name }, index) => new Option(name, String(index))));
+        byId(siteList ? "sign-with-list" : "sign-without-list").hidden = false;
+        choiceList.replaceChildren(...choices.map(choiceItem));
+        tickProfile();
+        show();
+    },
 });
-if (window.isSecureContext) {
-    person.value = userInAddress(document.URL) ?? "";
-    profile.replaceChildren(...profiles.map(({ name }, index) => new Option(name, String(index))));
-    byId(siteList ? "sign-with-list" : "sign-without-list").hidden = false;
-    choiceList.replaceChildren(...choices.map(choiceItem));
-    tickProfile();
-    show();
-    form.hidden = false;
-    say("Nothing is signed until you press the button.");
-}
-else {
-    say("Open this page over HTTPS. On an unencrypted connection, someone on the network could change the page and read your key.", true);
-}
