@@ -472,6 +472,20 @@ If your ally signs rules that block every site that nobody listed, they can put 
 
 Whoever runs the server can read the approved sites in the policy. Your ally can also sign a new date, or end the week early, and the list stays. It is deleted 14 days after blocking starts.
 
+### Does Vigil Work?
+
+If something seems wrong, begin here:
+
+```sh
+sudo vigil-daemon status
+```
+
+The first line is the answer. Below it are the facts: whether the service runs, whether lookups are answered, the version of the rules, the last report that the server confirmed, and whether the computer was released. If something is wrong, the end says what to do.
+
+"Unknown" means that the command could not find out. It does not mean that all is well. Every account can run it without `sudo`, but then most of it is unknown, because only `root` may read what Vigil saved. The account for [today's screen time](#todays-screen-time) also sees the last report and the firewall rules. Without that account, the firewall rules are unknown for everybody. The command shows no key, no website and no name of a category. The protection level is only in the console.
+
+If you changed the address of the unit's `--dns-bind`, pass the same one with `--dns-addr`.
+
 ### Today's Screen Time
 
 The user can see how today's screen time is split up without waiting for the weekly report. It is off until an administrator says which account may read it:
@@ -651,7 +665,7 @@ Execute every check below from the **non-`sudo` daily user** account. `dig` and 
 
 [Release a device](./self-hosting.md#release-a-device) has the steps for the two people who sign. When enough key holders have signed a release, the daemon checks it, reports it, removes the firewall rules, deletes the device's key and ends. It may not change anything else, so the unit then runs `vigil-daemon restore-system` as `root`. That command checks the signed release again and refuses to do anything without one. Stopping the service, removing the package or losing `/var/lib/vigil/state.json` is not a release.
 
-**If the server does not count the release**, `sudo vigil-daemon status` and `journalctl -u vigil-daemon` say so. On Linux the first command also names problems of a Mac, which mean nothing there ([#673](https://github.com/exokomodo/vigil/issues/673)). Vigil has ended all the same, and the system is restored, but the ally sees the device as tampered with. Tell them. The device's key and state stay in `/var/lib/vigil/state.json.release-not-counted`, and can be deleted once that is settled.
+**If the server does not count the release**, [`sudo vigil-daemon status`](#does-vigil-work) and `journalctl -u vigil-daemon` say so. Vigil has ended all the same, and the system is restored, but the ally sees the device as tampered with. Tell them. The device's key and state stay in `/var/lib/vigil/state.json.release-not-counted`, and can be deleted once that is settled.
 
 | Setting | After a release |
 | --- | --- |

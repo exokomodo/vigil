@@ -17,9 +17,10 @@ fn unique_temp_dir(label: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn vigil_daemon_status_json_print_templates_and_macos_bundle_work() {
+#[cfg(target_os = "macos")]
+fn status_prints_the_report_that_the_menu_bar_app_reads() {
     let bin = env!("CARGO_BIN_EXE_vigil-daemon");
-    let dir = unique_temp_dir("phase5-ux");
+    let dir = unique_temp_dir("status");
 
     // 1. Live `vigil-daemon status --json` succeeds without requiring root or installed MDM.
     let status_out = Command::new(bin)
@@ -68,7 +69,27 @@ fn vigil_daemon_status_json_print_templates_and_macos_bundle_work() {
         serde_json::from_slice(&cached_out.stdout).expect("valid cached JSON");
     assert_eq!(cached["checked_at"], parsed["checked_at"]);
 
-    // 3. `print-macos-templates --kind all` renders LaunchDaemon & browser plists cleanly.
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn status_says_that_there_is_no_report_for_other_systems() {
+    let output = Command::new(env!("CARGO_BIN_EXE_vigil-daemon"))
+        .args(["status", "--json"])
+        .output()
+        .expect("run vigil-daemon status");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no status report for this system"));
+}
+
+#[test]
+fn print_templates_and_macos_bundle_work() {
+    let bin = env!("CARGO_BIN_EXE_vigil-daemon");
+    let dir = unique_temp_dir("phase5-ux");
+
+    // 1. `print-macos-templates --kind all` renders LaunchDaemon & browser plists cleanly.
     let tmpl_out = Command::new(bin)
         .args(["print-macos-templates", "--kind", "all"])
         .output()
@@ -80,7 +101,7 @@ fn vigil_daemon_status_json_print_templates_and_macos_bundle_work() {
     assert!(tmpl_str.contains("EnterprisePoliciesEnabled"));
     assert!(tmpl_str.contains("PrivacyProxyEnabled"));
 
-    // 4. `macos-bundle` generates turnkey plist, mobileconfig, and executable install script.
+    // 2. `macos-bundle` generates turnkey plist, mobileconfig, and executable install script.
     let bundle_dir = dir.join("bundle");
     let bundle_out = Command::new(bin)
         .args([

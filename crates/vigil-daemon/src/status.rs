@@ -1,5 +1,6 @@
 //! What `vigil-daemon status` reports about a running daemon: its service, its DNS proxy, its firewall
 //! watchdog and its last heartbeat. Each answer can be "unknown", and is then never shown as healthy.
+//! `macos` and `linux_status` make a report of them.
 
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -9,7 +10,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    CategoryListState, CategoryReport, ModeratorPublicKey, TYPE_A, build_query,
+    CategoryListState, CategoryReport, ModeratorPublicKey, PolicyBundle, TYPE_A, build_query,
     verify_policy_with_unlisted_sites,
 };
 
@@ -124,13 +125,19 @@ fn denied_categories(report: Option<&CategoryReport>, policy_version: Option<u64
     .to_owned()
 }
 
-/// The active policy version in saved daemon state, verified against the moderator key pinned there.
-/// `None` when there is no policy or it does not verify.
+/// The active policy in saved daemon state, verified against the moderator key pinned there. `None` when there is no
+/// policy or it does not verify.
 #[must_use]
-pub fn saved_policy_version(state: &DaemonState) -> Option<u64> {
+pub fn saved_policy(state: &DaemonState) -> Option<PolicyBundle> {
     let key = ModeratorPublicKey::from_base64url(&state.moderator_pk_b64).ok()?;
     let verified = verify_policy_with_unlisted_sites(state.policy.as_ref()?, &key).ok()?;
-    Some(verified.policy.policy_version)
+    Some(verified.policy)
+}
+
+/// The version of [`saved_policy`].
+#[must_use]
+pub fn saved_policy_version(state: &DaemonState) -> Option<u64> {
+    saved_policy(state).map(|policy| policy.policy_version)
 }
 
 /// Send one DNS query to the proxy at `addr` and wait up to `timeout` for its answer. `None` when the
@@ -250,9 +257,7 @@ pub fn probe_service_state() -> Option<String> {
 mod tests {
     use super::*;
     use std::thread;
-    use vigil_core::{
-        ModeratorKeypair, PolicyBundle, StarterProfileKind, build_starter_policy, sign_policy,
-    };
+    use vigil_core::{ModeratorKeypair, StarterProfileKind, build_starter_policy, sign_policy};
 
     fn known() -> OperationalStatus {
         let mut op = OperationalStatus {

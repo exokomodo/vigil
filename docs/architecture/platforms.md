@@ -760,7 +760,7 @@ because the ally signed it. The daemon reports these categories by name, as
 alerts the ally as `WARN`. It is a notice and does not count against the streak or the score. If all have sites, or
 the list cannot be used, it sends `CATEGORIES_CHECKED`. The well-known sites are few, so having them does not mean
 that a list has every other site. For a category of the ally's own, the daemon knows no sites to look for.
-`vigil-daemon status` shows the same on the device. The console shows the ally and the user the latest report of each
+`vigil-daemon status` shows the same on a Mac, and on Linux only how many there are. The console shows the ally and the user the latest report of each
 device, and "unknown" for a device that sent none or whose report is about another version of the policy. It adds when
 the list of that version was uploaded or fetched, or that this is unknown because the server does not have it.
 `vigilctl sign-policy` warns about the same before the policy is signed, and compares it with the list that it gets
@@ -1091,15 +1091,25 @@ Enrolling again removes `release.json`.
 
 **Health.** What the daemon measures for each heartbeat is listed in [protocol.md](./protocol.md#health-flags).
 
-**Status.** `vigil-daemon status`, as text or with `--json` under `operational`, reports the service manager's
-state for the daemon (`systemctl is-active` on Linux, `launchctl print` on macOS, `sc query` on Windows), whether
+**Status on Linux.** `vigil-daemon status` (`crates/vigil-daemon/src/linux_status.rs`), as text or with `--json`, starts
+with one word for the whole: `working`, `attention`, `unknown`, `not_set_up` or `released`. It is `working` only if the
+service runs, a lookup is answered, the saved rules have the ally's signature, and the server confirmed a heartbeat
+within twice the time between two of them and five minutes. The firewall and the protection level do not count for it
+and are shown as unknown if they are. The state directory says whether the device is set up or
+released, and whether the server counted the release. An account that may not read it gets "unknown" and is told who can.
+The firewall check, and for such an account the last heartbeat, come from the socket of `usage-today`, if this account may
+ask there. A recent file of `run --status-file` has the firewall check too. The report has no key, no ID, no site and no
+name of a category, only how many denied categories have a gap. `--dns-addr` is `127.0.0.1:53` unless it is given, as in
+the shipped unit. The lookup check depends on the upstream resolver and counts as one query.
+
+**Status on macOS.** `vigil-daemon status`, as text or with `--json` under `operational`, reports the service manager's
+state for the daemon (`launchctl print`), whether
 the DNS proxy at `--dns-addr` answers one real query, whether the firewall rules were in force at the last
 heartbeat, the policy version in the saved state, and how long ago the server last accepted a heartbeat. That time
 is saved with the state and survives a restart. Anything it cannot tell is shown as unknown. The firewall result
 comes only from the snapshot that `run --status-file` writes. The DNS check depends on the upstream resolver and
 counts as one query. Reading the state directory (`--state-dir`, `/var/lib/vigil` by default) needs the daemon's
-user. `--dns-addr` defaults to `run`'s `127.0.0.1:5353`, so under the shipped unit, which listens on port 53, pass
-`--dns-addr 127.0.0.1:53`.
+user. `--dns-addr` defaults to `run`'s `127.0.0.1:5353`. On Windows the command says that there is no report.
 
 **Setting it up.** `vigil-daemon set-up <file>` (`crates/vigil-daemon/src/set_up.rs`, Linux only) takes
 [the file that the console saves](../linux-hardening.md#set-up-with-the-file-from-the-console). It accepts the five settings

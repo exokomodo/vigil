@@ -29,6 +29,7 @@ use vigil_daemon::held_process::uptime_ticks;
 use vigil_daemon::learning_week::DEFAULT_LEARNING_SOCKET;
 #[cfg(unix)]
 use vigil_daemon::learning_week::{LearningList, allow_snippet, ask_learning, offer_learning};
+use vigil_daemon::linux_status::{Device, Enrolled, Findings, Rules, firewall_in_snapshot};
 use vigil_daemon::macos::protection_tier_label;
 #[cfg(target_os = "linux")]
 use vigil_daemon::notice_link::{self, serve_notices};
@@ -97,6 +98,15 @@ const fn default_platform() -> &'static str {
         "windows"
     } else {
         "linux"
+    }
+}
+
+/// Where the daemon answers lookups. The packages for Linux use the usual port.
+const fn default_lookup_address() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "127.0.0.1:53"
+    } else {
+        "127.0.0.1:5353"
     }
 }
 
@@ -362,7 +372,7 @@ enum Commands {
         socket: PathBuf,
     },
 
-    /// Inspect local posture and the running daemon, and print plain-English next steps.
+    /// Say whether Vigil works on this computer, and what to do if not. For Linux and macOS.
     Status {
         /// Output machine-readable JSON for `vigil-menubar` or scripts.
         #[arg(long)]
@@ -373,12 +383,17 @@ enum Commands {
         state_dir: PathBuf,
 
         /// Address the daemon's DNS proxy listens on (its `--dns-bind`). One query is sent there.
-        #[arg(long, default_value = "127.0.0.1:5353")]
+        #[arg(long, default_value = default_lookup_address())]
         dns_addr: SocketAddr,
 
-        /// Optional pre-recorded daemon status snapshot file (falls back to live posture inspection).
+        /// The file that the daemon writes with `run --status-file`. On Linux only its firewall check is used, and only
+        /// while it is recent.
         #[arg(long)]
         status_file: Option<PathBuf>,
+
+        /// Socket of `usage-today`, where the running daemon says more. Used on Linux only.
+        #[arg(long, default_value = DEFAULT_USAGE_SOCKET)]
+        usage_socket: PathBuf,
 
         /// Optional accountability web portal URL to include in the report.
         #[arg(long)]
@@ -658,15 +673,21 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             state_dir,
             dns_addr,
             status_file,
+            usage_socket,
             portal_url,
-        } => handle_status(
-            json,
-            &state_dir,
-            dns_addr,
-            status_file.as_deref(),
-            portal_url,
-        )
-        .map(|()| ExitCode::SUCCESS),
+        } => {
+            let status_file = status_file.as_deref();
+            if cfg!(target_os = "macos") {
+                print_macos_status(json, &state_dir, dns_addr, status_file, portal_url)
+            } else if cfg!(target_os = "linux") {
+                let socket = usage_socket.as_path();
+                print_linux_status(json, &state_dir, dns_addr, status_file, socket, portal_url)
+                    .await
+            } else {
+                Err(NO_STATUS.to_owned())
+            }
+            .map(|()| ExitCode::SUCCESS)
+        }
         Commands::PrintMacosTemplates {
             kind,
             binary_path,
@@ -1683,29 +1704,114 @@ fn current_macos_status(
     ))
 }
 
-/// Write what the running daemon knows about itself for `vigil-daemon status` and `vigil-menubar`.
-fn persist_status_snapshot(
-    status_file: &Path,
-    portal_url: Option<&str>,
-    agent: &DaemonAgent,
-) -> Result<(), String> {
+const NO_STATUS: &str = "there is no status report for this system. Vigil does not protect it yet";
+
+fn macos_snapshot(portal_url: Option<&str>, agent: &DaemonAgent) -> Result<Vec<u8>, String> {
     let policy_version = agent.active_policy().map(|policy| policy.policy_version);
     let mut report = current_macos_status(portal_url.map(str::to_owned), policy_version)?;
     report.operational.firewall_enforced = agent.last_firewall_check();
     report
         .operational
         .set_last_heartbeat_ack(agent.last_heartbeat_ack_at(), unix_now());
+    serde_json::to_vec_pretty(&report).map_err(|e| format!("serialize status report: {e}"))
+}
+
+/// The daemon does not look at its own service or lookups, so they are unknown there.
+fn linux_snapshot(portal_url: Option<&str>, agent: &DaemonAgent) -> Result<Vec<u8>, String> {
+    let policy = agent.active_policy();
+    let rules = policy.map_or(Rules::None, |policy| Rules::Version(policy.policy_version));
+    let findings = Findings {
+        now: unix_now(),
+        service_state: None,
+        lookup_addr: None,
+        lookups_answered: None,
+        device: Device::Enrolled(Enrolled::new(
+            rules,
+            policy,
+            agent.last_heartbeat_ack_at(),
+            None,
+        )),
+        heartbeat_from_daemon: None,
+        firewall_enforced: agent.last_firewall_check(),
+    };
+    let report = findings.report(portal_url.map(str::to_owned));
+    serde_json::to_vec_pretty(&report).map_err(|e| format!("serialize status report: {e}"))
+}
+
+/// Write what the running daemon knows about itself for `vigil-daemon status` and `vigil-menubar`.
+fn persist_status_snapshot(
+    status_file: &Path,
+    portal_url: Option<&str>,
+    agent: &DaemonAgent,
+) -> Result<(), String> {
+    let payload = if cfg!(target_os = "macos") {
+        macos_snapshot(portal_url, agent)?
+    } else if cfg!(target_os = "linux") {
+        linux_snapshot(portal_url, agent)?
+    } else {
+        return Err(NO_STATUS.to_owned());
+    };
     if let Some(parent) = status_file.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent).map_err(|e| format!("create status dir: {e}"))?;
     }
-    let payload =
-        serde_json::to_vec_pretty(&report).map_err(|e| format!("serialize status report: {e}"))?;
     fs::write(status_file, payload).map_err(|e| format!("write {}: {e}", status_file.display()))
 }
 
-fn handle_status(
+/// What the running daemon says, if it offers `usage-today` and this account may ask.
+#[cfg(unix)]
+async fn current_usage(socket: &Path, now: u64) -> Option<UsageToday> {
+    ask_usage(socket).await.ok()?.current(now).ok()
+}
+
+#[cfg(not(unix))]
+async fn current_usage(_: &Path, _: u64) -> Option<UsageToday> {
+    std::future::ready(None).await
+}
+
+async fn print_linux_status(
+    json: bool,
+    state_dir: &Path,
+    dns_addr: SocketAddr,
+    status_file: Option<&Path>,
+    usage_socket: &Path,
+    portal_url: Option<String>,
+) -> Result<(), String> {
+    let from_file = status_file.and_then(|path| {
+        fs::read_to_string(path)
+            .inspect_err(|e| eprintln!("warning: could not read {}: {e}", path.display()))
+            .ok()
+    });
+    let usage = current_usage(usage_socket, unix_now()).await;
+    let service_state = probe_service_state();
+    let lookups_answered = probe_dns_proxy(dns_addr, DNS_PROBE_TIMEOUT);
+    let device = Device::read(state_dir);
+    // Read last, so that a heartbeat during the checks is not after it.
+    let now = unix_now();
+    let findings = Findings {
+        now,
+        service_state,
+        lookup_addr: Some(dns_addr),
+        lookups_answered,
+        device,
+        heartbeat_from_daemon: usage.as_ref().and_then(|usage| usage.last_heartbeat_ack_at),
+        firewall_enforced: usage
+            .and_then(|usage| usage.firewall_enforced)
+            .or_else(|| firewall_in_snapshot(&from_file?, now)),
+    };
+    let report = findings.report(portal_url);
+    if json {
+        let json = serde_json::to_string_pretty(&report)
+            .map_err(|e| format!("serialize status JSON: {e}"))?;
+        println!("{json}");
+    } else {
+        println!("{}", report.text());
+    }
+    Ok(())
+}
+
+fn print_macos_status(
     json: bool,
     state_dir: &Path,
     dns_addr: SocketAddr,

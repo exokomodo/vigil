@@ -26,7 +26,7 @@
 //!   `desktop_front`, `session_bus`);
 //! - Setting up a Linux computer with the file from the console (`set_up`);
 //! - Putting back the settings of a released Linux system (`system_restore`);
-//! - What `vigil-daemon status` reports about the running daemon (`status`);
+//! - What `vigil-daemon status` reports about the running daemon (`status`, `linux_status`);
 //! - Samples of the foreground app and idle state, for usage reports (`usage`);
 //! - Pictures of that time for a desktop bar (`usage_chart`);
 //! - Today's time by category, for the user's own desktop (`usage_today`);
@@ -62,6 +62,7 @@ pub mod helper_socket;
 pub mod journal;
 pub mod learning_week;
 pub mod limit_watch;
+pub mod linux_status;
 pub mod macos;
 #[cfg(target_os = "linux")]
 pub mod notice_link;

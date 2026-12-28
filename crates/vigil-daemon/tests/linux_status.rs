@@ -1,0 +1,450 @@
+//! What `vigil-daemon status` says on Linux. A program in place of `systemctl` plays the service.
+#![cfg(target_os = "linux")]
+
+#[expect(dead_code, reason = "the other tests use the rest")]
+mod common;
+
+use std::fs;
+use std::net::{SocketAddr, UdpSocket};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use common::{cosigned, random};
+use serde_json::Value;
+use vigil_core::{
+    CategoryListState, CategoryReport, ModeratorKeypair, PolicyBundle, ReleaseKeyHolders,
+    StarterProfileKind, build_nxdomain_response, build_starter_policy, sign_policy,
+};
+use vigil_daemon::StateStore;
+use vigil_daemon::browser_link::listen;
+use vigil_daemon::state::{DaemonState, ReleaseProof};
+use vigil_daemon::usage_today::{UsageToday, account_id, serve_usage};
+
+const VERSION: u64 = 7;
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.expect("a clock after 1970").as_secs()
+}
+
+/// What stays of a release that two key holders signed.
+fn signed_release(now: u64) -> ReleaseProof {
+    let keys = [ModeratorKeypair::generate(), ModeratorKeypair::generate()];
+    let keys = [&keys[0], &keys[1]];
+    let device_id = format!("dev_{}", random());
+    let release = cosigned::release(&device_id, (now - 10, now + 1_000));
+    ReleaseProof {
+        release: cosigned::sign_all(&release, &keys),
+        holders: cosigned::holders(&keys, 2),
+        device_id,
+        accepted_at: now,
+    }
+}
+
+/// A computer in a temporary directory.
+struct Computer {
+    dir: tempfile::TempDir,
+    lookups: SocketAddr,
+    /// Holds the port that nobody answers on.
+    _silent: Option<UdpSocket>,
+    /// What no output may have.
+    secrets: Vec<String>,
+}
+
+impl Computer {
+    /// `service` is what `systemctl is-active` prints.
+    fn new(service: &str, answers_lookups: bool) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let program = dir.path().join("systemctl");
+        fs::write(&program, format!("#!/bin/sh\necho '{service}'\n")).expect("program");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("mode");
+        let socket = UdpSocket::bind("127.0.0.1:0").expect("bind");
+        let lookups = socket.local_addr().expect("address");
+        let silent = if answers_lookups {
+            std::thread::spawn(move || {
+                let mut query = [0u8; 512];
+                while let Ok((len, peer)) = socket.recv_from(&mut query) {
+                    let answer = build_nxdomain_response(&query[..len]).expect("answer");
+                    let _ = socket.send_to(&answer, peer);
+                }
+            });
+            None
+        } else {
+            Some(socket)
+        };
+        Self {
+            dir,
+            lookups,
+            _silent: silent,
+            secrets: Vec::new(),
+        }
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        self.dir.path().join("state")
+    }
+
+    fn store(&self) -> StateStore {
+        StateStore::open(&self.state_dir()).expect("open")
+    }
+
+    /// Save a device with rules, whose last heartbeat was confirmed now, after `change`.
+    fn enroll(&mut self, change: impl FnOnce(&mut DaemonState)) {
+        let ally = ModeratorKeypair::generate();
+        let (key, offline) = (random(), random());
+        let mut state = DaemonState::new(
+            format!("dev_{}", random()),
+            key,
+            offline,
+            ally.public_key().to_base64url(),
+            random(),
+            ReleaseKeyHolders::from_single_key(ally.public_key().clone()),
+        );
+        let mut policy = PolicyBundle {
+            policy_version: VERSION,
+            ..build_starter_policy(StarterProfileKind::Standard, "pol", "usr", None, 1_000, 10)
+        };
+        policy.domains.deny = vec!["denied.test".to_owned()];
+        state.policy = Some(sign_policy(&policy, &ally).expect("sign"));
+        state.last_heartbeat_ack_at = Some(now());
+        state.categories_reported = Some(CategoryReport {
+            policy_version: VERSION,
+            list: CategoryListState::InUse,
+            not_blocked: [].into(),
+            incomplete: Some([].into()),
+        });
+        change(&mut state);
+        self.secrets.extend([
+            state.device_id.clone(),
+            state.device_key_b64.clone(),
+            state.offline_secret_b64.clone(),
+            state.moderator_pk_b64.clone(),
+            state.server_pk_b64.clone(),
+            "denied.test".to_owned(),
+        ]);
+        self.store().save(&state).expect("save");
+    }
+
+    fn run(&self, options: &[&str]) -> String {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let output = Command::new(env!("CARGO_BIN_EXE_vigil-daemon"))
+            .env("PATH", format!("{}:{path}", self.dir.path().display()))
+            .args(["status", "--dns-addr", &self.lookups.to_string()])
+            .arg("--state-dir")
+            .arg(self.state_dir())
+            .arg("--usage-socket")
+            .arg(self.dir.path().join("usage.sock"))
+            .args(options)
+            .output()
+            .expect("run vigil-daemon");
+        assert!(output.status.success(), "the command failed");
+        let text = String::from_utf8(output.stdout).expect("text");
+        let errors = String::from_utf8(output.stderr).expect("text");
+        let shown = |secret: &String| text.contains(secret) || errors.contains(secret);
+        assert!(
+            !self.secrets.iter().any(shown),
+            "something private is shown"
+        );
+        for word in ["macOS", "System Settings", "LaunchDaemon", "mobileconfig"] {
+            assert!(!text.contains(word), "it speaks of a Mac");
+        }
+        text
+    }
+
+    /// The report as JSON and as text.
+    fn status(&self) -> (Value, String) {
+        let json: Value = serde_json::from_str(&self.run(&["--json"])).expect("JSON");
+        assert_eq!(json["platform"], "linux");
+        (json, self.run(&[]))
+    }
+}
+
+fn has(json: &Value, list: &str, text: &str) -> bool {
+    let entries = json[list].as_array().expect("a list");
+    entries
+        .iter()
+        .any(|e| e.as_str().is_some_and(|e| e.contains(text)))
+}
+
+#[test]
+fn a_computer_on_which_all_is_well() {
+    let mut computer = Computer::new("active", true);
+    computer.enroll(|_| {});
+    let (json, text) = computer.status();
+    assert_eq!(json["state"], "working");
+    assert_eq!(json["policy_version"], VERSION);
+    assert_eq!(json["lookups_answered"], true);
+    assert_eq!(json["release"], "none");
+    assert!(json["last_heartbeat_ack_age_secs"].as_u64().expect("known") < 60);
+    assert_eq!(json["issues"], serde_json::json!([]));
+    assert!(json["firewall_enforced"].is_null());
+    assert!(text.starts_with("Vigil works on this computer"));
+    for line in [
+        "Service: running\n",
+        "Rules: version 7, in force\n",
+        "Last report that the server confirmed: less than a minute ago\n",
+        "Firewall rules: unknown\n",
+        "Released: no\n",
+    ] {
+        assert!(text.contains(line), "a line is missing");
+    }
+    assert!(!text.contains("What is wrong"));
+}
+
+#[test]
+fn a_stopped_service_and_one_that_fails() {
+    for (service, line) in [
+        ("inactive", "Service: stopped\n"),
+        ("failed", "Service: stopped with an error\n"),
+        ("activating", "Service: starting\n"),
+    ] {
+        let mut computer = Computer::new(service, false);
+        computer.enroll(|_| {});
+        let (json, text) = computer.status();
+        assert_eq!(json["state"], "attention");
+        assert!(text.contains(line));
+        assert!(text.contains("Rules: version 7 is saved, but the service does not run\n"));
+        assert!(has(&json, "issues", "The service of Vigil"));
+        assert!(has(&json, "next_steps", "journalctl -u vigil-daemon"));
+    }
+}
+
+#[test]
+fn an_unknown_service_is_not_called_good() {
+    let mut computer = Computer::new("", true);
+    computer.enroll(|_| {});
+    let (json, text) = computer.status();
+    assert_eq!(json["state"], "unknown");
+    assert!(json["service_state"].is_null());
+    assert!(text.contains("Service: unknown\n"));
+}
+
+#[test]
+fn lookups_without_an_answer() {
+    let mut computer = Computer::new("active", false);
+    computer.enroll(|_| {});
+    let (json, text) = computer.status();
+    assert_eq!(json["state"], "attention");
+    assert_eq!(json["lookups_answered"], false);
+    assert!(has(&json, "issues", "Lookups are not answered"));
+    assert!(has(&json, "next_steps", "connected to the internet"));
+    assert!(text.contains(": not answered\n"));
+}
+
+#[test]
+fn a_computer_that_is_not_set_up() {
+    let (json, text) = Computer::new("inactive", false).status();
+    assert_eq!(json["state"], "not_set_up");
+    assert_eq!(json["release"], "none");
+    assert!(json["policy_version"].is_null());
+    assert!(json["last_heartbeat_ack_at"].is_null());
+    assert!(has(&json, "next_steps", "set-up setup.vigil"));
+    assert!(text.contains("Set up: no\n"));
+}
+
+#[test]
+fn an_old_heartbeat_none_and_one_to_come() {
+    let mut computer = Computer::new("active", true);
+    computer.enroll(|state| state.last_heartbeat_ack_at = Some(now() - 3 * 3_600));
+    let (json, text) = computer.status();
+    assert_eq!(json["state"], "attention");
+    assert!(has(
+        &json,
+        "issues",
+        "has not confirmed a report for a while"
+    ));
+    assert!(text.contains("the server confirmed: 3 h 00 min ago\n"));
+
+    computer.enroll(|state| state.last_heartbeat_ack_at = None);
+    let (json, text) = computer.status();
+    assert_eq!(json["state"], "unknown");
+    assert!(text.contains("the server confirmed: unknown, because none is noted here\n"));
+
+    computer.enroll(|state| state.last_heartbeat_ack_at = Some(now() + 3_600));
+    let (json, _) = computer.status();
+    assert_eq!(json["state"], "attention");
+    assert!(json["last_heartbeat_ack_age_secs"].is_null());
+}
+
+#[test]
+fn rules_that_are_missing_or_not_from_the_ally() {
+    let mut computer = Computer::new("active", true);
+    computer.enroll(|state| state.policy = None);
+    let (json, text) = computer.status();
+    assert_eq!(json["state"], "attention");
+    assert!(json["policy_version"].is_null());
+    assert!(text.contains("Rules: none yet\n"));
+
+    let other = ModeratorKeypair::generate().public_key().to_base64url();
+    computer.enroll(|state| state.moderator_pk_b64 = other);
+    let (json, text) = computer.status();
+    assert_eq!(json["state"], "attention");
+    assert!(json["policy_version"].is_null());
+    assert!(text.contains("Rules: unknown, because the signature is wrong\n"));
+}
+
+#[test]
+fn denied_categories_are_counted_and_not_named() {
+    let mut computer = Computer::new("active", true);
+    computer.enroll(|state| {
+        let report = state.categories_reported.as_mut().expect("a report");
+        report.not_blocked = ["dating".to_owned()].into();
+        report.incomplete = Some(["dating".to_owned(), "gambling".to_owned()].into());
+    });
+    computer
+        .secrets
+        .extend(["dating".to_owned(), "gambling".to_owned()]);
+    let (json, _) = computer.status();
+    assert_eq!(json["state"], "attention");
+    assert_eq!(json["category_gaps"], 2);
+
+    computer.enroll(|state| {
+        state
+            .categories_reported
+            .as_mut()
+            .expect("a report")
+            .policy_version = VERSION - 1;
+    });
+    let (json, text) = computer.status();
+    assert!(json["category_gaps"].is_null());
+    assert!(text.contains("Denied kinds of websites: unknown\n"));
+}
+
+#[test]
+fn a_released_computer() {
+    let computer = Computer::new("inactive", false);
+    let proof = signed_release(now());
+    computer.store().save_release_proof(&proof).expect("save");
+    let (json, text) = computer.status();
+    assert_eq!(json["state"], "released");
+    assert_eq!(json["release"], "reported");
+    assert_eq!(json["issues"], serde_json::json!([]));
+    assert!(text.contains("Released: yes, and the server was told\n"));
+    assert!(!text.contains("systemctl start"));
+
+    // Its settings were not restored.
+    let failed = Computer::new("failed", false);
+    failed.store().save_release_proof(&proof).expect("save");
+    let (json, _) = failed.status();
+    assert_eq!(json["state"], "released");
+    assert!(has(&json, "next_steps", "restore-system"));
+}
+
+#[test]
+fn a_release_that_does_not_pass_the_check_is_none() {
+    let computer = Computer::new("inactive", false);
+    let mut proof = signed_release(now());
+    proof.device_id = "dev_other".to_owned();
+    computer.store().save_release_proof(&proof).expect("save");
+    let (json, _) = computer.status();
+    assert_eq!(json["state"], "attention");
+    assert_eq!(json["release"], "unknown");
+}
+
+#[test]
+fn a_release_that_the_server_does_not_know_of_or_did_not_count() {
+    let mut computer = Computer::new("active", true);
+    computer.enroll(|state| state.released = true);
+    let (json, _) = computer.status();
+    assert_eq!(json["state"], "released");
+    assert_eq!(json["release"], "reporting");
+    assert!(has(&json, "issues", "has not confirmed yet"));
+
+    computer.enroll(|state| {
+        state.released = true;
+        state.release_not_counted = true;
+    });
+    assert_eq!(computer.status().0["release"], "not_counted");
+
+    computer.store().set_aside().expect("set aside");
+    // The proof stays too, and does not hide this.
+    let proof = signed_release(now());
+    computer.store().save_release_proof(&proof).expect("save");
+    let (json, text) = computer.status();
+    assert_eq!(json["release"], "not_counted");
+    assert!(has(&json, "issues", "sees this computer as tampered with"));
+    assert!(has(&json, "next_steps", "state.json.release-not-counted"));
+    assert!(text.contains("Released: yes, but the server did not count it\n"));
+}
+
+#[test]
+fn a_damaged_state_is_unknown_and_no_missing_device() {
+    let computer = Computer::new("active", true);
+    drop(computer.store());
+    fs::write(computer.state_dir().join("state.json"), "{").expect("write");
+    let (json, text) = computer.status();
+    assert_eq!(json["state"], "attention");
+    assert_eq!(json["release"], "unknown");
+    for field in ["policy_version", "last_heartbeat_ack_at", "category_gaps"] {
+        assert!(json[field].is_null());
+    }
+    assert!(has(&json, "next_steps", "Do not delete"));
+    assert!(text.contains("Set up: unknown\n"));
+}
+
+/// The numbers of the daemon come from `usage-today`, which this account may ask.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_that_may_not_read_the_state() {
+    let mut computer = Computer::new("active", true);
+    computer.enroll(|_| {});
+    let closed = fs::Permissions::from_mode(0o000);
+    fs::set_permissions(computer.state_dir(), closed).expect("mode");
+    if fs::read_dir(computer.state_dir()).is_ok() {
+        return; // This runs as root, which may read everything.
+    }
+    let (json, text) = computer.status();
+    assert_eq!(json["state"], "unknown");
+    assert_eq!(json["release"], "unknown");
+    assert!(json["policy_version"].is_null());
+    assert!(json["last_heartbeat_ack_at"].is_null());
+    assert!(has(&json, "next_steps", "sudo vigil-daemon status"));
+    assert!(text.contains("Rules: unknown, because this account may not read it\n"));
+    assert!(text.contains("Set up: unknown, because this account may not read it\n"));
+
+    let today = UsageToday {
+        as_of_unix_ts: now(),
+        firewall_enforced: Some(true),
+        last_heartbeat_ack_at: Some(now()),
+        ..UsageToday::default()
+    };
+    let (_sender, receiver) = tokio::sync::watch::channel(Some(today));
+    let listener = listen(&computer.dir.path().join("usage.sock")).expect("listen");
+    let me = Command::new("id").arg("-un").output().expect("id").stdout;
+    let me = String::from_utf8(me).expect("text");
+    let account = account_id(me.trim()).await.expect("account");
+    let _task = tokio::spawn(serve_usage(listener, account, receiver));
+    let (json, text) = computer.status();
+    assert_eq!(json["state"], "unknown");
+    assert_eq!(json["firewall_enforced"], true);
+    assert!(json["last_heartbeat_ack_at"].is_u64());
+    assert!(text.contains("Firewall rules: in force when Vigil last looked\n"));
+
+    let open = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(computer.state_dir(), open).expect("mode");
+}
+
+#[test]
+fn the_firewall_check_of_a_status_file_counts_while_it_is_recent() {
+    let mut computer = Computer::new("active", true);
+    computer.enroll(|_| {});
+    let file = computer.dir.path().join("status.json");
+    let read = |age: u64, enforced: bool| {
+        let mut snapshot: Value = serde_json::from_str(&computer.run(&["--json"])).expect("JSON");
+        snapshot["checked_at"] = (now() - age).into();
+        snapshot["firewall_enforced"] = enforced.into();
+        fs::write(&file, snapshot.to_string()).expect("write");
+        let output = computer.run(&["--json", "--status-file", file.to_str().expect("path")]);
+        serde_json::from_str::<Value>(&output).expect("JSON")
+    };
+    assert_eq!(read(10, true)["firewall_enforced"], true);
+    assert!(read(24 * 3_600, true)["firewall_enforced"].is_null());
+    let changed = read(10, false);
+    assert_eq!(changed["state"], "attention");
+    assert!(has(
+        &changed,
+        "issues",
+        "firewall rules were missing or changed"
+    ));
+}
