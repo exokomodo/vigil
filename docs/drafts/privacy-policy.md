@@ -1,0 +1,130 @@
+# Privacy Policy for a Vigil Server (Draft Template)
+
+> **Draft. No lawyer has read this, and it is not legal advice.** It is a template for whoever runs a server for other people.
+> Text in square brackets is still missing. [About these drafts](./README.md).
+
+This page says what this Vigil server stores, who can read it, how long it stays, and what you can ask for.
+
+"You" are the person whose devices are watched. An "ally" is somebody who helps you and signs your rules. Allies find what
+is stored about them [further down](#data-about-allies).
+
+## Who is responsible
+
+- Responsible for this server: [name of the person or organization]
+- Address: [address and country]
+- Questions, and requests about your data: [email address or another way]
+- [A person for data protection, if one is needed]
+
+The people who write the Vigil software do not run this server and get no data from it, unless they are named here.
+
+## Who can read it
+
+| Who | What |
+| --- | --- |
+| You | Your page in Vigil, which shows most of it and not all |
+| Your allies | Your record. An ally who may only read sees nearly the same, but cannot change anything |
+| **Whoever runs this server** | **Nearly everything that is stored.** They can open the database and its backups. Vigil does not prevent this today |
+| Other people with access to the server | The same: [who that is, such as a hosting company or a helper] |
+
+**Your records are not encrypted in the database.** Vigil encrypts only the settings of the allies' alert channels and one secret for each
+device, and the key for that is on the server too. Passwords are stored in a form from which they cannot be read back.
+
+There are accounts for operators, which show only how the server is doing. Such an account shows no record. That does not
+stop a person who has the server itself. It is planned to lock the private part of your record, so that a look into the database shows
+nothing of it. It is not built, and it will not cover everything. This page has to be changed when it is.
+
+## What is stored about you
+
+| What | Kept for |
+| --- | --- |
+| Your name, and your email address if somebody entered it | No end date |
+| Who your allies are and what they may do | No end date |
+| Your devices: a name, the system, when each was set up and last heard from, how well it is protected | No end date |
+| A report about every 15 minutes, or as often as the rules say: how the protection is doing, and how many lookups were made and blocked. It does not have the names that were looked up | No end date |
+| Silent periods, with start and end | No end date. Vigil refuses to change or delete them |
+| Events, such as a changed setting or a lookup of a blocked VPN or DNS service, with the name of that service. With some rules also which blocked app was open, how often and when | No end date |
+| Browsers from a fixed list that are installed without Vigil's settings | No end date |
+| Time in each app by the hour, by the name of the app. Known banking and health apps and password managers only by their kind | [90] days |
+| Reached time limits, with the app or kind | [90] days |
+| Your check-ins, with mood and note | No end date |
+| What you asked for, such as a website or an app, with your reason and the answer | No end date |
+| Your suggestions of what to block, with notes and answers | No end date |
+| All versions of your rules. They say what is blocked for you, and that can say something about your health or your sex life | No end date |
+| Weekly reviews by your allies, with their private notes. You are not told of these notes | No end date |
+| A log of who did what, such as signing in or opening your record. The entry for a check-in of yours has the mood that you chose | No end date |
+
+[If Apple devices are managed through this server: commands to the device and its answers, which can hold the list of installed
+apps. No end date.]
+
+"No end date" means that Vigil never deletes it by itself.
+
+**Not stored on the server:** screenshots, pictures, what you type, your messages, and the list of websites you visit. If an app or
+a person sends a picture by mistake, the server is made to recognize and remove or refuse it. That does not catch every form of picture.
+
+## What stays on your device
+
+- Vigil's extension for browsers notes the time on each website for about a month, in the browser. The names do not leave your device.
+  The server gets only the time for each kind of website, and only from Linux.
+- If your rules begin with a learning week, your Linux computer notes the sites that would be blocked. The list is deleted 14
+  days after the blocking starts. The person whose account is set up for it can read the whole list, also what others opened on that computer.
+- A Linux computer keeps a file about the release after Vigil has ended there.
+
+## Who else gets something
+
+| Who | What |
+| --- | --- |
+| The DNS service that a Linux computer uses, by default `9.9.9.9` | The name of every allowed website or service that the computer looks up, and its internet address. [Name of the service, if another one is set] |
+| The services over which your allies get alerts, such as an email provider or ntfy | The kind of event, the time, and IDs of you and your device. No name and no text of yours. For allies who chose it, also the weekly summary with hours by kind of app |
+| [The company where the server or its backups are] | [The data on them] |
+
+This server does not sell data and shows no ads. [Whoever runs the server confirms this, or changes it.]
+
+The web server in front of Vigil can keep a log with internet addresses and times: [whether it does, and for how long].
+
+The console uses no cookies to follow you. It keeps your sign-in in the browser until you sign out.
+
+## Backups
+
+Copies of the database are kept for [30 days]. What was deleted from the database can still be in a copy until then.
+
+## Why this data is used
+
+Your data is used to filter your devices, to tell your allies when that stops working, and to show you and them your record.
+
+[Legal basis, for each kind of data. Some of it can be about health, sex life or beliefs, for which stricter rules apply in some countries.
+A lawyer has to write this part.]
+
+## What you can ask for
+
+[Which rights you have depends on the country. A lawyer has to complete this part.] What this server can do today:
+
+- **See it.** Your page shows most of your record. You need a code from an ally to sign in.
+- **Get a copy.** Your page can show a part of the data as raw text. **There is no complete copy at the push of a button.** Ask, and [whoever runs the server] makes
+  one by hand within [number] days.
+- **Correct it.** An ally can change the name of a device. Vigil has no way to change your name or a text that was sent.
+- **Delete it.** **Vigil has no way to delete one person's record.** [What whoever runs the server does instead when somebody asks, and within how many days.]
+- **Stop it.** [Letting a device go](./consent.md#how-to-stop) takes two people. It ends new reports and deletes nothing.
+
+Deleting the time in apps after [90] days is the only deletion of your record that Vigil does by itself.
+
+[Where to complain if you do not agree with an answer.]
+
+## Data about allies
+
+The server stores for each ally: name, email address, the password in a form that cannot be read back, the public signing key, when they
+signed in, what they did, on which days they opened a record, whether they reviewed each week, when they last proved that they have their key, and where
+their alerts go. The last one is encrypted, with a key that the server has. None of it has an end date, and
+**Vigil has no way to delete the account of an ally.**
+
+The person they help sees the ally's name, when they opened the record by day, which weeks they reviewed, and when they
+last proved their key. Other allies of that person see the ally's name and role, and what they did for that person.
+
+## Children
+
+[The age limit, and what happens if somebody younger is found to use this server.]
+
+## Changes
+
+[How people hear of a change to this page, and how long before it counts.]
+
+Last changed: [date]
