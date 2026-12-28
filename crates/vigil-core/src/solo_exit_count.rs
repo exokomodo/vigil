@@ -491,7 +491,7 @@ impl SoloExit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{HeartbeatResponse, ServerKeypair, sign_server_time};
+    use crate::protocol::ServerKeypair;
     use crate::solo_exit::{sign_exit_receipt, verify_exit_receipt};
 
     const DEVICE: &str = "dev_solo_exit";
@@ -500,25 +500,15 @@ mod tests {
     const HOUR: u64 = 3_600;
 
     fn answer(server_unix_ts: u64) -> VerifiedHeartbeatAnswer {
-        let key = ServerKeypair::from_secret_bytes(&[7; 32]);
+        // `SoloExit` takes an answer that was verified before, so the signature does not matter here.
+        let answer = serde_json::json!({
+            "server_unix_ts": server_unix_ts,
+            "latest_policy_version": 1,
+            "pending_grant_ids": [],
+            "server_time_sig_ed25519": "",
+        });
         VerifiedHeartbeatAnswer {
-            answer: HeartbeatResponse {
-                server_unix_ts,
-                latest_policy_version: 1,
-                pending_grant_ids: Vec::new(),
-                server_time_sig_ed25519: sign_server_time(&key, DEVICE, server_unix_ts, 1),
-                usage_schema_version: None,
-                reads_browser_reports: false,
-                reads_extension_reports: false,
-                reads_browser_versions: false,
-                reads_category_reports: false,
-                reads_limit_reports: false,
-                reads_grant_uses: false,
-                reads_ally_requests: false,
-                reads_denied_app_reports: false,
-                next_heartbeat_sec: None,
-                answer_sig_ed25519: None,
-            },
+            answer: serde_json::from_value(answer).expect("answer"),
             answers_request: true,
         }
     }
