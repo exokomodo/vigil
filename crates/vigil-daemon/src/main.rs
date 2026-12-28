@@ -42,7 +42,8 @@ use vigil_daemon::status::{
 };
 use vigil_daemon::templates::{
     CHROMIUM_BROWSERS, CLOSER_SERVICE_TEMPLATE, CLOSER_SOCKET_TEMPLATE, FIREFOX_BROWSERS,
-    FLATPAK_BROWSERS, POLKIT_RULE_TEMPLATE, SYSTEMD_UNIT_TEMPLATE, SearchEngine, firefox_policy,
+    FLATPAK_BROWSERS, POLKIT_RULE_TEMPLATE, RIGHTS_CHECK_SERVICE_TEMPLATE,
+    RIGHTS_CHECK_SOCKET_TEMPLATE, SYSTEMD_UNIT_TEMPLATE, SearchEngine, firefox_policy,
 };
 use vigil_daemon::usage::{
     SessionReports, USAGE_SAMPLE_INTERVAL, local_utc_offset, sample_foreground,
@@ -124,8 +125,9 @@ enum PictureKind {
 enum Commands {
     /// Print Linux hardening templates (systemd units, Polkit rule, managed browser policies).
     PrintTemplates {
-        /// Template name: `systemd`, `closer-socket`, `closer-service`, `polkit`, `chromium`, `chrome`, `brave`,
-        /// `edge`, `vivaldi`, `opera`, `whale`, `firefox`, `librewolf`, `zen`, `waterfox`, `floorp`, or `all`.
+        /// Template name: `systemd`, `closer-socket`, `closer-service`, `rights-check-socket`,
+        /// `rights-check-service`, `polkit`, `chromium`, `chrome`, `brave`, `edge`, `vivaldi`, `opera`,
+        /// `whale`, `firefox`, `librewolf`, `zen`, `waterfox`, `floorp`, or `all`.
         #[arg(long, default_value = "all")]
         kind: String,
 
@@ -443,6 +445,8 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 "systemd" => println!("{SYSTEMD_UNIT_TEMPLATE}"),
                 "closer-socket" => println!("{CLOSER_SOCKET_TEMPLATE}"),
                 "closer-service" => println!("{CLOSER_SERVICE_TEMPLATE}"),
+                "rights-check-socket" => println!("{RIGHTS_CHECK_SOCKET_TEMPLATE}"),
+                "rights-check-service" => println!("{RIGHTS_CHECK_SERVICE_TEMPLATE}"),
                 "polkit" => println!("{POLKIT_RULE_TEMPLATE}"),
                 "all" => {
                     println!(
@@ -453,6 +457,12 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                     );
                     println!(
                         "=== /etc/systemd/system/vigil-closer@.service ===\n{CLOSER_SERVICE_TEMPLATE}"
+                    );
+                    println!(
+                        "=== /etc/systemd/system/vigil-rights-check.socket ===\n{RIGHTS_CHECK_SOCKET_TEMPLATE}"
+                    );
+                    println!(
+                        "=== /etc/systemd/system/vigil-rights-check@.service ===\n{RIGHTS_CHECK_SERVICE_TEMPLATE}"
                     );
                     println!(
                         "=== /etc/polkit-1/rules.d/50-vigil-lockdown.rules ===\n{POLKIT_RULE_TEMPLATE}"
@@ -483,7 +493,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                         let chromium = CHROMIUM_BROWSERS.map(|b| b.kind).join(", ");
                         let firefox = FIREFOX_BROWSERS.map(|b| b.kind).join(", ");
                         return Err(format!(
-                            "unknown template '{other}' (expected systemd, closer-socket, closer-service, polkit, {chromium}, {firefox}, or all)"
+                            "unknown template '{other}' (expected systemd, closer-socket, closer-service, rights-check-socket, rights-check-service, polkit, {chromium}, {firefox}, or all)"
                         ));
                     };
                     println!(
@@ -1972,6 +1982,8 @@ expires_at = 1
             "vigil-daemon.service",
             "vigil-closer.socket",
             "vigil-closer@",
+            "vigil-rights-check.socket",
+            "vigil-rights-check@",
             "nftables.service",
         ] {
             assert!(

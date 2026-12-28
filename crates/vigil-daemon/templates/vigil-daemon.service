@@ -1,10 +1,12 @@
 [Unit]
 Description=Vigil Linux Enforcement Daemon & Watchdog
 Documentation=https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md
-After=network-online.target nftables.service vigil-closer.socket
+After=network-online.target nftables.service vigil-closer.socket vigil-rights-check.socket
 Wants=network-online.target
-# The helper that ends programs, which nothing uses yet. Not `Requires=`: the daemon has to run without it too
+# The helper that ends programs, and the one that checks who can become root, which nothing uses yet. Not `Requires=`:
+# the daemon has to run without them too
 Wants=vigil-closer.socket
+Wants=vigil-rights-check.socket
 # Never give up on a daemon that keeps failing to start
 StartLimitIntervalSec=0
 

@@ -92,7 +92,8 @@ Limits of these labels:
   `TIER_2_HARDENED` only if it could confirm that nobody who uses the computer can become root. If somebody can, or if it
   could not tell, it reports `TIER_1_STANDARD`. The [health flag](./protocol.md#health-flags)
   `device_owner_or_mdm_active` says which of the two it is. The daemon may not read the `sudo` rules, so
-  **a computer with `sudo` never gets the higher tier**. macOS and Windows never get it either.
+  **a computer with `sudo` never gets the higher tier**. [A helper](#the-helper-that-checks-administrator-rights) that may
+  is installed, but the daemon does not ask it yet. macOS and Windows never get it either.
 - The Android app works out its tier from the state of Device Owner. No other client sends one.
 - The server [tells the allies](./server.md#a-lower-protection-tier) when a device reports a lower tier than before.
 - `min_protection_tier` in the policy and `expected_tier` in the enrollment token are stored, but
@@ -634,6 +635,24 @@ the self-test below, and [tells the ally](#linux) if that fails.
   right, or cannot read about programs of other accounts, as with `/proc` mounted with `hidepid`.
 - **Needs** Linux 5.3 or later and version 2 of control groups. Elsewhere it refuses.
 
+### The helper that checks administrator rights
+
+`vigil-rights-check` answers one question: is every person kept from becoming root? The daemon cannot tell by itself where
+`sudo` is installed. **It does not ask the helper yet**, so the [protection tier](#protection-tiers) does not depend on it.
+
+- **Three answers.** `yes`, `no` or `unknown`, and nothing else. No name of an account and no rule is in the answer or in the
+  log.
+- **Nothing to choose.** The caller sends nothing, so there is no path and no name that it could pick. systemd starts the
+  helper for each connection to `/run/vigil-rights-check.sock`, which only `_vigil` can open. The helper checks again
+  that the caller owns the socket, and tells any other one `unknown`.
+- **It only reads.** The [unit](../../crates/vigil-daemon/templates/vigil-rights-check@.service) gives it an account that
+  exists only while it runs, the group `root` and no capability. It has no network. Of `/etc` it sees the account files and
+  the rules of `sudo`, and whether there are rules of `doas` or `sudo-rs`.
+- **It decides as the daemon does**, with the same function in `health.rs`.
+- **What is unknown**: a file that the group `root` may not read, a rule that is not understood, such as one with an alias
+  or a group that Vigil does not know, rules of `doas`, a separate file for `sudo-rs`, and rules in `/usr/etc`. `visudo` and the
+  distributions give the files mode 0440, which the group may read. Accounts and rules from a directory service are not seen.
+
 ### App limits before the server confirms the time
 
 After a start, a new day begins only once the server has confirmed the time.
@@ -1023,7 +1042,7 @@ Its spec is in `crates/vigil-daemon/rpm/`.
 #### SELinux
 
 Vigil has no SELinux policy of its own, and does not change SELinux. Under Fedora's `targeted` policy, systemd starts the
-daemon and `vigil-closer` as `unconfined_service_t`, which that policy does not restrict. The limits on them are those of
+daemon and its helpers as `unconfined_service_t`, which that policy does not restrict. The limits on them are those of
 their units. SELinux therefore adds no protection to Vigil either.
 
 On 2026-12-27 the checks of `make test/rpm` passed in a virtual machine with Fedora 45 (`selinux-policy-targeted` 45.35)

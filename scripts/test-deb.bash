@@ -17,11 +17,11 @@ fail() {
 
 # --- On this machine: build the system, start it, and wait for its verdict ---
 
-# Takes the helper out of the files of a package.
+# Takes the helpers with a socket out of the files of a package.
 remove_helper() {
   local units="$1/usr/lib/systemd/system"
-  rm "$1/usr/libexec/vigil-closer" "${units}/vigil-closer.socket" "${units}/vigil-closer@.service"
-  sed -i '/vigil-closer/d; /^Wants=network-online.target$/i After=network-online.target' "${units}/vigil-daemon.service"
+  rm "$1"/usr/libexec/vigil-{closer,rights-check} "${units}"/vigil-{closer,rights-check}{.socket,@.service}
+  sed -i '/vigil-closer/d; /vigil-rights-check/d; /^Wants=network-online.target$/i After=network-online.target' "${units}/vigil-daemon.service"
 }
 
 outside() {
@@ -116,6 +116,7 @@ chromium+=("${flatpak}/org.chromium.Chromium.Policy.vigil/$(uname -m)/1/policies
 flatpak_firefox="${flatpak}/org.mozilla.firefox.systemconfig/$(uname -m)/stable/policies/policies.json"
 releases=/var/log/vigil-releases.jsonl
 closer=/run/vigil-closer.sock
+rights_check=/run/vigil-rights-check.sock
 server=http://127.0.0.1:8080
 
 wait_for() {
@@ -170,7 +171,17 @@ ask() {
 }
 self_test='{"version":1,"request":"self_test"}'
 helper_works() { [[ $(ask _vigil "${self_test}") == '"self_test_passed"' ]]; }
-socket_is_gone() { [[ ! -e ${closer} ]] && ! systemctl --quiet is-active vigil-closer.socket; }
+# Prints what the helper that checks administrator rights tells an account. Nothing is sent to it.
+rights() {
+  runuser -u "$1" -- perl -MIO::Socket::UNIX -e '
+    my $helper = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die "$!\n";
+    print <$helper>;' "${rights_check}"
+}
+rights_known() { [[ $(rights _vigil) =~ ^(yes|no|unknown)$ ]]; }
+sockets_are_gone() {
+  none_exists "${closer}" "${rights_check}" && ! systemctl --quiet is-active vigil-closer.socket &&
+    ! systemctl --quiet is-active vigil-rights-check.socket
+}
 
 # Prints the order to end a process.
 order_for() {
@@ -212,8 +223,8 @@ inside() {
   ! enabled || fail "the unit is enabled before the device is configured"
   [[ $(property ActiveState) == inactive && $(property NRestarts) == 0 ]] || fail "the daemon was started"
   ok "the daemon is neither enabled nor started"
-  systemd-analyze verify "${unit}" vigil-closer.socket /usr/lib/systemd/system/vigil-closer@.service
-  socket_is_gone || fail "the socket of the helper is there without the daemon"
+  systemd-analyze verify "${unit}" vigil-{closer,rights-check}.socket /usr/lib/systemd/system/vigil-{closer,rights-check}@.service
+  sockets_are_gone || fail "the socket of a helper is there without the daemon"
   verify_files
   ok "systemd accepts the unit, and the files are as packaged"
   local gnome=/usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com
@@ -414,6 +425,63 @@ inside() {
   ok "the log has the answers and no names"
   systemctl stop background becomes-root
 
+  step "Check who has administrator rights"
+  # Rules of its own, so that it does not matter what the system came with. sam is the only person here.
+  local file rules_file=/etc/sudoers.d/90-test
+  rule_file() { cat >"$1" && chmod 0440 "$1"; }
+  says() { [[ $(rights _vigil) == "$1" ]] || fail "$2: it says $(rights _vigil)"; }
+  [[ $(mode "${rights_check}") == "600 _vigil:_vigil" ]] || fail "the socket is $(mode "${rights_check}")"
+  mkdir /test/sudo
+  for file in sudoers sudoers.d sudoers-rs doas.conf; do
+    [[ ! -e /etc/${file} ]] || mv "/etc/${file}" /test/sudo/
+  done
+  says yes "without sudo"
+  rule_file /etc/sudoers <<'END'
+Defaults env_reset
+root ALL=(ALL:ALL) ALL
+%sudo ALL=(ALL:ALL) ALL
+@includedir /etc/sudoers.d
+END
+  install -d -m 0750 /etc/sudoers.d
+  ! runuser -u _vigil -- cat /etc/sudoers >/dev/null 2>&1 || fail "the daemon can read the rules here without the helper"
+  says yes "with sudo and no administrator among the people"
+  rule_file "${rules_file}" <<<'sam ALL=(ALL) ALL'
+  says no "with a rule for a person"
+  ok "it reads the rules that the daemon may not read, and finds the one for a person"
+  rule_file "${rules_file}" <<<'User_Alias SOMEBODY = sam'
+  says unknown "with a rule that it does not understand"
+  rm "${rules_file}"
+  for file in sudoers sudoers.d; do
+    # Not even the group may read it now.
+    chmod g-rwx "/etc/${file}"
+    says unknown "with ${file} unreadable"
+    chmod g+r "/etc/${file}"
+    [[ ! -d /etc/${file} ]] || chmod g+x "/etc/${file}"
+  done
+  for file in doas.conf sudoers-rs; do
+    touch "/etc/${file}"
+    says unknown "with ${file}"
+    rm "/etc/${file}"
+  done
+  says yes "with the rules from before"
+  usermod --append --groups adm sam
+  says no "with a person in a group that leads to root"
+  gpasswd --delete sam adm >/dev/null
+  ok "what it cannot read or understand is unknown"
+  rule_file "${rules_file}" <<<'sam ALL=(ALL) ALL'
+  refused=$(rights nobody 2>&1) && fail "an ordinary user could reach it"
+  [[ ${refused} == "Permission denied" ]] || fail "an ordinary user got: ${refused}"
+  chmod 666 "${rights_check}"
+  [[ $(rights nobody) == unknown ]] || fail "it told another account something"
+  chmod 600 "${rights_check}"
+  ok "it tells the daemon only"
+  journalctl --no-pager --output cat --unit 'vigil-rights-check@*' >/test/rights.log
+  grep -q "a question from another account: refused" /test/rights.log || fail "the log does not have the refusal"
+  ! grep -qE 'sam|sudoers|ALL|SOMEBODY' /test/rights.log || fail "the log names an account or a rule"
+  ok "the log has no account and no rule"
+  rm -rf /etc/sudoers /etc/sudoers.d
+  find /test/sudo -mindepth 1 -maxdepth 1 -exec mv {} /etc/ \;
+
   step "Close an app that is opened too often"
   # There is no screen here. So loginctl gets other answers, and a program says what is in front.
   cat >/usr/local/bin/loginctl <<END
@@ -479,7 +547,8 @@ END
   wait_for "it answers after forty connections at once that said nothing" 10 helper_works
   systemctl restart "${unit}"
   helper_works || fail "it does not answer after a restart of the daemon"
-  [[ -z $(systemctl --plain --no-legend --failed list-units 'vigil-closer*') ]] || fail "failed helpers were left"
+  rights_known || fail "the check of rights does not answer after a restart of the daemon"
+  [[ -z $(systemctl --plain --no-legend --failed list-units 'vigil-closer*' 'vigil-rights-check*') ]] || fail "failed helpers were left"
   ok "it answers after a restart of the daemon"
   wait_for "the daemon reports again" 30 heartbeat_after "$(devices '.[0].last_heartbeat_seq')"
 
@@ -491,9 +560,12 @@ END
     # Without the rule, Polkit would offer to authenticate instead.
     [[ ${refusal} == *"Access denied"* ]] || fail "the Polkit rule is not in force for ${verb}: ${refusal}"
   done
-  for verb in stop disable mask; do
-    refusal=$(runuser -u nobody -- systemctl --no-ask-password "${verb}" vigil-closer.socket 2>&1) && fail "an ordinary user could ${verb} the helper"
-    [[ ${refusal} == *"Access denied"* ]] || fail "the Polkit rule does not cover the helper for ${verb}: ${refusal}"
+  local helper
+  for helper in vigil-closer.socket vigil-rights-check.socket; do
+    for verb in stop disable mask; do
+      refusal=$(runuser -u nobody -- systemctl --no-ask-password "${verb}" "${helper}" 2>&1) && fail "an ordinary user could ${verb} ${helper}"
+      [[ ${refusal} == *"Access denied"* ]] || fail "the Polkit rule does not cover ${helper} for ${verb}: ${refusal}"
+    done
   done
   ! runuser -u nobody -- kill -KILL "${pid}" 2>/dev/null || fail "an ordinary user killed the process"
   running && enabled && [[ $(property MainPID) == "${pid}" ]] || fail "it does not run as before"
@@ -527,15 +599,16 @@ END
   grep -qi "watchdog timeout" <(journalctl --no-pager --unit "${unit}") || fail "something else ended it"
   ok "the watchdog ended it"
 
-  step "Upgrade from a version without the helper that ends programs"
-  # Before its file is gone, because systemd then forgets that the socket has to be deleted.
-  systemctl stop vigil-closer.socket
+  step "Upgrade from a version without the helpers"
+  # Before its file is gone, because systemd then forgets that the sockets have to be deleted.
+  systemctl stop vigil-closer.socket vigil-rights-check.socket
   packages install --allow-downgrades /test/before.deb
   wait_for "the earlier version runs" 30 running
-  [[ ! -e /usr/libexec/vigil-closer ]] && socket_is_gone || fail "the earlier version has the helper"
+  none_exists /usr/libexec/vigil-{closer,rights-check} && sockets_are_gone || fail "the earlier version has a helper"
   # The files of the first version again, which are those of this one.
   packages install /test/first.deb
   wait_for "the helper is there without being enabled" 10 helper_works
+  wait_for "the check of rights is too" 10 rights_known
 
   step "Upgrade"
   echo '# a line of the administrator' >>"${settings}"
@@ -578,6 +651,7 @@ END
   # systemd calls a simple service started before the new process has loaded the binary.
   wait_for "the new daemon replaced the old one" 10 runs_packaged_binary
   helper_works || fail "the helper that ends programs does not answer after the upgrade"
+  rights_known || fail "the check of rights does not answer after the upgrade"
   [[ $(sha256sum "${settings}") == "${before}" && $(mode "${settings}") == "600 root:root" ]] || fail "the settings changed"
   ok "the settings are unchanged"
   wait_for "it reports again" 30 heartbeat_after "${seq}"
@@ -608,7 +682,7 @@ END
   packages remove vigil-daemon
   said "removing the package does not release it"
   [[ ! -e /usr/bin/vigil-daemon && -z $(pidof vigil-daemon) ]] || fail "the daemon is still there"
-  socket_is_gone || fail "the socket of the helper is still there"
+  sockets_are_gone || fail "the socket of a helper is still there"
   [[ -s ${state} && -s ${settings} && -s ${firefox} ]] && all_filled "${chromium[@]}" "${flatpak_firefox}" "${firefox_based[@]}" || fail "files were deleted"
   ok "the device, the settings and the browser policies stay"
   rules || fail "the firewall rules were removed"
@@ -643,7 +717,7 @@ END
   released() { [[ $(property ActiveState) == inactive && ! -e ${state} ]]; }
   wait_for "the daemon ended and deleted its state" 30 released
   ! rules || fail "the firewall rules are still there"
-  wait_for "the socket of the helper is gone" 10 socket_is_gone
+  wait_for "the sockets of the helpers are gone" 10 sockets_are_gone
   [[ $(cat /etc/resolv.conf) == "nameserver 192.0.2.1" ]] || fail "the resolver was not restored"
   none_exists "${firefox}" "${chromium[@]}" "${flatpak_firefox}" "${firefox_based[@]}" || fail "browser policies were left"
   jq --exit-status --arg d "${device}" '.device_id == $d and all(.steps[]; .outcome != "not_restored")' "${releases}" \
@@ -663,7 +737,7 @@ END
   packages purge vigil-daemon
   [[ ! -e /var/lib/vigil && ! -e /etc/vigil && ! -e ${firefox} && ! -e /var/lib/flatpak ]] && none_exists "${chromium[@]}" /etc/{librewolf,zen,waterfox,floorp} || fail "files were left"
   ! enabled || fail "the unit is still enabled"
-  socket_is_gone && none_exists /usr/libexec/vigil-closer /usr/lib/systemd/system/vigil-closer* || fail "the helper was left"
+  sockets_are_gone && none_exists /usr/libexec/vigil-{closer,rights-check} /usr/lib/systemd/system/vigil-{closer,rights-check}* || fail "a helper was left"
   [[ $(wc -l <"${releases}") == 1 ]] || fail "the record of the release is gone, or was written twice"
   ok "nothing but the account and the record of the release is left"
 

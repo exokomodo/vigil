@@ -1,0 +1,20 @@
+# Where the daemon will ask `vigil-rights-check` whether a person can become root. Nothing asks yet.
+[Unit]
+Description=Socket of the Vigil helper that checks administrator rights
+Documentation=https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md
+# vigil-daemon.service starts it, and it stops with the daemon, as vigil-closer.socket does
+StopWhenUnneeded=yes
+
+[Socket]
+# Not in /run/vigil, which systemd deletes whenever the daemon stops
+ListenStream=/run/vigil-rights-check.sock
+RemoveOnStop=yes
+SocketUser=_vigil
+SocketGroup=_vigil
+SocketMode=0600
+# One process for each question. With `no`, a few quick ones would make systemd give up on the socket
+Accept=yes
+MaxConnections=8
+# Many questions must not switch it off either
+TriggerLimitIntervalSec=0
+PollLimitIntervalSec=0

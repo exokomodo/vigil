@@ -1,14 +1,16 @@
 // /etc/polkit-1/rules.d/50-vigil-lockdown.rules
 // Prevents non-root users from stopping, restarting, disabling, or masking vigil-daemon
-// or its helper vigil-closer, modifying nftables.service, overriding NetworkManager DNS, or altering the system clock.
+// or its helpers, modifying nftables.service, overriding NetworkManager DNS, or altering the system clock.
 // Dedicated to the public domain under MIT-0 (Copyright 2026 ExoKomodo).
 
 function isLockedByVigil(unit) {
     return unit === "vigil-daemon.service" ||
         unit === "nftables.service" ||
-        // The socket, and one service for each order.
+        // The socket, and one service for each order. The same for the check of rights.
         unit === "vigil-closer.socket" ||
-        unit.indexOf("vigil-closer@") === 0;
+        unit.indexOf("vigil-closer@") === 0 ||
+        unit === "vigil-rights-check.socket" ||
+        unit.indexOf("vigil-rights-check@") === 0;
 }
 
 polkit.addRule(function(action, subject) {

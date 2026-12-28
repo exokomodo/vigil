@@ -69,6 +69,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/vigilctl" "$STAGE/"
           if [[ "${{ matrix.target }}" == *linux* ]]; then
             cp "target/${{ matrix.target }}/release/vigil-closer" "$STAGE/"
+            cp "target/${{ matrix.target }}/release/vigil-rights-check" "$STAGE/"
           fi
           if [[ "${{ matrix.swift_menubar }}" == "true" ]]; then
             cp "shims/apple/.build/release/vigil-menubar" "$STAGE/"

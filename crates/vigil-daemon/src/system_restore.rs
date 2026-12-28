@@ -39,7 +39,7 @@ const VIGIL_RESOLV_CONF: [&str; 2] = ["nameserver 127.0.0.1", "options edns0"];
 const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/50-vigil-lockdown.rules";
 
 /// What stays without filtering anything, and how to remove it.
-const LEFTOVERS: [(&str, &str); 7] = [
+const LEFTOVERS: [(&str, &str); 9] = [
     (
         "/etc/systemd/system/multi-user.target.wants/vigil-daemon.service",
         "the service is still enabled; run: systemctl disable vigil-daemon.service",
@@ -54,6 +54,14 @@ const LEFTOVERS: [(&str, &str); 7] = [
     ),
     (
         "/etc/systemd/system/vigil-closer@.service",
+        "from an installation by hand; delete this file",
+    ),
+    (
+        "/etc/systemd/system/vigil-rights-check.socket",
+        "from an installation by hand; delete this file",
+    ),
+    (
+        "/etc/systemd/system/vigil-rights-check@.service",
         "from an installation by hand; delete this file",
     ),
     (

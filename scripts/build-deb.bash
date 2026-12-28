@@ -12,8 +12,8 @@ umask 022
 
 files_only=
 [[ ${1:-} != --files ]] || { files_only=yes && shift; }
-[[ $# -eq 2 && -x $1/vigil-daemon && -x $1/vigilctl && -x $1/vigil-browser-helper && -x $1/vigil-closer ]] || {
-  echo "usage: $0 [--files] <directory with vigil-daemon, vigilctl, vigil-browser-helper and vigil-closer> <output directory>" >&2
+[[ $# -eq 2 && -x $1/vigil-daemon && -x $1/vigilctl && -x $1/vigil-browser-helper && -x $1/vigil-closer && -x $1/vigil-rights-check ]] || {
+  echo "usage: $0 [--files] <directory with vigil-daemon, vigilctl, vigil-browser-helper, vigil-closer and vigil-rights-check> <output directory>" >&2
   exit 2
 }
 bin=$(realpath "$1")
@@ -28,7 +28,7 @@ fail() {
   exit 1
 }
 
-binaries=("${bin}/vigil-daemon" "${bin}/vigilctl" "${bin}/vigil-browser-helper" "${bin}/vigil-closer")
+binaries=("${bin}/vigil-daemon" "${bin}/vigilctl" "${bin}/vigil-browser-helper" "${bin}/vigil-closer" "${bin}/vigil-rights-check")
 export LC_ALL=C
 
 version='' machine='' arch='' glibc=''
@@ -52,10 +52,12 @@ unit="${root}/usr/lib/systemd/system/vigil-daemon.service"
 sed -i -E 's#^(ExecStart=|ExecStopPost=\+)/usr/local/bin/vigil-daemon #\1/usr/bin/vigil-daemon #' "${unit}"
 grep -q '^ExecStart=/usr/bin/vigil-daemon ' "${unit}" || fail "the ExecStart line of the unit changed."
 grep -q '^ExecStopPost=+/usr/bin/vigil-daemon ' "${unit}" || fail "the ExecStopPost line of the unit changed."
-install -D -m 0644 -t "${root}/usr/lib/systemd/system" "${templates}/vigil-closer.socket" "${templates}/vigil-closer@.service"
-unit="${root}/usr/lib/systemd/system/vigil-closer@.service"
-sed -i 's#^ExecStart=/usr/local/libexec/vigil-closer$#ExecStart=/usr/libexec/vigil-closer#' "${unit}"
-grep -qx 'ExecStart=/usr/libexec/vigil-closer' "${unit}" || fail "the ExecStart line of the helper's unit changed."
+for helper in vigil-closer vigil-rights-check; do
+  install -D -m 0644 -t "${root}/usr/lib/systemd/system" "${templates}/${helper}.socket" "${templates}/${helper}@.service"
+  unit="${root}/usr/lib/systemd/system/${helper}@.service"
+  sed -i "s#^ExecStart=/usr/local/libexec/${helper}\$#ExecStart=/usr/libexec/${helper}#" "${unit}"
+  grep -qx "ExecStart=/usr/libexec/${helper}" "${unit}" || fail "the ExecStart line of ${helper}@.service changed."
+done
 install -D -m 0644 -t "${root}/usr/share/polkit-1/rules.d" "${templates}/50-vigil-lockdown.rules"
 # One policy for each browser that the daemon knows. They are conffiles, so dpkg keeps an administrator's changes.
 conffiles=()
