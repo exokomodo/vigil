@@ -159,8 +159,8 @@ CONFIG
 emulator=$!
 booted() { [[ $(adb shell getprop sys.boot_completed) == 1 ]]; }
 wait_for "Android has started" 300 booted
-adb root >/dev/null
-is_root() { [[ $(adb shell id -u) == 0 ]]; }
+# Just after its start, the phone can refuse a connection, so this asks until it is done.
+is_root() { [[ $(adb shell id -u) == 0 ]] || { adb root >/dev/null; return 1; }; }
 wait_for "the test is root on it" 60 is_root
 
 # Trust the certificate authority. The apps get what the process that starts them sees. Its number is from init, because
