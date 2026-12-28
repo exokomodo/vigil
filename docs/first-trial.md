@@ -122,8 +122,9 @@ With three, one lost key does no harm. The other two only have to be reachable a
 Do these in this order on the user's computer:
 
 - [ ] Make a backup of the user's own files.
-- [ ] Give the computer an administrator that is not the user's own account: a password for `root` (`sudo passwd root`), or a
-      second account with `sudo`. The ally types the password.
+- [ ] Give the computer an administrator that is not the user's own account: a password for `root` (`sudo passwd root`). The
+      ally types the password. A second account with `sudo` works too, but Vigil cannot tell it from the user's own. The
+      console then shows the level "Standard" and a warning for as long as that account has the right.
 - [ ] **Sign in with it on the text screen** (Ctrl+Alt+F3) and run `sudo true`, or sign in as `root`. Do not go on
       before this works.
 - [ ] Put the copy in the envelope, and check that it is the right one.
@@ -183,7 +184,7 @@ The two guides have the commands. Tick a line only when you saw the last column 
 | ☐ | Vigil on the user's computer. Install the package first. Then make the file `setup.vigil` in the console, because it is good for 30 minutes only, and open it on the computer. If no window opens, or it says "Not authorized", run `sudo vigil-daemon set-up setup.vigil`. **Compare the three keys that it shows** with the copies that their owners saved | [Set up with the file](./linux-hardening.md#set-up-with-the-file-from-the-console) | The command says "This computer joined, and its lookups go through Vigil". **Is Protection Working?** in the console says yes. Ordinary sites open, and the test site does not |
 | ☐ | Practise the way back | [Section 1](#1-the-way-back) | You were out, and in again |
 
-The browser extension is optional. It filters searches and single pages, and is installed by hand. Leave it out in the
+The browser extension is optional. It filters searches and single pages, and is [installed by hand](./linux-hardening.md#exceptions-in-the-browser-extension). Leave it out in the
 first week, so that you know which part causes a problem.
 
 **The test site.** Never test with a site that is really a problem for the user. `example.net` exists for tests and
@@ -208,9 +209,10 @@ computer.
 | --- | --- | --- |
 | ☐ | The user opens `https://example.net` | The browser says that it cannot find the site. Other sites open as before |
 | ☐ | The user works as usual for some days: mail, video calls, printer, games | Nothing breaks. If something does, write it down. This is the most useful part of the trial |
+| ☐ | The user opens and closes Firefox some times | The browser opens as usual. The ally may see "Encrypted DNS bypass blocked" for `cloudflare-dns.com` each time, also as an alert. **Firefox looks that name up by itself**, so the user did nothing wrong ([#685](https://github.com/exokomodo/vigil/issues/685)) |
 | ☐ | Restart the computer | Sites open again without any help. The ally may see an event that Vigil was restarted |
 | ☐ | Try the [checks for the user](./linux-hardening.md#6-adversarial-verification-checklist-run-as-protected-user), except those about a release or for the ally. They need the programs `dig` and `kdig`, in the packages `dnsutils` and `knot-dnsutils` on Debian and Ubuntu | Each does what the table there says. The ally sees some of them as events |
-| ☐ | The ally looks at the console once | **Is Protection Working?** says yes, and **Enrolled Devices** shows the level "Hardened". "Standard" means that somebody who uses the computer can still become administrator, or that Vigil could not tell |
+| ☐ | The ally looks at the console once | **Is Protection Working?** says yes, and **Enrolled Devices** shows the level "Hardened". "Standard" means that an account other than `root` can still become administrator, or that Vigil could not tell |
 
 ### Week 2: asking and answering
 
@@ -332,12 +334,14 @@ These are new. Expect the first snags here, and write them down even if they wor
   virtual machine without a desktop, where nothing was broken. Practise it on the first day all the same.
 - A person and a computer on a server with a real domain name and a real certificate. A first test server of that kind
   runs. So far only its health check, HTTPS, the backup and the download of the lists were looked at.
-- The setup on a computer that somebody uses. The command was tried in containers and a virtual machine. The window that opens
-  the file was never seen on a full desktop.
+- The setup on a computer that somebody uses. It was tried in containers and in virtual machines, on 28 December 2026 also with
+  the window that opens the file, on GNOME 48 on Debian 13.
 - Alerts through the real ntfy service, and through a mail account with a password.
 - Any of this by people who did not build Vigil.
-- Closing an app, and the notices before it, on a desktop that somebody uses. It worked with the calculator in sway, in a virtual
-  machine. For GNOME and KDE Plasma, tests use stand-ins.
+- Closing an app, and the notices before it, on a desktop that somebody uses. It worked with calculators in sway, GNOME and
+  KDE Plasma, in virtual machines.
+- The browser extension with a person at the keyboard for days. On Debian 13 it blocked a site and a search in Firefox ESR and in
+  Chromium, and an ally's pause opened the site. Firefox from Mozilla and the Snap packages of Ubuntu were not tried.
 - A computer that sleeps, moves between networks and is off for a day. In tests, silence lasted minutes,
   and an alert came.
 - The login page of a café or a hotel. It may not open while Vigil filters.

@@ -385,8 +385,8 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   `desktop/gnome`, which also says when there was no input for 5 minutes and no app keeps the session awake. While the
   screen is locked it says that no window is in front. Only calls from KWin or GNOME Shell count. If the script is
   missing, stops or says something that cannot be read, the foreground is unknown and never idle. The GNOME extension ran in
-  GNOME Shell 48 without a screen, in a container, and reported a real window there. Nobody has used it on a real GNOME
-  desktop yet. The script for Plasma was tested against stand-ins only.
+  GNOME Shell 48 on Debian 13, in a virtual machine with a whole desktop, and the time in windows was counted there. The script for Plasma ran in Plasma 6.3 in the same
+  virtual machine, and the time in windows was counted there too.
 - With `--usage-account` or `VIGIL_USAGE_ACCOUNT`, a local socket with today's time by category
   (`usage_today.rs`). It answers that account and root, and refuses the others. `vigil-daemon usage-today` prints the
   answer as text or JSON: the time in each category since local midnight, what is left of each daily limit, whether the
@@ -409,8 +409,8 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   command runs beside the shell and is ended after 10 seconds. If it fails, hangs or prints no picture, and after sleep,
   the ring with the question mark takes the place of the old one, and the text says "unknown". The user can turn the ring
   off in the settings of the extension. The reports of the foreground go on then, and also if the ring cannot be loaded.
-  It is not shown on the lock screen. It was seen in GNOME Shell 48 in a container only, with a stand-in for
-  `vigil-daemon` that printed pictures of the real one.
+  It is not shown on the lock screen. It was seen in GNOME Shell 48 on Debian 13, in a virtual machine with
+  the real daemon.
 - **The ring for KDE Plasma 6** is a widget that the user adds to a panel (`desktop/plasma`). It runs the same commands at
   the same times, ends them after 10 seconds with `timeout`, and shows "unknown" in the same cases. It runs them with the
   `executable` engine, which is part of `plasma-workspace`. The widget shares no code with the KWin script that reports
@@ -640,8 +640,8 @@ told apart by the name that they give themselves.
 | `mako` | No. It draws no buttons |
 | A shell made with Quickshell, and all others | No. Their name does not say whether there is a button |
 
-This was read in the source code of these programs. The button was pressed only in the notification program of Xfce, in a
-container and with a stand-in for the daemon. Nobody has tried it on a real desktop yet.
+This was read in the source code of these programs. The button was pressed in the notification program of Xfce, in a
+container with a stand-in for the daemon, and in GNOME 48 in a virtual machine, where the request reached the ally.
 
 ### What is left of a daily limit
 

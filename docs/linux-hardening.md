@@ -92,9 +92,10 @@ to the user's record, so carry it on a USB stick and do not send it through a ch
 password of an administrator and then starts the command below. Nothing in the file is run. Keep the file on the stick or
 in the home folder: the administrator's account may not be able to read a folder on a phone or in the network.
 
-**Nobody has tried the window on GNOME, Plasma or another desktop yet.** On Ubuntu 24.04 it says "Not authorized" to a right
-password if the desktop has no window of its own that asks for passwords, as with sway. `pkexec` of that system does that with
-every program. If the window does not work or does not open, an administrator runs this in the folder with the file. As `root`,
+In virtual machines with Debian 13, a double click opened a terminal window on GNOME 48 and Plasma 6.3, and the desktop
+asked for the password of the administrator. On GNOME the whole setup went through. Other desktops were not tried. On
+Ubuntu 24.04 the window says "Not authorized" to a right password if the desktop has no window of its own that asks for
+passwords, as with sway. `pkexec` of that system does that with every program. If the window does not work or does not open, an administrator runs this in the folder with the file. As `root`,
 leave out `sudo`:
 
 ```sh
@@ -416,7 +417,25 @@ Verify inside browsers:
 
 ### Exceptions in the Browser Extension
 
-The [browser extension](./architecture/platforms.md#browser-extension) blocks pages by itself, so it has to learn of a site that the Moderator allows. It gets the signed exceptions from the daemon and checks the signatures itself. No package installs the extension yet (#202), so install it first. Then, on an enrolled device:
+The [browser extension](./architecture/platforms.md#browser-extension) blocks pages by itself, so it has to learn of a site that the Moderator allows. It gets the signed exceptions from the daemon and checks the signatures itself.
+
+No package installs the extension yet (#202), so install it by hand first. Copy these parts of `browser-ext` from the source code to a folder that every account can read and only an administrator can change:
+
+```sh
+sudo install -d -m 0755 /opt/vigil-extension
+cd browser-ext
+sudo cp -r manifest.json managed_schema.json blocked.html pictures.css dist /opt/vigil-extension/
+sudo chmod -R a+rX /opt/vigil-extension
+```
+
+- **Chromium and the browsers built on it:** as the user, open `chrome://extensions`, turn on **Developer mode**, press **Load unpacked** and choose `/opt/vigil-extension`. The page then shows the ID, which step 2 needs. The extension stays after a restart. Leave the folder where it is, because another path gives another ID.
+- **Firefox ESR**, which Debian installs, takes an extension without Mozilla's signature after one change. Install the package `zip`. Then, as the user, pack the extension with `cd /opt/vigil-extension && zip -r ~/vigil.xpi .`, open `about:config`, set `xpinstall.signatures.required` to `false`, then type the address of the file, such as `file:///home/sam/vigil.xpi`, and press **Add**. The extension stays after a restart. This setting lets other unsigned extensions in as well.
+- **The ordinary Firefox** was not tried. Mozilla made it so that it takes signed extensions only, whatever that setting says. `about:debugging` can load the extension there, but only until Firefox is closed.
+- **Ubuntu** installs Firefox and Chromium as Snap packages, which were not tried. Use another package of the browser for the extension.
+
+The user can also remove the extension again. The Moderator is then [told](./architecture/platforms.md#browsers-without-the-extension).
+
+Then, on an enrolled device:
 
 1. Set `VIGIL_BROWSER_SOCKET=/run/vigil/browser.sock` in `/etc/vigil/daemon.env` and run `sudo systemctl restart vigil-daemon`. Every account of the computer can then read the exceptions in force, with the reasons that the Moderator wrote, and the whole signed policy, with the websites it names.
 2. Write the two files that the browser needs. For Firefox:
@@ -447,7 +466,7 @@ From then on the Moderator is told when one of these browsers [runs without the 
 - **Image and video search** can be turned off in the signed policy: `vigilctl init-policy --block image-search --block video-search`, or `block_image_search = true` and `block_video_search = true` under `[safesearch]` in a policy that you have already. The connected extension applies them without a change to the browser's settings. Update Vigil and the extension first, because older ones ignore them. The `strict` starter profile turns both on.
 - **Pictures on unknown sites** can be hidden with `hide_unknown_site_images = true` under `[safesearch]` in the policy, and `known_sites_sha256` for the list of known sites. The connected extension [does it](./architecture/platforms.md#hidden-pictures-on-unknown-sites) without a change to the browser's settings. Update Vigil and the extension first, because older ones ignore it. Print the settings file again when the ally turns this on or off: it has `hide_unknown_site_images` while the policy does, and the pictures are then hidden also before the extension has the policy. The console shows for each browser whether it said that it hides them.
 - **When the ally starts or stops blocking unlisted sites**, print the settings file again for every browser. It has `block_unlisted_sites` while the policy of the device has that section, and the extension then opens nothing without an answer from Vigil.
-- **Other rules for the extension** (`domains_deny` and the others in `managed_schema.json`) belong in the same settings file, beside the keys.
+- **Other rules for the extension** (`domains_deny` and the others in `managed_schema.json`) belong in the same settings file, beside the keys. Add them by hand after each time that you print the file. The extension does not take the sites and search terms from the signed policy. Vigil blocks a denied site all the same, but the browser then only says that it cannot find the server. With the site in `domains_deny` as well, such as `"domains_deny": ["*.example.net"]`, a page of Vigil says that it is blocked. A pause from the ally opens it in both cases.
 - **Other extensions can lose their helper programs** in the Chromium browsers, because `NativeMessagingUserLevelHosts` allows only those that an administrator installed. The browser integration of some password managers is one. An administrator can copy its file from the user's `NativeMessagingHosts` directory to the one that holds `org.exokomodo.vigil.json`. Do not take the setting out.
 - **Without the package**, install `vigil-browser-helper` from the release archive and pass its path with `--helper-path`.
 - **Flatpak browsers** do not see the helper and the daemon's socket, so the extension cannot connect in them. The extension's own settings also need another place there. **Snap** packages were not tried.
@@ -482,7 +501,7 @@ sudo vigil-daemon status
 
 The first line is the answer. Below it are the facts: whether the service runs, whether lookups are answered, the version of the rules, the last report that the server confirmed, and whether the computer was released. If something is wrong, the end says what to do.
 
-"Unknown" means that the command could not find out. It does not mean that all is well. Every account can run it without `sudo`, but then most of it is unknown, because only `root` may read what Vigil saved. The account for [today's screen time](#todays-screen-time) also sees the last report and the firewall rules. Without that account, the firewall rules are unknown for everybody. The command shows no key, no website and no name of a category. The protection level is only in the console.
+"Unknown" means that the command could not find out. It does not mean that all is well. Every account can run it without `sudo`, but then most of it is unknown, because only `root` may read what Vigil saved. Before the setup and after a release it then says that something is wrong, although nothing is (#684). The account for [today's screen time](#todays-screen-time) also sees the last report and the firewall rules. Without that account, the firewall rules are unknown for everybody. The command does not say that an ally [paused blocking](./first-trial.md#week-2-asking-and-answering) (#683). The console does, under **Enrolled Devices**. The command shows no key, no website and no name of a category. The protection level is only in the console.
 
 If you changed the address of the unit's `--dns-bind`, pass the same one with `--dns-addr`.
 
@@ -578,10 +597,10 @@ On Wayland the daemon cannot see which app is in front. On Hyprland, sway, KDE P
    Exec=vigil-daemon report-foreground
    ```
 
-   GNOME also needs an extension. The packages bring it. Without a package, copy `crates/vigil-daemon/desktop/gnome` from the source code to `~/.local/share/gnome-shell/extensions/vigil-foreground@exokomodo.com`. Sign out and in, then run `gnome-extensions enable vigil-foreground@exokomodo.com`.
-3. Sign in again. After a few minutes `vigil-daemon usage-today` shows the time, and app limits are measured. If the time stays unknown, run `loginctl show-session "$XDG_SESSION_ID" -p Type` in a terminal there. It has to say `Type=wayland`, as it does after signing in on a graphical screen. A desktop that somebody starts from a text console, for example by typing `sway`, is `Type=tty`, and Vigil cannot see its apps.
+   GNOME also needs an extension. The packages bring it. Without a package, copy `crates/vigil-daemon/desktop/gnome` from the source code to `~/.local/share/gnome-shell/extensions/vigil-foreground@exokomodo.com`. Sign out and in, then run `gnome-extensions enable vigil-foreground@exokomodo.com`. Before that, GNOME says that the extension does not exist.
+3. Except on GNOME, where you have done that, sign out and in. After a few minutes `vigil-daemon usage-today` shows the time, and app limits are measured. If the time stays unknown, run `loginctl show-session "$XDG_SESSION_ID" -p Type` in a terminal there. It has to say `Type=wayland`, as it does after signing in on a graphical screen. A desktop that somebody starts from a text console, for example by typing `sway`, is `Type=tty`, and Vigil cannot see its apps.
 
-On KDE Plasma the program loads a small script into the window manager, KWin. There is nothing to turn on. Nobody has tried the script or the GNOME extension on a real desktop yet, so check step 3 with care. The script ran against stand-ins only, and the extension also in GNOME Shell 48 in a container.
+On KDE Plasma the program loads a small script into the window manager, KWin. There is nothing to turn on. The script worked with Plasma 6.3 and the GNOME extension with GNOME 48, both on Debian 13 in a virtual machine. Nobody has used either for days, so check step 3 with care.
 
 The program sends the process and the class of the focused window, never its title. If [a strict limit denies that app](./architecture/platforms.md#closing-apps-on-linux), the daemon answers that its window shall close, and the program asks it to, as a click on the close button does. When it does not run, or the GNOME extension is off, the time is unknown, and the weekly report says for how long.
 
@@ -601,7 +620,7 @@ With a strict daily budget, blocked hours, a curfew or new rules that [close den
    Exec=vigil-daemon show-notices
    ```
 
-3. Sign in again. The desktop needs something that shows notifications. GNOME, KDE Plasma, Cinnamon and Xfce have it. On Hyprland and sway it is a program of its own, such as `mako` or `dunst`.
+3. Sign out and in. The desktop needs something that shows notifications. GNOME, KDE Plasma, Cinnamon and Xfce have it. On Hyprland and sway it is a program of its own, such as `mako` or `dunst`.
 
 The notice names the app and the seconds that are left. The same program shows a warning about five minutes before, if the time that is left is certain, and says when Vigil has closed an app. On GNOME, Cinnamon, KDE Plasma and Xfce that last message has the button "Ask my ally to get in touch". [Other programs that show notifications](./architecture/platforms.md#asking-the-ally-after-an-app-was-closed) get the message without it. Each account sees only what is about its own session.
 
