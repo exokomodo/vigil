@@ -640,10 +640,41 @@ pub fn normalize_search_text(input: &str) -> String {
 }
 
 /// Returns `true` if `normalized_query` contains `normalized_term` on word boundaries.
+///
+/// Chinese and Japanese have no spaces between words, so a word may end beside any of their characters. Only within a
+/// run of Katakana it may not: such a run is mostly one word, and `ピエロ` (clown) has nothing to do with `エロ`.
 #[must_use]
 pub fn contains_whole_term(normalized_query: &str, normalized_term: &str) -> bool {
-    !normalized_term.is_empty()
-        && format!(" {normalized_query} ").contains(&format!(" {normalized_term} "))
+    let Some(first) = normalized_term.chars().next() else {
+        return false;
+    };
+    let last = normalized_term.chars().next_back().unwrap_or(first);
+    let mut rest = normalized_query;
+    let mut before = ' ';
+    while let Some(at) = rest.find(normalized_term) {
+        before = rest[..at].chars().next_back().unwrap_or(before);
+        let after = rest[at + normalized_term.len()..].chars().next();
+        if may_part_words(before, first) && may_part_words(last, after.unwrap_or(' ')) {
+            return true;
+        }
+        before = first;
+        rest = &rest[at + first.len_utf8()..];
+    }
+    false
+}
+
+/// Whether one word can end with `left` and the next begin with `right`.
+fn may_part_words(left: char, right: char) -> bool {
+    let is_katakana = |c| matches!(c, '\u{30a0}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' | '\u{ff66}'..='\u{ff9f}');
+    // Hiragana and Chinese characters, with the marks that repeat one.
+    let is_unspaced = |c| {
+        is_katakana(c)
+            || matches!(c, '\u{3005}'..='\u{3007}' | '\u{3040}'..='\u{309f}' | '\u{3400}'..='\u{4dbf}'
+                | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
+    };
+    left == ' '
+        || right == ' '
+        || (is_unspaced(left) || is_unspaced(right)) && !(is_katakana(left) && is_katakana(right))
 }
 
 fn host_matches_pattern(host: &str, pattern: &str) -> bool {
@@ -803,6 +834,29 @@ mod tests {
     struct AddressCases {
         blocked: Vec<String>,
         open: Vec<String>,
+    }
+
+    /// `browser-ext/tests/filter.test.mjs` has the same cases.
+    #[test]
+    fn a_word_ends_at_a_space_or_beside_a_character_of_a_language_without_spaces() {
+        for (query, term, found) in [
+            ("free porn", "porn", true),
+            ("pornography", "porn", false),
+            ("nude", "", false),
+            ("무료porn", "porn", false),
+            ("日本porn", "porn", true),
+            ("pornエロ", "porn", true),
+            ("ひらporn", "porn", true),
+            ("𠮷porn", "porn", true),
+            ("ピエロ", "エロ", false),
+            ("ピエロのエロ", "エロ", true),
+            ("ｴﾛｲ", "ｴﾛ", false),
+            ("人々々", "々々", true),
+            ("aba ab", "ab", true),
+            ("abab", "ab", false),
+        ] {
+            assert_eq!(contains_whole_term(query, term), found, "{term} in {query}");
+        }
     }
 
     /// `browser-ext/tests/filter.test.mjs` reads the same cases.

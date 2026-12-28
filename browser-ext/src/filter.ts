@@ -198,6 +198,48 @@ export const BUILTIN_KEYWORD_LISTS: Readonly<Record<string, readonly string[]>> 
     "видео секса",
     "голые девушки",
     "سكس",
+    "色情片",
+    "色情影片",
+    "色情视频",
+    "色情視頻",
+    "色情电影",
+    "色情電影",
+    "色情小说",
+    "色情小說",
+    "色情漫画",
+    "色情漫畫",
+    "成人视频",
+    "成人視頻",
+    "成人影片",
+    "成人电影",
+    "成人電影",
+    "成人网站",
+    "成人網站",
+    "黄色视频",
+    "黃色影片",
+    "黄色电影",
+    "无码视频",
+    "無碼影片",
+    "做爱视频",
+    "做愛影片",
+    "av女优",
+    "エロ動画",
+    "エロ 動画",
+    "エロ漫画",
+    "エロ 漫画",
+    "エロ画像",
+    "エロ 画像",
+    "エロアニメ",
+    "エロ アニメ",
+    "エロサイト",
+    "アダルト動画",
+    "アダルト 動画",
+    "ポルノ動画",
+    "ポルノ 動画",
+    "ポルノサイト",
+    "無修正動画",
+    "無修正 動画",
+    "av女優",
   ],
   // cspell:enable
   "cc0-bypass-terms-v1": [
@@ -503,8 +545,28 @@ export function normalizeSearchText(input: string): string {
     .trim();
 }
 
+const KATAKANA = /[\u{30a0}-\u{30ff}\u{31f0}-\u{31ff}\u{ff66}-\u{ff9f}]/u;
+/** Hiragana and Chinese characters, with the marks that repeat one. */
+const HIRAGANA_OR_HAN =
+  /[\u{3005}-\u{3007}\u{3040}-\u{309f}\u{3400}-\u{4dbf}\u{4e00}-\u{9fff}\u{f900}-\u{faff}\u{20000}-\u{3ffff}]/u;
+
+/** `may_part_words` in crates/vigil-core/src/url_filter.rs, which says why. Both read the same cases in their tests. */
+function mayPartWords(left: string, right: string): boolean {
+  if (left === " " || right === " ") return true;
+  if (HIRAGANA_OR_HAN.test(left + right)) return true;
+  return KATAKANA.test(left) !== KATAKANA.test(right);
+}
+
 export function containsWholeTerm(normalizedQuery: string, normalizedTerm: string): boolean {
-  return normalizedTerm !== "" && ` ${normalizedQuery} `.includes(` ${normalizedTerm} `);
+  if (normalizedTerm === "") return false;
+  const query = ` ${normalizedQuery} `;
+  const term = Array.from(normalizedTerm);
+  for (let at = query.indexOf(normalizedTerm); at >= 0; at = query.indexOf(normalizedTerm, at + 1)) {
+    const before = Array.from(query.slice(0, at)).at(-1) ?? " ";
+    const after = Array.from(query.slice(at + normalizedTerm.length))[0] ?? " ";
+    if (mayPartWords(before, term[0] ?? " ") && mayPartWords(term.at(-1) ?? " ", after)) return true;
+  }
+  return false;
 }
 
 export function parseUrlComponents(rawUrl: string): ParsedUrlComponents {

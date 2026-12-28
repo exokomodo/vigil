@@ -1733,9 +1733,11 @@ prompts of a policy like `crates/vigil-core/src/interrupts.rs`, so a change to o
   embedded frame of another website, are not hidden. With only video search blocked, ordinary results still show
   videos.
 - A search is missed if the page does not describe its field as one for searching, if the field is in a shadow root
-  and the search starts with a button, or if the address uses a name that is not listed. Terms match whole words
-  between spaces, so languages written without spaces are hardly covered. The explicit list has English, Spanish,
-  Portuguese, French, German, Italian, Polish, Russian and Arabic terms, and few besides the English ones.
+  and the search starts with a button, or if the address uses a name that is not listed. Terms match whole
+  words. In Chinese and Japanese, which have no spaces, a term also counts inside a longer text, but not inside a
+  longer word in Katakana. Thai, Lao, Khmer and Burmese have no spaces either and are not covered. The explicit list
+  has English, Spanish, Portuguese, French, German, Italian, Polish, Russian, Arabic, Chinese and Japanese terms, and
+  few besides the English ones. No native speaker has checked the others.
 - The search terms are tested with innocent searches about health, sex education, the law and getting help
   (`crates/vigil-core/testdata/explicit_searches.json`). Nobody has measured how often they block something harmless
   on real sites. "Porn addiction" and "safe sex videos" are known to be blocked.

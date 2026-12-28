@@ -50,6 +50,28 @@ for (const [label, mod] of [
     assert.deepEqual(mod.BUILTIN_KEYWORD_LISTS, termsInDataFile());
   });
 
+  // `a_word_ends_at_a_space_or_beside_a_character_of_a_language_without_spaces` in crates/vigil-core/src/url_filter.rs.
+  test(`[${label}] a word ends at a space or beside a character of a language without spaces`, () => {
+    for (const [query, term, found] of [
+      ["free porn", "porn", true],
+      ["pornography", "porn", false],
+      ["nude", "", false],
+      ["무료porn", "porn", false],
+      ["日本porn", "porn", true],
+      ["pornエロ", "porn", true],
+      ["ひらporn", "porn", true],
+      ["𠮷porn", "porn", true],
+      ["ピエロ", "エロ", false],
+      ["ピエロのエロ", "エロ", true],
+      ["ｴﾛｲ", "ｴﾛ", false],
+      ["人々々", "々々", true],
+      ["aba ab", "ab", true],
+      ["abab", "ab", false],
+    ]) {
+      assert.equal(mod.containsWholeTerm(query, term), found, `${term} in ${query}`);
+    }
+  });
+
   for (const { list, blocked, open } of SEARCHES) test(`[${label}] ${list} leaves health, sports and help open`, () => {
     const policy = { search_query_deny_lists: [list] };
     const clock = { trustedNow: 1_500, clockTampered: false };

@@ -12,6 +12,9 @@ license = "CC0-1.0"
 # of themselves. So "nudes", "nude photos", "pornography", "masturbation" and "milf" (a movement in the Philippines) are
 # left out, and so are "rule 34" (of a court) and "pron" (pronunciation). Two costs are accepted: "porn addiction" is
 # blocked, with places to get help on the block page, and so is "safe sex videos".
+# In Chinese and Japanese, a term also counts inside a longer text, because there are no spaces. So "色情" (it is in
+# "角色情侣", a couple of characters), "黄片" (in "大黄片", a medicine) and "ポルノ" (short for a rock band) are left out,
+# and so is "色情网站", which people also type to report or block such websites.
 # ../crates/vigil-core/testdata/explicit_searches.json holds searches that must stay open.
 [lists.cc0-explicit-terms-v1]
 description = "Baseline CC0-1.0 adult/explicit search query filter list"
@@ -170,6 +173,50 @@ terms = [
     "голые девушки",
     # Arabic
     "سكس",
+    # Chinese
+    "色情片",
+    "色情影片",
+    "色情视频",
+    "色情視頻",
+    "色情电影",
+    "色情電影",
+    "色情小说",
+    "色情小說",
+    "色情漫画",
+    "色情漫畫",
+    "成人视频",
+    "成人視頻",
+    "成人影片",
+    "成人电影",
+    "成人電影",
+    "成人网站",
+    "成人網站",
+    "黄色视频",
+    "黃色影片",
+    "黄色电影",
+    "无码视频",
+    "無碼影片",
+    "做爱视频",
+    "做愛影片",
+    "av女优",
+    # Japanese
+    "エロ動画",
+    "エロ 動画",
+    "エロ漫画",
+    "エロ 漫画",
+    "エロ画像",
+    "エロ 画像",
+    "エロアニメ",
+    "エロ アニメ",
+    "エロサイト",
+    "アダルト動画",
+    "アダルト 動画",
+    "ポルノ動画",
+    "ポルノ 動画",
+    "ポルノサイト",
+    "無修正動画",
+    "無修正 動画",
+    "av女優",
 ]
 
 [lists.cc0-bypass-terms-v1]
