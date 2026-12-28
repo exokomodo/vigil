@@ -36,6 +36,8 @@ valid for another. Every prefix ends with a newline byte.
 | Log checkpoint | Server | `exokomodo-vigil:log-checkpoint:v1\n` | SHA-256 of the canonical payload | `log_chain.rs` |
 | Key check-up | Moderator | `exokomodo-vigil:key-check:v1\n` | SHA-256 of the canonical payload | `key_check.rs` |
 | Journal entry | Device | `exokomodo-vigil:journal:v1\n` | SHA-256 of the canonical entry without `entry_hash` and `signature_ed25519` | `journal.rs` |
+| [Exit notice](#leaving-alone) | Device | `exokomodo-vigil:solo-exit:v1\n` | SHA-256 of the canonical payload | `solo_exit.rs` |
+| [Exit receipt](#leaving-alone) | Server | `exokomodo-vigil:solo-exit-receipt:v1\n` | SHA-256 of the canonical payload | `solo_exit.rs` |
 
 The [log chain](#log-chain) uses two more prefixes, for hashes and not for signatures:
 `exokomodo-vigil:log-start:v1\n` and `exokomodo-vigil:log-entry:v1\n`.
@@ -51,7 +53,7 @@ payload behaves differently by type:
   silently not enforced on that device. A policy with [`unlisted_sites`](#unlisted-sites) has a prefix of its own for
   that reason.
 - Releases and changes of the key holders are verified over the text as received too, but a device refuses one with a
-  field that it does not know.
+  field that it does not know. The same holds for exit notices and receipts, on both sides.
 - Heartbeats are verified over a re-serialization of the parsed payload. A field one side does not know
   changes the bytes that are checked, so verification fails until both sides are updated, unless the
   field is omitted when absent. A heartbeat with an [unknown event kind](#events) or with [usage](#usage) is the exception: it is verified
@@ -1112,6 +1114,62 @@ signing key. `RecoveryChallenge` in `crates/vigil-core/src/recovery.rs` is the p
 The text form is `vigil_recovery_v1_` followed by the canonical payload in unpadded base64url. The signature is
 detached, in the same encoding. Its prefix is used for nothing else, so it cannot stand for a policy, a grant or a
 release. Devices never see it. The server and `vigilctl` both need a version that knows this message.
+
+## Leaving alone
+
+**Nothing uses this yet.** No client can start an exit, the server has no route for the messages, and the policy has no
+field for the wait. A person cannot leave alone today. What is here is the part in `vigil-core` that later steps of
+[#29](https://github.com/exokomodo/vigil/issues/29) build on.
+
+A person starts the wait on the device and confirms at the end on the device. The device counts. The server cannot start,
+confirm or cancel an exit. It only confirms that it has a notice and has put it out to the allies.
+
+Both messages travel as a `SignedExitMessage` with `payload_jcs` and `signature_ed25519`
+(`crates/vigil-core/src/solo_exit.rs`). An unknown field is refused.
+
+| Message | Field | Content |
+| --- | --- | --- |
+| Notice (`ExitNotice`) | `exit_id` | `exit_` and 32 random lowercase hexadecimal digits |
+| | `device_id` | The device that is to leave |
+| | `step` | `declared`, `last_day`, `finished`, `cancelled` or `lapsed` |
+| | `wait_secs` | The wait, 14 to 30 whole days, fixed by the declaration |
+| | `device_unix_ts` | Wall-clock time of the device. Information only |
+| | `previous_sha256` | SHA-256 of the canonical notice before it in this exit, in lowercase hex. `declared` leaves it out, and every other step must have it |
+| Receipt (`ExitReceipt`) | `exit_id`, `device_id`, `step` | As in the notice |
+| | `notice_sha256` | SHA-256 of the canonical notice, in lowercase hex |
+| | `received_at` | Time by the server at which the notice arrived |
+| | `allies_told` | Number of allies that the notice was put out to. The wait runs even if it is 0 |
+
+There is no field for a reason, because an ally would read it. Signed examples of every step are in `solo_exit_kat.json`,
+next to the source in `crates/vigil-core`.
+
+### How the wait is counted
+
+`SoloExit` in `crates/vigil-core/src/solo_exit_count.rs` decides when a person may leave. Protection may end only after
+all of this:
+
+1. The person declared on the device, and did not cancel.
+2. A receipt covers exactly the `declared` notice of this exit. The wait starts at its `received_at`.
+3. The wait has passed. A policy value outside 14 to 30 days counts as the nearest limit, and no value as 14 days.
+4. A receipt covers the `last_day` notice, which the device makes 24 hours before the end, and 24 hours have passed since.
+5. The person confirmed within 7 days after that was possible. Otherwise the exit lapses, and protection goes on.
+
+- **Time is the time in the server's signed answers.** The wall clock is never used. While the device runs, no more counts
+  than passed on its running clock, which goes on during sleep. Across a restart, the server's time counts in full.
+- **After a restart, a confirmation needs an answer from the server first.** Otherwise nobody could tell whether the 7 days
+  are over.
+- **A second declaration is refused for 24 hours,** however the first one ended, and it starts from zero.
+
+**Without the server** a person can leave after 30 days on the running clock. Time while the device is off does not count.
+It still takes the confirmation within 7 days. The device then knows that this was no ordinary release (`ExitWay::WithoutServer`).
+
+| The device waits for | The 30 days count from |
+| --- | --- |
+| The receipt for `declared` or `last_day` | The notice. Other answers of the server do not interrupt them |
+| The end of the wait, or of the last day | The server's last answer |
+
+In the second case, a server that answers and never lets its time go on would hold a person for ever. The way therefore
+also opens 30 days after that part of the wait should have ended by the running clock.
 
 ## Device journal
 
