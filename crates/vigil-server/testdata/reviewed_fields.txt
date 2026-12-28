@@ -832,6 +832,14 @@ field LimitWatch.denied: BTreeSet<String>
 field LimitWatch.failed: BTreeMap<String, LimitProblemReason>
 field LimitWatch.rules: Option<Rules>
 field LimitWatch.test: Option<HelperTest>
+field LinuxStatusReport.issues: Vec<String>
+field LinuxStatusReport.lines: Vec<String>
+field LinuxStatusReport.lookup_addr: Option<SocketAddr>
+field LinuxStatusReport.next_steps: Vec<String>
+field LinuxStatusReport.platform: String
+field LinuxStatusReport.portal_url: Option<String>
+field LinuxStatusReport.service_state: Option<String>
+field LinuxStatusReport.summary: String
 field ListAppsToCheckResponse.names: BTreeSet<String>
 field ListFacts.categories: BTreeMap<String, usize>
 field ListSource.blocks_ordinary_sites: Vec<String>

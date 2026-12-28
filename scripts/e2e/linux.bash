@@ -273,6 +273,22 @@ refusal=$(usage_today 65533 2>&1) && fail "another account got them too"
 [[ ${refusal} == *"another account"* ]] || fail "it was not refused: ${refusal}"
 ok "another account is refused"
 
+step "Say on the computer whether Vigil works"
+# There is no systemd here, so the service is unknown or stopped, whatever this machine has.
+status() { setpriv --reuid "$1" --regid 65534 --clear-groups vigil-daemon status "${@:2}" --state-dir "${work}/state" --usage-socket "${work}/run/usage.sock"; }
+sees_all() {
+  status 0 --json | jq -e '.platform == "linux" and .state != "working" and .lookups_answered and .policy_version == 2
+    and .last_heartbeat_ack_age_secs < 60 and .firewall_enforced and .release == "none"'
+}
+wait_for "root sees the rules, the lookups and the last heartbeat" 30 sees_all
+status 65533 --json | jq -e '.lookups_answered and .release == "unknown" and
+  ([.policy_version, .last_heartbeat_ack_at, .firewall_enforced] | all(. == null))' >/dev/null ||
+  fail "another account does not see what is unknown to it"
+for account in 0 65533; do
+  ! status "${account}" | grep -E "${device_id}|denied\.test|adult|macOS" || fail "it shows too much"
+done
+ok "another account sees that the rest is unknown, and nobody sees a name or a key"
+
 step "Close an app that is opened too often"
 # A session of the account `nobody` at the screen. What loginctl says of this machine is not asked for.
 cat >"${work}/bin/loginctl" <<'END'
@@ -434,6 +450,8 @@ event CLEAN_UNENROLL >/dev/null || fail "the server has no CLEAN_UNENROLL event"
 ! nft list table inet vigil >/dev/null 2>&1 || fail "the firewall rules are still there"
 resolves "${upstream}:53" released.test || fail "direct DNS is still blocked"
 ok "the server knows, and the firewall rules are gone"
+status 0 --json | jq -e '.state == "released" and .release == "reported"' >/dev/null || fail "it does not say that it was released"
+ok "the status says that the computer was released"
 after_stop || fail "the system was not restored"
 [[ $(cat "${system}/etc/resolv.conf") == "nameserver 192.0.2.1" ]] || fail "the resolver was not restored"
 [[ -z $(find "${system}/etc" -name '*vigil*' -type f) ]] || fail "files of Vigil were left"
