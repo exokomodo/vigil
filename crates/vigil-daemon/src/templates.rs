@@ -147,7 +147,10 @@ impl ChromiumBrowser {
 }
 
 /// The managed policy of Firefox and of every browser built on it: `DoH`, proxies and the built-in VPN
-/// locked off, no add-ons that can set a proxy, and no private windows.
+/// locked off, no add-ons that can set a proxy, and no private windows. Two things that
+/// a browser does by itself at its start are off too, because the ally would be told about them as a bypass: the check
+/// of the connection, which looks up `cloudflare-dns.com`, and in Waterfox a download of settings for `DoH` from
+/// `dooh.cloudflare-dns.com`.
 pub const FIREFOX_POLICY_TEMPLATE: &str = include_str!("../templates/firefox-policies.json");
 
 /// The first version of Firefox that knows every setting in [`FIREFOX_POLICY_TEMPLATE`]. For the browsers built on
@@ -156,11 +159,12 @@ pub const OLDEST_FIREFOX: u32 = 153;
 
 /// What [`FIREFOX_POLICY_TEMPLATE`] was before, oldest first. Such a file is still Vigil's own. The Debian package
 /// replaces it on an upgrade, by what is in the directory.
-const EARLIER_FIREFOX_POLICIES: [&str; 4] = [
+const EARLIER_FIREFOX_POLICIES: [&str; 5] = [
     include_str!("../templates/earlier/firefox-policies-1.json"),
     include_str!("../templates/earlier/firefox-policies-2.json"),
     include_str!("../templates/earlier/firefox-policies-3.json"),
     include_str!("../templates/earlier/firefox-policies-4.json"),
+    include_str!("../templates/earlier/firefox-policies-5.json"),
 ];
 
 /// [`FIREFOX_POLICY_TEMPLATE`], with `search_engine` as the default one if there is one. Firefox lets the user
@@ -361,12 +365,19 @@ mod tests {
             json!({ "*": { "blocked_permissions": ["proxy"] } })
         );
         assert_eq!(policies["DisablePrivateBrowsing"], true);
+        assert_eq!(
+            policies["Preferences"],
+            json!({
+                "network.connectivity-service.enabled": { "Value": false, "Status": "locked" },
+                "network.trr.ohttp.config_uri": { "Value": "", "Status": "locked" }
+            })
+        );
     }
 
     #[test]
     fn the_firefox_policy_is_kept_when_it_changes() {
         use sha2::{Digest as _, Sha256};
-        let known = "3e18ada5bfc8f9759bf2da2795a6de4c07a4d488af229828abb522f22c0e9804";
+        let known = "8293cceae128d9f3c04dd37a8727dfd29c6bf235bcda2cf60810e79446f51902";
         let digest = Sha256::digest(FIREFOX_POLICY_TEMPLATE);
         let now: Vec<String> = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(

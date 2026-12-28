@@ -419,7 +419,12 @@ fn check_firefox(file: &Path) -> io::Result<Option<BrowserProblem>> {
         }
         bytes => serde_json::from_slice(&bytes?)?,
     };
-    let expected: Value = serde_json::from_str(FIREFOX_POLICY_TEMPLATE)?;
+    let mut expected: Value = serde_json::from_str(FIREFOX_POLICY_TEMPLATE)?;
+    // These protect nothing. They only keep the browser from looking up blocked names by itself, so a file without them
+    // is no sign of tampering.
+    if let Some(policies) = expected["policies"].as_object_mut() {
+        policies.remove("Preferences");
+    }
     let is_right = satisfies("", &expected, &actual) && !has_proxy_exception(&actual);
     Ok((!is_right).then_some(BrowserProblem::SettingsChanged))
 }
@@ -834,6 +839,18 @@ mod tests {
         }
         device.write(path, "{");
         assert_eq!(device.problem("Firefox"), Some(Unknown));
+    }
+
+    /// Without these settings the ally sees blocked lookups that the browser made by itself. No second report is needed.
+    #[test]
+    fn a_firefox_policy_without_the_settings_against_lookups_at_the_start_is_no_problem() {
+        let device = Device::new();
+        device.install("firefox-esr");
+        let mut policy: Value = serde_json::from_str(FIREFOX_POLICY_TEMPLATE).expect("json");
+        let policies = policy["policies"].as_object_mut().expect("object");
+        assert!(policies.remove("Preferences").is_some());
+        device.write(FIREFOX_BROWSERS[0].path, &policy.to_string());
+        assert_eq!(device.problem("Firefox"), None);
     }
 
     /// How the packages of the distributions and of the makers start each browser, looked up in December 2026.

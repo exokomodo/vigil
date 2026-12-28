@@ -15,6 +15,16 @@
       }
     },
     "DisablePrivateBrowsing": true,
-    "DisableTelemetry": true
+    "DisableTelemetry": true,
+    "Preferences": {
+      "network.connectivity-service.enabled": {
+        "Value": false,
+        "Status": "locked"
+      },
+      "network.trr.ohttp.config_uri": {
+        "Value": "",
+        "Status": "locked"
+      }
+    }
   }
 }
