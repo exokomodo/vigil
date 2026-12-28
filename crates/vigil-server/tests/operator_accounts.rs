@@ -245,6 +245,7 @@ fn with_ids(route: &str) -> String {
     route
         .replace("{user_id}", SAM)
         .replace("{device_id}", DEVICE)
+        .replace("{policy_id}", "pol_1")
         .replace("{id}", device)
         .replace("{udid}", "UDID-1")
         .replace("{kind}", "screen_time")
