@@ -68,7 +68,7 @@ pub struct WeeklyReview {
     pub days_with_usage: Option<u64>,
 }
 
-/// A review as the user sees it. Nothing here says that there is a note.
+/// A review as the user sees it. Nothing here says that there is a note. A copy of the record says only how many there are.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModeratorReview {
     /// Display name of the moderator.

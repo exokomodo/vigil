@@ -217,6 +217,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User's suggestions | `GET` and `POST /api/v1/user/{user_id}/block-suggestions` | User session. Not a device request, because a person suggests. See [Suggesting what to block](#suggesting-what-to-block) |
 | [Holds](#holds) | `GET` and `POST /api/v1/user/{user_id}/holds`, `POST /api/v1/user/{user_id}/holds/private` | User session. Not a device request, because a person decides |
 | What changed in the user's rules | `/api/v1/user/{user_id}/policy-changes` | User session. Not a device request, for the same reason as the gaps. See [What each version changed](#what-each-version-changed) |
+| Copy of the user's record | `POST /api/v1/user/{user_id}/copy`, `GET /api/v1/user/{user_id}/copy/{part}` | User session. Not a device request, because only the person may take a copy. See [A copy of the record](#a-copy-of-the-record) |
 | Reviews of the user's weeks | `/api/v1/user/{user_id}/weekly-reviews` | User session. Not a device request, because it is about people. See [Weekly review](#weekly-review) |
 | Sites that the user's rules leave out of content analysis | `/api/v1/user/{user_id}/excluded-sites` | User session. Not a device request, because a device has the policy. See [Sites left out of content analysis](#sites-left-out-of-content-analysis) |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
@@ -1096,6 +1097,32 @@ log. A device can also send [a request to get in touch](./protocol.md#asking-an-
 time of asking. It counts towards the 10 an hour. The list of check-ins then has `asked_at` beside `created_at`, and the console
 shows both if it arrived five minutes late or more. The gaps route accepts only the session, has a limit of 30 requests a minute and writes to the audit log
 too. The [access request](#asking-for-access) and [suggestion](#suggesting-what-to-block) routes accept only the session as well.
+
+### A copy of the record
+
+A person can save everything that the server has about them and their devices (#654). The console makes two files: a page to
+read, without scripts, and JSON for programs. The server only sends rows, because it could no longer make the
+files once records are encrypted (#38).
+
+1. `POST /api/v1/user/{user_id}/copy` writes `RECORD_COPY_STARTED` to the audit log and answers with the names of the parts,
+   what a copy leaves out and why, and how many private notes each ally wrote. Ten an hour.
+2. `GET /api/v1/user/{user_id}/copy/{part}` answers with up to 1000 rows and `next`, which the next request sends as `after`.
+   600 a minute. **Without a copy in the log in the last hour it answers 409**, so no page is sent that the log
+   does not know of.
+
+- **Only the person's own session opens it.** An ally has no such route, and the operator has no command. That would be a new
+  way to read across people. No alert is sent.
+- **Every column is in the copy or has a reason why not.** `PARTS` and `LEFT_OUT` in `src/db/record_copy.rs` name them all, and a
+  unit test fails for a new column that is in neither.
+- **Left out** are secrets of every kind, also as hashes, the addresses and alert channels of allies, and the text of private notes.
+- **What cannot be read is named.** `could_not_be_read` in a row lists its fields. A part that fails is marked as
+  not complete in both files, and the console says so.
+- **What was deleted because of its age is named with its date**, in the part `deleted_on_schedule`. It comes last, so that it is
+  right for the rows before it. If the server does not know, it says so.
+- **Visits and reviews by allies have a day and no time**, also in the log entries, as on [the person's page](#who-opened-a-record).
+- **A copy never tells of a hidden hold.** An ally makes the sign-in codes, so an ally may read the copy. Entries with an action
+  that begins with `HIDDEN_` are left out, and so are the numbers of entries, which would have gaps. Every copy has the
+  same sentence that a hold or a law may keep data for longer. `tests/record_copy.rs` compares the answers with and without one.
 
 ### Operator accounts
 
@@ -2077,8 +2104,9 @@ calendar, and to say that they did. The user sees who did, on which day, and who
 | `GET /api/v1/user/{user_id}/weekly-reviews` | The user's own session. Returns the reviews of all moderators for the last 8 weeks, with days and never times |
 
 **The note is for its writer only.** It has at most 500 characters. [Binary data](../no-image-data.md) and anything that
-looks like a signing key are refused, and no error repeats it. No answer to anybody else has it or says that there is one,
-also not to the user and to co-moderators, and neither has an alert, a log or the audit log. `WEEKLY_REVIEW_SIGNED` in the audit log has the
+looks like a signing key are refused, and no error repeats it. No answer to anybody else has it, and neither has an alert, a log or
+the audit log. **The user can learn that it exists:** [a copy of their record](#a-copy-of-the-record) says how many notes each moderator
+wrote, and not for which weeks. The console tells the moderator so before they write one. Co-moderators learn nothing. `WEEKLY_REVIEW_SIGNED` in the audit log has the
 date only. **It is stored in the clear until #38**, so whoever has the database or a backup
 [can read it](./private-data.md).
 

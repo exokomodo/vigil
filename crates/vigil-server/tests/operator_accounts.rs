@@ -250,6 +250,7 @@ fn with_ids(route: &str) -> String {
         .replace("{id}", device)
         .replace("{udid}", "UDID-1")
         .replace("{kind}", "screen_time")
+        .replace("{part}", "person")
         .replace("{sha256}", &"0".repeat(64))
 }
 

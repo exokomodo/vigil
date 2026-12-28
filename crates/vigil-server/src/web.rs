@@ -89,6 +89,8 @@ const PAUSES_JS: &str = include_str!("../../../web/dist/pauses.js");
 const DEVICE_ENROLLER_JS: &str = include_str!("../../../web/dist/device-enroller.js");
 const RECORD_VIEWS_JS: &str = include_str!("../../../web/dist/record-views.js");
 const TIME_USE_JS: &str = include_str!("../../../web/dist/time-use.js");
+const RECORD_COPY_JS: &str = include_str!("../../../web/dist/record-copy.js");
+const COPY_PAGE_JS: &str = include_str!("../../../web/dist/copy-page.js");
 const WEEKLY_REVIEWS_JS: &str = include_str!("../../../web/dist/weekly-reviews.js");
 const SESSION_FORMS_JS: &str = include_str!("../../../web/dist/session-forms.js");
 const PASSWORD_JS: &str = include_str!("../../../web/dist/password.js");
@@ -323,6 +325,16 @@ pub async fn end_dates_js() -> Response {
 /// Serve the module that shows a user what each version of their rules changed.
 pub async fn rule_changes_js() -> Response {
     script(RULE_CHANGES_JS)
+}
+
+/// Serve the module that fetches a copy of a person's record.
+pub async fn record_copy_js() -> Response {
+    script(RECORD_COPY_JS)
+}
+
+/// Serve the module that writes that copy as a page to read.
+pub async fn copy_page_js() -> Response {
+    script(COPY_PAGE_JS)
 }
 
 /// Serve the module of the weekly review.

@@ -2,7 +2,8 @@
 //! did not.
 //!
 //! Only the moderator's own request makes a review, never the reading of a page. The note is for its writer: no
-//! other person, alert, log or audit entry gets it or learns that there is one.
+//! other person, alert, log or audit entry gets it. The user can learn from a copy of their record how many notes a
+//! moderator wrote.
 
 use std::sync::Arc;
 
