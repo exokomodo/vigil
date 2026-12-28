@@ -167,6 +167,9 @@ internal class VigilDeviceClient(
      */
     private var serverReadsGrantUses = false
 
+    /** Whether the server's last answer said that it reads reports about denied categories. */
+    private var serverReadsCategories = false
+
     /**
      * The grants whose use could not be begun and saved, until it is. Heartbeats leave them out, because that is not the
      * same as unused. Under [stateLock]. Rust notes them in what is saved with the next heartbeat.
@@ -575,6 +578,7 @@ internal class VigilDeviceClient(
         }
         usage.settle(answered)
         serverReadsGrantUses = answered.getBoolean("reads_grant_uses")
+        serverReadsCategories = answered.getBoolean("reads_category_reports")
         val acknowledged = answered.getBoolean("acknowledged")
         countersGone = if (acknowledged) null else counters()
         if (!acknowledged) {
@@ -600,6 +604,7 @@ internal class VigilDeviceClient(
         // nothing that is over is taken.
         syncRelease(answered.getLong("high_water_unix_ts"))
         if (released) return SHORTEST_WAIT_SECS
+        reportCategories()
         // Not after a refused time, as on Linux.
         if (acknowledged) sendJournal(askedAt)
 
@@ -608,6 +613,43 @@ internal class VigilDeviceClient(
         if (more) return null
         val wait = answered.getLong("next_heartbeat_sec")
         return minOf(wait, checkAppsInSecs ?: wait).coerceAtLeast(SHORTEST_WAIT_SECS)
+    }
+
+    /**
+     * Have Rust say whether there is something new to report about the denied categories, and queue it. It goes out with
+     * the next heartbeat, which follows at once.
+     */
+    private fun reportCategories() {
+        try {
+            val now = VigilRuntimeState.snapshot() ?: return
+            val found = VigilNative.dataOf(
+                VigilNative.checkCategories(
+                    JSONObject()
+                        .put("policy", JSONObject(now.policyJson))
+                        .putOpt("lists_blk_path", now.listPath)
+                        .putOpt("reported", state().optJSONObject(CATEGORIES_REPORTED))
+                        .put("reads_category_reports", serverReadsCategories)
+                        .toString(),
+                ),
+            )
+            val kind = found.stringOrNull("tamper_kind") ?: return
+            val report = found.getJSONObject("tamper_metadata")
+            // On disk first. Twice is better than never.
+            val isQueued = events.add(
+                kind,
+                found.getString("tamper_severity"),
+                "Vigil checked whether the denied categories are blocked",
+                report,
+                onDisk = true,
+            )
+            if (isQueued) change { it.with(CATEGORIES_REPORTED, report) }
+        } catch (refusal: VigilRefusal) {
+            // The console goes on saying that nobody knows.
+            log("the denied categories were not checked: ${refusal.code}")
+        } catch (failure: LinkageError) {
+            // `libvigil_ffi.so` is older than this file.
+            log("the denied categories were not checked: ${failure.javaClass.simpleName}")
+        }
     }
 
     private fun journalOwner() = VigilJournal.Owner(state().getString("device_id"), state().getString("device_pk_b64"))
@@ -1229,6 +1271,9 @@ internal class VigilDeviceClient(
 
         /** The grants for one use that the server still hears about. States from before that do not have it, nor after it could not be read. */
         private const val USE_REPORTS = "use_reports"
+
+        /** The last report about the denied categories, as Rust made it. */
+        private const val CATEGORIES_REPORTED = "categories_reported"
         private const val POLICY_PATH = "/api/v1/policy/latest"
         private const val GRANTS_PATH = "/api/v1/grants/active"
         private const val RELEASE_PATH = "/api/v1/release/sync"

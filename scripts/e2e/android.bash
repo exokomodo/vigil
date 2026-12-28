@@ -228,12 +228,23 @@ arrived() { grep -qxF "r$1.$2" greetings.txt; }
 arrived "${round}" "${allowed}" || fail "the relay did not carry a connection to an allowed site"
 arrived "${round}" "${denied}" || fail "the relay did not carry a connection to a site that no rule blocks yet"
 ok "the relay carries TLS connections to both sites"
+# What the ally sees: the newest report of the phone about the denied categories.
+categories() { api mod/dashboard | jq -e ".category_coverage[0].report | $1"; }
+wait_for "the phone says that these rules name no list, so nothing blocks the denied categories" 90 categories \
+  '.policy_version == 1 and .list == "not_named" and (.not_blocked | index("adult") != null)'
 
 step "Block one of the names"
 seq=$(device .last_heartbeat_seq)
 sed -i -e 's/^policy_version = 1$/policy_version = 2/' -e 's/^policy_id = .*/policy_id = "pol_with_a_block"/' \
   -e "/^\[domains\]/,/^\[/ s/^deny = \[\]/deny = [\"${denied}\", \"*.${denied}\"]/" policy.toml
-grep -q "${denied}" policy.toml || fail "the policy template changed, so this script has to"
+# With a list that has sites for one of the denied categories only.
+echo "listed.example.org" >adult.txt
+vigilctl compile-lists --input adult=adult.txt --out lists.blk >/dev/null
+digest=$(curl -fsS "${server}/api/v1/mod/users/${user}/category-lists" -H "Authorization: Bearer ${token}" \
+  -H 'Content-Type: application/octet-stream' --data-binary @lists.blk | jq -r .payload_sha256)
+sed -i "s/^\[categories\]$/&\nlist_bundle_sha256 = \"${digest}\"/" policy.toml
+grep -q "${denied}" policy.toml && grep -qE '^list_bundle_sha256 = "[0-9a-f]{64}"$' policy.toml ||
+  fail "the policy template changed, so this script has to"
 publish 2
 wait_for "the phone fetched it and reports it as active" 240 \
   device ".last_heartbeat_seq > ${seq} and .active_policy_version == 2"
@@ -252,6 +263,8 @@ for ((later = round; later <= $(newest_round); later++)); do
   ! arrived "${later}" "${denied}" || fail "the relay carried a connection to a blocked site"
 done
 ok "the relay carries TLS connections to the allowed site only"
+wait_for "the phone says that its list has sites for one denied category, and none for another" 90 categories \
+  '.policy_version == 2 and .list == "in_use" and (.not_blocked | index("adult") == null and index("proxy-bypass") != null)'
 
 step "Ask the ally for the blocked name"
 # As a person would paste it. The page must not go out with it.

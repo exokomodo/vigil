@@ -464,6 +464,69 @@ class VigilDeviceClientTest {
         assertEquals(6L, inForce())
     }
 
+    /** What the server was told about the denied categories: the kind, the version, the list and what is not blocked. */
+    private fun categoryReports() = server.heartbeats.flatMap { it.events }
+        .filter { it.getString("kind").startsWith("CATEGOR") }
+        .map {
+            val report = it.getJSONObject("metadata")
+            listOf(it.getString("kind"), report.getLong("policy_version"), report.getString("list"), report.getJSONArray("not_blocked").toString())
+        }
+
+    @Test
+    fun `whether denied categories are blocked is reported once for each policy and list`() {
+        enrollWithAlly(ally.policy(1, deniesAdult = true))
+        repeat(2) { client.run() }
+        // This server could be one that does not know these reports.
+        assertEquals(emptyList<Any>(), categoryReports())
+
+        server.readsCategories = true
+        client.run()
+        val expected = mutableListOf(listOf("CATEGORY_NOT_BLOCKED", 1L, "not_named", "[\"adult\"]"))
+        assertEquals(expected, categoryReports())
+        client.run()
+        restart()
+        client.enforceStored()
+        client.run()
+        assertEquals(expected, categoryReports())
+
+        val list = TestList("listed.test")
+        server.files[list.path] = list.bytes
+        server.policy = ally.policy(2, list)
+        repeat(3) { client.run() }
+        assertEquals(2L, inForce())
+        // The list has only a made-up site, so it is in use and lacks the well-known ones.
+        expected += listOf("CATEGORY_NOT_BLOCKED", 2L, "in_use", "[]")
+        assertEquals(expected, categoryReports())
+
+        // Nothing is denied any more.
+        server.policy = ally.policy(3)
+        repeat(2) { client.run() }
+        expected += listOf("CATEGORIES_CHECKED", 3L, "not_named", "[]")
+        assertEquals(expected, categoryReports())
+    }
+
+    @Test
+    fun `a list that cannot be used is reported as that, and again once it is there`() {
+        server.readsCategories = true
+        val list = TestList("listed.test")
+        enrollWithAlly(ally.policy(1, list))
+        client.run()
+        server.files[list.path] = list.bytes
+        repeat(3) { client.run() }
+        assertEquals(
+            listOf("CATEGORY_NOT_BLOCKED", 1L, "in_use", "[]"),
+            categoryReports().last(),
+        )
+
+        val kept = folder.root.listFiles()!!.single { it.name.startsWith("category-list") }
+        kept.delete()
+        server.files.clear()
+        restart()
+        client.enforceStored()
+        repeat(2) { client.run() }
+        assertEquals(listOf("CATEGORIES_CHECKED", 1L, "unusable", "[]"), categoryReports().last())
+    }
+
     @Test
     fun `lists that no policy needs are removed`() {
         val first = TestList("first.test")

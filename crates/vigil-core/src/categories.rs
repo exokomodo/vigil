@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::antibypass::TamperEventKind;
 use crate::blocklist::BlocklistRef;
 use crate::list_sources::lacks_well_known_site;
 use crate::policy::PolicyBundle;
@@ -44,6 +45,27 @@ impl CategoryReport {
     pub fn has_problem(&self) -> bool {
         let incomplete = self.incomplete.as_ref();
         !self.not_blocked.is_empty() || incomplete.is_some_and(|names| !names.is_empty())
+    }
+
+    /// The event that this is the metadata of.
+    #[must_use]
+    pub fn kind(&self) -> TamperEventKind {
+        if self.has_problem() {
+            TamperEventKind::CategoryNotBlocked
+        } else {
+            TamperEventKind::CategoriesChecked
+        }
+    }
+
+    /// Whether a device has to send this now. `reported` is what it sent last, and `server_reads` is whether the server
+    /// said that it reads these reports. An older server would take a journal with an event kind it does not know for a
+    /// broken one, so the first report waits for that.
+    #[must_use]
+    pub fn is_due(&self, reported: Option<&Self>, server_reads: bool) -> bool {
+        match reported {
+            None => server_reads,
+            Some(reported) => reported != self,
+        }
     }
 
     /// Check the denied categories of `policy` against `list`, which is the list that the policy names, or
@@ -171,6 +193,26 @@ mod tests {
         assert!(lacking.not_blocked.is_empty() && lacking.has_problem());
         let not_denied = check(&["adult"], true, Some(&list_without(Some("bet365.com"))));
         assert!(!not_denied.has_problem());
+    }
+
+    #[test]
+    fn a_report_is_due_once_for_each_policy_and_list_and_not_before_the_server_reads_it() {
+        let without_list = check(&["adult"], false, None);
+        let unusable = check(&["adult"], true, None);
+        assert_eq!(without_list.kind(), TamperEventKind::CategoryNotBlocked);
+        assert_eq!(unusable.kind(), TamperEventKind::CategoriesChecked);
+
+        assert!(!without_list.is_due(None, false));
+        assert!(without_list.is_due(None, true));
+        for server_reads in [false, true] {
+            assert!(!without_list.is_due(Some(&without_list), server_reads));
+            assert!(unusable.is_due(Some(&without_list), server_reads));
+            let next = CategoryReport {
+                policy_version: without_list.policy_version + 1,
+                ..without_list.clone()
+            };
+            assert!(next.is_due(Some(&without_list), server_reads));
+        }
     }
 
     #[test]

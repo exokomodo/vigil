@@ -549,6 +549,7 @@ field CheckAntiBypassResponse.finding: Option<vigil_core::BypassFinding>
 field CheckAppsResponse.grant_to_begin: Option<String>
 field CheckAppsResponse.open: Vec<String>
 field CheckAppsResponse.suspend: Vec<String>
+field CheckCategoriesRequest.lists_blk_path: Option<PathBuf>
 field CheckInRecord.author_id: String
 field CheckInRecord.author_role: String
 field CheckInRecord.id: String
