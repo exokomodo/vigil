@@ -80,8 +80,10 @@ pub use set_up_again::SetUpAgain;
 mod pauses;
 pub(crate) mod policy_history;
 mod readiness;
+pub(crate) mod record_copy;
 mod record_views;
 
+pub use record_copy::{CopyPage, LeftOut, PrivateNotes};
 pub use record_views::{ModeratorViews, RecordKind, VIEW_WINDOW_DAYS};
 
 mod unlisted_sites;

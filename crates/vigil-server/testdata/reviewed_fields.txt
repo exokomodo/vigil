@@ -610,6 +610,10 @@ field CompileListsSummary.help_sites_kept_open: Vec<String>
 field CompileListsSummary.out: String
 field CompileListsSummary.payload_sha256: String
 field ConfirmAddressReq.code: String
+field CopyPage.next: Option<String>
+field CopyPage.rows: Vec<Map<String, Value>>
+field CopyStart.left_out: &'static [LeftOut]
+field CopyStart.parts: Vec<&'static str>
 field CosignedEnvelope.payload_jcs: String
 field CreateAccessRequestReq.requested_scope: String
 field CreateAccessRequestReq.user_reason: String
@@ -869,6 +873,9 @@ field KnownSitesNote.payload_sha256: String
 field KnownSitesSummary.helper_hosts_left_out: Vec<String>
 field LearningWeek.lookups: BTreeMap<String, Days>
 field LearningWeek.sites: BTreeMap<String, Days>
+field LeftOut.columns: &'static [&'static str]
+field LeftOut.what: &'static str
+field LeftOut.why: &'static str
 field LimitEnforcement.device_id: String
 field LimitSchedule.block_end_local: String
 field LimitSchedule.block_start_local: String
@@ -1039,6 +1046,7 @@ field Outcome::Compared.not_compared: Vec<String>
 field Own.display_name: Option<String>
 field Own.id: String
 field OwnReview.note: Option<String>
+field PageQuery.after: Option<String>
 field ParsedUrl.host: String
 field ParsedUrl.normalized_path: String
 field ParsedUrl.query_params: Vec<(String, String)>
@@ -1097,6 +1105,7 @@ field PrivateHoldReq.code: String
 field PrivateHoldResp.code: Option<String>
 field PrivateHoldResp.operator_note: &'static str
 field PrivateHoldResp.private_note: &'static str
+field PrivateNotes.ally: String
 field PublicHalf.public_key_b64: String
 field PublishedVersion.device_id: Option<String>
 field PublishedVersion.other_key_device_ids: Vec<String>

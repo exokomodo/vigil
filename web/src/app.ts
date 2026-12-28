@@ -27,6 +27,7 @@ import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "
 import { setupPasswords } from "./password.js";
 import { setupReadiness } from "./readiness.js";
 import { type RulesToRenew, renewalsHtml } from "./renewals.js";
+import { setupRecordCopy } from "./record-copy.js";
 import { type ModeratorViews, recordViewText } from "./record-views.js";
 import { type DeviceEnroller, enrollerHtml, setUpHtml } from "./device-enroller.js";
 import { setupLimitsEditor } from "./limits-editor.js";
@@ -446,6 +447,7 @@ const modReviews = setupModeratorReviews({
   showWeek: (week, reason) => renderTimeUse("mod-review", week, reason),
 });
 const userReviews = setupUserReviews(userFetch);
+const recordCopy = setupRecordCopy({ request: userFetch, setStatus: setUserStatus });
 const excludedSites = setupExcludedSites("user", { request: userFetch });
 const modExcludedSites = setupExcludedSites("mod", { request: apiFetch });
 const modHolds = setupModeratorHolds(answerConsole);
@@ -1422,6 +1424,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
   askAppTime.show(summary);
   void ruleChanges.show(summary.user_id, label);
   void userReviews.show(summary.user_id);
+  recordCopy.show(summary.user_id);
   void excludedSites.show(summary.user_id, label);
   void ownHolds.show(summary.user_id);
   void ownSuggestions.show(summary.user_id);
@@ -1483,6 +1486,7 @@ function renderUserUnavailable(): void {
   askAppTime.showUnavailable();
   ruleChanges.showUnavailable();
   userReviews.showUnavailable();
+  recordCopy.showUnavailable();
   excludedSites.showUnavailable();
   ownHolds.showUnavailable();
   ownSuggestions.showUnavailable();

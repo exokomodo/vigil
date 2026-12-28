@@ -269,6 +269,13 @@ const WORDINGS = {
     failed: "Who reviewed your week is unknown, because it could not be loaded.",
     view: "user",
   },
+  start_record_copy: {
+    failed: "The copy was not made.",
+    view: "user",
+    noAnswer: "The copy was not made, because the Vigil server did not answer. Check your internet connection, then try again.",
+    byStatus: { 429: "The copy was not made, because you started ten in the last hour. Wait an hour, then try again." },
+  },
+  record_copy_part: { failed: "A part of the copy could not be loaded.", view: "user" },
   mod_excluded_sites: {
     failed: "It is unknown which sites an ally added, because the list could not be loaded.",
     view: "mod",

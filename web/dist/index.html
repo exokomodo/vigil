@@ -680,6 +680,7 @@
       <div class="card">
         <h2>Weekly Review</h2>
         <p class="muted">Look at the last full week, Monday to Sunday, of the user selected under Daily Ally Check-In, and then say that you did. They see that you reviewed it and on which day, or that you missed it. Opening this page is not a review. Every ally reviews for themselves.</p>
+        <p class="muted"><strong>The person may learn that you wrote a private note.</strong> A copy of their record says how many private notes each ally wrote. It never says what is in them.</p>
         <p id="mod-review-ask" tabindex="-1">Select a protected user to review their week.</p>
         <div class="table-box">
           <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
@@ -692,7 +693,7 @@
           <label>Private note, if you want one
             <textarea id="mod-review-note" name="review_note" rows="3" maxlength="500" autocomplete="off" aria-describedby="mod-review-note-help"></textarea>
           </label>
-          <p id="mod-review-note-help" class="muted">Vigil shows it to nobody but you, and does not tell the person that there is one. It is not encrypted yet, so whoever runs this server could read it. It cannot be changed later. Never write a key or a password here.</p>
+          <p id="mod-review-note-help" class="muted">Vigil shows the text to nobody but you. The person can see in a copy of their record how many private notes you wrote. The text is not encrypted yet, so whoever runs this server could read it. It cannot be changed later. Never write a key or a password here.</p>
           <button id="mod-review-submit" type="submit" class="btn btn-primary" disabled>I Reviewed This Week</button>
         </form>
         <div id="mod-review-list"></div>
@@ -1031,6 +1032,22 @@
         <h2>Server Log Checkpoint</h2>
         <p class="muted">Save a copy now and then, and keep it away from whoever runs the server. It can later show whether entries up to that point were changed or removed, using <code>vigilctl verify-log</code>.</p>
         <p id="user-log-checkpoint" class="muted">Load your summary to get a checkpoint.</p>
+      </div>
+
+      <div class="card">
+        <h2>A Copy of Your Record</h2>
+        <p class="muted">Save what this server has stored about you and your devices: a page to read or print, and a file for programs. Both say what they leave out and why. Keys, passwords and the text of your allies' private notes are never in them.</p>
+        <p class="muted">Your allies are not sent a message, but the log that they can read says that you started a copy.</p>
+        <button id="user-copy-btn" type="button" class="btn" disabled>Make a Copy</button>
+        <div id="user-copy-ask" tabindex="-1" hidden>
+          <p><strong>The files are not locked.</strong> Whoever gets them can read everything in them. Keep them where only you can open them, and do not save them on a computer that you share.</p>
+          <p><strong>No ally, partner or employer may demand them from you.</strong> If somebody does, you can say no. If somebody is making you do this now, press Cancel.</p>
+          <div class="actions">
+            <button id="user-copy-confirm" type="button" class="btn btn-primary">Make the Copy Now</button>
+            <button id="user-copy-cancel" type="button" class="btn">Cancel</button>
+          </div>
+        </div>
+        <div id="user-copy-result" tabindex="-1"></div>
       </div>
 
       <div class="card">

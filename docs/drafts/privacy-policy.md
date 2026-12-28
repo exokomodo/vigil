@@ -106,8 +106,8 @@ A lawyer has to write this part.]
 [Which rights you have depends on the country. A lawyer has to complete this part.] What this server can do today:
 
 - **See it.** Your page shows most of your record. You need a code from an ally to sign in.
-- **Get a copy.** Your page can show a part of the data as raw text. **There is no complete copy at the push of a button.** Ask, and [whoever runs the server] makes
-  one by hand within [number] days.
+- **Get a copy.** Your page makes one at the push of a button: a page to read and a file for programs. It says what it leaves out
+  and why, such as passwords, the addresses of your allies and the text of their private notes. If you cannot sign in, ask an ally for a code.
 - **Correct it.** An ally can change the name of a device. Vigil has no way to change your name or a text that was sent.
 - **Delete it.** **Vigil has no way to delete one person's record.** [What whoever runs the server does instead when somebody asks, and within how many days.]
 - **Stop it.** [Letting a device go](./consent.md#how-to-stop) takes two people. It ends new reports and deletes nothing.

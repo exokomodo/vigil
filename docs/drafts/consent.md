@@ -133,7 +133,9 @@ of it. They may ask why. They may not make you wait for a better reason. Vigil c
 - **Everything else has no end date**: silent periods, events, check-ins, requests, rules and the log. Vigil keeps some of it so that nobody
   can hide something later.
 - **Letting a device go deletes nothing on the server.**
-- **Vigil has no way to delete one person's data, and none to give you a full copy.** Ask whoever runs the server what they can do:
+- **You can save a copy of your record** from your page at any time. It says what it leaves out. Your allies can see in the log that you made one.
+- **An ally can write private notes about you.** You cannot read them, but the copy says how many there are and by whom.
+- **Vigil has no way to delete one person's data.** Ask whoever runs the server what they can do:
   [who to ask, and how].
 
 The [privacy policy](./privacy-policy.md) of the server has the details.

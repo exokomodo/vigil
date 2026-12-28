@@ -48,6 +48,7 @@ mod policy_history;
 pub mod public_address;
 pub mod rate_limit;
 mod readiness;
+pub mod record_copy;
 pub mod refusals;
 pub mod release;
 mod renewals;
