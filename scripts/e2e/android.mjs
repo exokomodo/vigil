@@ -26,13 +26,14 @@ const front = tls.createServer({ cert: readFileSync(file("tls.crt")), key: readF
 front.on("tlsClientError", (problem) => console.log(`TLS with the phone failed: ${problem.code}`));
 
 // One line for each report of the test app. The page for requests to the ally is filled in once the file "ask" says what
-// to ask for, and what it shows then goes to screen.txt.
+// to ask for, and the page for offline codes with what stands in the file "code". What they show goes to screen.txt.
 const reports = http.createServer((request, response) => {
   let body = "";
   request.on("data", (part) => (body += part));
   request.on("end", () => {
-    if (request.url === "/ask") {
-      response.end(existsSync(file("ask")) ? readFileSync(file("ask")) : "");
+    if (request.url === "/ask" || request.url === "/code") {
+      const said = file(request.url.slice(1));
+      response.end(existsSync(said) ? readFileSync(said) : "");
       return;
     }
     if (request.url === "/screen") {

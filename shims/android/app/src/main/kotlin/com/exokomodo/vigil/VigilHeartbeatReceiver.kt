@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import java.io.File
 import java.util.concurrent.ExecutorService
@@ -77,6 +78,9 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
         @Volatile
         private var requests: VigilRequests? = null
 
+        /** For [offlineCodes]. Not [asks], which can wait for a server that is out of reach. */
+        val codes: ExecutorService = Executors.newSingleThreadExecutor { task -> Thread(task, "vigil-codes") }
+
         @Volatile
         private var unnamedConnections: VigilUnnamedConnections? = null
 
@@ -108,6 +112,19 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
         /** Begin the use of a single-use grant. Returns whether it applies now. For a thread that may wait. */
         fun beginGrantUse(context: Context, id: String): Boolean =
             client(context.applicationContext).beginGrantUse(id)
+
+        /** The codes that the ally gives when there is no network. For a thread that may wait. */
+        fun offlineCodes(context: Context): VigilOfflineCodes {
+            val client = client(context.applicationContext)
+            client.enforceStored()
+            return client.offlineCodes
+        }
+
+        /** Open the apps that a code opened, then report it. That has to wait for a network, and the apps do not. */
+        fun followOfflineCode(app: Context) {
+            installs.execute { appBlocks(app).check() }
+            runNow(app)
+        }
 
         /** Run the client in [secs] seconds, instead of whenever it was due. `null` ends that. */
         private fun schedule(context: Context, secs: Long?) {
@@ -232,6 +249,9 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
 internal class VigilAndroidFacts(private val context: Context) : VigilDeviceFacts {
     override fun monotonicSecs(): Long = SystemClock.elapsedRealtime() / 1_000L
 
+    override fun boot(): String =
+        measured { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT).toString() }.orEmpty()
+
     override fun wallUnixSecs(): Long = System.currentTimeMillis() / 1_000L
 
     override fun deviceName(): String = Build.MODEL
@@ -256,6 +276,6 @@ internal class VigilAndroidFacts(private val context: Context) : VigilDeviceFact
     override fun pause(secs: Long) = Thread.sleep(secs * 1_000L)
 
     /** `null` when Android does not say. */
-    private fun measured(measure: () -> Boolean): Boolean? =
+    private fun <T> measured(measure: () -> T): T? =
         runCatching(measure).onFailure { Log.w("VigilClient", "not measured: ${it.javaClass.simpleName}") }.getOrNull()
 }

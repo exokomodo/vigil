@@ -206,6 +206,28 @@ class VigilRequestsTest {
     }
 
     @Test
+    fun `a first try that arrived is still found after more tries that nobody can tell about`() {
+        val later = listOf(VigilReply.NoAnswer("test"), VigilReply.NotConnected("test"), VigilReply.Answer(429, ""))
+        for ((place, reply) in later.withIndex()) {
+            server.next += {
+                server.send("", REQUESTS_PATH, emptyMap(), sent().last().body.toString().toByteArray())
+                VigilReply.NoAnswer("test")
+            }
+            askAndSend()
+            facts.pass(3_600)
+            // The list cannot be read, and the user sends it again.
+            server.next += { VigilReply.Answer(405, "") }
+            server.next += { reply }
+            requests.sendWaiting(byItself = false)
+            assertEquals("no_answer", requests.shown().waiting?.result)
+            facts.pass(3_600)
+            requests.sendWaiting(byItself = true)
+            assertNull(requests.shown().waiting)
+            assertEquals(place + 1, server.requests.size)
+        }
+    }
+
+    @Test
     fun `what the server refuses stays with the user and is not sent again by itself`() {
         server.next += { VigilReply.Answer(422, "") }
         askAndSend()

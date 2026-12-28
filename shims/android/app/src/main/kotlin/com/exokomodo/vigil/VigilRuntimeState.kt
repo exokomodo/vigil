@@ -53,6 +53,8 @@ internal object VigilRuntimeState {
         val grantsJson: String,
         /** The uses of single-use grants that are saved, or `null` when there is no grant. */
         val grantUsesJson: String?,
+        /** What an offline code opened, with the time since the phone started, or `null` if nothing runs. It is no grant. */
+        val offlineOpeningJson: String?,
         val trustedNowUnixSecs: Long,
         val clockTampered: Boolean,
     )
@@ -67,7 +69,10 @@ internal object VigilRuntimeState {
     /** As on disk. `null` when they are not known, and then no grant applies. */
     private var grantUses: JSONObject? = null
 
-    /** Called after each change of the policy, the grants or their uses, so that open connections follow it. */
+    /** As [VigilOfflineCodes.opening] gave it. Rust looks at it again for each decision, and says when it is over. */
+    private var offlineOpening: JSONObject? = null
+
+    /** Called after each change of the policy, the grants, their uses or what an offline code opened, so that open connections follow it. */
     @Volatile
     var onChange: () -> Unit = {}
 
@@ -159,6 +164,24 @@ internal object VigilRuntimeState {
         onChange()
     }
 
+    /** Go by what an offline code opened. `null` if nothing runs. No change of the grants touches it. */
+    @Synchronized
+    fun useOfflineOpening(opening: JSONObject?) {
+        if (opening == null && offlineOpening == null) return
+        offlineOpening = opening
+        onChange()
+    }
+
+    /** What an offline code opened, with the time as it is now. */
+    private fun offlineOpeningNow(): JSONObject? {
+        val given = offlineOpening ?: return null
+        // The app does not outlive a restart of the phone, so only the seconds go on.
+        val boot = given.getJSONObject("since_boot").getString("boot")
+        return JSONObject()
+            .put("opening", given.getJSONObject("opening"))
+            .put("since_boot", JSONObject().put("boot", boot).put("secs", monotonicSecs()))
+    }
+
     /** The grants that the device has now, also those that are used up since. */
     @Synchronized
     fun grants(): List<VigilVerifiedGrant> = grants
@@ -211,17 +234,19 @@ internal object VigilRuntimeState {
             listPath = now.listPath,
             grantsJson = if (uses == null) "[]" else JSONArray(grants.map { it.grant }).toString(),
             grantUsesJson = uses?.toString(),
+            offlineOpeningJson = offlineOpeningNow()?.toString(),
             trustedNowUnixSecs = reading.getLong("trusted_now"),
             clockTampered = reading.getBoolean("clock_tampered"),
         )
     }
 
-    /** Go by no policy and no grant any more, because the device is released and its filter has ended. */
+    /** Go by no policy, no grant and no offline code any more, because the device is released and its filter has ended. */
     @Synchronized
     fun stopEnforcing() {
         enforced = null
         grants = emptyList()
         grantUses = null
+        offlineOpening = null
     }
 
     /** Only for tests: as after a restart of the app. */

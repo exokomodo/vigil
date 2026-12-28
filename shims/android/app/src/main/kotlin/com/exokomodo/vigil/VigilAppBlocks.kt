@@ -50,7 +50,7 @@ internal class VigilAppBlocks(
     /** The device is released, so nothing is suspended any more. */
     private var ended = false
 
-    /** Check now. Returns the seconds after which a grant that opens an app has ended, or `null` if there is none. */
+    /** Check now. Returns the seconds after which what opens an app has ended, or `null` if there is none. */
     @Synchronized
     fun check(): Long? {
         if (ended) return null
@@ -144,6 +144,7 @@ internal class VigilAppBlocks(
                     .put("policy", JSONObject(now.policyJson))
                     .put("grants", JSONArray(now.grantsJson))
                     .putOpt("grant_uses", now.grantUsesJson?.let(::JSONObject))
+                    .putOpt("offline_opening", now.offlineOpeningJson?.let(::JSONObject))
                     .put("trusted_now", now.trustedNowUnixSecs)
                     .put("clock_tampered", now.clockTampered)
                     .putOpt("state", state)

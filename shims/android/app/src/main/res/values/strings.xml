@@ -88,6 +88,20 @@
     <string name="ask_state_begins">Approved from %1$s until %2$s.</string>
     <string name="ask_state_one_use">Approved for one use, at most one hour. The use begins when you open it, until %1$s.</string>
     <string name="ask_state_differs">Your ally approved something else than you asked for: %1$s.</string>
+    <string name="code_open_page">Use a code from your ally</string>
+    <string name="code_title">Use a code</string>
+    <string name="code_explanation">This works without internet. Call your ally and read the letters and digits below to them. They give you a code that opens the filter for a limited time. The code says for how long.\n\nVigil keeps reporting during that time, and your ally is told that you used a code. If you restart the phone, the filter closes again.</string>
+    <string name="code_read_out">Read this to your ally</string>
+    <string name="code_no_challenge">Not available. Vigil could not make the letters and digits to read out.</string>
+    <string name="code_label">The code from your ally</string>
+    <string name="code_use">Use the code</string>
+    <string name="code_open">A code opened the filter. It closes again in %1$s.</string>
+    <string name="code_accepted">The code is right, and the filter is open.</string>
+    <string name="code_missing">Type the code that your ally gave you.</string>
+    <string name="code_wrong">This is not the code for the letters and digits above. Nothing was opened. Go through both again with your ally.</string>
+    <string name="code_wait">There were too many wrong codes. You can try again in %1$s.</string>
+    <string name="code_start_unknown">Android does not say when this phone was started, so Vigil would not know when to close the filter again. Nothing was opened.</string>
+    <string name="code_not_checked">Vigil could not check this code. Nothing was opened. Try again.</string>
     <string-array name="ask_times">
         <item>15 minutes</item>
         <item>1 hour</item>
