@@ -564,7 +564,7 @@ pub async fn readiness_js() -> Response {
     script(READINESS_JS)
 }
 
-/// Serve the module that says whether each device is protected.
+/// Serve the module that says which rules should be signed again.
 pub async fn renewals_js() -> Response {
     script(RENEWALS_JS)
 }
