@@ -20,7 +20,7 @@ export function readOldRules(text) {
     const policy = parseObject(envelope.payload_jcs);
     if (!policy)
         return { problem: NOT_RULES };
-    const { user_id, device_id = null, policy_version, not_before, expires_at } = policy;
+    const { user_id, device_id = null, policy_version, issued_at, not_before, expires_at } = policy;
     if (typeof user_id !== "string" ||
         (device_id !== null && typeof device_id !== "string") ||
         typeof policy_version !== "number" ||
@@ -40,12 +40,29 @@ export function readOldRules(text) {
         userId: user_id,
         deviceId: device_id,
         version: policy_version,
+        issuedAt: typeof issued_at === "number" ? issued_at : null,
         startsAt: not_before,
         expiresAt: expires_at,
         denied: Array.isArray(deny) ? deny.map(String) : [],
         list: typeof list === "string" ? list.trim().toLowerCase() : null,
         namesKnownSites: knownSites !== null,
     };
+}
+/** Which rules are in the file and from when, and a warning if the file could be an old copy. */
+export function ageOf(old, nowSecs, day) {
+    const { version, issuedAt, expiresAt } = old;
+    const from = `These rules are version ${version}, from ${issuedAt === null ? "an unknown date" : day(issuedAt)}.`;
+    const reasons = [];
+    if (issuedAt === null)
+        reasons.push("do not say when they were made");
+    else if (nowSecs - issuedAt > VALID_DAYS * DAY_SECS)
+        reasons.push(`are more than ${VALID_DAYS} days old`);
+    if (expiresAt <= nowSecs)
+        reasons.push(`ended ${day(expiresAt)}`);
+    const warning = reasons.length === 0
+        ? null
+        : `This could be an old copy: these rules ${reasons.join(" and ")}. If you have signed newer ones since, choose that file instead. In the console, What Changed in the Rules shows the newest version.`;
+    return { from, warning };
 }
 /** Whether the key in its text form signed these rules. Throws `KeyTextError` if that is not a key. */
 export async function isSignedByKey({ envelope }, keyText) {

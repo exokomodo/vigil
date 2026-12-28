@@ -343,6 +343,8 @@ enter the key. The page has the same content security policy as the one for the 
 - **What is different** from the old list is said for each blocked choice, as the number of sites added and removed. Up to ten
   examples of each are hidden at first, because the names can be explicit. The server compares each list that it keeps
   with the newest one when it makes that (`fetched_list_changes`), and puts the result in the page.
+- **An old copy is pointed out.** The page says which version is in the file and from when. It warns if the rules are more than
+  90 days old, have ended, or do not say when they were made. It cannot know whether there are newer ones.
 - **A separate tick is needed** if a blocked category lost more than a tenth of its sites or has none any more, or if the
   server does not have the old list and cannot compare. The page is a help and no protection: `vigilctl` signs without it.
 - If the server has fetched no list, or none with sites for what the rules block, they keep the list that they name. A

@@ -1,7 +1,7 @@
 // The page on which an ally signs their last rules again, with new dates and the newest list of sites. It takes the
 // signing key, so it may send nothing: see rules-setup.ts.
 import { saveRulesLink, textEl } from "./elements.js";
-import { isSignedByKey, readOldRules, renew } from "./renew-rules.js";
+import { ageOf, isSignedByKey, readOldRules, renew } from "./renew-rules.js";
 import { signRules, signingProblem } from "./starter-rules.js";
 import { showStatus } from "./status.js";
 function byId(id) {
@@ -64,10 +64,12 @@ function show(rules) {
     shown = null;
     if (!rules)
         return;
-    const renewal = renew(rules, newest, older, choices, Math.floor(Date.now() / 1000), randomText());
+    const now = Math.floor(Date.now() / 1000);
+    const renewal = renew(rules, newest, older, choices, now, randomText());
+    const age = ageOf(rules, now, day);
     shown = { old: rules, renewal };
     const whom = rules.deviceId === null ? `every device of ${rules.userId}` : `the device ${rules.deviceId}`;
-    summary.append(textEl("p", `For ${whom}. Version ${renewal.version} takes the place of version ${rules.version}.`), textEl("p", `In force from ${day(renewal.startsAt)} until ${day(renewal.expiresAt)}. The old rules end ${day(rules.expiresAt)}.`), textEl("p", renewal.about), ...(renewal.changes.length > 0 ? [listOf(renewal.changes)] : []), ...examples(renewal), textEl("p", "Everything else stays as you signed it."));
+    summary.append(textEl("p", age.from), ...(age.warning === null ? [] : [textEl("p", age.warning, "banner banner-error")]), textEl("p", `For ${whom}. Version ${renewal.version} takes the place of version ${rules.version}.`), textEl("p", `In force from ${day(renewal.startsAt)} until ${day(renewal.expiresAt)}. The old rules end ${day(rules.expiresAt)}.`), textEl("p", renewal.about), ...(renewal.changes.length > 0 ? [listOf(renewal.changes)] : []), ...examples(renewal), textEl("p", "Everything else stays as you signed it."));
     if (rules.namesKnownSites) {
         summary.append(textEl("p", "The rules also name a list of known sites. That one is not renewed here."));
     }
