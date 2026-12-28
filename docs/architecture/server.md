@@ -553,6 +553,14 @@ characters out of the reason that a shell or a terminal could act on, and shows 
 it sends a pasted grant it checks that it fits the device and scope of the request and has not expired. It refuses
 text that looks like a private key without sending or repeating it. It does not approve a request to unenroll.
 
+#### Giving a pause
+
+Under **Pause a Device** a moderator gives a pause of 15 minutes, 30 minutes or an hour without a request. The console
+shows the command and checks the pasted grant as it does for a request, and sends it to
+`POST /api/v1/mod/devices/{id}/grants`. Before that it asks for a confirmation, which has the end of the signed pause and
+the minutes left. It warns if a device may hear of it too late. That a pause was given does not show under the running
+approvals. It counts in the [time under pauses](#pauses-and-travel-windows).
+
 #### The page for one request
 
 `/request/{id}` shows one access request on a page made for a phone. The alert for a request links to it if the operator

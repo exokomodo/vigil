@@ -9,6 +9,10 @@ const CANNOT_GRANT =
 const ENDS_PROTECTION =
   "Approving this would remove Vigil from the device, so it cannot be done here. It takes two key holders, under Release a Device in the console. Talk with the person first.";
 
+/** What to say before a command that signs. */
+export const KEY_STAYS =
+  "On the computer that has your signing key, run this command. Put the path of your key file in it first, or replace --key with --key-cmd if a password manager holds the key. The key stays with you: never paste it here.";
+
 export function commandBox(command: string, page: Pick<AnswerConsole, "setStatus">): HTMLElement {
   const box = textEl("div", "", "held-secret");
   box.append(

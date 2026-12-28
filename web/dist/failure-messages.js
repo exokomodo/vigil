@@ -449,6 +449,17 @@ const WORDINGS = {
         failed: "It is not known whether a release waits for signatures, because it could not be loaded.",
         view: "mod",
     },
+    give_pause: {
+        failed: "The pause was not given.",
+        view: "mod",
+        unsure: "the pause was given",
+        byStatus: {
+            400: "The pause was not given. It has to be signed with your own key, still be valid, and last no longer than a day. Sign a new one.",
+            403: "The pause was not given. Your role for this person can only read.",
+            404: "The pause was not given, because Vigil does not know this device any more. Press Refresh Dashboard.",
+            409: "The pause was not given. This one was sent already, or the device only takes grants from another moderator.",
+        },
+    },
     ask_release: {
         failed: "The release was not asked for.",
         view: "mod",

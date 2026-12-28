@@ -55,6 +55,7 @@ const PROMPT_RULES_JS: &str = include_str!("../../../web/dist/prompt-rules.js");
 const PROMPTS_EDITOR_JS: &str = include_str!("../../../web/dist/prompts-editor.js");
 const RULES_FILE_JS: &str = include_str!("../../../web/dist/rules-file.js");
 const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
+const PAUSE_DEVICE_JS: &str = include_str!("../../../web/dist/pause-device.js");
 const RELEASE_DEVICE_JS: &str = include_str!("../../../web/dist/release-device.js");
 const RELEASE_TEXT_JS: &str = include_str!("../../../web/dist/release-text.js");
 const EXCLUDED_SITES_JS: &str = include_str!("../../../web/dist/excluded-sites.js");
@@ -277,6 +278,11 @@ pub async fn rules_file_js() -> Response {
 /// Serve the module that publishes signed rules and the list of sites that they name.
 pub async fn publish_rules_js() -> Response {
     script(PUBLISH_RULES_JS)
+}
+
+/// Serve the module with which moderators pause blocking on a device.
+pub async fn pause_device_js() -> Response {
+    script(PAUSE_DEVICE_JS)
 }
 
 /// Serve the module with which moderators ask for the release of a device, and sign it.

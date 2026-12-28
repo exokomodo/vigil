@@ -1,6 +1,6 @@
 // The card with which moderators ask for the release of a device, and sign a release that another one asked for.
 // They sign with vigilctl. Nothing here takes a private key, and nothing is sent before they confirm it.
-import { commandBox } from "./approve-panel.js";
+import { commandBox, KEY_STAYS } from "./approve-panel.js";
 import { button, textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { canModeratorAct, deviceLabels, isSetupClosed, localTime } from "./readable.js";
@@ -17,7 +17,6 @@ const PROBLEMS = {
     expired: "That release has already expired, so nothing was sent. A new one has to be signed.",
 };
 const FINAL = "This is final. The device then stops filtering and reporting, and nobody can take it back.";
-const KEY_STAYS = "On the computer that has your signing key, run this command. Put the path of your key file in it first, or replace --key with --key-cmd if a password manager holds the key. The key stays with you: never paste it here.";
 const UNKNOWN = "It is not known whether a release waits for signatures, because it could not be loaded.";
 export function askQuestion(device, person, reason, threshold) {
     return `Ask to release ${device} of ${person}?\n\nReason: ${reason}\n\nIt is released when ${threshold} key holders have signed, and you are one of them. ${FINAL}`;

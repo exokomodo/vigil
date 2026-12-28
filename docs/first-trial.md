@@ -210,20 +210,12 @@ computer.
 | ☐ | The user asks again and the ally says no | The user sees the answer. The site stays blocked |
 | ☐ | **Pause.** The ally pauses the filter for 15 minutes, as below | `example.net` opens. The computer goes on reporting. Afterwards the site is blocked again |
 
-There is no button for a pause yet. The ally first
-[signs in on the command line](./self-hosting.md#sign-in-on-the-command-line), then finds the computer's ID with the first
-command and puts it into the second line:
+**The pause.** In the console, under **Pause a Device**, the ally chooses the computer, 15 minutes and a reason. They run
+the command that appears on the computer that has their signing key, paste everything it prints into the box, and press
+**Give This Pause**.
 
-```bash
-api /api/v1/mod/devices | jq -r '.[] | "\(.id)  \(.name)"'
-DEVICE_ID=dev_...
-vigilctl sign-grant --device-id "$DEVICE_ID" --scope pause_all --ttl-secs 900 \
-  --reason "Trial: a pause of 15 minutes" --key signing-key.txt --out pause.json
-api "/api/v1/mod/devices/$DEVICE_ID/grants" -d @pause.json | jq
-```
-
-The 15 minutes run from the moment of signing, and the computer may take that long to hear of it. If you see nothing, use
-`1800`.
+The 15 minutes run from the moment of signing, and the computer may take that long to hear of it. If you see nothing,
+choose 30 minutes.
 
 ### Week 3: an app, a day off and new rules
 
@@ -295,7 +287,7 @@ what happens to the server's records and backups.
 - **The user has no way out alone** ([#29](https://github.com/exokomodo/vigil/issues/29)).
 - **No password can be changed, and no lost key replaced** ([#283](https://github.com/exokomodo/vigil/issues/283),
   [#71](https://github.com/exokomodo/vigil/issues/71)).
-- **There is no button for a pause**, and no place on the computer for the offline codes that the console can make.
+- **There is no place on the computer** for the offline codes that the console can make.
 - **A computer with `sudo` always shows the level "Standard"**, even if the user has no rights
   ([#630](https://github.com/exokomodo/vigil/issues/630)).
 - **Time limits for social media and video** count no Linux app
