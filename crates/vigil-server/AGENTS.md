@@ -75,8 +75,9 @@ forgets to check is public**. Every new route needs a decision, made in the hand
 - **Every route that changes state, issues a credential or reveals a user's record writes to the audit log**
   through `append_audit_log`. Propagate its error with `?`. Some older routes do not log yet; `server.md` names
   them.
-- **Log identifiers, not content.** `USER_CHECK_IN_CREATED` records the check-in's ID and mood, not the note. Every
-  moderator assigned to the user can read the entry.
+- **Log identifiers, not content.** `USER_CHECK_IN_CREATED` records the check-in's ID, and neither the mood nor the note.
+  Every moderator assigned to the user can read the entry. `testdata/audit_details.txt` lists what each entry may have, and
+  a development build stops at anything else.
 - **An audit entry needs a target that leads to the user**, or nobody but its actor sees it.
   `list_audit_log_for_moderator` finds the user through the target's ID. A new kind of target needs a line there, and
   one whose ID a client chooses needs its own `WHEN`.

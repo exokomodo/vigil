@@ -178,6 +178,13 @@ async fn credentials_are_scoped_to_their_own_user() {
                 && entry.action == action));
         }
     }
+    // Everyone assigned to the user reads the log, and it stays readable for the operator.
+    for entry in audit.iter().filter(|e| e.action == "USER_CHECK_IN_CREATED") {
+        let details: serde_json::Value =
+            serde_json::from_str(&entry.details_json).expect("details");
+        let names: Vec<_> = details.as_object().expect("object").keys().collect();
+        assert_eq!(names, ["check_in_id"]);
+    }
 }
 
 #[tokio::test]

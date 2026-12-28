@@ -54,7 +54,9 @@ depend on a private column is something that #38 would have to undo.
 - **That something happened, and when.** Heartbeats, silences, severity and the kinds of events stay clear. Without
   them the server could not notice that a device went dark, or tell anybody.
 - **Accounts.** Names and emails of moderators and users, and who is assigned to whom.
-- **The audit log**, which has identifiers and no content. Entries of earlier versions stay as they were written.
+- **The audit log**, which has identifiers and no content. [`audit_details.txt`](../../crates/vigil-server/testdata/audit_details.txt)
+  lists what each entry may have. Entries of earlier versions stay as they were written. Before that list, those
+  about a check-in of the user had the mood.
 
 Two parts of Vigil cannot be covered by #38, because the server itself takes part in them:
 

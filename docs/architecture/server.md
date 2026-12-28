@@ -2035,7 +2035,8 @@ the same reason for every destination that cannot be used.
 A request for a code to an email address is logged as `ALERT_EMAIL_CODE_REQUESTED`, without the address.
 
 Moderators' sign-ins, sign-outs and check-ins are logged as `MODERATOR_LOGIN`, `MODERATOR_LOGOUT` and
-`MODERATOR_CHECK_IN_CREATED`. The entry for a check-in has its ID, and neither the mood nor the note. A
+`MODERATOR_CHECK_IN_CREATED`. The entry for a check-in, also for `USER_CHECK_IN_CREATED`, has its ID, and neither the mood
+nor the note. A
 `MODERATOR_REGISTERED` entry names the moderator whose session was used, or for the first moderator the new account
 itself. Every read of a user's usage or week of time use is logged, and for each kind of record
 [the first view of a day](#who-opened-a-record).

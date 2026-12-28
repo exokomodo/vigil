@@ -1,0 +1,94 @@
+# What the details of an audit entry may have, by action. An action that is not here has no details.
+#
+# Everyone assigned to a user reads these entries, they are never deleted, and they stay readable for the operator (#38).
+# So a value is an ID, a number, a time, or from a fixed list. It is never what somebody wrote, chose to share about
+# themselves, visited or used. `src/db/audit_details.rs` checks the names, and a reviewer has to check the values.
+ACCESS_REQUEST_APPROVED: device_id grant_id
+ACCESS_REQUEST_DENIED: device_id
+ACCESS_REQUEST_SUBMITTED: device_id ttl_s
+ALERT_CHANNEL_CREATED: enabled kind min_severity
+ALERT_CHANNEL_DISABLED: enabled kind min_severity
+ALERT_CHANNEL_TESTED: enabled kind min_severity
+ALERT_CHANNEL_UNUSABLE: alert device_id kind reason severity
+ALERT_CHANNEL_UPDATED: enabled kind min_severity
+ALERT_DELIVERED_LATE: alert attempts device_id raised_at severity
+ALERT_DELIVERY_FAILED: alert alert_count device_id kind reason severity
+ALERT_DESTINATION_REFUSED: kind reason
+ALERT_GIVEN_UP: alert attempts device_id raised_at severity
+ALERT_SUMMARY_NOT_SENT: alert alert_count attempts delivered severity
+ASSIGNMENT_CHANGE_REFUSED: moderator_id reason role
+BLOCK_SUGGESTED: suggestion_id
+BLOCK_SUGGESTION_ANSWERED: status suggestion_id
+CATEGORY_LIST_UPLOADED: entries sha256
+CLEAN_UNENROLL: handed_over_at release_id reported_late
+CLEAN_UNENROLL_REJECTED: event_id reason reported_kind
+CONTENT_REPORT_REJECTED: event_id
+CRITICAL_DEADMAN: elapsed_sec heartbeat_grace_sec last_heartbeat_at last_heartbeat_seq previous_state server_down_sec
+DEVICE_ENROLLED: pinned_moderator_id pinned_moderator_key_id platform protection_tier user_id
+DEVICE_MARKED_SET_UP_AGAIN: new_device_id
+DEVICE_REQUEST_LIMITED: further_refusals
+ENROLLMENT_REFUSED: further_refusals reason
+ENROLLMENT_TOKEN_CREATED: expected_tier expires_at
+EVENT_ID_CONFLICT: event_id kind
+EVENT_KIND_REJECTED: event_id reason reported_kind
+GATEWAY_WITNESS_MISSING: gateway_grace_sec last_dns_query_at last_heartbeat_at silent_secs
+GRANT_FETCHED: grant_id
+GRANT_ISSUED: device_id scope
+GRANT_PINNED_KEY_UNKNOWN: grant_id moderator_key_id
+HELD_PASSCODE_CHANGE_REFUSED: kind reason
+HELD_PASSCODE_CONFIRMED: kind record_id
+HELD_PASSCODE_ENDED: holder_id kind record_id
+HELD_PASSCODE_HANDOVER_SET: handover_to holder_id kind record_id
+HELD_PASSCODE_RECORDED: kind previous_holder_id record_id
+HELD_PASSCODE_REMINDER_SENT: holder_id kind record_id
+IMAGE_DATA_REMOVED: bytes source values
+JOURNAL_BACKFILL_ACCEPTED: accepted intact_gap_ids last_seq
+KEY_CHECK_FAILED: key_id reason
+KEY_CHECK_STARTED: key_id
+KEY_HOLDER_CHANGE_APPROVED: counted_approvers lapsed_approvers quorum_id required_approvals
+KEY_HOLDER_CHANGE_NOT_COMPLETED: counted_approvers lapsed_approvers quorum_id required_approvals
+KEY_HOLDER_CHANGE_REQUESTED: device_id required_approvals
+KEY_PROVEN: key_id
+MDM_AUTHENTICATE: device_id udid
+MDM_COMMAND_NOT_DELIVERED: command_uuid queued_by reason request_type udid
+MDM_COMMAND_QUEUED: request_type udid
+MDM_COMMAND_RESPONSE: image_data_removed known_command status udid
+MDM_ENROLL_PROFILE_GENERATED: access_rights
+MDM_PROFILE_GENERATED: payload_removal_disallowed
+MDM_PROFILE_REMOVED: source udid
+MDM_REQUEST_REFUSED: further_refusals reason
+MDM_TOKEN_UPDATE: device_id has_unlock_token udid
+MODERATOR_ASSIGNED: moderator_id role
+MODERATOR_CHECK_IN_CREATED: check_in_id
+MODERATOR_LOGIN: expires_at
+MODERATOR_LOGIN_FAILED: window_secs
+MODERATOR_LOGIN_LIMITED: window_secs
+MODERATOR_LOGOUT: all sessions_ended
+MODERATOR_REGISTERED: key_id
+OFFLINE_CODE_GENERATED: action counter
+OPERATOR_CREATED: operator_id
+OPERATOR_LOGIN: expires_at
+OPERATOR_LOGIN_FAILED: window_secs
+OPERATOR_LOGIN_LIMITED: window_secs
+OPERATOR_LOGOUT: sessions_ended
+OPERATOR_REMOVED: operator_id
+POLICY_PUBLISHED: device_id sha256 user_id version
+RECORD_VIEWED: kind
+RELEASED_DEVICE_REFUSED: further_refusals
+RELEASE_KEYS_REPORTED: expected key_ids threshold version
+SERVER_KEYS_REPLACED: signing_pk_b64 stranded_device_ids unusable_alert_channel_ids
+UNENROLL_QUORUM_APPROVED: counted_approvers lapsed_approvers quorum_id required_approvals
+UNENROLL_QUORUM_NOT_COMPLETED: counted_approvers lapsed_approvers quorum_id required_approvals
+UNENROLL_QUORUM_REQUESTED: device_id required_approvals
+UNFINISHED_SETUP_CLOSED: enrolled_at
+USER_ACCESS_FROM_CODES_ENDED: codes_cancelled moderator_id sessions_ended
+USER_CHECK_IN_CREATED: check_in_id
+USER_LOGIN: expires_at
+USER_LOGIN_CODE_CREATED: expires_at
+USER_LOGOUT: all sessions_ended
+USER_TIME_USE_VIEWED: from to
+USER_USAGE_VIEWED: from to
+WEEKLY_DIGEST_DELIVERY_FAILED: attempt delivered failed to
+WEEKLY_DIGEST_NOT_SENT: attempts to
+WEEKLY_DIGEST_SENT: delivered to
+WEEKLY_REVIEW_SIGNED: to

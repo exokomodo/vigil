@@ -7,7 +7,7 @@ use vigil_core::{
     sign_log_checkpoint, verify_log_checkpoint,
 };
 
-use super::{Database, DbError, TamperEventRecord, from_i64, to_i64};
+use super::{Database, DbError, TamperEventRecord, audit_details, from_i64, to_i64};
 
 /// Seconds between signed checkpoints of a log that is growing.
 pub const CHECKPOINT_INTERVAL_SECS: u64 = 3_600;
@@ -228,6 +228,13 @@ fn advance_head(tx: &Transaction<'_>, link: &ChainLink) -> Result<(), DbError> {
 /// [`Database::in_transaction`] and [`Connection::transaction`] do here. Two writers would otherwise
 /// read the same head.
 pub(super) fn append_audit(tx: &Transaction<'_>, entry: &NewAuditEntry<'_>) -> Result<(), DbError> {
+    // A development build stops here, so every test that writes an entry checks it. A server in use writes it, because a
+    // missing entry would be worse.
+    debug_assert!(
+        audit_details::are_reviewed(entry.action, entry.details_json),
+        "the audit entry {} has details that testdata/audit_details.txt does not list",
+        entry.action
+    );
     let id: i64 = tx.query_row(
         "SELECT 1 + MAX(
             COALESCE((SELECT MAX(id) FROM audit_log), 0),

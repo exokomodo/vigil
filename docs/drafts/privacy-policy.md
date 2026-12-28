@@ -51,7 +51,7 @@ nothing of it. It is not built, and it will not cover everything. This page has 
 | Your suggestions of what to block, with notes and answers | No end date |
 | All versions of your rules. They say what is blocked for you, and that can say something about your health or your sex life | No end date |
 | Weekly reviews by your allies, with their private notes. You are not told of these notes | No end date |
-| A log of who did what, such as signing in or opening your record. The entry for a check-in of yours has the mood that you chose | No end date |
+| A log of who did what, such as signing in or opening your record. The entry for a check-in says that there was one, and not your mood. [Only if this server ran an earlier version: older entries can still have the mood that you chose, and stay as they are.] | No end date |
 
 [If Apple devices are managed through this server: commands to the device and its answers, which can hold the list of installed
 apps. No end date.]

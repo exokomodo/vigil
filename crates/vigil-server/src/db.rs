@@ -4,6 +4,7 @@ mod alert_groups;
 mod alert_retries;
 mod apps_to_ask_for;
 mod assigned_request;
+mod audit_details;
 mod backup_watch;
 mod block_suggestions;
 mod category_lists;

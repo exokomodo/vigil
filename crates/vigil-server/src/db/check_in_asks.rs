@@ -54,7 +54,7 @@ impl Database {
                 device_id,
                 "USER_CHECK_IN_CREATED",
                 Some(&record.user_id),
-                &serde_json::json!({ "check_in_id": record.id, "mood": record.mood }),
+                &serde_json::json!({ "check_in_id": record.id }),
                 record.created_at,
             )?;
             Ok(None)

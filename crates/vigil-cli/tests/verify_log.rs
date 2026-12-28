@@ -157,7 +157,7 @@ fn refusal(output: &Output, reason: &str) {
 }
 
 fn audit(db: &Database, action: &str) -> Result<(), DbError> {
-    db.append_audit_log("system", "test", action, None, &json!({ "n": 1 }), T0)
+    db.append_audit_log("system", "test", action, None, &json!({}), T0)
 }
 
 fn event(id: &str) -> TamperEventRecord {
@@ -214,7 +214,7 @@ fn an_edited_row_is_refused_whichever_column_was_edited() {
                 "actor_id = 'other'",
                 "action = 'OTHER'",
                 "target_id = 'other'",
-                "details_json = '{}'",
+                r#"details_json = '{"n":1}'"#,
                 "created_at = 1",
             ][..],
         ),
