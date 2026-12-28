@@ -730,7 +730,7 @@ Working?** in the console says whether the device reported, uses the rules and f
 **Rules end 90 days after they were made.** A device keeps the ones it has. A new device cannot join with rules that have
 ended: the server refuses it and says that the moderator has to publish new ones. The enrollment token is not used up, so
 the setup works with the same token once they are published, if the token has not expired by then. The lists of sites also grow old. So the moderator publishes new rules at least every 90 days, better every
-month.
+month. The console says under **Rules to Renew** when it is time.
 
 **Without a terminal**, if only the dates and the list of sites should be new: in the console, under **Publish Signed Rules**,
 follow the link **Renew rules that you signed**. Choose the last signed file, read what is different, enter the key, and

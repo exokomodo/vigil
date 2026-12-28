@@ -22,6 +22,7 @@ import { setupFirstAccount } from "./first-account.js";
 import { setupModerators } from "./moderators.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { setupReadiness } from "./readiness.js";
+import { renewalsHtml } from "./renewals.js";
 import { recordViewText } from "./record-views.js";
 import { enrollerHtml, setUpHtml } from "./device-enroller.js";
 import { setupLimitsEditor } from "./limits-editor.js";
@@ -237,6 +238,8 @@ async function loadDashboard(notice) {
         const distinct = withDistinctNames(data.devices);
         renderModeratorKpis(data);
         renderTriage(byId("triage-list"), data.triage, data.devices);
+        const userNames = new Map(users.map((user) => [user.id, user.display_name || user.id]));
+        byId("rules-to-renew").innerHTML = renewalsHtml(data.rules_to_renew, (id) => userNames.get(id) ?? id, deviceLabels(data.devices));
         populateModeratorUsers(users, data.digests ?? []);
         syncOfflineRoleControls(users);
         renderDevices(data.devices, userRoles(users), data.release_keys ?? [], data.browser_coverage ?? [], data.category_coverage ?? [], data.limit_enforcement ?? [], data.device_enrollers ?? [], data.app_blocks ?? [], data.unlisted_sites ?? []);
@@ -322,6 +325,7 @@ function renderModeratorUnavailable() {
         byId(`mod-kpi-${id}`).textContent = UNKNOWN;
     }
     renderTriage(byId("triage-list"), undefined, []);
+    byId("rules-to-renew").innerHTML = renewalsHtml(undefined, String, String);
     latestBackupLoad++;
     byId("last-backup").textContent = "Not loaded, so it is not known when the last backup was made.";
     renderCheckIns(byId("mod-checkins-list"), undefined);

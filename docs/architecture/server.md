@@ -48,6 +48,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `bootstrap.rs` | The token that registers the first moderator |
 | `user_moderators.rs` | [Who is there for a user](#who-is-there-for-a-user) |
 | `readiness.rs`, `db/readiness.rs` | [Whether protection works](#whether-protection-works) on each device |
+| `renewals.rs` | [Rules to renew](#rules-to-renew) |
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
 | `keys.rs` | Creates, loads and replaces the server's keys |
 | `organizations.rs`, `db/organizations.rs` | [Organizations](#organizations): the routes that add, show and rename one, and the triggers that keep them apart |
@@ -770,6 +771,22 @@ enrollment. It leaves out released devices and [closed setups](#closing-a-setup-
 All of this is what the device reports. It does not show which sites are blocked. The console asks again every 15 seconds
 while a device is not ready, the page is visible and it was loaded less than about 30 minutes ago. Each answer counts as a
 view of the record.
+
+#### Rules to renew
+
+`rules_to_renew` on `/api/v1/mod/dashboard` has the rules that the ally should sign again. It looks at the latest rules that
+each device takes, or for somebody without a device at those for all devices. The `reason` is the first that fits:
+
+| Reason | When |
+| --- | --- |
+| `unreadable` | This server cannot read when they end |
+| `ended` | They have ended. Devices keep them, and no new device can join |
+| `ends_soon` | They end within 30 days |
+| `newer_list` | They were published 30 days ago or earlier, and the server [made a newer list](#lists-that-the-server-fetches) than the one they name |
+
+So an ally who renews is asked about a newer list once a month at most. Nothing is said about a list that an ally made
+themselves, because the server cannot know whether its own is better. `viewer` is not asked. The console shows this under
+the action items, with a link to the [page for renewing](#page-for-renewing-rules). No alert is sent.
 
 #### Sites left out of content analysis
 

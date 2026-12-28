@@ -63,6 +63,7 @@ use crate::policy_alert::announce_policy;
 use crate::rate_limit::RateLimit;
 use crate::refusals::Refusal;
 use crate::release::{self, ReleaseKeyStatus, release_keys_of_enrolled};
+use crate::renewals::{RulesToRenew, rules_to_renew};
 use crate::reported::{HeartbeatError, ReportedEvent, UnknownEvent, read_heartbeat};
 use crate::request_page::{OwnRequestItem, RunningApproval};
 use crate::set_up_again;
@@ -235,6 +236,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/first-account.js", get(web::first_account_js))
         .route("/assets/moderators.js", get(web::moderators_js))
         .route("/assets/readiness.js", get(web::readiness_js))
+        .route("/assets/renewals.js", get(web::renewals_js))
         .route("/assets/readable.js", get(web::readable_js))
         .route("/assets/table-scroll.js", get(web::table_scroll_js))
         .route("/assets/tab-url.js", get(web::tab_url_js))
@@ -1160,6 +1162,8 @@ struct DashboardResp {
     users: Vec<AssignedUserRecord>,
     devices: Vec<DeviceRecord>,
     pending_requests: Vec<AccessRequestRecord>,
+    /// The rules that the ally should sign again.
+    rules_to_renew: Vec<RulesToRenew>,
     /// Requests whose approval still runs, with what became of the grant.
     running_approvals: Vec<RunningApproval>,
     recent_events: Vec<TamperEventRecord>,
@@ -1220,6 +1224,7 @@ async fn mod_dashboard(
     let device_enrollers = state.db.device_enrollers(&devices)?;
     let app_blocks = state.db.app_blocks(&devices)?;
     let unlisted_sites = state.db.unlisted_sites_status(&devices)?;
+    let rules_to_renew = rules_to_renew(&state.db, &users, &devices, now)?;
 
     record_view(&state, &moderator.id, None, RecordKind::Overview)?;
     Ok(Json(DashboardResp {
@@ -1227,6 +1232,7 @@ async fn mod_dashboard(
         users,
         devices,
         pending_requests,
+        rules_to_renew,
         running_approvals,
         recent_events: events.shown,
         events_not_shown: events.not_shown,
