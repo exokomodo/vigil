@@ -69,7 +69,7 @@ web:
   - crates/vigil-core/testdata/key_text_kat.json
   - crates/vigil-server/testdata/starter_rules_kat.json
   # The settings that the console writes and the daemon reads.
-  - crates/vigil-daemon/testdata/vigil-setup.txt
+  - crates/vigil-daemon/testdata/setup.vigil
   # web-ext, for the extension package check.
   - package.json
   - package-lock.json

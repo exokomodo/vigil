@@ -1101,6 +1101,8 @@ user. `--dns-addr` defaults to `run`'s `127.0.0.1:5353`, so under the shipped un
 [the file that the console saves](../linux-hardening.md#set-up-with-the-file-from-the-console). It accepts the five settings
 that the console writes and nothing else, and refuses a computer that has a device or a release. A person has to say that
 the keys are right. The resolver is changed last, once the daemon answers a lookup that it passes on.
+The packages bind the ending `.vigil` to `/usr/libexec/vigil-set-up-window`, which gets administrator rights with `pkexec`,
+or `sudo` without it, and starts the same command in a terminal window. It takes nothing from the file.
 
 **Running it as a service.** The unit in `crates/vigil-daemon/templates/` reads the server address, the moderator
 key, the [release key holders](./trust-and-keys.md#who-can-release-a-device) and the first enrollment token from `/etc/vigil/daemon.env`. A test parses its command line, and that of the

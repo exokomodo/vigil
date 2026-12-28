@@ -324,7 +324,7 @@ fn settings_are_read_as_the_console_wrote_them() {
 #[test]
 fn the_file_that_the_console_saves_is_accepted() {
     // web/tests/add-device.test.mjs writes the same file.
-    let settings = parse(include_str!("../testdata/vigil-setup.txt")).expect("settings");
+    let settings = parse(include_str!("../testdata/setup.vigil")).expect("settings");
     assert_eq!(
         settings.device_name(),
         r#"Zoë's "2nd" $HOME `id` \ <b>computer</b> #;"#
@@ -410,7 +410,7 @@ fn nothing_but_the_settings_of_the_console_is_accepted() {
 #[test]
 fn the_file_is_emptied_and_not_another_one_with_its_name() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("vigil-setup.txt");
+    let path = dir.path().join("setup.vigil");
     fs::write(&path, "the settings").expect("write");
     let (file, text) = SettingsFile::open(&path).expect("open");
     assert_eq!(text, "the settings");

@@ -37,10 +37,10 @@ On Debian and Ubuntu, a [release](https://github.com/exokomodo/vigil/releases) a
 
 ```sh
 sudo apt install ./vigil-daemon_<version>_amd64.deb
-sudo vigil-daemon set-up vigil-setup.txt
+sudo vigil-daemon set-up setup.vigil
 ```
 
-`vigil-setup.txt` is the file that the console saves under **Add a Person or a Device**.
+`setup.vigil` is the file that the console saves under **Add a Person or a Device**.
 [Set up with the file from the console](#set-up-with-the-file-from-the-console) says what the second command does. The
 package and that command do what sections 2 and 3, the [system resolver](#system-resolver) and the browser part of
 section 4 describe by hand. So continue with the [content categories](#content-categories). What the package installs:
@@ -53,6 +53,7 @@ section 4 describe by hand. So continue with the [content categories](#content-c
 | `/usr/libexec/vigil-rights-check`, with a `.socket` and a `@.service` unit of the same name | [A helper that checks who has administrator rights](./architecture/platforms.md#the-helper-that-checks-administrator-rights). The [protection tier](./architecture/platforms.md#protection-tiers) needs it where `sudo` is installed. Do not enable its socket either |
 | `/usr/share/polkit-1/rules.d/50-vigil-lockdown.rules` | The Polkit rule. It needs Polkit 0.106 or later, which Ubuntu 22.04 does not have |
 | `/usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com` | An extension for [screen time in GNOME](#screen-time-in-a-wayland-session). It is off until a user turns it on |
+| `/usr/libexec/vigil-set-up-window`, `com.exokomodo.vigil.set-up.desktop` and `com.exokomodo.vigil.set-up.xml` | The window for [the file from the console](#set-up-with-the-file-from-the-console), and what binds files that end in `.vigil` to it |
 | `/etc/vigil/daemon.env` | The settings, readable by `root` only. Created once and never replaced |
 | `/var/lib/vigil` | The device's key and unsent reports, readable by `_vigil` only |
 | `policies/managed/vigil.json` below the directories of Chromium, Chrome, Brave, Edge, Vivaldi, Opera, Whale and Chromium from Flatpak in [section 4](#managed-browser-policies) | Browser policies. `dpkg` asks before it replaces a file that differs |
@@ -85,11 +86,17 @@ the units of `vigil-closer` and `vigil-rights-check` in the same directory and t
 
 The Moderator makes the file in the console, under **Add a Person or a Device**, and brings it to the computer. **It
 holds an enrollment token**, which works for one device and for 30 minutes. Until then, whoever has it can add a device
-to the user's record, so carry it on a USB stick and do not send it through a chat. In the folder with the file, an
-administrator of the computer runs:
+to the user's record, so carry it on a USB stick and do not send it through a chat.
+
+**Open the file** on the computer, for example with a double click. The package has a window for it, which asks for the
+password of an administrator and then starts the command below. Nothing in the file is run. Keep the file on the stick or
+in the home folder: the administrator's account may not be able to read a folder on a phone or in the network.
+
+**Nobody has tried the window on GNOME, Plasma or another desktop yet.** If it does not open, or the package is not
+installed, an administrator runs this in the folder with the file:
 
 ```sh
-sudo vigil-daemon set-up vigil-setup.txt
+sudo vigil-daemon set-up setup.vigil
 ```
 
 1. It shows the server, the name of the computer and every key, and changes nothing until you type `yes`. **Compare the
@@ -116,7 +123,7 @@ Node.js and `base-devel`:
 ```sh
 make build/arch
 sudo pacman -U target/arch/vigil-daemon-<version>-1-x86_64.pkg.tar.zst
-sudo vigil-daemon set-up vigil-setup.txt
+sudo vigil-daemon set-up setup.vigil
 ```
 
 It installs the same files as [the Debian package](#with-the-debian-package) and keeps the same promises: it neither
@@ -142,7 +149,7 @@ There is no download. Build it on a computer that runs Fedora, with Rust, Node.j
 ```sh
 make build/rpm
 sudo dnf install ./target/rpm/vigil-daemon-<version>-1.x86_64.rpm
-sudo vigil-daemon set-up vigil-setup.txt
+sudo vigil-daemon set-up setup.vigil
 ```
 
 The package is not signed, so `dnf` says that it skipped a check, and `rpm --install` refuses it. It installs the same
