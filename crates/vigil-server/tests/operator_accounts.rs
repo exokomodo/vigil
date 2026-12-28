@@ -246,6 +246,7 @@ fn with_ids(route: &str) -> String {
         .replace("{user_id}", SAM)
         .replace("{device_id}", DEVICE)
         .replace("{policy_id}", "pol_1")
+        .replace("{hold_id}", "hld_1")
         .replace("{id}", device)
         .replace("{udid}", "UDID-1")
         .replace("{kind}", "screen_time")
@@ -261,6 +262,8 @@ fn body_for(route: &str) -> Value {
         }),
         "block-suggestions" => json!({ "kind": "domain", "value": "example.org" }),
         "weekly-reviews" => json!({ "to": "2026-01-04", "note": "hello" }),
+        "holds" => json!({ "kind": "case" }),
+        "private" => json!({ "code": "hold_1", "action": "show" }),
         _ => json!({}),
     }
 }
@@ -390,6 +393,7 @@ async fn the_status_is_about_the_server_and_nobody_else() {
             "started_at": started_at,
             "checks": answer["checks"],
             "last_sweep_at": null,
+            "deletions": "unknown",
             "database_bytes": bytes,
             "alerts": { "delivered": 0, "failed": 0, "dropped": 0, "waiting": 0 },
             "last_backup": answer["last_backup"],

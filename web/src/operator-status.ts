@@ -10,6 +10,7 @@ export interface ServerStatus {
   started_at: number;
   checks: Record<string, CheckState>;
   last_sweep_at: number | null;
+  deletions: CheckState;
   database_bytes: number;
   alerts: { delivered: number; failed: number; dropped: number; waiting: number };
   // `made_at` is there only with the states "recent" and "old".
@@ -47,6 +48,19 @@ const CHECK_BADGES: Record<string, StatusLine["badge"]> = {
 };
 
 const UNKNOWN = { tone: "warn", word: "Unknown" } as const;
+
+/** Deleting stops as a whole if the server cannot read who has a hold. */
+function deletionLine(state: CheckState): StatusLine {
+  const texts: Partial<Record<CheckState, string>> = {
+    ok: "",
+    failing: "Something that has an end date was not deleted, for example because the holds could not be read. The server's log says why.",
+  };
+  return {
+    label: "Deleting old records",
+    text: texts[state] ?? "Not known since the server started",
+    badge: CHECK_BADGES[state] ?? UNKNOWN,
+  };
+}
 
 function sizeText(bytes: number): string {
   const megabytes = bytes / 1e6;
@@ -121,6 +135,7 @@ export function statusLines(status: ServerStatus, format: TimeFormat = {}): Stat
       label: "Last look for silent devices",
       text: status.last_sweep_at === null ? "None since the server started" : localTime(status.last_sweep_at, format),
     },
+    deletionLine(status.deletions),
     {
       label: "Alerts since the server started",
       text: `${alerts.delivered} delivered, ${lost} not delivered, ${alerts.waiting} waiting`,

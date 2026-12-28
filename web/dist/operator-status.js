@@ -11,6 +11,18 @@ const CHECK_BADGES = {
     failing: { tone: "bad", word: "Not working" },
 };
 const UNKNOWN = { tone: "warn", word: "Unknown" };
+/** Deleting stops as a whole if the server cannot read who has a hold. */
+function deletionLine(state) {
+    const texts = {
+        ok: "",
+        failing: "Something that has an end date was not deleted, for example because the holds could not be read. The server's log says why.",
+    };
+    return {
+        label: "Deleting old records",
+        text: texts[state] ?? "Not known since the server started",
+        badge: CHECK_BADGES[state] ?? UNKNOWN,
+    };
+}
 function sizeText(bytes) {
     const megabytes = bytes / 1e6;
     if (megabytes < 1)
@@ -81,6 +93,7 @@ export function statusLines(status, format = {}) {
             label: "Last look for silent devices",
             text: status.last_sweep_at === null ? "None since the server started" : localTime(status.last_sweep_at, format),
         },
+        deletionLine(status.deletions),
         {
             label: "Alerts since the server started",
             text: `${alerts.delivered} delivered, ${lost} not delivered, ${alerts.waiting} waiting`,

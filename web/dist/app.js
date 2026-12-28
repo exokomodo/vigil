@@ -14,6 +14,7 @@ import { HttpError, reportFailure } from "./failure-messages.js";
 import { evidenceLines, findingText, unavailableText } from "./findings.js";
 import { runningApprovalsHtml } from "./grant-pickup.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
+import { setupModeratorHolds, setupOwnHolds } from "./holds.js";
 import { holdersHtml, setupKeyChecks } from "./key-checks.js";
 import { lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
@@ -169,6 +170,8 @@ const modReviews = setupModeratorReviews({
 const userReviews = setupUserReviews(userFetch);
 const excludedSites = setupExcludedSites("user", { request: userFetch });
 const modExcludedSites = setupExcludedSites("mod", { request: apiFetch });
+const modHolds = setupModeratorHolds(answerConsole);
+const ownHolds = setupOwnHolds({ request: userFetch, setStatus: setUserStatus, confirm: answerConsole.confirm });
 const siteForm = setupSiteForm({ request: apiFetch, setStatus });
 const ownSuggestions = setupOwnSuggestions({ request: userFetch, setStatus: setUserStatus });
 const suggestionAnswers = setupSuggestionAnswers({ request: apiFetch, setStatus });
@@ -341,6 +344,7 @@ function renderModeratorUnavailable() {
     modRuleChanges.showUnavailable();
     modReviews.showUnavailable();
     modExcludedSites.showUnavailable();
+    modHolds.showUnavailable();
     renderKeyHolders("mod", undefined, KEY_HOLDERS_UNKNOWN);
     renderTimeUse("mod", undefined, "The week of time use is unknown, because the console could not load.");
     byId("devices-tbody").innerHTML = mutedRow(6, "Could not load devices, so it is unknown whether one is paused.");
@@ -392,6 +396,7 @@ function populateModeratorUsers(users, digests) {
         modRuleChanges.showUnavailable();
         modReviews.showUnavailable();
         modExcludedSites.showUnavailable();
+        modHolds.showUnavailable();
         return;
     }
     if (users.length === 0) {
@@ -403,6 +408,7 @@ function populateModeratorUsers(users, digests) {
         modRuleChanges.showUnavailable(SELECT_FOR_RULES);
         void modReviews.show("", false);
         modExcludedSites.showUnavailable(SELECT_FOR_SITES);
+        modHolds.selectFirst();
         return;
     }
     select.innerHTML = users
@@ -421,6 +427,7 @@ function populateModeratorUsers(users, digests) {
     void modRuleChanges.show(selectedId, deviceLabels(moderatorDevices));
     void modReviews.show(selectedId, selectedUser !== undefined && canModeratorAct(selectedUser.role));
     void modExcludedSites.show(selectedId, deviceLabels(moderatorDevices));
+    void modHolds.show(selectedId, selectedUser !== undefined && canModeratorAct(selectedUser.role));
 }
 const KEY_HOLDERS_UNKNOWN = "It is not known who still has their key, because it could not be loaded.";
 // The holders of the keys that a user depends on, or `undefined` when they are unknown, with the reason.
@@ -950,6 +957,7 @@ function renderUserSummary(summary) {
     void ruleChanges.show(summary.user_id, label);
     void userReviews.show(summary.user_id);
     void excludedSites.show(summary.user_id, label);
+    void ownHolds.show(summary.user_id);
     void ownSuggestions.show(summary.user_id);
     renderModeratorViews(summary.moderator_views);
     renderKeyHolders("user", summary.key_checks, KEY_HOLDERS_UNKNOWN, summary.devices);
@@ -1003,6 +1011,7 @@ function renderUserUnavailable() {
     ruleChanges.showUnavailable();
     userReviews.showUnavailable();
     excludedSites.showUnavailable();
+    ownHolds.showUnavailable();
     ownSuggestions.showUnavailable();
     renderModeratorViews(undefined);
     renderKeyHolders("user", undefined, KEY_HOLDERS_UNKNOWN);
@@ -1339,6 +1348,8 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(byId("organization-form"), organization.submit);
     byId("mod-login-code-btn").addEventListener("click", () => void handleCreateLoginCode());
     onSubmit(byId("user-portal-form"), handleUserSummary);
+    onSubmit(ownHolds.setForm, ownHolds.set);
+    onSubmit(ownHolds.openForm, ownHolds.open);
     onSubmit(byId("mod-checkin-form"), handleModCheckIn);
     onSubmit(byId("user-checkin-form"), handleUserCheckIn);
     byId("mod-checkin-user").addEventListener("change", (e) => {
@@ -1351,6 +1362,7 @@ window.addEventListener("DOMContentLoaded", () => {
         void modRuleChanges.show(target.value, deviceLabels(moderatorDevices));
         void modReviews.show(target.value, selected !== undefined && canModeratorAct(selected.role));
         void modExcludedSites.show(target.value, deviceLabels(moderatorDevices));
+        void modHolds.show(target.value, selected !== undefined && canModeratorAct(selected.role));
     });
     byId("refresh-btn").addEventListener("click", () => void loadDashboard());
     byId("user-refresh-btn").addEventListener("click", () => void restoreUserView(null));

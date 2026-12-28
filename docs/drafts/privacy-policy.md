@@ -59,6 +59,11 @@ apps. No end date.]
 
 "No end date" means that Vigil never deletes it by itself.
 
+**A hold stops every deletion.** An ally can set one for 90 days and renew it twice, and you and all your allies see that. You can set one yourself, and
+your allies are not told. Whoever runs the server can set one because of a court case. Until 30 days after the last hold ended, data
+stays past the times above, where no page shows it. The server stores that there is a hold, its kind and who set it, with no end date. **A law can stop a deletion, and we may not be allowed to tell
+you.** So nobody can promise you that there is no hold.
+
 **Not stored on the server:** screenshots, pictures, what you type, your messages, and the list of websites you visit. If an app or
 a person sends a picture by mistake, the server is made to recognize and remove or refuse it. That does not catch every form of picture.
 
@@ -108,7 +113,7 @@ A lawyer has to write this part.]
 - **Stop it.** [Letting a device go](./consent.md#how-to-stop) takes two people. It ends new reports and deletes nothing.
 
 Vigil deletes only three things of your record by itself: the time in apps and the regular reports after [90] days each, and
-sign-ins and codes 30 days after they ended.
+sign-ins and codes 30 days after they ended. A [hold](#what-is-stored-about-you) stops that.
 
 [Where to complain if you do not agree with an answer.]
 

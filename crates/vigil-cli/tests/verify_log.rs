@@ -13,6 +13,7 @@ use vigil_core::{
 };
 use vigil_server::db::{CHECKPOINT_INTERVAL_SECS, Database, DbError, NewDevice, TamperEventRecord};
 use vigil_server::generate_master_key;
+use vigil_server::holds::{HoldKind, set_as_operator};
 
 const T0: u64 = 1_797_600_000;
 const SAM: &str = "usr_sam";
@@ -258,6 +259,21 @@ fn a_deleted_row_is_refused() {
     let held = server.checkpoint(T0);
     server.tamper("DELETE FROM tamper_events WHERE id = 'evt_2'");
     server.refused(&held, "entry 4 is missing");
+}
+
+#[test]
+fn an_entry_that_no_ally_sees_is_checked_like_every_other() {
+    let server = Server::new();
+    let order = set_as_operator(&server.db, SAM, HoldKind::Order, T0).expect("hold");
+    audit(&server.db, "later").expect("audit");
+    let held = server.checkpoint(T0);
+    let summary = server.accepted(&held);
+    assert_eq!(summary["entries_covered_by_checkpoint"], 2);
+    server.tamper(&format!(
+        "DELETE FROM audit_log WHERE target_id = '{}'",
+        order.id
+    ));
+    server.refused(&held, "entry 1 is missing");
 }
 
 #[test]

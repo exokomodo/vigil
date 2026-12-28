@@ -88,6 +88,7 @@ fn every_input_says_what_it_holds() {
             ["user-login-code", "login_code", "text", "one-time-code"],
             ["user-portal-id", "user_id", "text", "off"],
             ["user-ask-site", "site", "text", "off"],
+            ["user-hold-code", "hold_code", "text", "off"],
         ]
     );
 }
@@ -144,7 +145,7 @@ fn sign_in_accepts_passwords_from_before_the_length_rule() {
 #[test]
 fn no_form_can_put_its_values_in_the_url() {
     let forms = opening_tags("form");
-    assert_eq!(forms.len(), 27);
+    assert_eq!(forms.len(), 29);
     let operator_forms = opening_tags_in(OPERATOR_PAGE, "form");
     assert_eq!(operator_forms.len(), 2);
     for form in forms.into_iter().chain(operator_forms) {

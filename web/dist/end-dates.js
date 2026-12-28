@@ -1,4 +1,5 @@
-// Says that older entries were deleted on schedule, so that a list never just ends.
+// Says that older entries came to their end date, so that a list never just ends. The server gives the same date if a hold keeps
+// them, because an ally may not know of every hold. So the page never says that they are gone for good.
 import { escapeHtml } from "./readable.js";
 /** The end of a device's heartbeats. `null` or nothing at all means that the server does not know. */
 export function deletedHeartbeatsHtml(deleted, format = {}) {
@@ -11,5 +12,5 @@ export function deletedHeartbeatsHtml(deleted, format = {}) {
         dateStyle: "long",
         timeZone: format.timeZone,
     });
-    return `<div class="muted">Older heartbeats were deleted on schedule, before ${escapeHtml(day)}</div>`;
+    return `<div class="muted">Heartbeats from before ${escapeHtml(day)} are no longer shown. They were deleted on schedule, unless a hold or a law keeps them</div>`;
 }

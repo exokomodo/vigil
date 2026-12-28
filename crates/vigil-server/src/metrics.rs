@@ -112,6 +112,9 @@ pub struct ServerMetrics {
     last_sweep_at: AtomicU64,
     last_sweep_ok: AtomicBool,
     last_sweep_micros: AtomicU64,
+    /// Whether the last deletion on schedule was tried, and whether all of it worked.
+    deletions_tried: AtomicBool,
+    deletions_ok: AtomicBool,
     heartbeats_accepted: AtomicU64,
     dns_rate_limited: AtomicU64,
 }
@@ -128,6 +131,8 @@ impl ServerMetrics {
             last_sweep_at: AtomicU64::new(0),
             last_sweep_ok: AtomicBool::new(false),
             last_sweep_micros: AtomicU64::new(0),
+            deletions_tried: AtomicBool::new(false),
+            deletions_ok: AtomicBool::new(false),
             heartbeats_accepted: AtomicU64::new(0),
             dns_rate_limited: AtomicU64::new(0),
         }
@@ -161,6 +166,23 @@ impl ServerMetrics {
         );
         self.last_sweep_ok.store(ok, Ordering::Relaxed);
         self.last_sweep_at.store(at, Ordering::Relaxed);
+    }
+
+    /// Record whether everything whose end date has come could be deleted, or kept because of a hold.
+    pub fn record_deletions(&self, ok: bool) {
+        self.deletions_ok.store(ok, Ordering::Relaxed);
+        self.deletions_tried.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether deleting on schedule works. If not, nothing was deleted that a hold might keep.
+    pub(crate) fn deletions(&self) -> CheckState {
+        if !self.deletions_tried.load(Ordering::Relaxed) {
+            CheckState::Unknown
+        } else if self.deletions_ok.load(Ordering::Relaxed) {
+            CheckState::Ok
+        } else {
+            CheckState::Failing
+        }
     }
 
     /// Record an accepted heartbeat.

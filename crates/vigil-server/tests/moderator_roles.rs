@@ -18,6 +18,7 @@ use vigil_core::{
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{AccessRequestRecord, Database, NewDevice, PolicyRecord};
+use vigil_server::holds::{Hold, HoldKind, HoldSetter, PRECAUTION_SECS};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
 
@@ -253,6 +254,27 @@ fn signed_by_opener_and(h: &Harness, key: &ModeratorKeypair) -> CosignedEnvelope
     envelope
 }
 
+/// A hold that `moderator` set, whatever their role is now. Returns its ID.
+fn own_hold(h: &Harness, moderator: &str) -> String {
+    let hold = Hold {
+        id: format!("hld_{moderator}"),
+        user_id: SAM.to_owned(),
+        kind: HoldKind::Precaution,
+        set_by: HoldSetter::Ally,
+        moderator_id: Some(moderator.to_owned()),
+        moderator_name: None,
+        set_at: T0,
+        ends_at: Some(T0 + PRECAUTION_SECS),
+        renewals: 0,
+        confirmed_at: T0,
+        ended_at: None,
+        told: "on:0".to_owned(),
+    };
+    let stored = h.state.db.in_transaction(|tx| tx.insert_hold(&hold, None));
+    stored.expect("hold");
+    hold.id
+}
+
 /// One call to every route that acts for Sam, apart from assignment. Each is signed with the
 /// moderator's own key, so only the role decides the outcome.
 fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
@@ -277,6 +299,7 @@ fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
     let challenge = Challenge::new(device_short_id(DEVICE), 1, nonce).encode();
     let device = format!("mod/devices/{DEVICE}");
     let window = (T0, T0 + 600);
+    let hold = own_hold(h, moderator);
     let everyone: Vec<_> = h.moderators.values().map(|m| &m.keypair).collect();
     let change = cosigned::change(DEVICE, &everyone, 3, window);
     vec![
@@ -337,6 +360,9 @@ fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
             format!("mod/mdm/devices/{UDID}/commands"),
             json!({ "request_type": "Restrictions" }),
         ),
+        post(format!("mod/users/{SAM}/holds"), Value::Null),
+        post(format!("mod/users/{SAM}/holds/{hold}/renew"), Value::Null),
+        post(format!("mod/users/{SAM}/holds/{hold}/end"), Value::Null),
         get(format!("mdm/profile/{DEVICE}")),
         get(format!("mdm/enroll-profile/{DEVICE}")),
     ]
@@ -664,6 +690,7 @@ fn reading_calls() -> Vec<Call> {
         format!("mod/users/{SAM}/weekly-reviews"),
         format!("mod/users/{SAM}/check-ins"),
         format!("mod/users/{SAM}/held-passcodes"),
+        format!("mod/users/{SAM}/holds"),
         format!("mod/users/{SAM}/key-checks"),
         format!("mod/users/{SAM}/block-suggestions"),
         format!("mod/users/{SAM}/policy-changes"),

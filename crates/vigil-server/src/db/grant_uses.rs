@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use rusqlite::{OptionalExtension, params};
 use vigil_core::{MAX_ONE_USE_GRANTS, UnlockGrant, records_use};
 
+use super::holds::EndedRows;
 use super::{Database, DbError, WriteTransaction, from_i64, to_i64};
 
 const SECS_PER_DAY: u64 = 86_400;
@@ -31,19 +32,31 @@ pub struct ReportedUse {
 }
 
 impl Database {
-    /// Forget the times of uses that ended more than a day before `now`. Their days stay. Returns how many there were.
+    /// Forget the times of uses that ended more than a day before `now`. Their days stay, and a copy with the time is kept
+    /// apart while a [hold](crate::holds) is on. Returns how many there were.
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    #[allow(clippy::missing_panics_doc)]
+    /// Returns [`DbError::Sqlite`] on failure. Nothing is forgotten then.
     pub fn forget_use_times(&self, now: u64) -> Result<usize, DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "UPDATE grant_uses SET ends_at = NULL WHERE ends_at < ?1",
-            params![to_i64(now.saturating_sub(SECS_PER_DAY))],
-        )
-        .map_err(DbError::from)
+        const ENDED: &str = "ends_at < ?1";
+        let cutoff = to_i64(now.saturating_sub(SECS_PER_DAY));
+        self.in_transaction(|tx| {
+            tx.keep_held_rows(
+                &EndedRows::of(
+                    "grant_uses",
+                    "(SELECT d.user_id FROM unlock_grants g JOIN devices d ON d.id = g.device_id
+                      WHERE g.id = grant_uses.grant_id)",
+                    ENDED,
+                ),
+                cutoff,
+                now,
+            )?;
+            Ok(tx.0.execute(
+                &format!("UPDATE grant_uses SET ends_at = NULL WHERE {ENDED}"),
+                [cutoff],
+            )?)
+        })
     }
 }
 

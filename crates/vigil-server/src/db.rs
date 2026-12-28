@@ -44,6 +44,7 @@ use crate::notify::constant_time_str_eq;
 use crate::pauses::PauseSummary;
 
 mod held_passcodes;
+mod holds;
 mod journal;
 mod key_checks;
 mod log_chain;
@@ -180,7 +181,7 @@ fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
 /// [`UPGRADES`].
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 
 /// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
 /// also be safe on a new database, which starts at version 0 with the current tables.
@@ -194,6 +195,7 @@ const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [
     user_sign_in::upgrade,
     organizations::upgrade,
     end_dates::upgrade,
+    holds::upgrade,
 ];
 
 /// Why a change to a user's moderator assignments was refused.
@@ -3407,6 +3409,9 @@ impl Database {
     /// itself names nobody and is visible to every moderator, unless it is for one organization. One about an
     /// organization, such as its name, is visible to all its moderators. Nothing of another organization is listed.
     ///
+    /// An action that begins with `HIDDEN_` is about a [hold](crate::holds) that allies may not know of, and is never
+    /// listed here. Nothing in the answer says so. The entry is in the log and its chain like every other.
+    ///
     /// A moderator's client chooses the IDs of policies, grants and MDM commands, so an ID is looked up
     /// only in the table that the action refers to. Otherwise a chosen ID could equal one of another kind.
     ///
@@ -3436,7 +3441,8 @@ impl Database {
              )
              SELECT id, actor_type, actor_id, action, target_id, details_json, created_at
              FROM audit_log
-             WHERE (organization_id IS NULL OR organization_id = (
+             WHERE action NOT GLOB 'HIDDEN_*'
+               AND (organization_id IS NULL OR organization_id = (
                        SELECT organization_id FROM moderators WHERE id = ?1
                    ))
                AND (CASE actor_type

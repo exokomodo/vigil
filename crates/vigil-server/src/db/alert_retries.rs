@@ -13,9 +13,13 @@ pub const LONGEST_RETRY_WAIT_SECS: u64 = 3_600;
 pub const ALERT_ATTEMPTS: u32 = 78;
 
 /// Kinds whose rows are stored together with what the alert is about, before it is dispatched.
-const STORED_BEFORE: [AlertKind; 2] = [
+const STORED_BEFORE: [AlertKind; 6] = [
     AlertKind::Notice(NoticeKind::AskedToGetInTouch),
     AlertKind::Notice(NoticeKind::DeviceEnrolled),
+    AlertKind::Notice(NoticeKind::HoldSet),
+    AlertKind::Notice(NoticeKind::HoldRenewed),
+    AlertKind::Notice(NoticeKind::HoldEndsSoon),
+    AlertKind::Notice(NoticeKind::HoldEnded),
 ];
 
 /// Kinds that say that a device is silent. They are of no use any more once the device is released.
@@ -174,8 +178,9 @@ impl WriteTransaction<'_> {
 
 impl Database {
     /// Record that `channel_id` is about to get `alert` for the first time, and return the row. An earlier
-    /// alert about the same silence of a device is replaced. For a request to get in touch and a new device, the
-    /// row is there already, from [`Self::insert_asked_check_in`] and [`Self::log_enrollment`].
+    /// alert about the same silence of a device is replaced. For a request to get in touch, a new device and a
+    /// hold, the row is there already, from [`Self::insert_asked_check_in`], [`Self::log_enrollment`] and
+    /// [`WriteTransaction::mark_hold_told`].
     ///
     /// # Errors
     ///

@@ -11,6 +11,7 @@ use vigil_core::{
     UsageEvent, UsageEventName, UsageHour, UsageRecord, UsageReport,
 };
 
+use super::holds::EndedRows;
 use super::{Database, DbError, WriteTransaction, from_i64, to_i64};
 use crate::cross_check::CrossCheckFinding;
 use crate::gaps::SilenceSummary;
@@ -688,22 +689,37 @@ impl Database {
         })
     }
 
-    /// Delete the usage of every day before `oldest_day`. Returns how many rows were deleted.
+    /// End the usage of every day before `oldest_day`. It is deleted, or kept apart while a [hold](crate::holds) is on.
+    /// Returns how many rows ended.
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    pub fn delete_usage_before(&self, oldest_day: i64) -> Result<usize, DbError> {
+    /// Returns [`DbError::Sqlite`] on failure. Nothing is deleted then.
+    pub fn delete_usage_before(&self, oldest_day: i64, now: u64) -> Result<usize, DbError> {
+        const ENDED: &str = "day < ?1";
         self.in_transaction(|tx| {
-            let mut deleted = 0;
-            for statement in [
-                "DELETE FROM usage_records WHERE day < ?1",
-                "DELETE FROM usage_hours WHERE day < ?1",
-                "DELETE FROM usage_events WHERE day < ?1",
+            let mut ended = 0;
+            for (table, person) in [
+                (
+                    "usage_records",
+                    "(SELECT d.user_id FROM devices d WHERE d.id = usage_records.device_id)",
+                ),
+                (
+                    "usage_hours",
+                    "(SELECT d.user_id FROM devices d WHERE d.id = usage_hours.device_id)",
+                ),
+                (
+                    "usage_events",
+                    "(SELECT d.user_id FROM devices d WHERE d.id = usage_events.device_id)",
+                ),
             ] {
-                deleted += tx.0.execute(statement, params![oldest_day])?;
+                tx.keep_held_rows(&EndedRows::of(table, person, ENDED), oldest_day, now)?;
+                ended += tx.0.execute(
+                    &format!("DELETE FROM {table} WHERE {ENDED}"),
+                    params![oldest_day],
+                )?;
             }
-            Ok(deleted)
+            Ok(ended)
         })
     }
 }
