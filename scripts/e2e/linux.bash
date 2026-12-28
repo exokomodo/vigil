@@ -26,6 +26,11 @@ if [[ -z ${VIGIL_E2E_ISOLATED:-} ]]; then
     "${BASH_SOURCE[0]}" "$1"
 fi
 
+# It is about noon here at any time of the day. Opened apps and used time are counted anew at midnight, which must not
+# come in the middle of a test.
+TZ="UTC$(($(date -u +%-H) - 12))"
+export TZ
+
 # --- Helpers ---
 
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

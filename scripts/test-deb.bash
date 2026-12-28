@@ -425,6 +425,8 @@ esac
 END
   chmod 755 /usr/local/bin/loginctl
   echo 'VIGIL_FOREGROUND_SOCKET=/run/vigil/foreground.sock' >>"${settings}"
+  # It is about noon for the daemon. It counts opened apps anew at midnight, which must not come in the middle of this.
+  echo "TZ=UTC$(($(date -u +%-H) - 12))" >>"${settings}"
   systemctl restart "${unit}"
   in_front() { echo "{\"session\":\"1\",\"front\":$1}" >/test/front; }
   in_front '"nothing"'
@@ -457,7 +459,7 @@ END
   ok "the log of the daemon names no program"
   systemctl stop reporter
   rm /usr/local/bin/loginctl
-  sed -i '/^VIGIL_FOREGROUND_SOCKET=/d' "${settings}"
+  sed -i -E '/^(VIGIL_FOREGROUND_SOCKET|TZ)=/d' "${settings}"
   systemctl restart "${unit}"
 
   # Four at a time, as fast as they are answered, and then more at once than it takes.
