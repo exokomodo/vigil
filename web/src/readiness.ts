@@ -1,7 +1,8 @@
 // Shows whether each device is protected, and looks again while one is not. The server repeats what the device reported.
 
 import { reportFailure } from "./failure-messages.js";
-import { escapeHtml, stateBadgeHtml } from "./readable.js";
+import { escapeHtml, stateBadgeHtml, timeHtml } from "./readable.js";
+import { type PausedDevice, pausedUntil, type RunningPauses, runningPausesHtml } from "./running-pauses.js";
 
 export interface DeviceReadiness {
   device_id: string;
@@ -10,6 +11,12 @@ export interface DeviceReadiness {
   dns_answering: boolean | null;
   deadman_state: string;
   ready: boolean;
+}
+
+/** What the dashboard knows about pauses. */
+export interface KnownPauses {
+  devices: PausedDevice[];
+  running: RunningPauses | undefined;
 }
 
 interface ReadinessConsole {
@@ -64,17 +71,36 @@ function badge(passed: boolean | null): string {
   return passed ? `<span class="badge badge-ok">Yes</span>` : `<span class="badge badge-bad">No</span>`;
 }
 
-export function readinessHtml(devices: DeviceReadiness[], label: (id: string) => string): string {
+/** The answer for one device. A pause is no fault of the device, but nobody may read that sites are blocked now. */
+function answerHtml(isReady: boolean, until: number | null | undefined): string {
+  if (until === null) return isReady ? "protection is working" : "not ready yet";
+  if (until === undefined) {
+    return isReady ? "ready, but it is unknown whether blocking is paused" : "not ready yet";
+  }
+  const paused = `blocking is paused until ${timeHtml(until)}`;
+  return isReady ? `${paused}, and the rest is working` : `not ready yet, and ${paused}`;
+}
+
+export function readinessHtml(
+  devices: DeviceReadiness[],
+  label: (id: string) => string,
+  { devices: known, running }: KnownPauses
+): string {
   if (devices.length === 0) return `<p class="muted">No device has joined yet.</p>`;
   return devices
     .map((device) => {
-      const ready = isReady(device);
+      const paused = known.find(({ id }) => id === device.device_id);
+      const until = paused && pausedUntil(paused, running);
+      const pauses = paused
+        ? runningPausesHtml(paused, running)
+        : "<div>It is unknown whether blocking is paused here, because the dashboard does not have this device yet.</div>";
       return `
       <div class="triage-card">
         <div class="triage-head">
-          <strong>${escapeHtml(label(device.device_id))}: ${ready ? "protection is working" : "not ready yet"}</strong>
+          <strong>${escapeHtml(label(device.device_id))}: ${answerHtml(isReady(device), until)}</strong>
           ${stateBadgeHtml(device.deadman_state)}
         </div>
+        ${pauses}
         <ul>${checksOf(device)
           .map(({ passed, text }) => `<li>${badge(passed)} ${text}</li>`)
           .join("")}</ul>
@@ -92,6 +118,7 @@ export function setupReadiness(page: ReadinessConsole) {
   const note = document.getElementById("readiness-note");
   if (!list || !note) throw new Error("Missing required element #readiness-list or #readiness-note");
   let label = (id: string): string => id;
+  let known: KnownPauses = { devices: [], running: undefined };
   let timer: ReturnType<typeof setTimeout> | undefined;
   // Changes when the dashboard is loaded again or the session ends, so that an earlier answer shows nothing.
   let run = 0;
@@ -117,7 +144,7 @@ export function setupReadiness(page: ReadinessConsole) {
       try {
         const devices = await page.request<DeviceReadiness[]>("/api/v1/mod/readiness");
         if (thisRun !== run) return;
-        put(readinessHtml(devices, label));
+        put(readinessHtml(devices, label, known));
         again = devices.length === 0 || !devices.every(isReady);
       } catch (err) {
         const failure = reportFailure("load_readiness", err);
@@ -133,8 +160,9 @@ export function setupReadiness(page: ReadinessConsole) {
     if (goesOn) timer = setTimeout(() => void look(thisRun, left - 1), LOOK_AGAIN_MS);
   }
 
-  function show(deviceLabel: (id: string) => string): void {
+  function show(deviceLabel: (id: string) => string, knownPauses: KnownPauses): void {
     clearTimeout(timer);
+    known = knownPauses;
     label = deviceLabel;
     void look(++run, LOOKS);
   }

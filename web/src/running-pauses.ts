@@ -28,7 +28,7 @@ export interface RunningPauses {
   unreadable_device_ids: string[];
 }
 
-interface PausedDevice {
+export interface PausedDevice {
   id: string;
   platform: string;
   deadman_state: string;
@@ -134,6 +134,16 @@ function travelHtml(windows: Given[], isPauseShown: boolean, device: PausedDevic
     whoGave(ended.given),
     "They can no longer act here, so Vigil does not go by it.",
   ]);
+}
+
+/** Until when blocking is paused on a device, `null` if it is not, or `undefined` if that is not known. */
+export function pausedUntil(device: PausedDevice, running: RunningPauses | undefined): number | null | undefined {
+  if (!running) return undefined;
+  const pauses = running.pauses.filter((pause) => pause.device_id === device.id && pause.kind === "pause");
+  const paused = latest(pauses.filter((pause) => pauseState(pause) === "paused"));
+  if (paused) return paused.until;
+  const mayHaveIt = pauses.some((pause) => pauseState(pause) === "waiting") && !FETCHING_PLATFORMS.has(device.platform);
+  return mayHaveIt || running.unreadable_device_ids.includes(device.id) ? undefined : null;
 }
 
 /** What runs on a device now, or "" if the server says that nothing does. */

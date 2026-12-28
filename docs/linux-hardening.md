@@ -499,9 +499,11 @@ If something seems wrong, begin here:
 sudo vigil-daemon status
 ```
 
-The first line is the answer. Below it are the facts: whether the service runs, whether lookups are answered, the version of the rules, the last report that the server confirmed, and whether the computer was released. If something is wrong, the end says what to do.
+The first line is the answer. It also says if an ally [paused blocking](./first-trial.md#week-2-asking-and-answering) and until when. A pause is no fault, and reports to the server go on. Below it are the facts: whether the service runs, whether lookups are answered, the version of the rules, the last report that the server confirmed, and whether the computer was released. If something is wrong, the end says what to do.
 
-"Unknown" means that the command could not find out. It does not mean that all is well. Every account can run it without `sudo`, but then most of it is unknown, because only `root` may read what Vigil saved. Before the setup and after a release it then says that something is wrong, although nothing is (#684). The account for [today's screen time](#todays-screen-time) also sees the last report and the firewall rules. Without that account, the firewall rules are unknown for everybody. The command does not say that an ally [paused blocking](./first-trial.md#week-2-asking-and-answering) (#683). The console does, under **Enrolled Devices**. The command shows no key, no website and no name of a category. The protection level is only in the console.
+"Unknown" means that the command could not find out. It does not mean that all is well. Every account can run it without `sudo`, but then most of it is unknown, because only `root` may read what Vigil saved. Before the setup and after a release it then says that Vigil may not be set up here or may have been released. It cannot tell this from a computer where somebody stopped Vigil and changed where lookups go. An administrator can find out with `sudo`. The account for [today's screen time](#todays-screen-time) also sees the last report, the firewall rules and a running pause. Without that account, the firewall rules are unknown for everybody. The command shows no key, no website and no name of a category. The protection level is only in the console.
+
+For scripts: the command ends with 0 if it says that Vigil works, also during a pause, and with 3 if it says anything else. If the command itself fails, it ends with 1.
 
 If you changed the address of the unit's `--dns-bind`, pass the same one with `--dns-addr`.
 

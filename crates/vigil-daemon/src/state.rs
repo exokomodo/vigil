@@ -113,6 +113,19 @@ struct Format {
     format: u32,
 }
 
+/// Whether an ally paused blocking on this device, by grants that it checked itself and by trusted time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PauseState {
+    /// Nobody could tell.
+    #[default]
+    Unknown,
+    /// No pause runs.
+    None,
+    /// One runs until then (Unix seconds).
+    Until(u64),
+}
+
 /// The identity of an enrolled device and everything it must not forget.
 ///
 /// It holds the device's private key and offline secret, so it has no `Debug` output.
@@ -176,6 +189,10 @@ pub struct DaemonState {
     /// was recorded do not have it.
     #[serde(default)]
     pub last_heartbeat_ack_at: Option<u64>,
+    /// Whether blocking was paused when the daemon last looked, for `vigil-daemon status`. It is true only while the
+    /// daemon runs, which saves every change, and a daemon that starts does not go by it.
+    #[serde(default)]
+    pub pause: PauseState,
     /// Today's app sessions and the limit events still to be sent. Files from before they were kept do
     /// not have them.
     #[serde(default)]
@@ -258,6 +275,7 @@ impl DaemonState {
             grant_reports: Some(UseReports::default()),
             refused_releases: BTreeSet::new(),
             last_heartbeat_ack_at: None,
+            pause: PauseState::Unknown,
             app_limits: AppLimitTracker::default(),
             usage_day: UsageDay::default(),
             usage: UsageAggregator::default(),

@@ -550,7 +550,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     void releaseDevice.show(data.moderator_id, users, distinct, data.release_keys ?? []);
     addDevice.show(data.moderator_id, users, data.devices);
     void moderators.show(data.moderator_id, users);
-    readiness.show(deviceLabels(data.devices));
+    readiness.show(deviceLabels(data.devices), { devices: data.devices, running: data.running_pauses });
     void alertChannels.show(data.moderator_id);
     void loadLastBackup();
     void organization.show();

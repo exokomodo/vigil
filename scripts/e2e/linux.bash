@@ -275,7 +275,13 @@ ok "another account is refused"
 
 step "Say on the computer whether Vigil works"
 # There is no systemd here, so the service is unknown or stopped, whatever this machine has.
-status() { setpriv --reuid "$1" --regid 65534 --clear-groups vigil-daemon status "${@:2}" --state-dir "${work}/state" --usage-socket "${work}/run/usage.sock"; }
+run_status() { setpriv --reuid "$1" --regid 65534 --clear-groups vigil-daemon status "${@:2}" --state-dir "${work}/state" --usage-socket "${work}/run/usage.sock"; }
+# It ends with 3 if it does not say that Vigil works, which it never does here.
+status() {
+  local code=0
+  run_status "$@" || code=$?
+  ((code == 3))
+}
 sees_all() {
   status 0 --json | jq -e '.platform == "linux" and .state != "working" and .lookups_answered and .policy_version == 2
     and .last_heartbeat_ack_age_secs < 60 and .firewall_enforced and .release == "none"'
@@ -288,6 +294,17 @@ for account in 0 65533; do
   ! status "${account}" | grep -E "${device_id}|denied\.test|adult|macOS" || fail "it shows too much"
 done
 ok "another account sees that the rest is unknown, and nobody sees a name or a key"
+status 0 --json | jq -e '.paused == false' >/dev/null || fail "it does not say that no pause runs"
+vigilctl sign-grant --device-id "${device_id}" --scope pause_filtering --ttl-secs 60 --reason "a private reason" \
+  --key moderator.key --out pause.json >/dev/null
+end=$(jq -r '.payload_jcs | fromjson | .expires_at' pause.json)
+api "mod/devices/${device_id}/grants" -d @pause.json >/dev/null
+is_paused() { status 0 --json | jq -e --argjson end "${end}" '.paused and .paused_until == $end'; }
+wait_for "root sees that an ally paused blocking, and until when" 40 is_paused
+! status 0 | grep "private reason" || fail "it shows the reason of the pause"
+status 65533 --json | jq -e '.paused == null' >/dev/null || fail "another account does not see that this is unknown to it"
+no_pause() { status 0 --json | jq -e '.paused == false'; }
+wait_for "and that the pause is over" 100 no_pause
 
 step "Close an app that is opened too often"
 # A session of the account `nobody` at the screen. What loginctl says of this machine is not asked for.

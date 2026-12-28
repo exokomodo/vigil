@@ -59,7 +59,7 @@ use crate::learning_week::Gap;
 use crate::limit_watch::{ForegroundRead, LimitWatch, has_strict_rules, limit_that_denied};
 use crate::notices::NoticeFor;
 use crate::outbox::{Batch, Outbox};
-use crate::state::{DaemonState, StateError, StateStore};
+use crate::state::{DaemonState, PauseState, StateError, StateStore};
 use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
 use crate::usage_today::{BudgetToday, MAX_UNSAVED_SECS, UsageDay, UsageToday};
 use crate::warnings::{Ending, Warned, Warnings};
@@ -373,6 +373,10 @@ pub struct DaemonAgent {
     firewall_unreadable: bool,
     /// When the server last acknowledged a heartbeat, by the device's wall clock.
     last_heartbeat_ack_at: Option<u64>,
+    /// As it was last saved.
+    pause: PauseState,
+    /// Whether the server has said since the start which grants there are. The grants from before are not saved.
+    grants_known: bool,
     /// Whether the firewall rules were in force at the last heartbeat. `None` if nobody could tell.
     last_firewall_check: Option<bool>,
     /// Today's app sessions, and the limit events the server has not stored.
@@ -832,6 +836,8 @@ impl DaemonAgent {
             unenrolled: false,
             firewall_unreadable: false,
             last_heartbeat_ack_at: None,
+            pause: PauseState::Unknown,
+            grants_known: false,
             last_firewall_check: None,
             app_limits: AppLimitTracker::default(),
             usage: UsageAggregator::default(),
@@ -963,20 +969,53 @@ impl DaemonAgent {
             self.dns_proxy.set_clock_health(health);
         }
         // What a grant for one use opens is noted as ever.
-        let pauses = |grant: &UnlockGrant| {
-            matches!(
-                grant.scope,
-                GrantScope::PauseFiltering | GrantScope::CaptivePortalBypass
-            ) && !records_use(grant)
-                && (grant.not_before..grant.expires_at).contains(&now)
-        };
+        let is_paused = self.paused_until(now).is_some();
         let learning = self.dns_proxy.learning();
-        if self.active_grants.iter().any(pauses) {
+        if is_paused {
             learning.miss(Gap::Paused, now);
         }
         let lacks_extension = look.is_none_or(ExtensionLook::lacks_extension);
         learning.follow(computer_up_secs, lacks_extension, now);
         self.save_learning_week(now, false);
+    }
+
+    /// When the last of the pauses that run at `now` ends.
+    fn paused_until(&self, now: u64) -> Option<u64> {
+        let pauses = self.active_grants.iter().filter(|grant| {
+            matches!(
+                grant.scope,
+                GrantScope::PauseFiltering | GrantScope::CaptivePortalBypass
+            ) && grant.is_active_at(Some(&self.device_id), now)
+        });
+        pauses.map(|grant| grant.expires_at).max()
+    }
+
+    /// Look whether a pause runs, and save it if that changed.
+    pub fn follow_pause(&mut self, monotonic_secs: u64, wall_unix_ts: u64) {
+        if self.released || self.unenrolled {
+            return;
+        }
+        let health = self.clock.peek(monotonic_secs, wall_unix_ts);
+        let pause = if health.is_tampered() {
+            // Then it depends on the policy whether grants count.
+            PauseState::Unknown
+        } else {
+            match self.paused_until(health.trusted_now()) {
+                Some(until) => PauseState::Until(until),
+                None if self.grants_known => PauseState::None,
+                None => PauseState::Unknown,
+            }
+        };
+        if self.pause != pause {
+            self.pause = pause;
+            self.save(false);
+        }
+    }
+
+    /// Whether a pause ran when [`Self::follow_pause`] last looked.
+    #[must_use]
+    pub const fn pause(&self) -> PauseState {
+        self.pause
     }
 
     /// Remove the delivered lists that `policy` does not use, once all of its own are here.
@@ -1102,6 +1141,7 @@ impl DaemonAgent {
         state.refused_policy.clone_from(&self.refused_policy);
         state.grant_reports = Some(self.use_reports.clone());
         state.last_heartbeat_ack_at = self.last_heartbeat_ack_at;
+        state.pause = self.pause;
         state.app_limits.clone_from(&self.app_limits);
         state.usage.clone_from(&self.usage);
         state.usage_day.clone_from(&self.usage_day);
@@ -1682,6 +1722,7 @@ impl DaemonAgent {
             budgets: budgets.collect(),
             firewall_enforced: self.last_firewall_check(),
             last_heartbeat_ack_at: self.last_heartbeat_ack_at,
+            pause: self.pause,
             ..self.usage_day.totals(wall_unix_ts, offset)
         })
     }
@@ -2513,7 +2554,6 @@ impl DaemonAgent {
         // example on a busy disk, and would otherwise put trusted time ahead of the server.
         let began = Instant::now();
         let clock_health = self.check_clock(monotonic_secs, wall_unix_ts);
-        let clock_tamper_detected = clock_health.is_tampered();
         let trusted_now = clock_health.trusted_now();
         let firewall_tamper_remediated = self.check_firewall(trusted_now);
 
@@ -2597,6 +2637,7 @@ impl DaemonAgent {
         let unenrolled = self
             .sync_grants_and_release(!hb_resp.pending_grant_ids.is_empty(), now)
             .await?;
+        self.follow_pause(monotonic_secs, wall_unix_ts);
 
         Ok(HeartbeatTickReport {
             seq,
@@ -2609,7 +2650,7 @@ impl DaemonAgent {
             },
             active_grants_count: self.active_grants.len(),
             firewall_tamper_remediated,
-            clock_tamper_detected,
+            clock_tamper_detected: clock_health.is_tampered(),
             unenrolled,
             acknowledged,
             more_to_report: if acknowledged {
@@ -2987,6 +3028,7 @@ impl DaemonAgent {
         } else {
             Ok(())
         };
+        self.grants_known |= grants.is_ok();
         let unenrolled = self.sync_release(now_ts).await?;
         if !unenrolled {
             grants?;

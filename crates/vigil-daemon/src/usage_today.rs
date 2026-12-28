@@ -11,6 +11,7 @@ use vigil_core::AppCategory;
 use vigil_core::usage::local_day;
 
 use crate::app_limits::since_midnight;
+use crate::state::PauseState;
 
 /// Where `vigil-daemon run` offers it, if an account is named.
 pub const DEFAULT_USAGE_SOCKET: &str = "/run/vigil/usage.sock";
@@ -113,6 +114,9 @@ pub struct UsageToday {
     pub firewall_enforced: Option<bool>,
     /// When the server last acknowledged a heartbeat, by the clock of the device (Unix seconds).
     pub last_heartbeat_ack_at: Option<u64>,
+    /// Whether an ally paused blocking. It says neither who nor why.
+    #[serde(default)]
+    pub pause: PauseState,
 }
 
 /// The time of one local day as it adds up.
@@ -627,6 +631,7 @@ mod tests {
             budgets: vec![budget(Some(2_000), 600, true)],
             firewall_enforced: Some(true),
             last_heartbeat_ack_at: Some(NOW - 60),
+            pause: PauseState::Unknown,
         }
     }
 

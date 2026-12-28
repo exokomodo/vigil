@@ -1117,7 +1117,14 @@ and are shown as unknown if they are. The state directory says whether the devic
 released, and whether the server counted the release. An account that may not read it gets "unknown" and is told who can.
 The firewall check, and for such an account the last heartbeat, come from the socket of `usage-today`, if this account may
 ask there. A recent file of `run --status-file` has the firewall check too. The report has no key, no ID, no site and no
-name of a category, only how many denied categories have a gap. `--dns-addr` is `127.0.0.1:53` unless it is given, as in
+name of a category, only how many denied categories have a gap. It says whether an ally paused blocking and until when,
+but not why. The daemon judges that by the grants that it checked and by trusted time, saves every change in its state,
+and also tells it on the socket. The saved word counts only while the service runs. After a start it is unknown until the
+server has said which grants there are. A pause is no problem, so the word for the whole stays `working`.
+An account that may not read the state cannot tell a computer that was never set up or was released from one on which
+somebody stopped the service and changed the resolver. If the service is stopped, no lookup is answered and
+`/etc/resolv.conf` names other addresses only, the report says that all of these may be so. The command ends with 0 only for
+`working`, with 3 after any other report, and with 1 if it failed itself. `--dns-addr` is `127.0.0.1:53` unless it is given, as in
 the shipped unit. The lookup check depends on the upstream resolver and counts as one query.
 
 **Status on macOS.** `vigil-daemon status`, as text or with `--json` under `operational`, reports the service manager's
