@@ -1,4 +1,4 @@
-# Where the daemon will ask `vigil-rights-check` whether a person can become root. Nothing asks yet.
+# Where the daemon asks `vigil-rights-check` whether a person can become root, before each heartbeat.
 [Unit]
 Description=Socket of the Vigil helper that checks administrator rights
 Documentation=https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md

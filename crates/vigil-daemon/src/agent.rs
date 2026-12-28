@@ -52,7 +52,7 @@ use crate::dns_proxy::{DnsProxy, UpstreamResolver};
 use crate::extension_watch::{ExtensionFindings, ExtensionLook, ExtensionWatch};
 use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, NftablesConfig};
 use crate::grant_ledger::GrantLedger;
-use crate::health::{people_lack_root, protection_tier};
+use crate::health::{both_looks, people_lack_root, protection_tier};
 use crate::held_process::FrontProcess;
 use crate::journal::{Journal, MAX_JOURNAL_BYTES};
 use crate::learning_week::Gap;
@@ -332,6 +332,8 @@ pub struct DaemonAgent {
     platform: String,
     os_version: String,
     etc: PathBuf,
+    /// What `vigil-rights-check` said last, and until when that counts.
+    rights_check: Option<(bool, Instant)>,
     device_keypair: DeviceKeypair,
     pinned_moderator_pk: ModeratorPublicKey,
     release_holders: ReleaseKeyHolders,
@@ -793,6 +795,7 @@ impl DaemonAgent {
             platform: opts.platform,
             os_version: opts.os_version,
             etc: opts.etc,
+            rights_check: None,
             device_keypair: identity.device_keypair,
             pinned_moderator_pk: opts.pinned_moderator_pk,
             release_holders: opts.release_holders,
@@ -2820,16 +2823,25 @@ impl DaemonAgent {
         }
     }
 
+    /// Take the answer of `vigil-rights-check` to whether every person is kept from becoming root. It replaces the one
+    /// before, also if it is unknown, and counts for `valid_for`.
+    pub fn note_rights_check(&mut self, lack_root: Option<bool>, valid_for: Duration) {
+        self.rights_check = lack_root.map(|lack_root| (lack_root, Instant::now() + valid_for));
+    }
+
     /// Probe what this device enforces at this moment.
     ///
     /// Whatever cannot be measured is false, and the server treats the device as degraded. Only
     /// `device_owner_or_mdm_active` is left out then, which says "unknown". It does not count for that, and the ally is
     /// told which of the two it is.
     async fn measure_health(&mut self) -> HealthFlags {
+        let now = Instant::now();
+        let fresh = self.rights_check.filter(|(_, until)| now < *until);
+        let rights_check = fresh.map(|(lack_root, _)| lack_root);
         HealthFlags {
             dns_proxy_active: Some(self.dns_proxy.answers_queries().await),
             network_filter_active: Some(self.firewall_enforced()),
-            device_owner_or_mdm_active: people_lack_root(&self.etc),
+            device_owner_or_mdm_active: both_looks(people_lack_root(&self.etc), rights_check),
             // After a restart, the time is only what the wall clock says until the server confirms it.
             clock_verified: Some(self.clock.is_verified()),
             local_ai_state: Some(ContentAnalysisState::Disabled.into()),

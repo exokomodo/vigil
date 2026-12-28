@@ -24,7 +24,7 @@ NoNewPrivileges=yes
 # Of /etc it sees only what `health.rs` reads. A file that is missing here looks as if it did not exist, so a new one has
 # to be added in both places
 TemporaryFileSystem=/etc:ro
-BindReadOnlyPaths=/etc/passwd /etc/group -/etc/sudoers -/etc/sudoers.d -/etc/sudoers-rs -/etc/doas.conf
+BindReadOnlyPaths=/etc/passwd /etc/group -/etc/sudoers -/etc/sudoers.d -/etc/sudoers-rs -/etc/doas.conf -/etc/sudo.conf
 InaccessiblePaths=-/boot -/efi -/media -/mnt -/opt -/srv -/var/cache -/var/lib -/var/log -/var/spool
 
 # Never add PrivateUsers=yes. Every other account would look the same, and the helper could not tell who asks

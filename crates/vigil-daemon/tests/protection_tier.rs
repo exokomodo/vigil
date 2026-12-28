@@ -4,6 +4,7 @@
 mod common;
 
 use std::fs;
+use std::time::Duration;
 
 use common::{T0, UPTIME, World};
 
@@ -55,4 +56,38 @@ async fn a_computer_that_says_nothing_is_not_hardened_at_enrollment() {
     let agent = world.enroll(state.path()).await;
     let device = world.device(agent.device_id());
     assert_eq!(device.protection_tier, "TIER_1_STANDARD");
+}
+
+#[tokio::test]
+async fn an_answer_of_the_helper_counts_only_while_it_is_fresh() {
+    let mut world = World::new().await;
+    let etc = tempfile::tempdir().expect("tempdir");
+    let state = tempfile::tempdir().expect("tempdir");
+    world.etc = etc.path().to_owned();
+    fs::write(etc.path().join("passwd"), PASSWD).expect("write");
+    fs::write(etc.path().join("group"), "sudo:x:27:\n").expect("write");
+    // The daemon cannot tell what this gives to whom.
+    fs::write(etc.path().join("sudoers"), "%family ALL=(ALL) ALL\n").expect("write");
+    let mut agent = world.enroll(state.path()).await;
+    let device_id = agent.device_id().to_owned();
+    let hour = Duration::from_hours(1);
+    for (step, answer, valid_for, tier) in [
+        (1, None, hour, "TIER_1_STANDARD"),
+        (2, Some(true), hour, "TIER_2_HARDENED"),
+        (3, Some(true), Duration::ZERO, "TIER_1_STANDARD"),
+        (4, Some(true), hour, "TIER_2_HARDENED"),
+        // It could not be asked. The answer from before does not stay.
+        (5, None, hour, "TIER_1_STANDARD"),
+        (6, Some(false), hour, "TIER_1_STANDARD"),
+    ] {
+        agent.note_rights_check(answer, valid_for);
+        agent.send_heartbeat(UPTIME + step, T0).await.expect("sent");
+        assert_eq!(world.device(&device_id).protection_tier, tier, "{step}");
+    }
+
+    // What the daemon finds itself wins.
+    fs::write(etc.path().join("group"), "sudo:x:27:sam\n").expect("write");
+    agent.note_rights_check(Some(true), hour);
+    agent.send_heartbeat(UPTIME + 7, T0).await.expect("sent");
+    assert_eq!(world.device(&device_id).protection_tier, "TIER_1_STANDARD");
 }

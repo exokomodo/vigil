@@ -23,7 +23,7 @@ sudo gpasswd -d <daily_user> wheel 2>/dev/null || true
 sudo gpasswd -d <daily_user> docker 2>/dev/null || true
 ```
 
-Vigil checks this and tells the Moderator if somebody still has these rights. Where `sudo` is installed, it may not read all of the rules. The console then says that Vigil could not check, and shows the tier as "Standard", also after these steps.
+Vigil checks this and tells the Moderator if somebody still has these rights. If the rules of `sudo` have something that Vigil cannot read or does not understand, the console says that Vigil could not check, and shows the tier as "Standard", also after these steps. [What counts as unknown](./architecture/platforms.md#the-helper-that-checks-administrator-rights) has the list.
 
 ---
 
@@ -50,7 +50,7 @@ section 4 describe by hand. So continue with the [content categories](#content-c
 | `/usr/bin/vigil-daemon`, `/usr/bin/vigilctl` | The programs |
 | `/usr/lib/systemd/system/vigil-daemon.service` | The unit. It is not enabled or started until you do so |
 | `/usr/libexec/vigil-closer`, `vigil-closer.socket` and `vigil-closer@.service` beside the unit above | [A helper that can end programs](./architecture/platforms.md#the-helper-that-ends-programs). The daemon [closes apps](./architecture/platforms.md#closing-apps-on-linux) with it. Its socket starts and stops with the daemon, so do not enable it |
-| `/usr/libexec/vigil-rights-check`, with a `.socket` and a `@.service` unit of the same name | [A helper that checks who has administrator rights](./architecture/platforms.md#the-helper-that-checks-administrator-rights). The daemon does not ask it yet. Do not enable its socket either |
+| `/usr/libexec/vigil-rights-check`, with a `.socket` and a `@.service` unit of the same name | [A helper that checks who has administrator rights](./architecture/platforms.md#the-helper-that-checks-administrator-rights). The [protection tier](./architecture/platforms.md#protection-tiers) needs it where `sudo` is installed. Do not enable its socket either |
 | `/usr/share/polkit-1/rules.d/50-vigil-lockdown.rules` | The Polkit rule. It needs Polkit 0.106 or later, which Ubuntu 22.04 does not have |
 | `/usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com` | An extension for [screen time in GNOME](#screen-time-in-a-wayland-session). It is off until a user turns it on |
 | `/etc/vigil/daemon.env` | The settings, readable by `root` only. Created once and never replaced |
@@ -172,7 +172,7 @@ anything by itself, an upgrade restarts the daemon, and removing it does not rel
 ### By hand
 
 The unit expects the program at `/usr/local/bin/vigil-daemon`, and the helper that can end programs at
-`/usr/local/libexec/vigil-closer`. The one that checks administrator rights belongs at `/usr/local/libexec/vigil-rights-check`. The daemon closes apps with `vigil-closer` that a strict limit denies. Without that program and its two units, the console says for a policy with strict limits that a part of Vigil is missing. Create the service account and its state directory.
+`/usr/local/libexec/vigil-closer`. The one that checks administrator rights belongs at `/usr/local/libexec/vigil-rights-check`. Without it, a computer with `sudo` stays at the standard tier. The daemon closes apps with `vigil-closer` that a strict limit denies. Without that program and its two units, the console says for a policy with strict limits that a part of Vigil is missing. Create the service account and its state directory.
 `vigil-daemon`'s `nftables` table (`inet vigil`) exempts only the `_vigil` UID from direct outbound DNS/DoT blocks so the daemon can forward allowed queries to its configured upstream resolver and send signed heartbeats to `vigil-server`.
 
 ```sh

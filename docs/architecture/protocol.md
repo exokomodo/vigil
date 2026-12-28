@@ -913,9 +913,10 @@ This has effects that are not faults:
 
 - A device without a policy has no firewall rules and is `degraded`.
 - After a restart the first heartbeat says `clock_verified: false`. The next one follows a second later.
-- `/etc/sudoers` is readable by root only. A daemon that runs as `_vigil` therefore leaves
-  `device_owner_or_mdm_active` out wherever `sudo` is installed, unless it finds somebody with administrator rights in
-  another file. The flag does not affect the state.
+- `/etc/sudoers` is readable by root only. Where `sudo` is installed, the daemon therefore leaves
+  `device_owner_or_mdm_active` out if it gets no answer from
+  [its helper](./platforms.md#the-helper-that-checks-administrator-rights), unless it finds somebody with administrator
+  rights in another file. The flag does not affect the state.
 
 ### Usage
 

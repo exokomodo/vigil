@@ -1239,6 +1239,9 @@ it with the one before, and the first with the one at enrollment. If it is lower
 `PROTECTION_TIER_LOWERED` event at `WARN` with both tiers, and alerts the moderators. A device cannot send this event itself.
 A device that names no tier at enrollment gets `TIER_1_STANDARD`.
 
+A Linux computer that could not check who has administrator rights reports the lower tier too. So one that had the higher
+tier and cannot check any more is such a fall.
+
 A Linux client from before it measured the tier always said `TIER_2_HARDENED`. After the update, its first heartbeat can be such a
 fall, although nothing changed on the computer.
 

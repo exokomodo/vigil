@@ -275,6 +275,10 @@ enum Commands {
         #[arg(long, default_value = "/run/vigil-closer.sock")]
         closer_socket: PathBuf,
 
+        /// Socket of `vigil-rights-check`, the helper that says whether a person can become root.
+        #[arg(long, default_value = "/run/vigil-rights-check.sock")]
+        rights_check_socket: PathBuf,
+
         /// Longest time between heartbeats in seconds. A policy that asks for more of them wins.
         #[arg(long, default_value_t = 900)]
         heartbeat_secs: u64,
@@ -571,6 +575,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             learning_account,
             learning_socket,
             closer_socket,
+            rights_check_socket,
             heartbeat_secs,
         } => {
             let usage_account = account_or_env(usage_account, "VIGIL_USAGE_ACCOUNT");
@@ -620,6 +625,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 usage: usage_account.zip(Some(usage_socket)),
                 learning: learning_account.zip(Some(learning_socket)),
                 closer_socket,
+                rights_check_socket,
                 heartbeat_interval: Duration::from_secs(heartbeat_secs.max(10)),
             }))
             .await
@@ -785,7 +791,75 @@ struct RunOptions {
     /// The same for `learning-week`.
     learning: Option<(String, PathBuf)>,
     closer_socket: PathBuf,
+    rights_check_socket: PathBuf,
     heartbeat_interval: Duration,
+}
+
+/// How long the first heartbeat waits for the first answer of `vigil-rights-check`. Without one it reports a lower tier
+/// than the computer has, and the ally is told so after every restart.
+const FIRST_ANSWER_TIME: Duration = Duration::from_secs(3);
+
+/// How long an answer counts beyond the longest time between two heartbeats. A new one replaces it before each planned
+/// heartbeat, so only an unplanned one uses an older answer.
+const ANSWER_SPARE_TIME: Duration = Duration::from_mins(1);
+
+/// Asks `vigil-rights-check` some time before each heartbeat, beside everything else. So a slow helper holds up none.
+struct RightsCheck {
+    socket: PathBuf,
+    valid_for: Duration,
+    /// Never more than one.
+    asked: JoinSet<Option<bool>>,
+    /// Whether it was asked for the next heartbeat.
+    is_asked: bool,
+    answered_before: bool,
+}
+
+impl RightsCheck {
+    /// Asks at once.
+    fn new(socket: PathBuf, longest_interval: Duration) -> Self {
+        let mut check = Self {
+            socket,
+            valid_for: longest_interval.saturating_add(ANSWER_SPARE_TIME),
+            asked: JoinSet::new(),
+            is_asked: false,
+            answered_before: false,
+        };
+        check.ask();
+        check
+    }
+
+    fn ask(&mut self) {
+        self.is_asked = true;
+        if self.asked.is_empty() {
+            self.asked.spawn(ask_rights_check(self.socket.clone()));
+        }
+    }
+
+    /// Wait for an answer, and ask when it is time to before `next_heartbeat`. Loses nothing if it is dropped.
+    async fn next_answer(&mut self, next_heartbeat: tokio::time::Instant) -> Option<bool> {
+        let ask_at = next_heartbeat.checked_sub(ASK_RIGHTS_BEFORE);
+        let ask_at = ask_at.unwrap_or(next_heartbeat);
+        loop {
+            tokio::select! {
+                Some(answer) = self.asked.join_next() => return answer.unwrap_or(None),
+                () = tokio::time::sleep_until(ask_at), if !self.is_asked => self.ask(),
+                else => std::future::pending().await,
+            }
+        }
+    }
+
+    /// Hand an answer to the agent. The first heartbeat waits for the first one.
+    fn note(
+        &mut self,
+        agent: &mut DaemonAgent,
+        answer: Option<bool>,
+        next_heartbeat: &mut tokio::time::Instant,
+    ) {
+        agent.note_rights_check(answer, self.valid_for);
+        if !std::mem::replace(&mut self.answered_before, true) {
+            *next_heartbeat = tokio::time::Instant::now();
+        }
+    }
 }
 
 /// Enforce and report until the device is released or the process is asked to stop. A failure to reach
@@ -796,20 +870,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     let mut stop = std::pin::pin!(stop_requested());
     let store = StateStore::open(&options.state_dir).map_err(|e| e.to_string())?;
     let started = Instant::now();
-    let mut agent = DaemonAgent::start(
-        store,
-        options.enroll,
-        0,
-        unix_now(),
-        Arc::new(NftablesBackend),
-        Arc::new(UdpUpstreamResolver::new(
-            options.upstream_dns,
-            Duration::from_secs(3),
-        )),
-    )
-    .await
-    .map_err(|e| format!("could not start: {e}"))?;
-
+    let mut agent = start_agent(store, options.enroll, options.upstream_dns).await?;
     if agent.is_released() {
         answer_lookups_until_reported(&agent, options.dns_bind).await;
         return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
@@ -833,7 +894,8 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     write_status(&agent);
 
     let mut checkpoints = tokio::time::interval(CHECKPOINT_INTERVAL);
-    let mut next_heartbeat = tokio::time::Instant::now();
+    let mut next_heartbeat = tokio::time::Instant::now() + FIRST_ANSWER_TIME;
+    let mut rights = RightsCheck::new(options.rights_check_socket, options.heartbeat_interval);
     let mut failures = 0u32;
     let mut closer = Closer::new(options.closer_socket, sessions.clone());
     loop {
@@ -861,8 +923,13 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
                     () = take_ally_call(&mut agent, call, started, &mut next_heartbeat) => continue,
                 }
             }
+            answer = rights.next_answer(next_heartbeat) => {
+                rights.note(&mut agent, answer, &mut next_heartbeat);
+                continue;
+            }
             () = tokio::time::sleep_until(next_heartbeat) => {}
         }
+        rights.is_asked = false;
         let uptime = started.elapsed().as_secs();
         // Giving up on a heartbeat halfway loses nothing: its events are still queued, and its sequence
         // number is saved as used.
@@ -893,6 +960,18 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     agent.stop();
     tracing::info!("stopping; the state is saved");
     Ok(Ended::Stopped)
+}
+
+async fn start_agent(
+    store: StateStore,
+    enroll: EnrollOptions,
+    upstream_dns: SocketAddr,
+) -> Result<DaemonAgent, String> {
+    let upstream = UdpUpstreamResolver::new(upstream_dns, Duration::from_secs(3));
+    let (firewall, upstream) = (Arc::new(NftablesBackend), Arc::new(upstream));
+    DaemonAgent::start(store, enroll, 0, unix_now(), firewall, upstream)
+        .await
+        .map_err(|e| format!("could not start: {e}"))
 }
 
 async fn serve_dns(agent: &DaemonAgent, address: SocketAddr) -> Result<(), String> {
@@ -953,6 +1032,23 @@ async fn test_closer(socket: PathBuf) -> Result<(), LimitProblemReason> {
 #[cfg(not(unix))]
 async fn test_closer(_: PathBuf) -> Result<(), LimitProblemReason> {
     std::future::ready(Err(LimitProblemReason::HelperMissing)).await
+}
+
+/// Longer than it takes to ask, so that the answer is there when the heartbeat is.
+#[cfg(unix)]
+const ASK_RIGHTS_BEFORE: Duration =
+    vigil_daemon::rights_link::LONGEST.saturating_add(Duration::from_secs(5));
+#[cfg(not(unix))]
+const ASK_RIGHTS_BEFORE: Duration = Duration::ZERO;
+
+#[cfg(unix)]
+async fn ask_rights_check(socket: PathBuf) -> Option<bool> {
+    vigil_daemon::rights_link::ask(&socket).await
+}
+
+#[cfg(not(unix))]
+async fn ask_rights_check(_: PathBuf) -> Option<bool> {
+    std::future::ready(None).await
 }
 
 fn write_status(path: Option<&Path>, portal_url: Option<&str>, agent: &DaemonAgent) {
@@ -2122,5 +2218,28 @@ expires_at = 1
         let mut message = [0; 64];
         let length = systemd.recv(&mut message).expect("receive");
         assert_eq!(message[..length], *b"WATCHDOG=1");
+    }
+
+    /// A helper that never answers must not be asked twice at once, and one that is not due is not asked.
+    #[tokio::test(start_paused = true)]
+    async fn the_check_of_rights_is_asked_once_for_each_heartbeat() {
+        let nowhere = PathBuf::from("/nonexistent/check.sock");
+        let mut check = RightsCheck::new(nowhere, Duration::from_mins(15));
+        let began = tokio::time::Instant::now();
+        let next_heartbeat = began + Duration::from_mins(1);
+        assert_eq!(check.next_answer(next_heartbeat).await, None);
+        assert_eq!(began.elapsed(), Duration::ZERO);
+
+        // It was asked for this heartbeat.
+        let again = check.next_answer(next_heartbeat);
+        let again = tokio::time::timeout(Duration::from_mins(10), again).await;
+        assert!(again.is_err());
+
+        check.is_asked = false;
+        let began = tokio::time::Instant::now();
+        let next_heartbeat = began + Duration::from_mins(1);
+        assert_eq!(check.next_answer(next_heartbeat).await, None);
+        let waited = Duration::from_mins(1).saturating_sub(ASK_RIGHTS_BEFORE);
+        assert!(began.elapsed() >= waited && began.elapsed() < Duration::from_secs(61));
     }
 }

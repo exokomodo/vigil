@@ -67,6 +67,8 @@ pub mod macos;
 pub mod notice_link;
 pub mod notices;
 pub mod outbox;
+#[cfg(unix)]
+pub mod rights_link;
 #[cfg(target_os = "linux")]
 pub mod session_bus;
 #[cfg(target_os = "linux")]
