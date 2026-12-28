@@ -38,7 +38,7 @@ use vigil_core::{
     GrantUses, ModeratorPublicKey, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator,
     PolicyTarget, PolicyVersionGuard, QuicInspectResult, ReleaseError, ReleaseGrant,
     ReleaseKeyHolders, SafeSearchMap, SignedEnvelope, SniParseResult, TamperEventKind,
-    TelemetrySeverity, UnlockGrant, UrlFilterEvaluator, build_nxdomain_response,
+    TelemetrySeverity, UnlockGrant, UnnamedReason, UrlFilterEvaluator, build_nxdomain_response,
     build_safesearch_answer, build_safesearch_cname_response, build_safesearch_query,
     extract_alias_targets, extract_client_hello_sni, inspect_quic_initial, read_client_query,
     refuse_unlisted_sites, strip_ech_from_response, verify_key_holder_change, verify_release,
@@ -292,6 +292,9 @@ struct EvaluateSniResponse {
     tamper_kind: Option<TamperEventKind>,
     /// Optional telemetry severity.
     tamper_severity: Option<TelemetrySeverity>,
+    /// Set if no rule for a site could decide, because nobody can say which site it is for. An allowed connection with
+    /// this has to be counted, and not taken for one to an allowed site. A relay counts its own.
+    unnamed: Option<UnnamedReason>,
 }
 
 /// JSON request payload for `vigil_ffi_evaluate_url`.
@@ -1008,6 +1011,7 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
         .map(vigil_core::normalize_domain)
         .filter(|s| !s.is_empty());
     let mut is_quic_initial = req.is_quic;
+    let mut unnamed = UnnamedReason::NoName;
 
     if let Some(ref b64) = req.payload_b64
         && !b64.trim().is_empty()
@@ -1037,9 +1041,12 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
                         reason: "incomplete_tls_client_hello".to_owned(),
                         tamper_kind: None,
                         tamper_severity: None,
+                        unnamed: None,
                     });
                 }
-                Ok(SniParseResult::NoSni | SniParseResult::Incomplete) | Err(_) => {}
+                Ok(SniParseResult::NoSni | SniParseResult::Incomplete) | Err(_) => {
+                    unnamed = UnnamedReason::of_tcp(req.dst_port, &payload);
+                }
             }
         }
     }
@@ -1063,6 +1070,7 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
             reason: finding.reason,
             tamper_kind: Some(finding.kind),
             tamper_severity: Some(finding.severity),
+            unnamed: None,
         });
     }
 
@@ -1095,6 +1103,7 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
                     reason: decision_reason_label(&reason),
                     tamper_kind: reason.tamper_signal().map(|(kind, _)| kind),
                     tamper_severity: reason.tamper_signal().map(|(_, severity)| severity),
+                    unnamed: None,
                 });
             }
             Decision::Allow(reason) => {
@@ -1105,6 +1114,7 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
                     reason: decision_reason_label(&reason),
                     tamper_kind: reason.tamper_signal().map(|(kind, _)| kind),
                     tamper_severity: reason.tamper_signal().map(|(_, severity)| severity),
+                    unnamed: None,
                 });
             }
         }
@@ -1121,6 +1131,7 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
             reason: finding.reason,
             tamper_kind: Some(finding.kind),
             tamper_severity: Some(finding.severity),
+            unnamed: Some(unnamed),
         });
     }
 
@@ -1128,9 +1139,10 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
         action: "allow".to_owned(),
         sni: None,
         is_quic_initial,
-        reason: "no_sni_default_allow".to_owned(),
+        reason: "allowed_without_site_name".to_owned(),
         tamper_kind: None,
         tamper_severity: None,
+        unnamed: Some(unnamed),
     })
 }
 
@@ -2198,12 +2210,68 @@ mod tests {
         // The policy has no setting for TLS without a name, so the default applies.
         let data = evaluate(&policy, &tls, 443, false);
         assert_eq!(data["action"], "allow");
-        assert_eq!(data["reason"], "no_sni_default_allow");
+        assert_eq!(data["reason"], "allowed_without_site_name");
+        assert_eq!(data["unnamed"], "no_name");
 
         policy.enforcement.block_quic_for_monitored = false;
         let data = evaluate(&policy, &quic, 8443, true);
         assert_eq!(data["action"], "allow");
+        assert_eq!(data["unnamed"], "no_name");
         assert!(data["tamper_kind"].is_null());
+    }
+
+    #[test]
+    fn ffi_tls_is_decided_by_its_name_on_every_port_and_marked_without_one() {
+        let hello =
+            |name, record| wrap_tls_records(&build_test_client_hello_handshake(name), record);
+        let evaluate = |payload: Option<&[u8]>, port: u16| {
+            let response = call_ffi(
+                vigil_ffi_evaluate_sni,
+                &serde_json::json!({
+                    "policy": sample_policy(),
+                    "payload_b64": payload.map(|bytes| BASE64_STANDARD.encode(bytes)),
+                    "dst_ip": "192.0.2.1",
+                    "dst_port": port,
+                    "trusted_now": 2_000,
+                }),
+            );
+            assert_eq!(response["ok"], true);
+            response["data"].clone()
+        };
+        let mut damaged = hello(Some("blocked.example.test"), 100);
+        // The length of the session ID, which now goes past the end.
+        damaged[5 + 4 + 34] = 0xFF;
+        for port in [443, 8443, 993] {
+            for (name, action) in [("docs.rs", "allow"), ("blocked.example.test", "block")] {
+                // In several records, as it may come.
+                let whole = hello(Some(name), 30);
+                let data = evaluate(Some(&whole), port);
+                assert_eq!(data["action"], action);
+                assert_eq!(data["sni"], name);
+                assert!(data["unnamed"].is_null());
+                // Part of a greeting is no greeting without a name.
+                for length in [1, 5, 34, 35, 40, whole.len() - 1] {
+                    let data = evaluate(Some(&whole[..length]), port);
+                    assert_eq!(data["action"], "need_more_data", "{length}");
+                    assert!(data["unnamed"].is_null());
+                }
+            }
+            for (payload, unnamed) in [
+                (Some(&hello(None, 30)[..]), "no_name"),
+                (Some(&damaged), "unreadable"),
+                (Some(b"SSH-2.0-x"), "no_name"),
+                (None, "no_name"),
+            ] {
+                let data = evaluate(payload, port);
+                assert_eq!(data["action"], "allow");
+                assert_eq!(data["unnamed"], unnamed);
+                assert!(data["sni"].is_null());
+            }
+        }
+        // The rules for ports count without a name too.
+        let data = evaluate(Some(&hello(None, 30)), 853);
+        assert_eq!(data["action"], "block");
+        assert_eq!(data["tamper_kind"], "BYPASS_DNS_ATTEMPT");
     }
 
     #[test]

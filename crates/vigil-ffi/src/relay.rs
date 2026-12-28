@@ -115,6 +115,7 @@ struct StatusResponse {
     undecided: u64,
     unnamed: u64,
     unnamed_udp: u64,
+    unreadable: u64,
     restarts: u64,
 }
 
@@ -250,6 +251,7 @@ fn handle_status(req: &RelayRequest) -> Result<StatusResponse, FfiError> {
         undecided: status.undecided,
         unnamed: status.unnamed,
         unnamed_udp: status.unnamed_udp,
+        unreadable: status.unreadable,
         restarts: status.restarts,
     })
 }

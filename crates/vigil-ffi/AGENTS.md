@@ -32,6 +32,8 @@ you are writing a rule here, it belongs in `vigil-core`.
 - **QUIC without a readable server name follows `block_quic_for_monitored`.** With that setting on,
   `vigil_ffi_evaluate_sni` blocks it on every port and returns a tamper kind. The rule is `check_unnamed_quic` in
   `vigil-core`.
+- **A connection that no rule for a site could decide is marked**, with `unnamed` in the answer of `vigil_ffi_evaluate_sni`. The
+  policy has no setting that blocks one over TCP, so it is allowed, and the caller has to count it. The kinds are `UnnamedReason` in `vigil-core`.
 - **A moderator key is valid or an error.** `vigil_ffi_validate_moderator_key` uses the parser that verification
   uses. A shim pins a key only after it succeeds.
 - **No state is kept between calls.** Callers pass the version floor, the replay counter and the time each time,

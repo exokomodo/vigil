@@ -179,7 +179,9 @@ uses that only for the digest that it was checked against. A policy that denies 
 categories then have no effect, and nothing is reported.
 
 When the policy blocks QUIC, the SNI function also blocks a QUIC connection without a readable server name, on any
-port, and returns a tamper kind. The policy has no setting for TLS connections without a name.
+port, and returns a tamper kind. The policy has no setting for TCP connections without a name. The SNI function reads the name in a TLS
+greeting on every port. If no rule for a site could decide, it allows the connection and says why in `unnamed`: `no_name`, or `unreadable` for a TLS greeting that
+cannot be read. The caller has to count these. [The relay](#connections-without-a-site-name) counts its own, and the Apple shims do not count yet.
 
 When Rust returns an error, the shims drop the traffic and report it: the first error of a kind of call at once, and
 those that follow as one report a minute with their number. The packet tunnel and the Android VPN service report
@@ -267,7 +269,10 @@ address decide. **All of them have to be allowed**, because nobody knows which o
 - The same goes for UDP. With `block_quic_for_monitored`, QUIC without a name in its greeting stays blocked, whatever the names of the address are.
 - Without a name and without a remembered one, the rules for addresses and ports decide.
 - **Allowed connections to public addresses that no DNS answer named are counted**, whether the app gave a name or not. Addresses in home and other private
-  networks are left out. UDP flows have a number of their own, because calls between two phones are among them. The Android app reports [both once a day](./protocol.md#connections-to-addresses-without-a-name).
+  networks are left out. UDP flows have a number of their own, because calls between two phones are among them.
+- **TCP connections to public addresses that ended because their start could not be read are counted too**: a TLS greeting that is damaged or not whole,
+  a request that names two sites, and on port 443 anything but TLS. One on which the app sent nothing is not counted, because browsers open some ahead of time.
+- The Android app reports [the three numbers once a day](./protocol.md#connections-to-addresses-without-a-name).
 
 An app that connects to port 443 gets a connection before the relay knows whether the server answers. If it does not, the
 app sees a connection that ends, and may not try the site's other addresses. So the relay refuses an address at once
@@ -1284,7 +1289,7 @@ cargo build --release -p vigil-daemon
 - `VigilOtherProfiles.kt` reports users and profiles that Vigil does not cover.
 - `VigilAppBlocks.kt` and `VigilAndroidApps.kt` suspend the apps that the policy blocks at every hour.
 - `VigilUnnamedConnections.kt` reports once a day how many connections and UDP flows went to
-  [addresses that no DNS answer named](#connections-without-a-site-name).
+  [addresses that no DNS answer named](#connections-without-a-site-name), and how many connections had a start that could not be read.
 - `VigilDeviceClient.kt` enrolls the device, sends heartbeats and fetches newer policies. `VigilHeartbeatReceiver.kt` says
   when. `VigilLists.kt` fetches and keeps category lists.
 

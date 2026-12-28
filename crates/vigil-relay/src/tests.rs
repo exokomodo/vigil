@@ -610,6 +610,8 @@ fn an_unclear_start_ends_the_connection_and_the_server_gets_nothing() {
         }
     }
     assert_eq!(received.lock().expect("lock").len(), 0);
+    // Each is counted once, whether it was unclear, came in part or came too late.
+    assert_eq!(relay.status().unreadable, 8);
     // One that says nothing waits for the server, and may end.
     let app = phone.connect("192.0.2.1:80");
     phone.until_state(app, State::Established);
@@ -617,6 +619,41 @@ fn an_unclear_start_ends_the_connection_and_the_server_gets_nothing() {
     assert_eq!(phone.socket(app).state(), State::Established);
     phone.socket(app).close();
     phone.until("its end", |phone| phone.relay.status().open == 0);
+}
+
+#[test]
+fn a_greeting_to_443_that_cannot_be_read_is_counted_once() {
+    let limits = Limits {
+        greeting: Duration::from_millis(300),
+        ..Limits::default()
+    };
+    let (relay, _) = relay_to(echo(), limits);
+    let _questions = allow_all(&relay);
+    let mut phone = Phone::new(&relay, Trouble::default());
+    let hello = greeting(Some("example.org"));
+    for (destination, sent, ends, counted) in [
+        ("192.0.2.1:443", &b"SSH-2.0-x"[..], false, 1),
+        ("192.0.2.1:443", &hello[..60], false, 2),
+        ("192.0.2.1:443", &hello[..60], true, 3),
+        // Opened ahead of time and not used, as browsers do.
+        ("192.0.2.1:443", b"", false, 3),
+        ("192.0.2.1:443", b"", true, 3),
+        // At home.
+        ("192.168.1.9:443", b"SSH-2.0-x", false, 3),
+    ] {
+        let app = phone.connect(destination);
+        phone.until_state(app, State::Established);
+        if !sent.is_empty() {
+            phone.socket(app).send_slice(sent).expect("send");
+        }
+        if ends {
+            phone.socket(app).close();
+        }
+        phone.until_reset(app);
+        phone.run_for(NOT);
+        assert_eq!(relay.status().unreadable, counted);
+    }
+    assert_eq!(relay.status().unnamed, 0);
 }
 
 #[test]

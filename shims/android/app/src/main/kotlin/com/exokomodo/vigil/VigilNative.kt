@@ -445,7 +445,11 @@ object VigilNative {
             openUdp = data.getLong("open_udp"),
             overLimit = data.getLong("over_limit"),
             undecided = data.getLong("undecided"),
-            unnamed = VigilUnnamedCount(data.getLong("unnamed"), data.getLong("unnamed_udp")),
+            unnamed = VigilUnnamedCount(
+                data.getLong("unnamed"),
+                data.getLong("unnamed_udp"),
+                data.getLong("unreadable"),
+            ),
             restarts = data.getLong("restarts"),
         )
     }

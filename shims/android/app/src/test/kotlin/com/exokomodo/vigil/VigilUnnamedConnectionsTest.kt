@@ -37,8 +37,8 @@ class VigilUnnamedConnectionsTest {
     }
 
     private fun check(connections: Long, at: Long?) {
-        // The two numbers must not get mixed up.
-        waiting = VigilUnnamedCount(connections, 10 * connections)
+        // The three numbers must not get mixed up.
+        waiting = VigilUnnamedCount(connections, 10 * connections, 100 * connections)
         now = at
         wallSecs += 300
         unnamed.check()
@@ -50,9 +50,10 @@ class VigilUnnamedConnectionsTest {
         assertEquals("INFO", event.severity)
         val numbers = event.metadata!!
         assertEquals(numbers.length() == 0, event.detail.contains("could not be counted"))
-        assertTrue(numbers.keySet().all { it in setOf("connections", "udp", "days") })
+        assertTrue(numbers.keySet().all { it in setOf("connections", "udp", "unreadable", "days") })
         if (numbers.length() == 0) return@map "unknown"
         assertEquals(10 * numbers.getLong("connections"), numbers.getLong("udp"))
+        assertEquals(100 * numbers.getLong("connections"), numbers.getLong("unreadable"))
         "${numbers.get("connections")} in ${numbers.get("days")}"
     }
 

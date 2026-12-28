@@ -20,6 +20,9 @@ struct CountUnnamedConnectionsRequest {
     /// The same for `unnamed_udp`.
     #[serde(default)]
     udp: u64,
+    /// The same for `unreadable`. Left out by a caller that does not know it, and then not reported as 0.
+    #[serde(default)]
+    unreadable: Option<u64>,
     trusted_now: u64,
 }
 
@@ -38,7 +41,7 @@ requests!(without_policy: CountUnnamedConnectionsRequest);
 
 fn handle_count(req: CountUnnamedConnectionsRequest) -> CountUnnamedConnectionsResponse {
     let mut state = req.state;
-    let report = state.add(req.connections, req.udp, req.trusted_now);
+    let report = state.add(req.connections, req.udp, req.unreadable, req.trusted_now);
     CountUnnamedConnectionsResponse {
         state,
         tamper_kind: report.map(UnnamedConnectionsReport::kind),
@@ -82,6 +85,13 @@ mod tests {
         assert_eq!(report["tamper_severity"], "INFO");
         let numbers = json!({ "connections": 3, "udp": 4, "days": 1 });
         assert_eq!(report["tamper_metadata"], numbers);
+
+        let first = json!({ "connections": 2, "unreadable": 5, "trusted_now": 1_000 });
+        let state = count(&first)["data"]["state"].take();
+        let later =
+            json!({ "state": state, "connections": 0, "unreadable": 1, "trusted_now": 87_400 });
+        let numbers = json!({ "connections": 2, "udp": 0, "unreadable": 6, "days": 1 });
+        assert_eq!(count(&later)["data"]["tamper_metadata"], numbers);
     }
 
     #[test]
@@ -91,6 +101,7 @@ mod tests {
             json!({ "connections": 1 }),
             json!({ "connections": -1, "trusted_now": 1 }),
             json!({ "connections": 1, "udp": -1, "trusted_now": 1 }),
+            json!({ "connections": 1, "unreadable": -1, "trusted_now": 1 }),
             json!({ "state": 3, "connections": 0, "trusted_now": 1 }),
         ] {
             assert_eq!(count(&request)["ok"], false, "{request}");
