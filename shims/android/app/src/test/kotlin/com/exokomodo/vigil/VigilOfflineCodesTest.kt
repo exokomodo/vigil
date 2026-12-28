@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -152,6 +153,7 @@ class VigilOfflineCodesTest {
 
     @Test
     fun `after five wrong codes the right one has to wait, also after a restart of the app and of the phone`() {
+        assertNotNull(codes.challenge())
         repeat(5) { assertEquals("wrong_code", refusalOf(codes.redeem("2-0000-0000"))) }
         assertEquals(3_600L, (use(PAUSE_1H) as VigilCodeResult.Wait).secs)
         startApp()

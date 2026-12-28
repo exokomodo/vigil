@@ -55,6 +55,8 @@ Swift.
   `vigil_ffi_check_clock` and `vigil_ffi_peek_clock`. The Android app calls the first before each heartbeat and the
   second for each decision, both through `VigilRuntimeState.useClock`, so that no change of the clock is lost. The Apple
   shims call neither yet.
+- **What an offline code opened is not a grant.** On Android only `VigilOfflineCodes` keeps it, and each decision gets it as
+  `offline_opening`. Never put it among the grants.
 - **Accept only a policy that Rust has verified** against the pinned moderator key. On Android only
   `VigilRuntimeState.verify` makes a `VigilVerifiedPolicy`, and `enforce` takes nothing else. `VigilDeviceClient` is the one
   caller of both, and stores a policy before it enforces it. On Apple only code inside the module can write to `VigilPolicyStore`. Accept
