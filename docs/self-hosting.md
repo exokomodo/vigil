@@ -61,7 +61,7 @@ sudo systemctl enable --now vigil-server vigil-backup.timer
 In the second line, replace `vigil.example.org` with your own domain name. Now [save the server's
 keys](#save-the-servers-keys-now), and go on with [HTTPS](#2-put-https-in-front). You can skip the rest of step 1, except
 for `vigilctl`: the package does not have it, and you need it to [practise a restore](#6-practise-a-restore). It is in the
-archive of the release, as [below](#get-the-program).
+archive of the release, as [below](#get-the-program). If you built the package yourself, it is at `target/release/vigilctl`.
 
 The package uses the same account and the same places as this page. These steps are different:
 
@@ -683,7 +683,8 @@ server controls the page. Whether its rules block sites by category, such as adu
 - **With `--fetch-lists true`** they do. The page says what is on the list.
 - **Without it**, they name no list of sites and block nothing by category. The steps below do.
 
-A server that is started with `--fetch-lists true` fetches the lists of sites itself once a week. It then connects to
+A server that is started with `--fetch-lists true` fetches the lists of sites itself once a week. The option goes where
+`--public-address` is: in the service file, or in `VIGIL_SERVER_OPTIONS` with the package. It then connects to
 `nsfw.oisd.nl` and `raw.githubusercontent.com`, and passes the lists on to devices, some of them under the GPL. The page
 `/lists` has what that licence asks for. The first fetch starts with the server and takes a minute or
 so. Rules keep the list that they were signed with, so new sites are blocked only once somebody signs rules with a newer

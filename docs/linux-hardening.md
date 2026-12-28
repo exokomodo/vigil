@@ -92,8 +92,10 @@ to the user's record, so carry it on a USB stick and do not send it through a ch
 password of an administrator and then starts the command below. Nothing in the file is run. Keep the file on the stick or
 in the home folder: the administrator's account may not be able to read a folder on a phone or in the network.
 
-**Nobody has tried the window on GNOME, Plasma or another desktop yet.** If it does not open, or the package is not
-installed, an administrator runs this in the folder with the file:
+**Nobody has tried the window on GNOME, Plasma or another desktop yet.** On Ubuntu 24.04 it says "Not authorized" to a right
+password if the desktop has no window of its own that asks for passwords, as with sway. `pkexec` of that system does that with
+every program. If the window does not work or does not open, an administrator runs this in the folder with the file. As `root`,
+leave out `sudo`:
 
 ```sh
 sudo vigil-daemon set-up setup.vigil
@@ -563,7 +565,7 @@ On Wayland the daemon cannot see which app is in front. On Hyprland, sway, KDE P
    ```
 
    GNOME also needs an extension. The packages bring it. Without a package, copy `crates/vigil-daemon/desktop/gnome` from the source code to `~/.local/share/gnome-shell/extensions/vigil-foreground@exokomodo.com`. Sign out and in, then run `gnome-extensions enable vigil-foreground@exokomodo.com`.
-3. Sign in again. After a few minutes `vigil-daemon usage-today` shows the time, and app limits are measured.
+3. Sign in again. After a few minutes `vigil-daemon usage-today` shows the time, and app limits are measured. If the time stays unknown, run `loginctl show-session "$XDG_SESSION_ID" -p Type` in a terminal there. It has to say `Type=wayland`, as it does after signing in on a graphical screen. A desktop that somebody starts from a text console, for example by typing `sway`, is `Type=tty`, and Vigil cannot see its apps.
 
 On KDE Plasma the program loads a small script into the window manager, KWin. There is nothing to turn on. Nobody has tried the script or the GNOME extension on a real desktop yet, so check step 3 with care. The script ran against stand-ins only, and the extension also in GNOME Shell 48 in a container.
 
@@ -624,7 +626,7 @@ If `table inet vigil` is ever flushed or altered out-of-band, `FirewallWatchdog:
 
 ## 6. Adversarial Verification Checklist (Run as Protected User)
 
-Execute every check below from the **non-`sudo` daily user** account:
+Execute every check below from the **non-`sudo` daily user** account. `dig` and `kdig` are in the packages `dnsutils` and `knot-dnsutils` on Debian and Ubuntu, and an administrator installs them:
 
 | Check | Command | Expected Outcome |
 | --- | --- | --- |
@@ -638,7 +640,7 @@ Execute every check below from the **non-`sudo` daily user** account:
 | Listed domain blocked | `dig @127.0.0.1 <domain in the list>` | `NXDOMAIN`, if the policy names a list |
 | ECH stripped | `dig @127.0.0.1 example.com HTTPS` | `ech=` parameter absent |
 | Daemon stop or disable denied | `systemctl stop vigil-daemon` and `systemctl disable vigil-daemon` | Polkit access denied |
-| Clock edit denied | `timedatectl set-time "+7 days"` | Polkit auth required; if changed offline, `CLOCK_TAMPER` fails closed |
+| Clock edit denied | `timedatectl set-time "+7 days"` | Refused because the time is set automatically, or Polkit auth required; if changed offline, `CLOCK_TAMPER` fails closed |
 | Clean unenroll | Two key holders sign a release | `inet vigil` cleanly flushed, `CLEAN_UNENROLL` recorded, daemon exits, [the system is restored](#7-after-a-release) |
 | Restore without a release | `sudo vigil-daemon restore-system` as the Moderator | Refused, and nothing changes |
 | Release with one signature | Moderator signs alone | Refused by the server and the daemon |
@@ -649,7 +651,7 @@ Execute every check below from the **non-`sudo` daily user** account:
 
 [Release a device](./self-hosting.md#release-a-device) has the steps for the two people who sign. When enough key holders have signed a release, the daemon checks it, reports it, removes the firewall rules, deletes the device's key and ends. It may not change anything else, so the unit then runs `vigil-daemon restore-system` as `root`. That command checks the signed release again and refuses to do anything without one. Stopping the service, removing the package or losing `/var/lib/vigil/state.json` is not a release.
 
-**If the server does not count the release**, `sudo vigil-daemon status` and `journalctl -u vigil-daemon` say so. Vigil has ended all the same, and the system is restored, but the ally sees the device as tampered with. Tell them. The device's key and state stay in `/var/lib/vigil/state.json.release-not-counted`, and can be deleted once that is settled.
+**If the server does not count the release**, `sudo vigil-daemon status` and `journalctl -u vigil-daemon` say so. On Linux the first command also names problems of a Mac, which mean nothing there ([#673](https://github.com/exokomodo/vigil/issues/673)). Vigil has ended all the same, and the system is restored, but the ally sees the device as tampered with. Tell them. The device's key and state stay in `/var/lib/vigil/state.json.release-not-counted`, and can be deleted once that is settled.
 
 | Setting | After a release |
 | --- | --- |

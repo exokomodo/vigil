@@ -207,7 +207,7 @@ export function renew(
     } else {
       about = "The rules get the newest list of sites.";
       losses.push(
-        "This server does not have the old list, so nobody can say here what is different. The new list can block less."
+        "This server cannot compare the old list with the new one, so nobody can say here what is different. The new list can block less."
       );
     }
   }
