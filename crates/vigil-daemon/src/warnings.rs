@@ -110,6 +110,7 @@ impl Warnings {
                     what: What::Ending,
                     until,
                     shown_until: now + SHOWN_FOR,
+                    asks_ally: false,
                 },
                 about: Some(ending.warned),
             });
@@ -135,6 +136,7 @@ impl Warnings {
                 what: What::Closed,
                 until: now,
                 shown_until: now + SHOWN_FOR,
+                asks_ally: false,
             },
             about: None,
         });
@@ -243,7 +245,14 @@ mod tests {
             .into_iter()
             .map(|notice| notice.news)
             .collect();
-        assert_eq!(own, [News::Closed { app: app("game") }], "the last time");
+        assert_eq!(
+            own,
+            [News::Closed {
+                app: app("game"),
+                asks_ally: false
+            }],
+            "the last time"
+        );
         assert_eq!(notices_of(&all, 0, 2_500), []);
         assert_eq!(warnings.to_show(Some(PERSON + 1)).count(), 0);
         assert_eq!(warnings.to_show(None).count(), 0);

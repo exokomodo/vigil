@@ -581,8 +581,42 @@ anything.
   server has not confirmed the time since the daemon started, or the local time is unknown. A budget needs
   [an exact count](#what-is-left-of-a-daily-limit), and only the app in front uses it up. There is none for an app that would not be closed.
 - **A message after Vigil closed an app** says that a rule applies and where to ask for more time. The user can see it for a
-  minute. It comes for an app that was opened while denied too.
+  minute at most. It comes for an app that was opened while denied too, and can have
+  [a button](#asking-the-ally-after-an-app-was-closed).
 - `show-notices` skips a kind of news that it does not know, and shows the others.
+
+#### Asking the ally after an app was closed
+
+The message after Vigil closed an app can have the button "Ask my ally to get in touch". It sends the
+[fixed message](./protocol.md#asking-an-ally-to-get-in-touch) that the browser extension can send too, with the same limits: once
+in 30 minutes for each account, for both together.
+
+- **Only a press sends it.** Closing an app sends no such request.
+- **The request does not say that an app was closed**, or which one. The ally can still learn of the closing from
+  [its own report](./protocol.md#what-became-of-a-denied-app), at about the same time. The message says before the press what the
+  allies will see, that all of them get it, and that Vigil may report the closing separately.
+- **There is no button** while the last request waits, was refused, or was sent less than 30 minutes ago, or if the server
+  does not read these requests.
+- **Then a second message says what became of it.** "Your request was sent" stands there only once the server has it. If the daemon
+  gives no answer in 20 seconds, the program asks once more what became of it. If that brings nothing either, the message
+  says that Vigil does not know.
+- **`show-notices` believes a press** only from the program that has the name for notifications on the session bus, and only for
+  a message of its own. Any program of the user can still write to the socket itself, as to the one for the browser. So
+  the text is fixed.
+
+Many programs that show notifications say that they have actions. Some then show no button, or take a click anywhere on
+the message for one. The button is therefore there only with the four that are known to draw it with its words. They are
+told apart by the name that they give themselves.
+
+| Shown by | Button |
+| --- | --- |
+| GNOME, Cinnamon, KDE Plasma, Xfce | Yes |
+| `dunst` | No. A click anywhere on the message would send the request |
+| `mako` | No. It draws no buttons |
+| A shell made with Quickshell, and all others | No. Their name does not say whether there is a button |
+
+This was read in the source code of these programs. The button was pressed only in the notification program of Xfce, in a
+container and with a stand-in for the daemon. Nobody has tried it on a real desktop yet.
 
 ### What is left of a daily limit
 

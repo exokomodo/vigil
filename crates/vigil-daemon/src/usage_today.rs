@@ -440,10 +440,7 @@ mod socket {
     }
 
     /// As [`serve_account`], for all accounts. `answer` gets the one that asks.
-    pub(crate) async fn serve_accounts<A: Serialize>(
-        listener: UnixListener,
-        answer: impl Fn(u32) -> A,
-    ) {
+    async fn serve_accounts<A: Serialize>(listener: UnixListener, answer: impl Fn(u32) -> A) {
         loop {
             // One after the other. Whoever may not read gets a few bytes, which nobody has to wait for.
             let answered = match listener.accept().await {
@@ -490,8 +487,6 @@ mod socket {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) use socket::serve_accounts;
 #[cfg(unix)]
 pub use socket::{account_id, ask_usage, offer_usage, serve_usage};
 #[cfg(unix)]

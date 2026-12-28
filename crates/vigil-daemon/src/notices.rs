@@ -64,6 +64,9 @@ pub enum News {
     Closed {
         /// The app.
         app: AppId,
+        /// Whether to offer a button that asks the ally to get in touch.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        asks_ally: bool,
     },
 }
 
@@ -87,6 +90,8 @@ pub struct NoticeFor {
     pub(crate) until: u64,
     /// Up to when the user can see it.
     pub(crate) shown_until: u64,
+    /// Whether the account may ask its ally to get in touch.
+    pub(crate) asks_ally: bool,
 }
 
 /// The notices in `all` that `account` gets at `now`. It hears nothing of the others, not even that there are any.
@@ -103,7 +108,10 @@ pub fn notices_of(all: &[NoticeFor], account: u32, now: u64) -> Vec<Notice> {
             news: match notice.what {
                 What::Closing => News::Closing { app, secs_left },
                 What::Ending => News::Ending { app, secs_left },
-                What::Closed => News::Closed { app },
+                What::Closed => News::Closed {
+                    app,
+                    asks_ally: notice.asks_ally,
+                },
             },
         }
     })
@@ -456,6 +464,7 @@ impl Notices {
                     what: What::Closing,
                     until: given.until(),
                     shown_until: given.until(),
+                    asks_ally: false,
                 })
             })
             .collect()

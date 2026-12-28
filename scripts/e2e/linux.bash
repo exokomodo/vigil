@@ -357,9 +357,17 @@ sleep 25
 is_running "${reader}" || fail "the app was closed before its notice was over"
 wait_for "the app closes after its notice, behind another window" 90 is_closed "${reader}"
 is_running "${editor}" || fail "another app was closed too"
-is_told() { notices_of 65534 | jq -e 'length == 1 and .[0].kind == "closed" and .[0].app == "quiet-reader"'; }
+is_told() { notices_of 65534 | jq -e 'length == 1 and .[0].kind == "closed" and .[0].app == "quiet-reader" and .[0].asks_ally'; }
 wait_for "the user hears that it was closed" 30 is_told
 [[ $(notices_of 65533) == "[]" ]] || fail "another account heard that an app was closed"
+check_ins() { api "mod/users/${user}/check-ins"; }
+[[ $(check_ins | jq length) == 0 ]] || fail "the ally was asked to get in touch without a press"
+ask_ally() { setpriv --reuid 65534 --regid 65534 --clear-groups node "${work}/session.mjs" ask-ally "${work}/run/notices.sock"; }
+ask_ally | jq -e '.state == "sent" and .is_new' >/dev/null || fail "the request to the ally was not sent"
+ask_ally | jq -e '.state == "sent" and (.is_new | not)' >/dev/null || fail "a second press was not told of the first"
+check_ins | jq -e 'length == 1 and .[0].mood == "tempted"' >/dev/null || fail "the ally did not get exactly one request"
+! check_ins | grep 'quiet-' || fail "the request names an app"
+ok "a press on the message asks the ally once, and does not say what was closed"
 two_orders() { [[ $(grep -c '"close"' orders.log) == 2 ]]; }
 wait_for "the helper wrote the order down" 10 two_orders
 wait_for "the device still says that it enforces the limits" 5 enforced

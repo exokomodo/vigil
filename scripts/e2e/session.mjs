@@ -6,6 +6,8 @@
 //     program does as it is asked and ends.
 //   node session.mjs notices <socket>
 //     Prints the notices that the daemon has for this account.
+//   node session.mjs ask-ally <socket>
+//     Does what a press on the button of a notice does, and prints the answer.
 //   node session.mjs helper <socket> <log>
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
@@ -59,6 +61,10 @@ if (mode === "report") {
   setInterval(report, 1000);
 } else if (mode === "notices") {
   connect(socket).pipe(process.stdout);
+} else if (mode === "ask-ally") {
+  const daemon = connect({ path: socket, allowHalfOpen: true });
+  daemon.pipe(process.stdout);
+  daemon.end(JSON.stringify({ ally: "ask" }));
 } else if (mode === "helper") {
   createServer({ allowHalfOpen: true }, (daemon) => {
     daemon.on("error", () => {});

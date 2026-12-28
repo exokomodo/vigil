@@ -816,15 +816,15 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     }
     serve_dns(&agent, options.dns_bind).await?;
     let links = BrowserLinks::default();
-    let (browser_link, mut asked_of_ally) =
-        serve_browsers(options.browser_socket.as_deref(), &agent, &links);
+    let (calls, mut asked_of_ally) = ally_requests::ally_calls();
+    let browser_link = serve_browsers(options.browser_socket.as_deref(), &agent, &links, &calls);
     // Looked for even if the socket could not be opened, because the extension does not work then.
     let links = options.browser_socket.as_ref().map(|_| links);
     let sessions = SessionReports::default();
     let session_link = receive_foreground(options.foreground_socket.as_deref(), &sessions);
     let user_links = UserLinks {
         usage: link_usage(options.usage, options.learning, &agent),
-        notices: link_notices(options.notice_socket.as_deref(), &mut agent),
+        notices: link_notices(options.notice_socket.as_deref(), &mut agent, calls),
     };
     let (status_file, portal_url) = (options.status_file, options.portal_url);
     let write_status = |agent: &DaemonAgent| {
@@ -1016,15 +1016,15 @@ fn delay_after_failure(err: &DaemonError, failures: u32, interval: Duration) -> 
 }
 
 /// Open the socket for the browser extension, until the returned set is dropped. Everything else goes on without
-/// it. The receiver has what the extension asks of the ally.
+/// it. `calls` takes what the extension asks of the ally.
 #[cfg(unix)]
 fn serve_browsers(
     path: Option<&Path>,
     agent: &DaemonAgent,
     links: &BrowserLinks,
-) -> (JoinSet<()>, mpsc::Receiver<AllyCall>) {
+    calls: &mpsc::Sender<AllyCall>,
+) -> JoinSet<()> {
     let mut tasks = JoinSet::new();
-    let (calls, asked) = ally_requests::ally_calls();
     match path.map(browser_link::listen) {
         None => {}
         Some(Ok(listener)) => {
@@ -1033,7 +1033,7 @@ fn serve_browsers(
                 agent.browser_state(),
                 agent.dns_proxy(),
                 links.clone(),
-                calls,
+                calls.clone(),
             ));
         }
         Some(Err(err)) => tracing::warn!(
@@ -1041,7 +1041,7 @@ fn serve_browsers(
             "no socket for the browser extension; grants do not reach it"
         ),
     }
-    (tasks, asked)
+    tasks
 }
 
 #[cfg(not(unix))]
@@ -1049,11 +1049,12 @@ fn serve_browsers(
     path: Option<&Path>,
     _: &DaemonAgent,
     _: &BrowserLinks,
-) -> (JoinSet<()>, mpsc::Receiver<AllyCall>) {
+    _: &mpsc::Sender<AllyCall>,
+) -> JoinSet<()> {
     if path.is_some() {
         tracing::warn!("--browser-socket is not available on this system");
     }
-    (JoinSet::new(), ally_requests::ally_calls().1)
+    JoinSet::new()
 }
 
 /// Open the socket on which a session says what is in front, until the returned set is dropped. Everything else goes
@@ -1329,7 +1330,7 @@ impl UserLinks {
             today.send_replace(agent.usage_today(utc_offset_min, uptime, unix_now()));
         }
         if let Some((notices, _)) = &self.notices {
-            notices.send_replace(agent.notices());
+            notices.send_replace(agent.notices(uptime, unix_now()));
         }
     }
 }
@@ -1338,9 +1339,13 @@ impl UserLinks {
 type NoticeLink = (watch::Sender<Vec<NoticeFor>>, JoinSet<()>);
 
 /// Offer notices at `path` until the returned link is dropped. `agent` closes an app that runs only from here on, because
-/// without the socket nobody could hear of it before.
+/// without the socket nobody could hear of it before. `calls` takes what the user asks of the ally there.
 #[cfg(target_os = "linux")]
-fn link_notices(path: Option<&Path>, agent: &mut DaemonAgent) -> Option<NoticeLink> {
+fn link_notices(
+    path: Option<&Path>,
+    agent: &mut DaemonAgent,
+    calls: mpsc::Sender<AllyCall>,
+) -> Option<NoticeLink> {
     let listener = browser_link::listen(path?);
     if let Err(err) = &listener {
         tracing::warn!(
@@ -1350,13 +1355,17 @@ fn link_notices(path: Option<&Path>, agent: &mut DaemonAgent) -> Option<NoticeLi
     }
     let (sender, notices) = watch::channel(Vec::new());
     let mut tasks = JoinSet::new();
-    tasks.spawn(serve_notices(listener.ok()?, notices));
+    tasks.spawn(serve_notices(listener.ok()?, notices, calls));
     agent.give_notices();
     Some((sender, tasks))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn link_notices(path: Option<&Path>, _: &mut DaemonAgent) -> Option<NoticeLink> {
+fn link_notices(
+    path: Option<&Path>,
+    _: &mut DaemonAgent,
+    _: mpsc::Sender<AllyCall>,
+) -> Option<NoticeLink> {
     if path.is_some() {
         tracing::warn!("--notice-socket is not available on this system");
     }
