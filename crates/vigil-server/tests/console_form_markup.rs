@@ -82,6 +82,7 @@ fn every_input_says_what_it_holds() {
             ["rules-file", "rules", "file", "off"],
             ["rules-list-file", "list", "file", "off"],
             ["rules-known-sites-file", "known-sites", "file", "off"],
+            ["pause-file", "signed_pause_file", "file", "off"],
             ["pause-reason", "pause_reason", "text", "off"],
             ["release-reason", "release_reason", "text", "off"],
             ["user-login-code", "login_code", "text", "one-time-code"],

@@ -554,7 +554,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     void alertChannels.show(data.moderator_id);
     void loadLastBackup();
     void organization.show();
-    void keyChecks.show();
+    void keyChecks.show().then(pauseDevice.setKeyId);
     void suggestionAnswers.show(users);
     void heldPasscodes.load(data.moderator_id, users, distinct);
     renderGaps("mod", data.digests ?? [], distinct, userRoles(users));

@@ -560,14 +560,23 @@
                 <option value="3600">1 hour</option>
               </select>
             </label>
-            <label>Reason
-              <input id="pause-reason" name="pause_reason" type="text" autocomplete="off" maxlength="200" required />
+            <div class="actions"><a id="pause-sign-link" class="btn" target="_blank" rel="noopener" hidden>Sign This Pause</a></div>
+            <p id="pause-sign-note" class="muted field-note"></p>
+            <label>Signed pause that you saved
+              <input id="pause-file" name="signed_pause_file" type="file" accept=".json,application/json" autocomplete="off" />
             </label>
-            <p class="muted field-note">It is signed with the pause and goes to the device. Write nothing private.</p>
-            <div id="pause-command"></div>
-            <label>Signed pause
-              <textarea id="pause-signed" name="signed_pause" rows="6" autocomplete="off" spellcheck="false" required></textarea>
-            </label>
+            <details class="details-box">
+              <summary>Or sign with vigilctl on your own computer</summary>
+              <p>Whoever runs this server controls the page for signing, and could change it to keep your key. If you do not trust them, use this command instead.</p>
+              <label>Reason
+                <input id="pause-reason" name="pause_reason" type="text" autocomplete="off" maxlength="200" />
+              </label>
+              <p class="muted field-note">It is signed with the pause and goes to the device. Write nothing private.</p>
+              <div id="pause-command"></div>
+              <label>Signed pause
+                <textarea id="pause-signed" name="signed_pause" rows="6" autocomplete="off" spellcheck="false"></textarea>
+              </label>
+            </details>
             <div class="actions"><button type="submit" class="btn btn-primary">Give This Pause</button></div>
           </div>
         </form>

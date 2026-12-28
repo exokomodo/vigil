@@ -1,15 +1,11 @@
 // The page on which an ally signs their last rules again, with new dates and the newest list of sites. It takes the
-// signing key, so it may send nothing: see rules-setup.ts.
+// signing key, so it may send nothing: see signing-page.ts.
 import { saveRulesLink, textEl } from "./elements.js";
 import { ageOf, isSignedByKey, readOldRules, renew } from "./renew-rules.js";
-import { signRules, signingProblem } from "./starter-rules.js";
+import { randomText, signingProblem } from "./signing.js";
+import { byId, startSigningPage } from "./signing-page.js";
+import { signRules } from "./starter-rules.js";
 import { showStatus } from "./status.js";
-function byId(id) {
-    const el = document.getElementById(id);
-    if (!el)
-        throw new Error(`Missing element #${id}`);
-    return el;
-}
 const LARGEST_RULES = 2 * 1024 * 1024;
 const form = byId("renew-form");
 const oldFile = byId("renew-file");
@@ -28,10 +24,6 @@ let shown = null;
 let latestRead = 0;
 function say(message, isError = false) {
     showStatus(byId("renew-status"), message, isError);
-}
-function randomText() {
-    const bytes = crypto.getRandomValues(new Uint8Array(8));
-    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 function day(unixSecs) {
     return new Date(unixSecs * 1000).toLocaleDateString(undefined, { dateStyle: "medium" });
@@ -127,28 +119,8 @@ async function sign() {
         result.querySelector("h2")?.focus();
     }
     catch (err) {
-        say(signingProblem(err), true);
+        say(signingProblem(err, "vigilctl sign-policy"), true);
     }
 }
-let pending = false;
-form.addEventListener("submit", (ev) => {
-    ev.preventDefault();
-    if (pending)
-        return;
-    pending = true;
-    void sign().finally(() => {
-        pending = false;
-    });
-});
 oldFile.addEventListener("change", () => void readChosen());
-window.addEventListener("pagehide", () => {
-    key.value = "";
-});
-if (window.isSecureContext) {
-    form.hidden = false;
-    say("Nothing is signed until you press the button.");
-    void readChosen();
-}
-else {
-    say("Open this page over HTTPS. On an unencrypted connection, someone on the network could change the page and read your key.", true);
-}
+startSigningPage({ form, key, say, sign, start: () => void readChosen() });

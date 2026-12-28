@@ -4,7 +4,8 @@
 import type { BlockChoice } from "./block-choices.js";
 import { type SignedEnvelope, holdsPrivateKey, parseObject, readEnvelope } from "./grant-text.js";
 import { decodeSigningKey, isSignedWith, publicHalf } from "./key-text.js";
-import { type SiteList, canonicalJson, signedMessage, sitesIn } from "./starter-rules.js";
+import { POLICY_PREFIX, canonicalJson, signedMessage } from "./signing.js";
+import { type SiteList, sitesIn } from "./starter-rules.js";
 
 const DAY_SECS = 86_400;
 
@@ -124,7 +125,7 @@ export async function isSignedByKey({ envelope }: OldRules, keyText: string): Pr
   try {
     const { publicKey, keyId } = await publicHalf(seed);
     if (keyId !== envelope.moderator_key_id) return false;
-    return await isSignedWith(publicKey, await signedMessage(envelope.payload_jcs), envelope.signature_ed25519);
+    return await isSignedWith(publicKey, await signedMessage(POLICY_PREFIX, envelope.payload_jcs), envelope.signature_ed25519);
   } finally {
     seed.fill(0);
   }

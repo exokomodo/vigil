@@ -65,9 +65,10 @@ browser_ext: &browser_ext
 web:
   - *browser_ext
   - web/**
-  # Shared with the console's tests of the key format and of the first rules.
+  # Shared with the console's tests of the key format, of the first rules and of a pause.
   - crates/vigil-core/testdata/key_text_kat.json
   - crates/vigil-server/testdata/starter_rules_kat.json
+  - crates/vigil-server/testdata/pause_kat.json
   # The settings that the console writes and the daemon reads.
   - crates/vigil-daemon/testdata/setup.vigil
   # web-ext, for the extension package check.

@@ -125,18 +125,24 @@ export function setupKeyChecks(page, onProven) {
         form.hidden = true;
         command.textContent = "";
     }
+    /** Shows the last proof. Gives the ID of the moderator's key, null if it is not known, or nothing if a later load began. */
     async function show() {
         startButton.disabled = false;
         const load = ++latestLoad;
         let html;
+        let keyId = null;
         try {
-            html = proofHtml(await page.request(OWN));
+            const proof = await page.request(OWN);
+            html = proofHtml(proof);
+            keyId = proof.key_id;
         }
         catch (err) {
             html = escapeHtml(reportFailure("load_key_check", err));
         }
-        if (load === latestLoad)
-            own.innerHTML = html;
+        if (load !== latestLoad)
+            return undefined;
+        own.innerHTML = html;
+        return keyId;
     }
     function showUnavailable() {
         latestLoad++;

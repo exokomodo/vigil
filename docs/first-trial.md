@@ -224,14 +224,16 @@ computer.
 | ☐ | The user asks again and the ally says no | The user sees the answer. The site stays blocked |
 | ☐ | **Pause.** The ally pauses the filter for 15 minutes, as below | `example.net` opens. The computer goes on reporting. Afterwards the site is blocked again |
 
-**The signing key.** The commands that the console shows for an answer or a pause need `vigilctl`, and the key as a text file
+**The signing key.** The commands that the console shows for an answer need `vigilctl`, and the key as a text file
 in place of `PATH-TO-YOUR-KEY-FILE`. If it is only in a password manager or on paper,
 [this page](./signing-key-storage.md) says how to use it from there. An ally who is out with only a phone can read a request and say
-no, but cannot say yes.
+no, but cannot say yes to it. A pause can be signed without `vigilctl`, as below.
 
-**The pause.** In the console, under **Pause a Device**, the ally chooses the computer, 15 minutes and a reason. They run
-the command that appears on the computer that has their signing key, paste everything it prints into the box, and press
-**Give This Pause**.
+**The pause.** In the console, under **Pause a Device**, the ally chooses the computer and 15 minutes, and presses **Sign This
+Pause**. On the page that opens they write a reason, enter their signing key and save the file. Back in the console they
+choose that file and press **Give This Pause**. The page cannot send the key, but **the server delivers the page**, so whoever
+runs the server could change it to keep the key. An ally who does not trust them opens **Or sign with vigilctl on your own
+computer** instead, and uses the command there.
 
 The 15 minutes run from the moment of signing, and the computer may take that long to hear of it. If you see nothing,
 choose 30 minutes.

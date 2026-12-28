@@ -182,7 +182,7 @@ All routes are registered in `build_router` in `api.rs`.
 
 | Group | Routes | Authentication |
 | --- | --- | --- |
-| Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/rules-renew`, `/operator`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
+| Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign`, `/operator`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
 | Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles`, `/api/v1/block-choices` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
 | Licences of the lists of sites | `/lists`, `/lists/gpl-3.0.txt`, `/lists/texts/{sha256}`, `/lists/compiled/{sha256}` | None, because devices get these lists without anybody signing in. Nothing about a user. A list that a moderator uploaded is not found there. The original texts and the lists are limited to 30 downloads an hour together for each source address |
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
@@ -275,7 +275,7 @@ go only to the server's log, without user content. `tests/rejected_input.rs` che
 | Response | What the policy allows |
 | --- | --- |
 | `/`, `/request/{id}`, `/operator` | Scripts, styles, images, requests and form submissions, all to this server only. No inline script or style |
-| `/key-setup`, `/rules-setup`, `/rules-renew` | Their own scripts and styles, and no requests or form submissions |
+| `/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign` | Their own scripts and styles, and no requests or form submissions |
 | `/lists` | Its style, and nothing else |
 | Everything else | Nothing |
 
@@ -355,6 +355,31 @@ enter the key. The page has the same content security policy as the one for the 
   [list of known sites](./protocol.md#unlisted-sites) is never renewed here.
 
 `web/src/renew-rules.ts` makes the rules, and is tested against `vigil-core` with the same file.
+
+### Page for signing a pause
+
+`/pause-sign` signs a [pause](#giving-a-pause) that a moderator chose in the console. It shows what the pause does and exactly
+what is signed, takes the reason and the key, and gives back a file. The moderator chooses that file in the console, which
+checks it and asks for a confirmation as for a pasted grant.
+
+- **The key stays in the browser.** The page has the content security policy of the [key setup page](#key-setup-page), sends and
+  stores nothing, and needs HTTPS. A reason that looks like it has a key in it is removed and never signed, because
+  the reason is saved in the file.
+- **Whoever runs the server controls the page** and could change it to keep keys or to sign something else. That matters more
+  here, because a pause is signed more often than rules. The console therefore offers the `vigilctl` command as well.
+- **The address has IDs only.** The console opens the page with the ID of the device, the length, the ID of the moderator and
+  the ID of their key after `#`, which a browser does not send. It does remember the address, so the name of the
+  device, the name of the person and the reason are not in it. The moderator writes the reason on the page, and the console
+  names the device and the person before it sends the pause.
+- **It signs a pause and nothing else**, for one device and for 15 minutes, 30 minutes or an hour. An address with
+  anything else in it opens no form. The time runs from the signing.
+- **It takes only the key of the moderator who is signed in to the console.** The console gives the ID of that key to the page.
+- **It opens in a new tab that has no link to the console's tab** (`rel="noopener"`), so that no script of the console can
+  reach into the page.
+
+`web/src/sign-pause.ts` makes and signs the pause, and is tested against `sign_grant` in `vigil-core` with
+`crates/vigil-server/testdata/pause_kat.json`. `web/src/signing.ts` and `web/src/signing-page.ts` are what the pages for signing
+share.
 
 ### Organizations
 
@@ -559,8 +584,9 @@ text that looks like a private key without sending or repeating it. It does not 
 
 #### Giving a pause
 
-Under **Pause a Device** a moderator gives a pause of 15 minutes, 30 minutes or an hour without a request. The console
-shows the command and checks the pasted grant as it does for a request, and sends it to
+Under **Pause a Device** a moderator gives a pause of 15 minutes, 30 minutes or an hour without a request. They sign it on
+[a page that cannot send their key](#page-for-signing-a-pause) and choose the file that it saved, or they run the command
+shown and paste what it prints. The console checks either one as it does for a request, and sends it to
 `POST /api/v1/mod/devices/{id}/grants`. Before that it asks for a confirmation, which has the end of the signed pause and
 the minutes left. It warns if a device may hear of it too late. The running approvals list only answered requests. The
 [device itself](#what-runs-on-a-device) shows every pause that runs, and it counts in the
@@ -643,7 +669,7 @@ known.
 Password managers can save and fill the moderator sign-in, and save the password of a moderator who is being registered. A signing key that they fill in there is
 [taken out](#key-setup-page). The user's sign-in code is marked
 as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
-takes a signing key (`/key-setup`, `/rules-setup` and `/rules-renew` do), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
+takes a signing key (`/key-setup`, `/rules-setup`, `/rules-renew` and `/pause-sign` do), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
 with a random topic that the page makes, shows once and drops at sign-out, or when a request shows that the session has ended. The settings for a Linux computer
 hold an enrollment token. The link that saves them as a file is made in the page, so the server gets no request for it.
 They are hidden at sign-out, when the dashboard finds that the session has ended, and when the

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sign a pause · Vigil</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <h1>Vigil</h1>
+        <p class="subtitle">Sign a pause</p>
+      </div>
+      <a href="/">Back to the console</a>
+    </div>
+  </header>
+
+  <main class="container container-narrow">
+    <div id="pause-sign-status" class="banner banner-info">
+      <div role="status">Loading…</div>
+      <div role="alert"></div>
+    </div>
+    <noscript><p class="banner banner-error">This page needs JavaScript. You can sign a pause with <code>vigilctl sign-grant</code> instead.</p></noscript>
+
+    <section class="card">
+      <h2>1. Check and sign</h2>
+      <p>Do this on your own device, not on one that Vigil protects. Sign only if you opened this page from the console yourself.</p>
+      <p>The pause is signed in this browser, and this page cannot send your key anywhere. If you do not trust the people who run this server, use <code>vigilctl</code> on your own computer instead, because they control this page.</p>
+      <form id="pause-sign-form" method="post" hidden>
+        <div id="pause-sign-steps" class="form-stack" hidden>
+          <div id="pause-sign-summary"></div>
+          <p><strong>Blocking stops, and reporting goes on.</strong> During the pause the device opens blocked websites and apps, and limits on time do not apply. Its reports, alerts and the record go on. Then the device blocks again by itself. Nobody can end the pause sooner, and neither can you.</p>
+          <p class="muted field-note">This page knows only the ID of the device. The console says whose it is, and asks you once more before it gives the pause.</p>
+          <label>Reason
+            <input id="pause-sign-reason" name="pause_reason" type="text" autocomplete="off" maxlength="200" required />
+          </label>
+          <p class="muted field-note">It is signed with the pause and goes to the device. Write nothing private.</p>
+          <details class="details-box">
+            <summary>Exactly what you sign</summary>
+            <p>The times and the ID of the pause are set when you press the button. After that, this is what you signed.</p>
+            <pre id="pause-sign-exact" class="json-box"></pre>
+          </details>
+          <label>Name of the key, for your password manager
+            <input id="pause-sign-key-name" name="username" type="text" autocomplete="username" />
+          </label>
+          <label>Your signing key
+            <input id="pause-sign-key" name="password" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required />
+          </label>
+          <button type="submit" class="btn btn-primary">Sign This Pause</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="pause-sign-result" class="card" hidden>
+      <h2 tabindex="-1">2. Save and give it</h2>
+      <p id="pause-sign-save"></p>
+      <p>The time runs already. The pause ends <strong id="pause-sign-until"></strong>.</p>
+      <p>Now go back to the tab with the console. Under <strong>Pause a Device</strong>, choose the file that you saved and press <strong>Give This Pause</strong>. The device does not pause before that.</p>
+      <p class="muted">Signed with the key <code id="pause-sign-key-id" class="key-text"></code></p>
+    </section>
+  </main>
+
+  <script type="module" src="/assets/pause-sign.js"></script>
+</body>
+</html>

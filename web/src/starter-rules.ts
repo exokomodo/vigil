@@ -2,7 +2,8 @@
 // crates/vigil-core/src/crypto.rs, which both are tested against. Nothing here sends or stores anything.
 
 import type { BlockChoice } from "./block-choices.js";
-import { KEY_PROBLEMS, KeyTextError, decodeSigningKey, publicHalf, sha256, signWithSeed } from "./key-text.js";
+import type { SignedEnvelope } from "./grant-text.js";
+import { POLICY_PREFIX, canonicalJson, signPayload } from "./signing.js";
 
 /** A starter profile, as `rules_setup` in crates/vigil-server/src/web.rs puts it in the page. */
 export interface StarterRules {
@@ -34,22 +35,6 @@ export interface SiteList {
   /** The number of sites in each category. */
   categories: Record<string, number>;
   sources: SiteListSource[];
-}
-
-export interface SignedRules {
-  payload_jcs: string;
-  moderator_key_id: string;
-  signature_ed25519: string;
-}
-
-const POLICY_PREFIX = "exokomodo-vigil:policy:v1\n";
-
-/** Canonical JSON (RFC 8785). JavaScript already writes numbers and strings, and sorts keys, as that asks for. */
-export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (typeof value !== "object" || value === null) return JSON.stringify(value);
-  const fields = Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1));
-  return `{${fields.map(([key, field]) => `${JSON.stringify(key)}:${canonicalJson(field)}`).join(",")}}`;
 }
 
 /** The ID of the person in the part of the address after `#`, which the browser does not send. */
@@ -176,29 +161,7 @@ export function firstRules(
   });
 }
 
-/** What the signature of rules covers. */
-export async function signedMessage(payload: string): Promise<Uint8Array> {
-  const encoder = new TextEncoder();
-  return new Uint8Array([...encoder.encode(POLICY_PREFIX), ...(await sha256(encoder.encode(payload)))]);
-}
-
-/** Why rules were not signed, without any part of the key. */
-export function signingProblem(err: unknown): string {
-  return err instanceof KeyTextError
-    ? KEY_PROBLEMS[err.problem]
-    : "This browser cannot work with signing keys. Update it, or use vigilctl sign-policy.";
-}
-
 /** Signs rules with a key in its text form. Throws `KeyTextError` if that is not a key. */
-export async function signRules(payload: string, keyText: string): Promise<SignedRules> {
-  const seed = await decodeSigningKey(keyText);
-  try {
-    return {
-      payload_jcs: payload,
-      moderator_key_id: (await publicHalf(seed)).keyId,
-      signature_ed25519: await signWithSeed(seed, await signedMessage(payload)),
-    };
-  } finally {
-    seed.fill(0);
-  }
+export function signRules(payload: string, keyText: string): Promise<SignedEnvelope> {
+  return signPayload(POLICY_PREFIX, payload, keyText);
 }
