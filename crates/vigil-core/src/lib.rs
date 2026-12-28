@@ -64,6 +64,8 @@ pub mod sensitive_apps;
 pub mod silence_limits;
 pub mod site_request;
 pub mod sni;
+pub mod solo_exit;
+pub mod solo_exit_count;
 pub mod starter_sites;
 pub mod tcp_relay;
 pub mod unlisted_sites;
@@ -268,6 +270,15 @@ pub use site_request::{SiteRequestError, exact_site, is_shared_domain, whole_sit
 pub use sni::{
     SniError, SniParseResult, build_test_client_hello_handshake, extract_client_hello_sni,
     extract_handshake_sni, wrap_tls_records,
+};
+pub use solo_exit::{
+    EXIT_NOTICE_DOMAIN_PREFIX, EXIT_RECEIPT_DOMAIN_PREFIX, ExitNotice, ExitReceipt, ExitStep,
+    MAX_EXIT_WAIT_DAYS, MIN_EXIT_WAIT_DAYS, SignedExitMessage, SoloExitError, exit_wait_secs,
+    sign_exit_notice, sign_exit_receipt, verify_exit_notice, verify_exit_receipt,
+};
+pub use solo_exit_count::{
+    CONFIRM_WITHIN_SECS, DECLARE_AGAIN_SECS, ExitMoment, ExitWay, LAST_DAY_SECS, SoloExit,
+    WITHOUT_SERVER_SECS,
 };
 pub use starter_sites::is_starter_site;
 pub use tcp_relay::{
