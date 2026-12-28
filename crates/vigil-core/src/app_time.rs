@@ -161,7 +161,14 @@ impl<U: Fn(&AppLimit) -> Option<LimitUsage>> Forecast<'_, U> {
         let curfews = apps
             .schedules
             .iter()
-            .filter(|curfew| targets_app(&curfew.apps, self.app_id, self.categories))
+            .filter(|curfew| {
+                targets_app(
+                    &curfew.apps,
+                    self.app_id,
+                    self.categories,
+                    self.evaluator.app_names(),
+                )
+            })
             .filter_map(|curfew| {
                 let (start, end) = (&curfew.block_start_local, &curfew.block_end_local);
                 let begins = self.next_window(&curfew.days, start, end, at)?;
@@ -172,7 +179,9 @@ impl<U: Fn(&AppLimit) -> Option<LimitUsage>> Forecast<'_, U> {
             .limits
             .iter()
             .filter(|limit| limit.mode == LimitMode::Strict)
-            .filter(|limit| limit.applies_to(self.app_id, self.categories))
+            .filter(|limit| {
+                limit.applies_to(self.app_id, self.categories, self.evaluator.app_names())
+            })
             .filter_map(|limit| {
                 let (reached, kind) = self.next_reached(limit, at)?;
                 let limit_id = limit.id.clone();
@@ -180,7 +189,7 @@ impl<U: Fn(&AppLimit) -> Option<LimitUsage>> Forecast<'_, U> {
             });
         // The first of several at the same moment, which is the one that the evaluator names.
         let first = curfews.chain(limits).min_by_key(|(begins, _)| *begins);
-        let is_denied_by_name = apps.deny.iter().any(|denied| denied.trim() == self.app_id);
+        let is_denied_by_name = self.evaluator.denies_app(self.app_id);
         if is_denied_by_name && first.as_ref().is_none_or(|(begins, _)| *begins > at) {
             return Some((at, DecisionReason::ExplicitDeny));
         }
@@ -255,13 +264,14 @@ impl<U: Fn(&AppLimit) -> Option<LimitUsage>> Forecast<'_, U> {
 
     fn a_curfew_is_unknown(&self) -> bool {
         self.utc_offset_min.is_none()
-            && self
-                .evaluator
-                .policy()
-                .apps
-                .schedules
-                .iter()
-                .any(|curfew| targets_app(&curfew.apps, self.app_id, self.categories))
+            && self.evaluator.policy().apps.schedules.iter().any(|curfew| {
+                targets_app(
+                    &curfew.apps,
+                    self.app_id,
+                    self.categories,
+                    self.evaluator.app_names(),
+                )
+            })
     }
 }
 

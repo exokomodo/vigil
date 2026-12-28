@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::content::RegistrableDomain;
 use crate::policy::AppsConfig;
+use crate::process_names::kept_by_linux;
 use crate::sensitive_apps::{
     BASELINE_BANKING_APPS, BASELINE_HEALTHCARE_APPS, BASELINE_LOCK_SCREEN_APPS,
     BASELINE_PASSWORD_MANAGERS, matches_any_pattern,
@@ -68,20 +69,33 @@ pub fn categorize_app(app: &AppId) -> (AppCategory, bool) {
 ///
 /// The two often differ, and a policy may use either. One that the policy names comes first, spelled as it
 /// is there, then one that is a known browser. Otherwise the app goes by its process.
+///
+/// A process whose long name Linux cut goes by what is left, also if the policy has the whole name, because several names
+/// there can mean it. [`AppNames::LinuxProcesses`](crate::AppNames::LinuxProcesses) compares the two. The class of a window is never cut.
 #[must_use]
 pub fn identify_app(process: &AppId, window_class: Option<&AppId>, apps: &AppsConfig) -> AppId {
-    let named = |app: &AppId| {
+    let targets = || {
         let limited = apps.limits.iter().flat_map(|limit| &limit.apps);
         let scheduled = apps.schedules.iter().flat_map(|schedule| &schedule.apps);
         limited
             .chain(scheduled)
             .chain(&apps.deny)
             .map(|target| target.trim())
+    };
+    let named = |app: &AppId| {
+        targets()
             .find(|target| target.eq_ignore_ascii_case(app.as_str()))
             .and_then(|target| AppId::try_from(target.to_owned()).ok())
     };
+    let named_and_cut = |process: &AppId| {
+        targets()
+            .filter_map(kept_by_linux)
+            .find(|kept| kept.eq_ignore_ascii_case(process.as_str()))
+            .and_then(|kept| AppId::try_from(kept).ok())
+    };
     let browser = |app: &AppId| categorize_app(app).0 == AppCategory::Browsers;
     named(process)
+        .or_else(|| named_and_cut(process))
         .or_else(|| window_class.and_then(named))
         .or_else(|| {
             window_class
@@ -454,6 +468,23 @@ mod tests {
             ("keepassxc", Some("firefox"), "firefox"),
             ("keepassxc", Some("KeePassXC"), "keepassxc"),
             ("firefox-bin", Some("firefox"), "firefox-bin"),
+        ] {
+            assert_eq!(
+                found(process, class, &apps),
+                expected,
+                "{process} {class:?}"
+            );
+        }
+        apps.deny.push("Gnome-Calculator".to_owned());
+        for (process, class, expected) in [
+            (
+                "gnome-calculato",
+                Some("org.gnome.Calculator"),
+                "Gnome-Calculato",
+            ),
+            ("gnome-calculat", None, "gnome-calculat"),
+            // A class is never cut.
+            ("other", Some("gnome-calculato"), "other"),
         ] {
             assert_eq!(
                 found(process, class, &apps),

@@ -3,10 +3,8 @@
 //! Without them a person loses their whole session and everything open in it, cannot sign in or unlock the screen, or
 //! cannot use the computer at all because their screen reader is gone. So a wrong name in a limit must not reach them.
 
+use crate::process_names::cut_by_linux;
 use crate::sensitive_apps::BASELINE_LOCK_SCREEN_APPS;
-
-/// Longest process name that Linux keeps in `/proc/<pid>/comm`, in bytes. A longer one is cut there.
-const LINUX_PROCESS_NAME_LEN: usize = 15;
 
 /// Desktops, window managers and what draws for them.
 const DESKTOPS: &[&str] = &[
@@ -260,19 +258,12 @@ pub(crate) fn is_name_of(name: &str, listed: &str) -> bool {
 
 /// Whether `name` is `listed`, or what Linux keeps of it.
 fn is_kept_from(name: &str, listed: &str) -> bool {
-    name == listed || Some(name) == cut_by_linux(listed)
+    name == listed || Some(name.as_bytes()) == cut_by_linux(listed)
 }
 
 /// NixOS puts a script in the place of many programs and starts the program itself under this name.
 fn wrapped_by_nixos(name: &str) -> String {
     format!(".{name}-wrapped")
-}
-
-/// What Linux keeps of a name that is too long for it.
-fn cut_by_linux(name: &str) -> Option<&str> {
-    (name.len() > LINUX_PROCESS_NAME_LEN)
-        .then(|| name.get(..LINUX_PROCESS_NAME_LEN))
-        .flatten()
 }
 
 #[cfg(test)]

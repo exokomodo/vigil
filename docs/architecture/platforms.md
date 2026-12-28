@@ -487,6 +487,22 @@ enforced](./protocol.md#whether-app-limits-are-enforced) (`limit_watch.rs`):
   `fail_closed_on_clock_tamper` a limit reached then is reported only once the server has confirmed the time, and
   blocked hours that passed meanwhile are not reported.
 
+### Names of apps on Linux
+
+The daemon knows an app by the name of its process and by the class of its window. Linux keeps only the first 15 bytes of the
+name of a process. So a rule for `gnome-calculator` also means a process that is called `gnome-calculato`, and a rule for
+`gnome-calculato` goes on working. `AppNames::means` in `crates/vigil-core/src/process_names.rs` decides this for `apps.deny`,
+limits, curfews and `allow_app` grants. A shorter name has to be the same.
+
+- **Programs whose names begin with the same 15 bytes are one app** to Vigil, because nothing that it reads tells them apart. A
+  rule or a grant for one of them applies to them all.
+- **If one of them is a program that Vigil never closes, none is closed.** When it is in front, the ally hears `refused`. If it has a name
+  that many programs share, such as `wine64-preloader`, a denied app with the same beginning stays open too, and no report says so.
+- The class of a window is never cut, so it has to be the same as in the rule.
+- Reports about time use the cut name. Those about [a denied app](#denied-apps-on-linux) use the name in the rules.
+
+On a phone the whole name counts: `com.example.bet` and `com.example.bets` are two apps.
+
 ### Closing apps on Linux
 
 If a strict limit or a curfew denies the app in front, the daemon asks its window to close, and 10 seconds later orders
@@ -533,7 +549,8 @@ With [`apps.close_denied`](./protocol.md#closing-denied-apps) an app in `apps.de
 at every hour: it closes at once when it is opened, after a notice if it runs already, and again each time it is opened. An
 `allow_app` grant or a pause keeps it open. Without the field nothing closes for the list.
 
-- **Which app is meant** is one rule for the whole daemon, `closes_denied_app` in `crates/vigil-core/src/close_denied.rs`.
+- **Which app is meant** is one rule for the whole daemon, `closes_denied_app` in `crates/vigil-core/src/close_denied.rs`. [Long names](#names-of-apps-on-linux)
+  are compared as Linux cuts them.
 - **Names that must not be closed** are not closed, whatever was signed. The device looks at them itself. If the list has one,
   the ally hears `refused` for `apps.deny` at once, and the limits are never shown as enforced as a whole.
 - **The ally hears of each such app** that was open, also if it ran already when the rules arrived, and what became of it

@@ -21,6 +21,7 @@ use crate::input_check::validate_sha256_hex;
 use crate::interrupts::Interrupts;
 use crate::list_sources::is_help_site;
 use crate::offline_opening::RunningOpening;
+use crate::process_names::AppNames;
 use crate::unlisted_sites::{
     PageHost, UnlistedSites, decide_unopened, helper_page, is_learning, section_that_is_there,
     why_open,
@@ -352,10 +353,10 @@ impl AppLimit {
             || self.cool_down_minutes.is_some()
     }
 
-    /// Whether this limit covers `app_id` or one of `app_categories`.
+    /// Whether this limit covers `app_id` or one of `app_categories`, on a device that knows its apps by `names`.
     #[must_use]
-    pub fn applies_to(&self, app_id: &str, app_categories: &[&str]) -> bool {
-        targets_app(&self.apps, app_id, app_categories)
+    pub fn applies_to(&self, app_id: &str, app_categories: &[&str], names: AppNames) -> bool {
+        targets_app(&self.apps, app_id, app_categories, names)
     }
 
     /// Whether time on websites of `category` counts toward the daily budget, seen in the browser `browser_id`. It
@@ -363,11 +364,16 @@ impl AppLimit {
     /// the device cannot tell has the ID [`UNNAMED_BROWSER_APP_ID`](crate::UNNAMED_BROWSER_APP_ID), so
     /// `category:browsers` covers it and the ID of one browser does not.
     #[must_use]
-    pub fn counts_websites(&self, browser_id: &str, category: AppCategory) -> bool {
+    pub fn counts_websites(
+        &self,
+        browser_id: &str,
+        category: AppCategory,
+        names: AppNames,
+    ) -> bool {
         self.include_websites
             && self.daily_budget_minutes.is_some()
-            && targets_app(&self.apps, "", &[category.as_str()])
-            && !self.applies_to(browser_id, &[AppCategory::Browsers.as_str()])
+            && targets_app(&self.apps, "", &[category.as_str()], names)
+            && !self.applies_to(browser_id, &[AppCategory::Browsers.as_str()], names)
     }
 
     fn budget_is_used_up(&self, usage: LimitUsage) -> bool {
@@ -735,11 +741,12 @@ impl UnlockGrant {
         app_id: &str,
         device_id: Option<&str>,
         trusted_now: u64,
+        names: AppNames,
     ) -> bool {
         self.is_active_at(device_id, trusted_now)
             && match &self.scope {
                 GrantScope::PauseFiltering | GrantScope::CaptivePortalBypass => true,
-                GrantScope::AllowApp(allowed_app) => allowed_app.trim() == app_id,
+                GrantScope::AllowApp(allowed_app) => names.means(allowed_app, app_id),
                 GrantScope::AllowDomain(_) | GrantScope::TravelWindow | GrantScope::Unenroll => {
                     false
                 }
@@ -920,7 +927,7 @@ pub struct PolicyEvaluator {
     allow_domains: Vec<String>,
     deny_domains: Vec<String>,
     deny_categories: BTreeSet<String>,
-    deny_apps: BTreeSet<String>,
+    app_names: AppNames,
     /// The list that [`PolicyBundle::known_sites_list`] names. `None` while there is none that matches.
     known_sites: Option<Arc<Blocklist>>,
 }
@@ -947,12 +954,6 @@ impl PolicyEvaluator {
             .iter()
             .map(|c| c.trim().to_ascii_lowercase())
             .collect();
-        let deny_apps = policy
-            .apps
-            .deny
-            .iter()
-            .map(|a| a.trim().to_owned())
-            .collect();
 
         Self {
             policy,
@@ -961,7 +962,7 @@ impl PolicyEvaluator {
             allow_domains,
             deny_domains,
             deny_categories,
-            deny_apps,
+            app_names: AppNames::default(),
             known_sites: None,
         }
     }
@@ -985,6 +986,24 @@ impl PolicyEvaluator {
 
     pub(crate) fn known_sites(&self) -> Option<&Blocklist> {
         self.known_sites.as_deref()
+    }
+
+    /// Compare the apps with the rules as `names` says. Without this, only whole names count.
+    #[must_use]
+    pub const fn with_app_names(mut self, names: AppNames) -> Self {
+        self.app_names = names;
+        self
+    }
+
+    /// How this evaluator compares apps with the rules.
+    pub(crate) const fn app_names(&self) -> AppNames {
+        self.app_names
+    }
+
+    /// Whether `apps.deny` names `app_id`.
+    pub(crate) fn denies_app(&self, app_id: &str) -> bool {
+        let mut denied = self.policy.apps.deny.iter();
+        denied.any(|name| self.app_names.means(name, app_id))
     }
 
     /// Attach active Moderator-signed [`UnlockGrant`]s to this evaluator.
@@ -1360,7 +1379,7 @@ impl PolicyEvaluator {
         }
 
         for schedule in &self.policy.apps.schedules {
-            if !schedule_applies_to_app(schedule, trimmed_app, app_categories) {
+            if !targets_app(&schedule.apps, trimmed_app, app_categories, self.app_names) {
                 continue;
             }
             if fail_closed {
@@ -1377,7 +1396,7 @@ impl PolicyEvaluator {
 
         let mut soft = None;
         for limit in &self.policy.apps.limits {
-            if !limit.applies_to(trimmed_app, app_categories) {
+            if !limit.applies_to(trimmed_app, app_categories, self.app_names) {
                 continue;
             }
             if fail_closed {
@@ -1398,7 +1417,7 @@ impl PolicyEvaluator {
             }
         }
 
-        if self.deny_apps.contains(trimmed_app) {
+        if self.denies_app(trimmed_app) {
             return Decision::Deny(DecisionReason::ExplicitDeny);
         }
         Decision::Allow(soft.unwrap_or(DecisionReason::DefaultAllow))
@@ -1417,7 +1436,7 @@ impl PolicyEvaluator {
     ) -> Decision {
         let limits = || {
             let limits = self.policy.apps.limits.iter();
-            limits.filter(|limit| limit.counts_websites(browser_id, category))
+            limits.filter(|limit| limit.counts_websites(browser_id, category, self.app_names))
         };
         if clock.is_tampered() && self.policy.enforcement.fail_closed_on_clock_tamper {
             return if limits().next().is_some() {
@@ -1495,11 +1514,13 @@ impl PolicyEvaluator {
     pub fn strict_rule_for(&self, app_id: &str, app_categories: &[&str]) -> Option<&str> {
         let apps = &self.policy.apps;
         let mut curfews = apps.schedules.iter();
-        let curfew = curfews.find(|curfew| targets_app(&curfew.apps, app_id, app_categories));
+        let curfew = curfews
+            .find(|curfew| targets_app(&curfew.apps, app_id, app_categories, self.app_names));
         let mut limits = apps.limits.iter();
         curfew.map(|curfew| curfew.id.as_str()).or_else(|| {
             let limit = limits.find(|limit| {
-                limit.mode == LimitMode::Strict && limit.applies_to(app_id, app_categories)
+                limit.mode == LimitMode::Strict
+                    && limit.applies_to(app_id, app_categories, self.app_names)
             });
             limit.map(|limit| limit.id.as_str())
         })
@@ -1518,7 +1539,7 @@ impl PolicyEvaluator {
         self.grants.iter().filter(move |grant| {
             permitted
                 && grant.is_active_at(self.policy.device_id.as_deref(), clock.trusted_now())
-                && matches!(&grant.scope, GrantScope::AllowApp(app) if app.trim() == app_id)
+                && matches!(&grant.scope, GrantScope::AllowApp(app) if self.app_names.means(app, &app_id))
         })
     }
 
@@ -1535,7 +1556,12 @@ impl PolicyEvaluator {
         trusted_now: u64,
     ) -> impl Iterator<Item = &UnlockGrant> {
         self.grants.iter().filter(move |grant| {
-            grant.opens_app_at(app_id, self.policy.device_id.as_deref(), trusted_now)
+            grant.opens_app_at(
+                app_id,
+                self.policy.device_id.as_deref(),
+                trusted_now,
+                self.app_names,
+            )
         })
     }
 }
@@ -1567,11 +1593,12 @@ pub(crate) fn domain_matches_pattern(domain: &str, pattern: &str) -> bool {
     }
 }
 
-fn schedule_applies_to_app(schedule: &AppSchedule, app_id: &str, app_categories: &[&str]) -> bool {
-    targets_app(&schedule.apps, app_id, app_categories)
-}
-
-pub(crate) fn targets_app(targets: &[String], app_id: &str, app_categories: &[&str]) -> bool {
+pub(crate) fn targets_app(
+    targets: &[String],
+    app_id: &str,
+    app_categories: &[&str],
+    names: AppNames,
+) -> bool {
     for target in targets {
         let trimmed = target.trim();
         if let Some(cat) = trimmed.strip_prefix("category:") {
@@ -1582,7 +1609,7 @@ pub(crate) fn targets_app(targets: &[String], app_id: &str, app_categories: &[&s
             {
                 return true;
             }
-        } else if trimmed == app_id {
+        } else if names.means(trimmed, app_id) {
             return true;
         }
     }
@@ -1659,6 +1686,73 @@ pub(crate) fn parse_hh_mm(input: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_that_linux_cut_is_meant_only_where_the_caller_says_so() {
+        const FULL: &str = "gnome-calculator";
+        const CUT: &str = "gnome-calculato";
+        let limit = || {
+            let limit = serde_json::json!({
+                "id": "sums", "apps": [FULL], "blocked_schedules": [{
+                    "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+                    "block_start_local": "00:00", "block_end_local": "23:59",
+                }],
+            });
+            serde_json::from_value::<AppLimit>(limit).expect("limit")
+        };
+        let curfew = || {
+            let curfew = serde_json::json!({
+                "id": "night", "apps": [FULL], "timezone": "UTC",
+                "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+                "block_start_local": "00:00", "block_end_local": "23:59",
+            });
+            serde_json::from_value::<AppSchedule>(curfew).expect("curfew")
+        };
+        let mut rules = [sample_policy(), sample_policy(), sample_policy()];
+        for policy in &mut rules {
+            policy.apps = AppsConfig::default();
+        }
+        rules[0].apps.deny = vec![FULL.to_owned()];
+        rules[1].apps.limits = vec![limit()];
+        rules[2].apps.schedules = vec![curfew()];
+        let clock = ClockHealth::Verified {
+            trusted_now: sample_policy().not_before + 60,
+        };
+        let noon = Some(LocalTimeContext {
+            weekday: Weekday::Tue,
+            hour: 12,
+            minute: 0,
+        });
+        let grant = |app: &str| UnlockGrant {
+            grant_id: "grt".to_owned(),
+            device_id: sample_policy().device_id.unwrap_or_default(),
+            scope: GrantScope::AllowApp(app.to_owned()),
+            reason: String::new(),
+            issued_by_moderator_id: "mod".to_owned(),
+            not_before: 0,
+            expires_at: u64::MAX,
+            single_use: false,
+        };
+        for policy in rules {
+            let whole = PolicyEvaluator::new(policy.clone());
+            let linux = whole.clone().with_app_names(AppNames::LinuxProcesses);
+            assert!(whole.evaluate_app(FULL, &[], clock, noon).is_denied());
+            assert!(!whole.evaluate_app(CUT, &[], clock, noon).is_denied());
+            assert!(linux.evaluate_app(CUT, &[], clock, noon).is_denied());
+            for (name, opens) in [(FULL, true), (CUT, true), ("gnome-calendar-x", false)] {
+                let granted = linux.clone().with_grants(vec![grant(name)]);
+                let decision = granted.evaluate_app(CUT, &[], clock, noon);
+                assert_eq!(decision.is_allowed(), opens, "{name}");
+                assert_eq!(
+                    granted.active_app_grants(CUT, clock).count(),
+                    usize::from(opens)
+                );
+            }
+            // On a phone the two are different apps.
+            let other = whole.with_grants(vec![grant(FULL)]);
+            assert_eq!(other.active_app_grants(CUT, clock).count(), 0);
+        }
+    }
 
     #[test]
     fn only_a_digest_that_is_needed_is_fetched() {
@@ -2276,14 +2370,14 @@ mod tests {
         let old =
             r#"{"id":"video","apps":["category:video"],"daily_budget_minutes":60,"mode":"soft"}"#;
         let limit: AppLimit = serde_json::from_str(old).expect("limit");
-        assert!(!limit.counts_websites("firefox", AppCategory::Video));
+        assert!(!limit.counts_websites("firefox", AppCategory::Video, AppNames::Whole));
         assert_eq!(serde_json::to_string(&limit).expect("json"), old);
 
         let new = AppLimit {
             include_websites: true,
             ..limit
         };
-        assert!(new.counts_websites("firefox", AppCategory::Video));
+        assert!(new.counts_websites("firefox", AppCategory::Video, AppNames::Whole));
         let written = serde_json::to_string(&new).expect("json");
         assert!(written.contains(r#""include_websites":true"#), "{written}");
     }
@@ -2303,7 +2397,7 @@ mod tests {
             };
             let unnamed = crate::UNNAMED_BROWSER_APP_ID;
             assert_eq!(
-                limit.counts_websites(unnamed, AppCategory::Video),
+                limit.counts_websites(unnamed, AppCategory::Video, AppNames::Whole),
                 on_top,
                 "{apps:?}"
             );

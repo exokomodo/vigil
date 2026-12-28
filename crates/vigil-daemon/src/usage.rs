@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use vigil_core::{AppId, is_account_of_a_person};
+use vigil_core::{AppId, app_id_text, is_account_of_a_person};
 
 use crate::held_process::{FrontProcess, may_have_started};
 
@@ -475,18 +475,7 @@ fn parse_window_class(text: &str) -> Option<AppId> {
 
 /// An app ID made of a process name or a window class. Characters that an app ID cannot hold become `_`.
 fn app_id_from_name(name: &str) -> Option<AppId> {
-    let id: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || "-_+!.".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    AppId::try_from(id).ok()
+    AppId::try_from(app_id_text(name)).ok()
 }
 
 #[cfg(test)]

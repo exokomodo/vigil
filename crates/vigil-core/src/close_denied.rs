@@ -6,6 +6,7 @@
 
 use crate::never_closed::{is_name_of, is_never_closed};
 use crate::policy::AppsConfig;
+use crate::process_names::AppNames;
 use crate::usage::{AppCategory, AppId};
 use crate::usage_collect::categorize_app;
 
@@ -133,14 +134,33 @@ pub fn check_close_denied(apps: &AppsConfig) -> Result<(), CloseDeniedError> {
     Ok(())
 }
 
-/// Whether a device has to close `app` because `apps` denies it by name. The one rule for that, whatever looks at it.
+/// Whether a Linux computer has to close `app` because `apps` denies it by name. The one rule for that, whatever looks
+/// at it.
 ///
 /// It is false for a name that must not be closed, also if a signed policy asks for it. [`check_close_denied`] says that
 /// there is one.
 #[must_use]
 pub fn closes_denied_app(apps: &AppsConfig, app: &str) -> bool {
+    denied_name_to_close(apps, app).is_some()
+}
+
+/// The name in `apps.deny` for which a Linux computer has to close `app`, as the ally wrote it.
+///
+/// Linux can cut the names of two programs to the same one. If the other is a program that is never closed, this still
+/// has the name, and whoever closes the process refuses it. So the ally hears that the app stays open.
+#[must_use]
+pub fn denied_name_to_close<'a>(apps: &'a AppsConfig, app: &str) -> Option<&'a str> {
     let app = app.trim();
-    names_to_close(apps).any(|name| name == app) && !is_never_closed(app) && !is_shared_name(app)
+    let may_close = |name: &&str| !is_never_closed(name) && !is_shared_name(name);
+    let meant = |name: &&str| AppNames::LinuxProcesses.means(name, app);
+    let mut names = names_to_close(apps).filter(may_close).filter(meant);
+    let first = names.next().filter(|_| !is_shared_name(app))?;
+    // One that is written out counts before one that Linux cuts.
+    Some(
+        names
+            .find(|name| *name == app && first != app)
+            .unwrap_or(first),
+    )
 }
 
 /// Whether `apps` denies an app by name and says that denied apps are closed.
@@ -204,6 +224,28 @@ mod tests {
         policy.apps.deny = names.iter().map(|name| (*name).to_owned()).collect();
         policy.apps.close_denied = close_denied;
         policy
+    }
+
+    #[test]
+    fn a_name_that_linux_cuts_closes_the_app_and_keeps_its_spelling() {
+        let named = |deny: &[&str], app: &str| {
+            let policy = denying(deny, true);
+            denied_name_to_close(&policy.apps, app).map(str::to_owned)
+        };
+        let cut = "gnome-calculato";
+        assert_eq!(
+            named(&["gnome-calculator"], cut).as_deref(),
+            Some("gnome-calculator")
+        );
+        assert_eq!(named(&[cut], cut).as_deref(), Some(cut));
+        assert_eq!(named(&["gnome-calculator", cut], cut).as_deref(), Some(cut));
+        assert_eq!(named(&["gnome-calculator"], "gnome-calculat"), None);
+        // Linux keeps the same of this name as of one that many programs have.
+        assert_eq!(named(&["wine64-preloaded-game"], "wine64-preloade"), None);
+        // The rule means the program, and whoever would end the process sees that it can be one that has to stay.
+        let portal = "xdg-desktop-por";
+        assert!(named(&["xdg-desktop-portrait"], portal).is_some());
+        assert!(is_never_closed(portal));
     }
 
     #[test]

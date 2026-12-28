@@ -17,9 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use vigil_core::{
-    AppCategory, AppId, AppLimit, AppsConfig, CloseOrder, CloserAnswer, DENIED_APPS_RULE, Decision,
-    DecisionReason, LimitKind, LimitMode, LimitProblemReason, categorize_app, check_close_denied,
-    closes_any_denied_app, closes_denied_app,
+    AppCategory, AppId, AppLimit, AppNames, AppsConfig, CloseOrder, CloserAnswer, DENIED_APPS_RULE,
+    Decision, DecisionReason, LimitKind, LimitMode, LimitProblemReason, categorize_app,
+    check_close_denied, closes_any_denied_app, closes_denied_app, kept_by_linux,
 };
 
 use crate::held_process::FrontProcess;
@@ -253,9 +253,14 @@ impl AppClosing {
         let curfews = apps.schedules.iter().flat_map(|curfew| &curfew.apps);
         let by_name = apps.deny.iter().filter(|app| closes_denied_app(apps, app));
         let targets = limits.chain(curfews).chain(by_name);
-        let targets = targets.map(|app| app.trim().to_owned());
-        self.named.extend(targets);
-        self.named.extend(granted.map(|app| app.trim().to_owned()));
+        let mut note_name = |name: &str| {
+            let name = name.trim();
+            self.named.insert(name.to_owned());
+            // A process with a long name goes by this one.
+            self.named.extend(kept_by_linux(name));
+        };
+        targets.for_each(|name| note_name(name));
+        granted.for_each(note_name);
         let before = std::mem::take(&mut self.denied_since);
         let denied = self.named.iter().filter(|name| {
             let category = name.strip_prefix(CATEGORY);
@@ -585,9 +590,11 @@ impl AppClosing {
     /// When an app that `limit` covers was last in front, or may have been.
     fn last_seen(&self, limit: &AppLimit) -> u64 {
         let seen = self.seen_in_front.iter();
-        seen.filter(|(app, (category, _))| limit.applies_to(app, &[category.as_str()]))
-            .map(|(_, (_, at))| *at)
-            .fold(self.blind_until, u64::max)
+        seen.filter(|(app, (category, _))| {
+            limit.applies_to(app, &[category.as_str()], AppNames::LinuxProcesses)
+        })
+        .map(|(_, (_, at))| *at)
+        .fold(self.blind_until, u64::max)
     }
 }
 

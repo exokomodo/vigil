@@ -424,7 +424,7 @@ issuing moderator, a scope, a reason, `not_before`, `expires_at` and `single_use
 | Scope | Effect in code |
 | --- | --- |
 | `allow_domain` | Allows one domain pattern |
-| `allow_app` | Lifts the deny list, the curfews and the limits for one app, named by its exact ID. A limit on time on websites stays. Only the Linux daemon [reads it](./platforms.md#closing-apps-on-linux) |
+| `allow_app` | Lifts the deny list, the curfews and the limits for one app, named by its exact ID. On Linux a [long name is cut](./platforms.md#names-of-apps-on-linux). A limit on time on websites stays. Only the Linux daemon [reads it](./platforms.md#closing-apps-on-linux) |
 | `captive_portal_bypass` | Allows all domains while active |
 | `pause_filtering` | Allows all domains while active |
 | `travel_window` | Raises the grace of the [dead-man's switch](./server.md#dead-mans-switch) on the server to 24 hours |

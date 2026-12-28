@@ -22,8 +22,8 @@ use uuid::Uuid;
 use vigil_core::usage::{MAX_USAGE_AGE_DAYS, local_day};
 use vigil_core::usage_collect::{categorize_app, identify_app};
 use vigil_core::{
-    Anchored, AnswerRecord, AnswerTaken, AppCategory, AppId, AppLimit, AppTimeLeft, AppsConfig,
-    BrowserProblem, CategoryReport, Challenge, ClockHealth, CloseOrder, CloserAnswer,
+    Anchored, AnswerRecord, AnswerTaken, AppCategory, AppId, AppLimit, AppNames, AppTimeLeft,
+    AppsConfig, BrowserProblem, CategoryReport, Challenge, ClockHealth, CloseOrder, CloserAnswer,
     ContentAnalysisState, CryptoError, DENIED_APPS_RULE, Decision, DecisionReason, DeviceClock,
     DeviceKeypair, EnrollmentAnswer, EnrollmentError, EnrollmentRequest, GrantRefusal, GrantScope,
     GrantUse, GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse, JournalRecord,
@@ -32,8 +32,8 @@ use vigil_core::{
     ReleaseKeyHolders, ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters,
     TelemetryEvent, TelemetrySeverity, UnlockGrant, UsageAggregator, UsageReport, UseReports,
     VerifiedHeartbeatAnswer, VerifiedPolicy, check_device_grant, check_release_holders,
-    closes_denied_app, device_short_id, heartbeat_may_be_recorded, records_use,
-    sign_device_request, sign_heartbeat, verify_heartbeat_answer, verify_policy,
+    closes_denied_app, denied_name_to_close, device_short_id, heartbeat_may_be_recorded,
+    records_use, sign_device_request, sign_heartbeat, verify_heartbeat_answer, verify_policy,
     verify_policy_with_unlisted_sites,
 };
 
@@ -1342,10 +1342,18 @@ impl DaemonAgent {
         policy.is_some_and(|policy| closes_denied_app(&policy.apps, app.as_str()))
     }
 
+    /// `app` as the ally named it, if the policy says to close it for that.
+    fn denied_as(&self, app: &AppId) -> Option<AppId> {
+        let apps = &self.active_policy.as_ref()?.apps;
+        let name = denied_name_to_close(apps, app.as_str())?;
+        // A name that no app ID can hold is reported as the device knows the app.
+        Some(AppId::try_from(name.to_owned()).unwrap_or_else(|_| app.clone()))
+    }
+
     /// Count that `app` was closed, if the policy denies it by name. It does not matter which rule closed it.
     fn count_closed(&mut self, app: &AppId) {
-        if self.closes_by_name(app) {
-            self.denied_apps.note_closed(app);
+        if let Some(app) = self.denied_as(app) {
+            self.denied_apps.note_closed(&app);
             self.usage_unsaved = true;
         }
     }
@@ -1357,8 +1365,8 @@ impl DaemonAgent {
         order: Option<&CloseOrder>,
         problem: LimitProblemReason,
     ) {
-        if self.closes_by_name(app) {
-            self.denied_apps.note_not_closed(app, order, problem);
+        if let Some(app) = self.denied_as(app) {
+            self.denied_apps.note_not_closed(&app, order, problem);
             self.usage_unsaved = true;
         }
     }
@@ -1766,13 +1774,15 @@ impl DaemonAgent {
             let stays = matches!(verdict, Verdict::RanBefore | Verdict::FirstInFront);
             if stays && !denied.has_opened {
                 ran_on.push(limit_id);
-                if closes_denied_app(&evaluator.policy().apps, app.as_str()) {
+                if let Some(app) = self.denied_as(app) {
                     let order = of_app.and_then(|(_, (front, _))| front.order.as_ref());
                     denied_ran_on = Some((app, order));
                 }
             }
         }
-        self.usage_unsaved |= self.denied_apps.note_ran_on(denied_ran_on);
+        self.usage_unsaved |= self
+            .denied_apps
+            .note_ran_on(denied_ran_on.as_ref().map(|(app, order)| (app, *order)));
         self.limit_watch
             .note_denied(ran_on.iter().map(String::as_str));
         self.follow_notices(&evaluator, &single_use, in_front, !sample.idle, at);
@@ -1874,7 +1884,9 @@ impl DaemonAgent {
             .apps
             .deny
             .retain(|name| closes_denied_app(&apps, name));
-        let evaluator = PolicyEvaluator::new(policy).with_grants(self.active_grants.clone());
+        let evaluator = PolicyEvaluator::new(policy)
+            .with_app_names(AppNames::LinuxProcesses)
+            .with_grants(self.active_grants.clone());
         let uses = self.dns_proxy.grant_ledger().uses().borrow().clone();
 
         let front = in_front.map(|(_, (front, _))| front);
@@ -2351,9 +2363,10 @@ impl DaemonAgent {
             .unwrap_or_else(|| default_placeholder_policy(&self.device_id));
         let (single_use, others): (Vec<_>, Vec<_>) =
             self.active_grants.iter().cloned().partition(records_use);
+        let rules = |policy| PolicyEvaluator::new(policy).with_app_names(AppNames::LinuxProcesses);
         (
-            PolicyEvaluator::new(policy.clone()).with_grants(others),
-            PolicyEvaluator::new(policy).with_grants(single_use),
+            rules(policy.clone()).with_grants(others),
+            rules(policy).with_grants(single_use),
         )
     }
 
