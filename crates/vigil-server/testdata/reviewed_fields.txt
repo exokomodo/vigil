@@ -459,6 +459,8 @@ field AnalysisGap.state: String
 field AndroidEvent.class: String
 field AndroidEvent.package: String
 field AnswerKeyCheckReq.signature: String
+field AnswerNews.answered: Vec<String>
+field AnswerNews.awaited: Vec<String>
 field AnswerSuggestionReq::Declined.reason: String
 field AntiBypassConfig.allowed_vpn_endpoints: Vec<String>
 field AppBlockStatus.device_id: String
@@ -1126,6 +1128,7 @@ field SettleJournalUploadResponse.journal: String
 field SetupClosure.closed_by: String
 field SetupClosure.closed_by_name: String
 field SharedDomains.domains: Vec<String>
+field ShowAccessRequestsRequest.awaited: Option<Vec<String>>
 field ShownRequest.id: String
 field SignReviewReq.note: Option<String>
 field SignReviewReq.to: String

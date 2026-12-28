@@ -25,7 +25,9 @@ class VigilRequestsTest {
     private val ally = TestAlly()
     private val events = VigilEventQueue(TestPreferences()) { facts.wall }
     private val file by lazy { File(folder.root, "request.json") }
+    private val awaited by lazy { File(folder.root, "awaited-answers.json") }
     private val logged = mutableListOf<String>()
+    private val told = mutableListOf<JSONObject>()
     private lateinit var client: VigilDeviceClient
     private lateinit var requests: VigilRequests
 
@@ -62,7 +64,15 @@ class VigilRequestsTest {
     }
 
     private fun newRequests() =
-        VigilRequests(VigilStateStore(file), { path, body -> client.sendSigned(path, body) }) { logged += it }
+        VigilRequests(
+            VigilStateStore(file),
+            VigilStateStore(awaited),
+            { path, body -> client.sendSigned(path, body) },
+            { told += it },
+        ) { logged += it }
+
+    /** What the user was told since the last call. */
+    private fun news(): List<VigilAnswer?> = told.map(::answerOf).also { told.clear() }
 
     private fun site(address: String = "https://denied.test/page") = JSONObject().put("kind", "site").put("address", address)
 
@@ -137,6 +147,90 @@ class VigilRequestsTest {
     }
 
     @Test
+    fun `the user is told once of each answer, also after a restart, and of a yes only with its grant`() {
+        assertFalse(requests.isAwaiting())
+        askAndSend()
+        assertTrue(requests.isAwaiting())
+        requests.refresh()
+        assertEquals(emptyList<VigilAnswer>(), news())
+
+        restart()
+        client.run()
+        assertTrue(requests.isAwaiting())
+        approve(ally.grant("grt_1", secs = 600), "grt_1")
+        // Nothing is open yet.
+        assertEquals(emptyList<VigilAnswer>(), news())
+        assertTrue(requests.isAwaiting())
+        client.run()
+        requests.refresh()
+        assertEquals(listOf(VigilAnswer.YES), news())
+        assertFalse(requests.isAwaiting())
+        requests.refresh()
+        restart()
+        client.run()
+        requests.refresh()
+        facts.pass(610)
+        requests.refresh()
+        assertEquals(emptyList<VigilAnswer>(), news())
+
+        for ((status, answer) in listOf("denied" to VigilAnswer.NO, "expired" to VigilAnswer.NONE)) {
+            askAndSend()
+            server.requests[0].put("status", status)
+            requests.refresh()
+            requests.refresh()
+            assertEquals(listOf(answer), news())
+        }
+    }
+
+    @Test
+    fun `the user is told of a yes that came too late`() {
+        askAndSend()
+        server.requests[0].put("status", "approved").put("grant_id", "grt_1").put("approved_until", Kat.now + 600)
+        facts.pass(610)
+        requests.refresh()
+        assertEquals(listOf(VigilAnswer.YES_AND_OVER), news())
+    }
+
+    @Test
+    fun `without a list nobody is told anything, and the phone goes on waiting`() {
+        // The request arrives, and the server does not list it right after that.
+        server.next += {
+            server.send("", REQUESTS_PATH, emptyMap(), sent().last().body.toString().toByteArray())
+                .also { server.next += { VigilReply.Answer(500, "") } }
+        }
+        askAndSend()
+        restart()
+        client.run()
+        assertTrue(requests.isAwaiting())
+        server.requests[0].put("status", "denied")
+        server.next += { VigilReply.NotConnected("test") }
+        requests.refresh()
+        assertEquals(emptyList<VigilAnswer>(), news())
+        assertTrue(requests.isAwaiting())
+        requests.refresh()
+        assertEquals(listOf(VigilAnswer.NO), news())
+    }
+
+    @Test
+    fun `what waits for an answer is kept as IDs only, and a damaged file is replaced`() {
+        askAndSend()
+        assertEquals("""{"awaited":["req_1"]}""", awaited.readText())
+        awaited.writeText("not json")
+        requests = newRequests()
+        assertFalse(requests.isAwaiting())
+        requests.refresh()
+        assertTrue(requests.isAwaiting())
+        server.requests[0].put("status", "denied")
+        requests.refresh()
+        assertEquals(listOf(VigilAnswer.NO), news())
+
+        askAndSend()
+        requests.end()
+        assertFalse(requests.isAwaiting())
+        assertFalse("req_" in awaited.readText())
+    }
+
+    @Test
     fun `what cannot be asked is refused before anything is saved or sent`() {
         for ((askedFor, reason, code) in listOf(
             Triple(site(), " ", "no_reason"),
@@ -158,12 +252,15 @@ class VigilRequestsTest {
         server.next += { VigilReply.NotConnected("test") }
         askAndSend()
         assertEquals("not_reached", requests.shown().waiting?.result)
+        server.next += { VigilReply.NotConnected("test") }
+        assertFalse(requests.sendWaiting(byItself = true))
         assertTrue(requests.shown().waiting!!.triesAgain)
         restart()
         client.run()
         server.received.clear()
         assertEquals("not_reached", requests.shown().waiting?.result)
-        repeat(2) { requests.sendWaiting(byItself = true) }
+        // Once, so that only one heartbeat follows.
+        assertEquals(listOf(true, false), List(2) { requests.sendWaiting(byItself = true) })
         assertEquals(1, sent().size)
         assertEquals(REASON, sent().single().body.getString("user_reason"))
         assertNull(requests.shown().waiting)
@@ -321,7 +418,7 @@ class VigilRequestsTest {
 
     @Test
     fun `a phone that is not enrolled sends nothing and keeps the request`() {
-        val fresh = VigilRequests(VigilStateStore(file), { _, _ -> null }) { }
+        val fresh = VigilRequests(VigilStateStore(file), VigilStateStore(awaited), { _, _ -> null }, { told += it }) { }
         fresh.ask(site(), 3_600, REASON)
         fresh.sendWaiting(byItself = false)
         assertNotNull(fresh.shown().waiting)

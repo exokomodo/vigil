@@ -400,8 +400,10 @@ char *vigil_ffi_settle_access_request(const char *request_json);
 /**
  * Say how things stand with the requests that the server lists. One is "approved" only if its verified grant is in grants.
  * unconfirmed is { requested_scope, requested_ttl_s, first_try_at }, the request that got no answer.
- * Request JSON: { requests, grants?, grant_uses?, trusted_now, clock_tampered?, unconfirmed? }
- * Response data: { requests: [{ id, asked_for, asked_secs, asked_at, state, ... }], has_arrived }
+ * awaited is a list of IDs, [] at first. Then news says which requests to tell the person about now, and which IDs to pass
+ * as awaited the next time. Save those after you told the person.
+ * Request JSON: { requests, grants?, grant_uses?, trusted_now, clock_tampered?, unconfirmed?, awaited? }
+ * Response data: { requests: [{ id, asked_for, asked_secs, asked_at, state, ... }], has_arrived, news: { answered, awaited } }
  */
 char *vigil_ffi_show_access_requests(const char *request_json);
 

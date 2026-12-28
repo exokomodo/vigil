@@ -76,7 +76,7 @@ internal object VigilFilterNotice {
     }
 
     /** Without this, Android shows no notification until the user allowed it. A Device Owner may allow its own. */
-    private fun allowNotifications(app: Context) {
+    fun allowNotifications(app: Context) {
         val permission = Manifest.permission.POST_NOTIFICATIONS
         if (app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return
         val allowed = VigilDeviceAdminReceiver.isDeviceOwner(app) &&

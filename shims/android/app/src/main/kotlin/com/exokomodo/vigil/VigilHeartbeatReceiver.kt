@@ -44,7 +44,7 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
                 }
                 unnamedConnections(app).check()
                 schedule(app, client(app).run())
-                requests(app).run { if (isReleased(app)) discard() else sendWaiting(byItself = true) }
+                followRequests(app)
             } finally {
                 pending.finish()
             }
@@ -173,9 +173,23 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
             val app = context.applicationContext
             return requests ?: VigilRequests(
                 VigilStateStore(File(app.filesDir, "request.json")),
+                VigilStateStore(File(app.filesDir, "awaited-answers.json")),
                 { path, body -> client(app).sendSigned(path, body) },
+                { VigilAnswerNotice.show(app, it) },
                 ::logWarning,
             ).also { requests = it }
+        }
+
+        /** After a heartbeat, because an approval counts only once its grant is here. */
+        private fun followRequests(app: Context) {
+            val requests = requests(app)
+            if (isReleased(app)) {
+                requests.end()
+                VigilAnswerNotice.clear(app)
+                return
+            }
+            if (requests.sendWaiting(byItself = true)) runNow(app)
+            if (requests.isAwaiting()) requests.refresh()
         }
 
         /** The apps that Vigil keeps closed, or `null` if that is not known. For a thread that may wait. */
