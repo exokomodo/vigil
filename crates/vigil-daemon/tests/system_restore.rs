@@ -389,9 +389,17 @@ fn a_firefox_policy_from_before_comes_back_and_one_of_somebody_else_stays() {
     // An earlier version installed it.
     for engine in [None, Some(SearchEngine::DuckDuckGo)] {
         for earlier in earlier_firefox_policies(engine) {
-            computer.write(FIREFOX, &earlier.expect("policy"));
+            let earlier = earlier.expect("policy");
+            computer.write(FIREFOX, &earlier);
             assert!(computer.restore().is_complete());
             assert!(!computer.at(FIREFOX).exists());
+
+            let mut edited: Value = serde_json::from_str(&earlier).expect("json");
+            edited["policies"]["DisablePocket"] = json!(true);
+            computer.write(FIREFOX, &edited.to_string());
+            let report = computer.restore();
+            assert_eq!(outcome(&report, FIREFOX), Some(Outcome::NotRestored));
+            assert_eq!(computer.read(FIREFOX), edited.to_string());
         }
     }
 

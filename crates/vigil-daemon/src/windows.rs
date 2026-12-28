@@ -944,6 +944,13 @@ pub fn render_windows_firefox_policies_json(opts: &WindowsBrowserPolicyOptions) 
     );
     policies.insert("IPProtectionAvailable".to_owned(), false.into());
     policies.insert("DisableTelemetry".to_owned(), true.into());
+    policies.insert(
+        "Preferences".to_owned(),
+        serde_json::json!({
+            "network.connectivity-service.enabled": { "Value": false, "Status": "locked" },
+            "network.trr.ohttp.config_uri": { "Value": "", "Status": "locked" }
+        }),
+    );
     if opts.disable_incognito {
         policies.insert(
             "DisablePrivateBrowsing".to_owned(),

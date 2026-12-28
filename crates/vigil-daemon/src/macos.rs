@@ -757,6 +757,23 @@ pub fn render_macos_firefox_doh_plist(force_extension_url: Option<&str>) -> Stri
 	<true/>
 	<key>DisableTelemetry</key>
 	<true/>
+	<key>Preferences</key>
+	<dict>
+		<key>network.connectivity-service.enabled</key>
+		<dict>
+			<key>Value</key>
+			<false/>
+			<key>Status</key>
+			<string>locked</string>
+		</dict>
+		<key>network.trr.ohttp.config_uri</key>
+		<dict>
+			<key>Value</key>
+			<string></string>
+			<key>Status</key>
+			<string>locked</string>
+		</dict>
+	</dict>
 	<key>ExtensionSettings</key>
 	<dict>
 		<key>*</key>

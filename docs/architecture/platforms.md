@@ -1911,6 +1911,20 @@ Firefox 162.0.2, LibreWolf 162.0.1, Zen 1.28b, Waterfox 6.7.10 and Floorp 12.21.
 extension. Each read only `/etc/<name>/policies/policies.json`, locked DNS over HTTPS and its VPN off, and had no private
 windows.
 
+**Lookups at the start.** Some browsers look up a name of an encrypted DNS service by themselves when they start. Vigil
+blocks and reports these names, so the ally would hear of a bypass that nobody tried. On 2026-12-28 each browser was started
+headless with a new profile for 20 seconds, on a network of its own where every name led to a local server.
+
+| Browser | With the file from before | With the file of today |
+| --- | --- | --- |
+| Firefox 162.0.2, Zen 1.28b, Floorp 12.21.6 | `cloudflare-dns.com`, for the check of the connection | No such name |
+| Waterfox 6.7.10 | `dooh.cloudflare-dns.com`, for settings of its DNS over HTTPS, although that is off | No such name |
+| LibreWolf 162.0.1 | No such name | No such name |
+| Chromium and Chrome 159.0.8154.112, Brave 1.101.68, Edge 159.0.4402.72, Vivaldi 8.3.4191.64, Opera 142.0.6098.63 | No such name | The file did not change |
+
+Whale, Helium, Thorium, Ungoogled Chromium and the Flatpak packages were not looked at. What a browser looks up later, or with
+an older profile, was not looked at either.
+
 These cannot be covered by a policy:
 
 | Browser | Version tried | Why |

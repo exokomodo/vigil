@@ -139,6 +139,16 @@ For Mozilla Firefox, place the JSON rendered by `render_windows_firefox_policies
       "*": {
         "blocked_permissions": ["proxy"]
       }
+    },
+    "Preferences": {
+      "network.connectivity-service.enabled": {
+        "Value": false,
+        "Status": "locked"
+      },
+      "network.trr.ohttp.config_uri": {
+        "Value": "",
+        "Status": "locked"
+      }
     }
   }
 }
