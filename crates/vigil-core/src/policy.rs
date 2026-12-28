@@ -280,6 +280,16 @@ pub struct AppsConfig {
     pub limits: Vec<AppLimit>,
 }
 
+impl AppsConfig {
+    /// Every app and category that a limit, a curfew or `deny` names, in that order.
+    pub(crate) fn targets(&self) -> impl Iterator<Item = &str> {
+        let limited = self.limits.iter().flat_map(|limit| &limit.apps);
+        let scheduled = self.schedules.iter().flat_map(|curfew| &curfew.apps);
+        let all = limited.chain(scheduled).chain(&self.deny);
+        all.map(|target| target.trim())
+    }
+}
+
 /// What happens when an [`AppLimit`] is reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]

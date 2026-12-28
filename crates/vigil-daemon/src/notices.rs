@@ -67,6 +67,9 @@ pub enum News {
         /// Whether to offer a button that asks the ally to get in touch.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         asks_ally: bool,
+        /// Whether the rules always close it, and not only when a time is over.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        always: bool,
     },
 }
 
@@ -92,6 +95,8 @@ pub struct NoticeFor {
     pub(crate) shown_until: u64,
     /// Whether the account may ask its ally to get in touch.
     pub(crate) asks_ally: bool,
+    /// Whether the rules always close the app.
+    pub(crate) always: bool,
 }
 
 /// The notices in `all` that `account` gets at `now`. It hears nothing of the others, not even that there are any.
@@ -111,6 +116,7 @@ pub fn notices_of(all: &[NoticeFor], account: u32, now: u64) -> Vec<Notice> {
                 What::Closed => News::Closed {
                     app,
                     asks_ally: notice.asks_ally,
+                    always: notice.always,
                 },
             },
         }
@@ -465,6 +471,7 @@ impl Notices {
                     until: given.until(),
                     shown_until: given.until(),
                     asks_ally: false,
+                    always: false,
                 })
             })
             .collect()

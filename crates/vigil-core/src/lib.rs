@@ -225,7 +225,9 @@ pub use policy_changes::{
 pub use policy_version::{
     FREE_POLICY_VERSIONS, MAX_POLICY_VERSION_STEP, PolicyVersionTooHigh, check_policy_version_step,
 };
-pub use process_names::{AppNames, LINUX_PROCESS_NAME_LEN, app_id_text, kept_by_linux};
+pub use process_names::{
+    AppNames, LINUX_PROCESS_NAME_LEN, app_id_text, kept_by_linux, name_in_rules,
+};
 pub use profiles::{
     StarterProfileKind, StarterProfileMetadata, build_starter_policy, starter_profile_catalog,
 };
