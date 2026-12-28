@@ -3,21 +3,29 @@
 use rusqlite::{Connection, params};
 use vigil_core::GrantScope;
 
-use super::{Database, DbError, from_i64, to_i64};
+use super::{Database, DbError, from_i64, is_acting_role, to_i64};
 use crate::gaps::{GapCover, Period};
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
 use crate::pauses::{
-    PauseSummary, Relaxation, cover_of, offline_pause_secs, offline_use_at, summarize,
+    GivenPause, PauseSummary, Relaxation, RunningPause, RunningPauses, cover_of,
+    offline_pause_secs, offline_use_at, summarize,
 };
 
 /// Longest pause that an offline code gives.
 const LONGEST_OFFLINE_PAUSE_SECS: u64 = 86_400;
 
-/// What applied to the devices of a user, and how many grants and codes could not be read.
+/// What applied to the devices of a user, and which grants and codes could not be read.
 #[derive(Default)]
 pub(super) struct Relaxations {
     pub(super) known: Vec<Relaxation>,
-    unreadable: u64,
+    unreadable: Vec<Unreadable>,
+}
+
+/// A grant or an offline code whose effect this server cannot read.
+struct Unreadable {
+    device_id: String,
+    /// When it is over at the latest.
+    until: u64,
 }
 
 impl Relaxations {
@@ -51,7 +59,12 @@ impl Relaxations {
             let not_before = from_i64(row.get(3)?);
             let (from, mut to) = (from_i64(row.get(4)?), from_i64(row.get(5)?));
             let Ok(scope) = serde_json::from_str::<GrantScope>(&scope_json) else {
-                self.unreadable += u64::from(overlaps((from, to), within));
+                if overlaps((from, to), within) {
+                    self.unreadable.push(Unreadable {
+                        device_id: row.get(1)?,
+                        until: to,
+                    });
+                }
                 continue;
             };
             let Some(kind) = cover_of(&scope) else {
@@ -94,7 +107,12 @@ impl Relaxations {
             let received_at = from_i64(row.get(2)?);
             let from = offline_use_at(from_i64(row.get(1)?), from_i64(row.get(5)?), received_at);
             let Some(secs) = offline_pause_secs(&row.get::<_, String>(3)?) else {
-                self.unreadable += u64::from(received_at >= within.0);
+                if received_at >= within.0 {
+                    self.unreadable.push(Unreadable {
+                        device_id: row.get(0)?,
+                        until: received_at.saturating_add(LONGEST_OFFLINE_PAUSE_SECS),
+                    });
+                }
                 continue;
             };
             let released_at = row.get::<_, Option<i64>>(4)?.map_or(u64::MAX, from_i64);
@@ -132,6 +150,69 @@ impl Database {
         let conn = self.conn.lock().expect("db lock");
         let within = (window_start, now);
         let found = Relaxations::read(&conn, user_id, within)?;
-        Ok(summarize(&found.known, found.unreadable, within))
+        let unreadable = u64::try_from(found.unreadable.len()).unwrap_or(u64::MAX);
+        Ok(summarize(&found.known, unreadable, within))
     }
+
+    /// The pauses and travel windows of a user's devices that have begun and are not over at `now`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn running_pauses(&self, user_id: &str, now: u64) -> Result<RunningPauses, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        // An offline code that cannot be read may still run if it was used within the longest pause.
+        let since = now.saturating_sub(LONGEST_OFFLINE_PAUSE_SECS);
+        let found = Relaxations::read(&conn, user_id, (since, now.saturating_add(1)))?;
+        let mut pauses = Vec::new();
+        for relaxation in found.known.into_iter().filter(|r| r.period.1 > now) {
+            pauses.push(RunningPause {
+                given: relaxation
+                    .grant_id
+                    .map(|id| given_pause(&conn, &id, user_id))
+                    .transpose()?,
+                device_id: relaxation.device_id,
+                kind: relaxation.kind,
+                until: relaxation.period.1,
+            });
+        }
+        let mut unreadable_device_ids: Vec<_> = found
+            .unreadable
+            .into_iter()
+            .filter(|u| u.until > now)
+            .map(|u| u.device_id)
+            .collect();
+        unreadable_device_ids.sort_unstable();
+        unreadable_device_ids.dedup();
+        Ok(RunningPauses {
+            pauses,
+            unreadable_device_ids,
+        })
+    }
+}
+
+/// Who signed a grant, and what its device did with it.
+fn given_pause(conn: &Connection, grant_id: &str, user_id: &str) -> Result<GivenPause, DbError> {
+    let given = conn.query_row(
+        "SELECT m.display_name, a.role, p.fetched_at, p.refused_at,
+                EXISTS (SELECT 1 FROM access_requests ar WHERE ar.grant_id = g.id)
+         FROM unlock_grants g
+         JOIN moderators m ON m.id = g.moderator_id
+         LEFT JOIN moderator_assignments a ON a.moderator_id = g.moderator_id AND a.user_id = ?2
+         LEFT JOIN grant_pickups p ON p.grant_id = g.id
+         WHERE g.id = ?1",
+        params![grant_id, user_id],
+        |r| {
+            let role: Option<String> = r.get(1)?;
+            Ok(GivenPause {
+                by_name: r.get(0)?,
+                issuer_may_act: role.is_some_and(|role| is_acting_role(&role)),
+                fetched_at: r.get::<_, Option<i64>>(2)?.map(from_i64),
+                refused_at: r.get::<_, Option<i64>>(3)?.map(from_i64),
+                answered_request: r.get(4)?,
+            })
+        },
+    )?;
+    Ok(given)
 }

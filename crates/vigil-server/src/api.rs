@@ -58,7 +58,7 @@ use crate::notify::{
     AlertDetails, AlertDispatcher, AlertMessage, NoticeKind, SEVERAL_DEVICES,
     build_notifier_from_channel,
 };
-use crate::pauses::PauseSummary;
+use crate::pauses::{PauseSummary, RunningPauses};
 use crate::policy_alert::announce_policy;
 use crate::rate_limit::RateLimit;
 use crate::refusals::Refusal;
@@ -289,6 +289,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/request-details.js", get(web::request_details_js))
         .route("/assets/server-request.js", get(web::server_request_js))
         .route("/assets/grant-pickup.js", get(web::grant_pickup_js))
+        .route("/assets/running-pauses.js", get(web::running_pauses_js))
         .route("/assets/elements.js", get(web::elements_js))
         // Health & starter profiles catalog
         .route("/api/v1/health", get(health))
@@ -1167,6 +1168,8 @@ struct DashboardResp {
     rules_to_renew: Vec<RulesToRenew>,
     /// Requests whose approval still runs, with what became of the grant.
     running_approvals: Vec<RunningApproval>,
+    /// Pauses and travel windows that run, also those that nobody asked for.
+    running_pauses: RunningPauses,
     recent_events: Vec<TamperEventRecord>,
     /// Events that `recent_events` leaves out.
     events_not_shown: u64,
@@ -1203,7 +1206,13 @@ async fn mod_dashboard(
     let now = state.clock.now_unix_ts();
     let mut digests = Vec::with_capacity(users.len());
     let mut triage = Vec::new();
+    let mut running_pauses = RunningPauses::default();
     for user in &users {
+        let running = state.db.running_pauses(&user.id, now)?;
+        running_pauses.pauses.extend(running.pauses);
+        running_pauses
+            .unreadable_device_ids
+            .extend(running.unreadable_device_ids);
         if let Some(digest) = state
             .db
             .compute_user_accountability_digest(&user.id, now, 7)?
@@ -1235,6 +1244,7 @@ async fn mod_dashboard(
         pending_requests,
         rules_to_renew,
         running_approvals,
+        running_pauses,
         recent_events: events.shown,
         events_not_shown: events.not_shown,
         severe_events_not_shown: events.severe_not_shown,
@@ -1996,6 +2006,8 @@ struct UserSummaryResp {
     window: WindowSummary,
     silence: SilenceSummary,
     pauses: PauseSummary,
+    /// Pauses and travel windows that run on the devices now.
+    running_pauses: RunningPauses,
     gaps: GapPage,
     triage: Vec<TriageItem>,
     recent_check_ins: Vec<CheckInRecord>,
@@ -2312,6 +2324,7 @@ async fn user_summary(
         window: digest.window,
         silence: digest.silence,
         pauses: digest.pauses,
+        running_pauses: state.db.running_pauses(&user_id, now)?,
         gaps: digest.gaps,
         triage: digest.triage,
         recent_check_ins: digest.recent_check_ins,

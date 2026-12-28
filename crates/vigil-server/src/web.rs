@@ -74,6 +74,7 @@ const OPERATOR_STATUS_JS: &str = include_str!("../../../web/dist/operator-status
 const REQUEST_DETAILS_JS: &str = include_str!("../../../web/dist/request-details.js");
 const SERVER_REQUEST_JS: &str = include_str!("../../../web/dist/server-request.js");
 const GRANT_PICKUP_JS: &str = include_str!("../../../web/dist/grant-pickup.js");
+const RUNNING_PAUSES_JS: &str = include_str!("../../../web/dist/running-pauses.js");
 const ELEMENTS_JS: &str = include_str!("../../../web/dist/elements.js");
 const FAVICON_SVG: &str = include_str!("../../../web/dist/favicon.svg");
 const FINDINGS_JS: &str = include_str!("../../../web/dist/findings.js");
@@ -603,6 +604,11 @@ pub async fn server_request_js() -> Response {
 /// Serve the module that says whether a device has a grant.
 pub async fn grant_pickup_js() -> Response {
     script(GRANT_PICKUP_JS)
+}
+
+/// Serve the module that says on a device that a pause or a travel window runs.
+pub async fn running_pauses_js() -> Response {
+    script(RUNNING_PAUSES_JS)
 }
 
 /// Serve the module that creates elements from plain text.

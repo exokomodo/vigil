@@ -61,7 +61,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `deadman.rs` | Dead-man's-switch sweep |
 | `gaps.rs` | [Gap ledger](#gap-ledger): what counts as silence, its cause, and the routes that list it |
 | `cross_check.rs`, `db/cross_check.rs` | [Cross-checks](#cross-checks) of a device's signals, and the findings they store |
-| `pauses.rs`, `db/pauses.rs` | [How long](#pauses-and-travel-windows) grants and offline codes applied, for the digest and the gaps |
+| `pauses.rs`, `db/pauses.rs` | [How long](#pauses-and-travel-windows) grants and offline codes applied, for the digest and the gaps, and [which run now](#what-runs-on-a-device) |
 | `notify.rs` | Alert channels and delivery |
 | `alert_retries.rs`, `db/alert_retries.rs` | [Alerts that are sent again](#alerts-that-are-sent-again) |
 | `alert_groups.rs`, `db/alert_groups.rs` | [Counts of repeated alerts](#repeated-alerts), and the messages that say how many there were |
@@ -558,8 +558,9 @@ text that looks like a private key without sending or repeating it. It does not 
 Under **Pause a Device** a moderator gives a pause of 15 minutes, 30 minutes or an hour without a request. The console
 shows the command and checks the pasted grant as it does for a request, and sends it to
 `POST /api/v1/mod/devices/{id}/grants`. Before that it asks for a confirmation, which has the end of the signed pause and
-the minutes left. It warns if a device may hear of it too late. That a pause was given does not show under the running
-approvals. It counts in the [time under pauses](#pauses-and-travel-windows).
+the minutes left. It warns if a device may hear of it too late. The running approvals list only answered requests. The
+[device itself](#what-runs-on-a-device) shows every pause that runs, and it counts in the
+[time under pauses](#pauses-and-travel-windows).
 
 #### The page for one request
 
@@ -1499,6 +1500,30 @@ A pause relaxes filtering and a travel window delays an alert. Neither stops hea
 - **A grant whose issuer may no longer act is still listed and counted**, because a device that has it goes on applying
   it. It does not become the cause of a gap.
 - **`single_use` makes no difference**, because one use of a pause or a travel window lasts until it expires.
+
+#### What runs on a device
+
+`running_pauses` in the dashboard and in the user's summary has each pause and travel window that has begun and is not
+over by the server's clock, from the same reading as above. The console shows them on the device, to every assigned
+moderator and to the user (`web/src/running-pauses.ts`). Both see the same fields: the kind, the end, the name of who
+signed it, whether it answered a request, and [what the device did with it](#whether-the-device-has-the-grant).
+
+| Shown | When |
+| --- | --- |
+| Paused until … | The device fetched the grant and did not report that it refused it, or it reported an offline code |
+| Pause until …, not fetched yet | A Linux computer or an Android device has not fetched it |
+| Pause until …, unknown if it applies | It was not fetched by any other kind of device. Vigil there does not fetch grants |
+| Pause until …, not handed out | It was not fetched, and whoever signed it [may no longer act](#what-outlasts-a-role) |
+| Pause until …, refused by the device | The device reported that it does not apply it |
+| Travel window until … | Whoever signed it may act. It says that it does not pause blocking. The server applies it, also if the device did not fetch it or refused it |
+
+- **Of several pauses the one that the device has and that ends last counts.** Another line follows only if it would end
+  later. A travel window beside a pause has its own line and end.
+- **Nothing is shown if nothing runs.** If the server did not say, or cannot read a grant or an offline code that may
+  still run (`unreadable_device_ids`), the device says that it is unknown.
+- **For an offline code** `given` is null: the server does not know who gave the code. It knows of the code only from the
+  report of the device, so one that a device used while offline is missing until it reports.
+- One that has not begun is not listed.
 
 ### Content analysis
 
