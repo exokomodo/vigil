@@ -228,7 +228,7 @@ fn an_allowed_connection_reaches_the_server_and_a_refused_one_does_not() {
     let unnamed = u64::from(vigil_core::is_public((*to.ip()).into()));
     let numbers = json!({
         "open": 1, "open_udp": 0, "over_limit": 0, "undecided": 0, "unnamed": unnamed,
-        "unnamed_udp": 0, "restarts": 0,
+        "unnamed_udp": 0, "unreadable": 0, "restarts": 0,
     });
     assert_eq!(status["data"], numbers);
 

@@ -791,6 +791,7 @@ answer named](./platforms.md#connections-without-a-site-name). Some apps do this
 | --- | --- |
 | `connections` | How many TCP connections there were |
 | `udp` | How many UDP flows there were. Calls between two phones are among them, so a high number can be harmless |
+| `unreadable` | How many TCP connections to public addresses the phone ended, because nobody could read which site they were for. Left out by an app from before this number |
 | `days` | The whole days that the number is for. More than 1 if the phone was off when the day ended |
 
 A day without any is reported with 0. **All are left out if the app could not count**, which does not mean none.

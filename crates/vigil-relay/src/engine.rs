@@ -420,9 +420,13 @@ impl Engine {
             {
                 shared.counters.undecided.fetch_add(1, Ordering::Relaxed);
                 failed.push(id);
-            } else if now >= self.limits.end_of(connection)
-                || connection.advance(id, socket, shared).is_err()
-            {
+            } else if now >= self.limits.end_of(connection) {
+                // One that was ended before may still wait for its reset to be sent.
+                if connection.waits_for_the_rest() && socket.state() != State::Closed {
+                    connection.unreadable(shared);
+                }
+                failed.push(id);
+            } else if connection.advance(id, socket, shared).is_err() {
                 failed.push(id);
             }
         }
@@ -588,6 +592,20 @@ impl Connection {
         }
     }
 
+    /// Whether the app has sent a part of what a name can be in, and the rest is missing.
+    fn waits_for_the_rest(&self) -> bool {
+        (self.stage == Stage::Greeting && self.greeting_bytes > 0)
+            || matches!(self.first_bytes, FirstBytes::Waiting { read, .. } if read > 0)
+    }
+
+    /// Count it as ended because nobody can read which site it is for.
+    fn unreadable(&self, shared: &Shared) -> Failed {
+        if is_public(self.ends.destination.ip()) {
+            shared.counters.unreadable.fetch_add(1, Ordering::Relaxed);
+        }
+        Failed
+    }
+
     fn read_greeting(
         &mut self,
         id: usize,
@@ -604,13 +622,18 @@ impl Connection {
                     self.ask(id, shared);
                     return Ok(());
                 }
-                Greeting::Unreadable => return Err(Failed),
+                Greeting::Unreadable => return Err(self.unreadable(shared)),
                 Greeting::Incomplete => {}
             }
         }
         // The app is done, so the rest never comes.
         if socket.state() == State::CloseWait {
-            return Err(Failed);
+            // One that sent nothing was only opened ahead of time, as browsers do.
+            return Err(if received > 0 {
+                self.unreadable(shared)
+            } else {
+                Failed
+            });
         }
         Ok(())
     }
@@ -639,7 +662,7 @@ impl Connection {
                     self.ask(id, shared);
                     return Ok(());
                 }
-                Greeting::Unreadable => return Err(Failed),
+                Greeting::Unreadable => return Err(self.unreadable(shared)),
                 Greeting::Incomplete => {
                     self.first_bytes = FirstBytes::Waiting {
                         read: received,
@@ -651,7 +674,7 @@ impl Connection {
         if self.app_ended {
             if received > 0 {
                 // The rest never comes.
-                return Err(Failed);
+                return Err(self.unreadable(shared));
             }
             self.first_bytes = FirstBytes::Passed;
         }

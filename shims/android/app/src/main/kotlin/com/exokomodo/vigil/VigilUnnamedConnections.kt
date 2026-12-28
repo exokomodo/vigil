@@ -9,10 +9,15 @@ package com.exokomodo.vigil
 import java.io.IOException
 import org.json.JSONObject
 
-/** How many TCP connections and UDP flows there were. Calls between two phones are among the second. */
-internal data class VigilUnnamedCount(val connections: Long = 0, val udp: Long = 0) {
-    operator fun plus(other: VigilUnnamedCount) = VigilUnnamedCount(connections + other.connections, udp + other.udp)
-    operator fun minus(other: VigilUnnamedCount) = VigilUnnamedCount(connections - other.connections, udp - other.udp)
+/**
+ * How many TCP connections and UDP flows there were. Calls between two phones are among the second. [unreadable] is how
+ * many TCP connections ended because nobody could read which site they were for.
+ */
+internal data class VigilUnnamedCount(val connections: Long = 0, val udp: Long = 0, val unreadable: Long = 0) {
+    operator fun plus(other: VigilUnnamedCount) =
+        VigilUnnamedCount(connections + other.connections, udp + other.udp, unreadable + other.unreadable)
+    operator fun minus(other: VigilUnnamedCount) =
+        VigilUnnamedCount(connections - other.connections, udp - other.udp, unreadable - other.unreadable)
 }
 
 /** Hands the number to Rust before each heartbeat, and keeps in [store] what Rust returns. */
@@ -52,6 +57,7 @@ internal class VigilUnnamedConnections(
             .putOpt("state", state ?: store.load())
             .put("connections", waiting.connections)
             .put("udp", waiting.udp)
+            .put("unreadable", waiting.unreadable)
             .put("trusted_now", now)
         val counted = VigilNative.dataOf(VigilNative.countUnnamedConnections(request.toString()))
         // Before the state is saved, because that says that it was reported. Twice is better than never.

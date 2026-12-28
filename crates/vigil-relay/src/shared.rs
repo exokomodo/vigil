@@ -51,6 +51,9 @@ pub struct Status {
     pub unnamed: u64,
     /// The same for UDP flows. Calls between two phones are among them.
     pub unnamed_udp: u64,
+    /// TCP connections to public addresses that ended because what the app sent first could not be read, was unclear about
+    /// the site or did not come whole. The server got none of it.
+    pub unreadable: u64,
     /// How often an error made the relay end all connections and start afresh.
     pub restarts: u64,
 }
@@ -77,6 +80,7 @@ pub struct Counters {
     pub undecided: AtomicU64,
     pub unnamed: AtomicU64,
     pub unnamed_udp: AtomicU64,
+    pub unreadable: AtomicU64,
     pub restarts: AtomicU64,
 }
 
@@ -268,6 +272,7 @@ impl Shared {
             undecided: count.undecided.load(Ordering::Relaxed),
             unnamed: count.unnamed.load(Ordering::Relaxed),
             unnamed_udp: count.unnamed_udp.load(Ordering::Relaxed),
+            unreadable: count.unreadable.load(Ordering::Relaxed),
             restarts: count.restarts.load(Ordering::Relaxed),
         }
     }

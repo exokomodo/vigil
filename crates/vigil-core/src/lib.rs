@@ -273,7 +273,7 @@ pub use unlisted_sites::{
     MAX_LEARNING_SECS, MAX_UNLISTED_SITES_POLICY_BYTES, PageHost, UnlistedSites,
     UnlistedSitesError, UnlistedSitesMode, check_unlisted_sites, is_list_digest,
 };
-pub use unnamed_connections::{UnnamedConnections, UnnamedConnectionsReport};
+pub use unnamed_connections::{UnnamedConnections, UnnamedConnectionsReport, UnnamedReason};
 pub use url_filter::{
     KeywordList, KeywordListRegistry, ParsedUrl, SEARCH_QUERY_PARAMS, UrlDecisionReason,
     UrlFilterDecision, UrlFilterError, UrlFilterEvaluator, contains_whole_term,

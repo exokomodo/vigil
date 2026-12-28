@@ -67,6 +67,9 @@ char *vigil_ffi_evaluate_dns_packet(const char *request_json);
  * Evaluate a TCP TLS ClientHello or UDP QUIC Initial flow and SNI hostname.
  * When the policy blocks QUIC, a QUIC Initial without a readable name is blocked on every port, with a
  * tamper_kind.
+ * unnamed is "no_name" or "unreadable" if no rule for a site could decide, because nobody can say which site it is for, and
+ * null otherwise. The policy has no setting that blocks such a TCP connection, so it is allowed. Count it, and do not
+ * report each one: ordinary apps make them too. A relay counts its own.
  * Request JSON: { policy, grants?, grant_uses?, offline_opening?, payload_b64?, hostname?, dst_ip?, dst_port?, is_udp?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_sni(const char *request_json);
@@ -371,9 +374,10 @@ char *vigil_ffi_list_apps_to_check(const char *request_json);
 char *vigil_ffi_check_apps(const char *request_json);
 
 /**
- * Add connections and udp, which is how much unnamed and unnamed_udp in vigil_ffi_relay_status rose since the last call,
+ * Add connections, udp and unreadable, which is how much unnamed, unnamed_udp and unreadable in vigil_ffi_relay_status rose
+ * since the last call,
  * and say once a day what to report. Queue the event before you save state.
- * Request JSON: { state?, connections, udp?, trusted_now }
+ * Request JSON: { state?, connections, udp?, unreadable?, trusted_now }
  * Response data: { state, tamper_kind, tamper_severity, tamper_metadata }
  */
 char *vigil_ffi_count_unnamed_connections(const char *request_json);
@@ -518,10 +522,11 @@ char *vigil_ffi_relay_recheck(const char *request_json);
 
 /**
  * What the relay does now, in numbers: open TCP connections, UDP flows (those refused lately included), and since the start those that were refused over the limit, those
- * that ended without a decision, the allowed ones to public addresses that no DNS answer named (TCP and UDP apart), and
+ * that ended without a decision, the allowed ones to public addresses that no DNS answer named (TCP and UDP apart), the TCP
+ * connections to public addresses that ended because what the app sent first could not be read, and
  * errors inside that ended all connections.
  * Request JSON: { relay }
- * Response data: { open, open_udp, over_limit, undecided, unnamed, unnamed_udp, restarts }
+ * Response data: { open, open_udp, over_limit, undecided, unnamed, unnamed_udp, unreadable, restarts }
  */
 char *vigil_ffi_relay_status(const char *request_json);
 

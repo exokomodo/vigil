@@ -61,10 +61,13 @@ public struct VigilSNIDecision: Decodable, Sendable {
     public let tamperSeverity: String?
     /// ID of a single-use grant that would open what is blocked, once its use has begun and is saved.
     public let grantToBegin: String?
+    /// "no_name" or "unreadable" if no rule for a site could decide. Nothing counts these connections here yet.
+    public let unnamed: String?
 
     enum CodingKeys: String, CodingKey {
         case action
         case sni
+        case unnamed
         case isQuicInitial = "is_quic_initial"
         case reason
         case tamperKind = "tamper_kind"
