@@ -8,6 +8,9 @@ use sha2::{Digest, Sha256};
 
 use crate::crypto::{CryptoError, build_signing_message, hex_encode};
 use crate::jcs::{JcsError, canonicalize_json_str, to_canonical_string};
+use crate::log_removals::{
+    LogRemoval, RemovalListError, Runs, first_difference, push_run, read_list,
+};
 use crate::protocol::{ServerKeypair, ServerPublicKey};
 
 /// Domain separation prefix for the hash that a chain starts from.
@@ -99,6 +102,46 @@ pub enum LogChainError {
         expected: u64,
         /// Number of entries found.
         found: u64,
+    },
+
+    /// An entry about a deletion holds no valid list.
+    #[error("entry {number} is about a deletion, but its list is not valid: {source}")]
+    RemovalList {
+        /// Number of the entry.
+        number: u64,
+        /// What is wrong with it.
+        source: RemovalListError,
+    },
+
+    /// The entry with a list has no signature of the server over it.
+    #[error(
+        "entry {number} lists removed entries, but no signed checkpoint covers it: \
+         neither yours nor the latest one in the database, checked with the same server key"
+    )]
+    RemovalNotSigned {
+        /// Number of the entry with the list.
+        number: u64,
+    },
+
+    /// An entry was removed and no deletion lists it.
+    #[error("entry {number} was removed, and no deletion lists it")]
+    RemovedUnlisted {
+        /// Number of the entry.
+        number: u64,
+    },
+
+    /// A deletion lists an entry that is still there.
+    #[error("entry {number} is still there, but a deletion lists it as removed")]
+    NotRemoved {
+        /// Number of the entry.
+        number: u64,
+    },
+
+    /// Two deletions list the same entry.
+    #[error("entry {number} is listed as removed by two deletions")]
+    RemovedTwice {
+        /// Number of the entry.
+        number: u64,
     },
 }
 
@@ -264,20 +307,29 @@ pub fn verify_log_checkpoint(
 }
 
 /// What a successful verification covered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainReport {
-    /// Entries that are the ones the server signed.
+    /// Entries that are the ones the server signed. Of a removed one, only its hash is.
     pub entries_covered: u64,
-    /// Later entries. They follow from the covered ones, but no checkpoint vouches for them.
+    /// Later entries. They follow from the covered ones, but the checkpoint does not vouch for them.
     pub entries_after_checkpoint: u64,
+    /// How many of the covered entries were removed.
+    pub removed_covered: u64,
+    /// The deletions that the log lists, in order. Nobody can say any more what the entries were.
+    pub removals: Vec<LogRemoval>,
 }
 
 /// Checks the entries of a chain, in order, against a checkpoint whose signature was verified.
 #[derive(Debug)]
 pub struct ChainVerifier {
     checkpoint: LogCheckpoint,
+    latest: Option<LogCheckpoint>,
+    latest_matches: bool,
     entries: u64,
     head_hash: String,
+    removed: Runs,
+    listed: Runs,
+    removals: Vec<LogRemoval>,
 }
 
 impl ChainVerifier {
@@ -295,19 +347,65 @@ impl ChainVerifier {
         }
         let verifier = Self {
             checkpoint,
+            latest: None,
+            latest_matches: false,
             entries: 0,
             head_hash: start.hash()?,
+            removed: Vec::new(),
+            listed: Vec::new(),
+            removals: Vec::new(),
         };
         verifier.compare_with_checkpoint()?;
         Ok(verifier)
+    }
+
+    /// Also use the latest checkpoint that the database holds, whose signature was verified with the
+    /// same key. It vouches for the lists of deletions that are newer than the checkpoint that somebody
+    /// kept, and for nothing else. Call this before the first entry.
+    #[must_use]
+    pub fn with_latest_checkpoint(mut self, latest: LogCheckpoint) -> Self {
+        self.latest = (latest.chain_id == self.checkpoint.chain_id).then_some(latest);
+        self
     }
 
     /// Check the next entry.
     ///
     /// # Errors
     ///
-    /// Returns [`LogChainError`] if `row` is not what was written at this place in the chain.
+    /// Returns [`LogChainError`] if `row` is not what was written at this place in the chain, or is about
+    /// a deletion and holds no valid list.
     pub fn push(&mut self, link: &ChainLink, row: &LogRow<'_>) -> Result<(), LogChainError> {
+        self.check_place(link)?;
+        if *link != ChainLink::new(link.number, &link.prev_hash, row)? {
+            return Err(LogChainError::Changed {
+                number: link.number,
+            });
+        }
+        let list = read_list(link.number, row).map_err(|source| LogChainError::RemovalList {
+            number: link.number,
+            source,
+        })?;
+        if let Some((mut removal, runs)) = list {
+            removal.covered_by_checkpoint = link.number <= self.checkpoint.entries;
+            self.removals.push(removal);
+            self.listed.extend(runs);
+        }
+        self.advance(link)
+    }
+
+    /// Check the place of the next entry, whose row was removed. [`Self::finish`] refuses it unless a
+    /// later entry lists it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogChainError`] if the entry does not belong at this place in the chain.
+    pub fn push_removed(&mut self, link: &ChainLink) -> Result<(), LogChainError> {
+        self.check_place(link)?;
+        push_run(&mut self.removed, (link.number, link.number));
+        self.advance(link)
+    }
+
+    fn check_place(&self, link: &ChainLink) -> Result<(), LogChainError> {
         let expected = self.entries + 1;
         if link.number > expected {
             return Err(LogChainError::Missing {
@@ -325,21 +423,25 @@ impl ChainVerifier {
                 number: link.number,
             });
         }
-        if *link != ChainLink::new(link.number, &link.prev_hash, row)? {
-            return Err(LogChainError::Changed {
-                number: link.number,
-            });
-        }
-        self.entries = expected;
+        Ok(())
+    }
+
+    fn advance(&mut self, link: &ChainLink) -> Result<(), LogChainError> {
+        self.entries = link.number;
         self.head_hash.clone_from(&link.entry_hash);
+        self.latest_matches |= self.latest.as_ref().is_some_and(|latest| {
+            latest.entries == self.entries && latest.head_hash == self.head_hash
+        });
         self.compare_with_checkpoint()
     }
 
-    /// Check that the chain reaches the checkpoint, and ends where the database recorded.
+    /// Check that the chain reaches the checkpoint and ends where the database recorded, and that the
+    /// removed entries are the ones that signed lists have.
     ///
     /// # Errors
     ///
-    /// Returns [`LogChainError::Truncated`] or [`LogChainError::HeadMismatch`] if it does not.
+    /// Returns [`LogChainError::Truncated`] or [`LogChainError::HeadMismatch`] if the end is wrong, or
+    /// another [`LogChainError`] if a list is not signed or does not fit.
     pub fn finish(
         self,
         recorded_entries: u64,
@@ -357,10 +459,48 @@ impl ChainVerifier {
                 found: self.entries,
             });
         }
+        self.check_removals()?;
+        let covered = self.checkpoint.entries;
         Ok(ChainReport {
-            entries_covered: self.checkpoint.entries,
-            entries_after_checkpoint: self.entries - self.checkpoint.entries,
+            entries_covered: covered,
+            entries_after_checkpoint: self.entries - covered,
+            removed_covered: self
+                .removed
+                .iter()
+                .take_while(|(first, _)| *first <= covered)
+                .map(|(first, last)| last.min(&covered) - first + 1)
+                .sum(),
+            removals: self.removals,
         })
+    }
+
+    fn check_removals(&self) -> Result<(), LogChainError> {
+        let latest = self.latest.as_ref().filter(|_| self.latest_matches);
+        let signed = latest.map_or(0, |latest| latest.entries);
+        let unsigned = self
+            .removals
+            .iter()
+            .find(|removal| !removal.covered_by_checkpoint && removal.listed_in_entry > signed);
+        if let Some(removal) = unsigned {
+            return Err(LogChainError::RemovalNotSigned {
+                number: removal.listed_in_entry,
+            });
+        }
+
+        let mut listed = self.listed.clone();
+        listed.sort_unstable();
+        if let Some(pair) = listed.windows(2).find(|pair| pair[1].0 <= pair[0].1) {
+            return Err(LogChainError::RemovedTwice { number: pair[1].0 });
+        }
+        let mut runs = Vec::with_capacity(listed.len());
+        for run in listed {
+            push_run(&mut runs, run);
+        }
+        match first_difference(&self.removed, &runs) {
+            None => Ok(()),
+            Some((number, true)) => Err(LogChainError::NotRemoved { number }),
+            Some((number, false)) => Err(LogChainError::RemovedUnlisted { number }),
+        }
     }
 
     fn compare_with_checkpoint(&self) -> Result<(), LogChainError> {
@@ -470,6 +610,8 @@ mod tests {
             ChainReport {
                 entries_covered: 2,
                 entries_after_checkpoint: 1,
+                removed_covered: 0,
+                removals: Vec::new(),
             }
         );
         assert!(verify(&log, checkpoint(&[]), &head(&log)).is_ok());
@@ -583,6 +725,164 @@ mod tests {
                 expected: 3,
                 found: 2
             })
+        ));
+    }
+
+    /// Entries 1 to 4, then a deletion that removed 2 and 3, then one more.
+    fn chain_with_list(details_json: &'static str) -> Vec<(ChainLink, LogRow<'static>)> {
+        let list = LogRow::AuditLog {
+            id: 6,
+            actor_type: "system",
+            actor_id: "test",
+            action: "RECORD_DELETED",
+            target_id: Some("del_0123456789abcdef0123456789abcdef"),
+            details_json,
+            created_at: 1_797_600_000,
+        };
+        chain(&[audit(3), event(1), audit(4), event(2), list, audit(7)])
+    }
+
+    const TWO_AND_THREE: &str = r#"{"entries":2,"older_audit_rows":0,"older_event_rows":0,"removed":[[2,3]],"started_by":"person"}"#;
+
+    fn verify_without(
+        log: &[(ChainLink, LogRow<'_>)],
+        removed: &[u64],
+        held: LogCheckpoint,
+        latest: Option<LogCheckpoint>,
+    ) -> Result<ChainReport, LogChainError> {
+        let mut verifier = ChainVerifier::new(&start(), held)?;
+        if let Some(latest) = latest {
+            verifier = verifier.with_latest_checkpoint(latest);
+        }
+        for (link, row) in log {
+            if removed.contains(&link.number) {
+                verifier.push_removed(link)?;
+            } else {
+                verifier.push(link, row)?;
+            }
+        }
+        let (entries, hash) = head(log);
+        verifier.finish(entries, &hash)
+    }
+
+    #[test]
+    fn listed_removals_are_accepted_and_reported() {
+        let log = chain_with_list(TWO_AND_THREE);
+        let report =
+            verify_without(&log, &[2, 3], checkpoint(&log), None).expect("covered by the held one");
+        assert_eq!((report.entries_covered, report.removed_covered), (6, 2));
+        assert_eq!(report.removals.len(), 1);
+        assert_eq!(report.removals[0].entries, 2);
+        assert_eq!(report.removals[0].listed_in_entry, 5);
+        assert!(report.removals[0].covered_by_checkpoint);
+
+        // A checkpoint from before the deletion, which ends between the removed entries.
+        let old = checkpoint(&log[..2]);
+        let report = verify_without(&log, &[2, 3], old, Some(checkpoint(&log[..5])))
+            .expect("covered by the latest one");
+        assert_eq!((report.entries_covered, report.removed_covered), (2, 1));
+        assert!(!report.removals[0].covered_by_checkpoint);
+    }
+
+    #[test]
+    fn a_removal_has_to_be_exactly_what_the_list_says() {
+        let log = chain_with_list(TWO_AND_THREE);
+        let refused = |removed: &[u64]| {
+            verify_without(&log, removed, checkpoint(&log), None).expect_err("refused")
+        };
+        assert!(matches!(
+            refused(&[1, 2, 3]),
+            LogChainError::RemovedUnlisted { number: 1 }
+        ));
+        assert!(matches!(
+            refused(&[2, 3, 4]),
+            LogChainError::RemovedUnlisted { number: 4 }
+        ));
+        // The end of the log has no later entry that could list it.
+        assert!(matches!(
+            refused(&[2, 3, 6]),
+            LogChainError::RemovedUnlisted { number: 6 }
+        ));
+        // Neither has the list itself, and without it nothing is listed.
+        assert!(matches!(
+            refused(&[2, 3, 5]),
+            LogChainError::RemovedUnlisted { number: 2 }
+        ));
+        assert!(matches!(
+            refused(&[2]),
+            LogChainError::NotRemoved { number: 3 }
+        ));
+        assert!(matches!(
+            refused(&[]),
+            LogChainError::NotRemoved { number: 2 }
+        ));
+    }
+
+    #[test]
+    fn a_list_without_a_signed_checkpoint_over_it_is_refused() {
+        let log = chain_with_list(TWO_AND_THREE);
+        let mut other_chain = checkpoint(&log);
+        other_chain.chain_id = "log_other".to_owned();
+        let mut other_head = checkpoint(&log);
+        other_head.head_hash.clone_from(&log[0].0.entry_hash);
+        let mut beyond = checkpoint(&log);
+        beyond.entries += 1;
+        for latest in [
+            None,
+            Some(checkpoint(&log[..4])),
+            Some(other_chain),
+            Some(other_head),
+            Some(beyond),
+        ] {
+            assert!(matches!(
+                verify_without(&log, &[2, 3], checkpoint(&log[..4]), latest),
+                Err(LogChainError::RemovalNotSigned { number: 5 })
+            ));
+        }
+    }
+
+    #[test]
+    fn a_changed_list_or_a_moved_removed_entry_is_refused() {
+        let log = chain_with_list(TWO_AND_THREE);
+        let mut changed = log.clone();
+        changed[4].1 = chain_with_list("{}")[4].1;
+        assert!(matches!(
+            verify_without(&changed, &[2, 3], checkpoint(&log), None),
+            Err(LogChainError::Changed { number: 5 })
+        ));
+        let invalid = chain_with_list("{}");
+        assert!(matches!(
+            verify_without(&invalid, &[2, 3], checkpoint(&invalid), None),
+            Err(LogChainError::RemovalList { number: 5, .. })
+        ));
+
+        let mut swapped = log.clone();
+        swapped.swap(1, 2);
+        swapped[1].0.number = 2;
+        swapped[2].0.number = 3;
+        assert!(matches!(
+            verify_without(&swapped, &[2, 3], checkpoint(&log), None),
+            Err(LogChainError::Broken { number: 2 })
+        ));
+        let mut rehashed = log.clone();
+        rehashed[2].0.entry_hash.clone_from(&log[0].0.entry_hash);
+        assert!(matches!(
+            verify_without(&rehashed, &[2, 3], checkpoint(&log), None),
+            Err(LogChainError::Broken { number: 4 })
+        ));
+    }
+
+    #[test]
+    fn an_entry_that_two_deletions_list_is_refused() {
+        let mut rows: Vec<_> = chain_with_list(TWO_AND_THREE)
+            .iter()
+            .map(|(_, row)| *row)
+            .collect();
+        rows.push(rows[4]);
+        let log = chain(&rows);
+        assert!(matches!(
+            verify_without(&log, &[2, 3], checkpoint(&log), None),
+            Err(LogChainError::RemovedTwice { number: 2 })
         ));
     }
 

@@ -243,8 +243,16 @@ audit log. A second moderator and checkpoints kept elsewhere help to notice it.
 The server [chains its audit and event rows](./server.md#log-chain) and signs the head. `vigilctl verify-log`
 compares a database with a checkpoint that somebody saved earlier.
 
-**It proves** that the entries the checkpoint covers are the ones the server signed for: none was edited, removed,
-added or reordered, and the end was not cut off.
+**It proves** that the entries the checkpoint covers are the ones the server signed for: none was edited, added or
+reordered, the end was not cut off, and none was removed without a trace. Either all of them are there, or
+`verify-log` says that the log is not complete, how many entries were removed, by which deletions and when. The
+entries that are gone are exactly the ones that a [signed list](./protocol.md#lists-of-removed-entries) in the same
+chain names.
+
+A checkpoint from before a deletion still fits afterwards, and still finds an entry that was removed and is not listed.
+
+Nothing in Vigil removes an entry yet (#654). Until something does, a log that lists a deletion was changed by
+somebody.
 
 **It does not prove:**
 
@@ -257,6 +265,18 @@ added or reordered, and the end was not cut off.
 - **Anything about rows from before the upgrade** that added the chain. `verify-log` says how many there are.
 - **That an entry was true when it was written**, or that everything was logged. A changed server can write what it
   likes.
+- **What a removed entry said**, or of what kind it was. Its place in the chain is checked, and nothing is left to
+  compare its hash with. Before deletions could be listed, a log that passed the check was always complete. That is no
+  longer so: read what `verify-log` says about removed entries, and not only that the log is valid.
+- **That a deletion was asked for, or who started it.** The list says it, and whoever can write to the database of a
+  running server can write a list, which the server then signs. It cannot be done quietly, because it is in the report
+  from then on. Ask the allies whether they were told. If the deletion is newer than the checkpoint, only the server
+  vouches for it, and the report says so.
+- **How many deletions there were.** A later one could have removed the entry of an earlier one and listed its
+  entries again. All removed entries are counted all the same.
+- **Which of the rows from before the chain were removed.** A deletion only says how many.
+- **That nobody can guess what a removed entry said.** Somebody who knows everything that was in it, with the random
+  IDs, can compute its hash and compare.
 - **What the original entry said.** It shows that something changed and where the chain breaks, and restores nothing.
 
 The checkpoint says how many entries the whole server has, and nothing about their content.

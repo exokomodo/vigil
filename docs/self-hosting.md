@@ -972,7 +972,8 @@ sudo -u vigil-server tee "$DRILL/vigil.db.keys" > /dev/null
 
 The last command waits. Paste the line from your password manager, press Enter, then Ctrl-D.
 
-Check the log. It should print `"valid": true`:
+Check the log. It should print `"valid": true`, and as the `result` that no entry is missing. If it says that the log is not
+complete, [a deletion removed entries](./architecture/trust-and-keys.md#what-the-log-chain-proves):
 
 ```sh
 sudo -u vigil-server vigilctl verify-log --db "$DRILL/vigil.db" \

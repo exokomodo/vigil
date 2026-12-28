@@ -352,6 +352,9 @@ column record_views.day INTEGER clear
 column record_views.kind TEXT clear
 column record_views.moderator_id TEXT clear
 column record_views.user_id TEXT clear
+column removed_log_entries.chain_number INTEGER clear
+column removed_log_entries.entry_hash TEXT clear
+column removed_log_entries.prev_hash TEXT clear
 column server_key_identity.id INTEGER clear
 column server_key_identity.master_key_check TEXT clear
 column server_key_identity.recorded_at INTEGER clear
@@ -910,6 +913,7 @@ field LocalAiConfig.mode: String
 field LocalAiConfig.monitored_app_categories: Vec<String>
 field LogCheckpoint.chain_id: String
 field LogCheckpoint.head_hash: String
+field LogRemoval.deletion_id: String
 field LogRow::AuditLog.action: &'a str
 field LogRow::AuditLog.actor_id: &'a str
 field LogRow::AuditLog.actor_type: &'a str
@@ -1143,6 +1147,7 @@ field ReleaseKeyStatus.holders: Vec<String>
 field ReleaseProof.device_id: String
 field ReleaseSyncResponse.key_holder_change: Option<serde_json::Value>
 field ReleaseSyncResponse.release: Option<serde_json::Value>
+field RemovalList.removed: Vec<(u64, u64)>
 field RenameDeviceReq.name: String
 field ReportGrantUsesRequest.not_saved: BTreeSet<String>
 field ReportGrantUsesResponse.one_use_grants: Option<BTreeMap<String, Option<u64>>>
@@ -1349,6 +1354,7 @@ field VerifyListsSummary.lookup_categories: Option<Vec<String>>
 field VerifyListsSummary.lookup_domain: Option<String>
 field VerifyListsSummary.payload_sha256: String
 field VerifyLogSummary.chain_id: String
+field VerifyLogSummary.result: String
 field VerifyOfflineRequest.challenge: String
 field VerifyOfflineRequest.device_id: String
 field VerifyOfflineRequest.device_short_id_hex: String

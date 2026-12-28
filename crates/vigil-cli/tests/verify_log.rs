@@ -1,5 +1,6 @@
 //! `vigilctl verify-log` against databases that the server wrote and someone else changed.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -8,8 +9,10 @@ use std::thread;
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use uuid::Uuid;
 use vigil_core::{
-    LogCheckpoint, OfflineSecret, ServerKeypair, ServerPublicKey, SignedLogCheckpoint,
+    LogCheckpoint, OfflineSecret, RemovalList, RemovalStarter, ServerKeypair, ServerPublicKey,
+    SignedLogCheckpoint,
 };
 use vigil_server::db::{CHECKPOINT_INTERVAL_SECS, Database, DbError, NewDevice, TamperEventRecord};
 use vigil_server::generate_master_key;
@@ -120,6 +123,38 @@ impl Server {
         conn.execute_batch(sql).expect("tamper");
     }
 
+    /// Take out the rows of `numbers` and keep their place in the chain, as a deletion has to.
+    fn take_out(&self, numbers: &[u64]) {
+        for n in numbers {
+            self.tamper(&format!(
+                "INSERT INTO removed_log_entries
+                     SELECT chain_number, prev_hash, entry_hash FROM audit_log WHERE chain_number = {n}
+                     UNION ALL
+                     SELECT chain_number, prev_hash, entry_hash FROM tamper_events WHERE chain_number = {n};
+                 DELETE FROM audit_log WHERE chain_number = {n};
+                 DELETE FROM tamper_events WHERE chain_number = {n};"
+            ));
+        }
+    }
+
+    /// Write the entry of a deletion that removed `numbers`, and rows from before the chain.
+    fn list(&self, numbers: &[u64], older_audit_rows: u64, older_event_rows: u64) {
+        let list = RemovalList::new(
+            &numbers.iter().copied().collect::<BTreeSet<_>>(),
+            older_audit_rows,
+            older_event_rows,
+            RemovalStarter::Person,
+        );
+        self.append_list(&serde_json::to_value(list).expect("list"));
+    }
+
+    fn append_list(&self, details: &Value) {
+        let id = format!("del_{}", Uuid::new_v4().simple());
+        self.db
+            .append_audit_log("system", "server", "RECORD_DELETED", Some(&id), details, T0)
+            .expect("list");
+    }
+
     fn run(&self, held: &SignedLogCheckpoint, key: &ServerPublicKey) -> Output {
         let file = self.dir.path().join("checkpoint.json");
         fs::write(&file, serde_json::to_string(held).expect("json")).expect("write");
@@ -191,6 +226,12 @@ fn a_valid_log_is_accepted_while_the_server_has_it_open() {
     assert_eq!(summary["entries_after_checkpoint"], 1);
     assert_eq!(summary["older_audit_rows_not_covered"], 0);
     assert_eq!(summary["older_event_rows_not_covered"], 0);
+    assert_eq!(
+        summary["result"],
+        "No entry is missing, and no deletion is listed."
+    );
+    assert_eq!(summary["removed_entries"], 0);
+    assert_eq!(summary["deletions"], json!([]));
 }
 
 #[test]
@@ -505,4 +546,265 @@ fn a_backup_of_a_running_server_restores_a_log_that_verifies() {
     let summary = restored.accepted(&held);
     assert_eq!(summary["entries_covered_by_checkpoint"], 6);
     assert_eq!(summary["entries_after_checkpoint"], 1);
+}
+
+const LATER: u64 = T0 + CHECKPOINT_INTERVAL_SECS;
+
+#[test]
+fn a_listed_removal_is_accepted_and_said_plainly() {
+    let server = Server::with_entries();
+    let early = server.checkpoint(T0);
+    server.take_out(&[2, 3, 6]);
+    server.list(&[2, 3, 6], 0, 0);
+    let late = server.checkpoint(LATER);
+
+    let summary = server.accepted(&late);
+    let result = summary["result"].as_str().expect("text");
+    assert!(result.starts_with(
+        "THE LOG IS NOT COMPLETE: 3 entries were removed by 1 deletion, on 2026-12-18."
+    ));
+    assert!(!result.contains("newer than your checkpoint"));
+    assert_eq!(summary["removed_entries"], 3);
+    assert_eq!(summary["removed_entries_covered_by_checkpoint"], 3);
+    assert_eq!(summary["entries_covered_by_checkpoint"], 7);
+    let deletion = &summary["deletions"][0];
+    assert_eq!(deletion["entries"], 3);
+    assert_eq!(deletion["removed_at"], T0);
+    assert_eq!(deletion["listed_in_entry"], 7);
+    assert_eq!(deletion["started_by"], "person");
+    assert_eq!(deletion["covered_by_checkpoint"], true);
+
+    // The checkpoint from before the deletion still fits, and does not vouch for the deletion.
+    let summary = server.accepted(&early);
+    assert_eq!(summary["entries_covered_by_checkpoint"], 6);
+    assert_eq!(summary["removed_entries"], 3);
+    assert_eq!(summary["deletions"][0]["covered_by_checkpoint"], false);
+    let result = summary["result"].as_str().expect("text");
+    assert!(result.contains("1 of the deletions is newer than your checkpoint"));
+}
+
+#[test]
+fn the_report_of_a_removal_names_nobody_and_no_kind_of_entry() {
+    let server = Server::with_entries();
+    server.take_out(&[1, 2]);
+    server.list(&[1, 2], 0, 0);
+    let held = server.checkpoint(T0);
+    let mut summary = server.accepted(&held);
+    let names: BTreeSet<_> = summary["deletions"][0]
+        .as_object()
+        .expect("object")
+        .keys()
+        .cloned()
+        .collect();
+    let expected = [
+        "covered_by_checkpoint",
+        "deletion_id",
+        "entries",
+        "kind",
+        "listed_in_entry",
+        "older_audit_rows",
+        "older_event_rows",
+        "removed_at",
+        "started_by",
+    ];
+    assert_eq!(names, expected.map(str::to_owned).into());
+    summary["deletions"] = Value::Null;
+    let text = summary.to_string();
+    assert!(!text.contains(SAM) && !text.contains(LAPTOP));
+}
+
+#[test]
+fn a_removal_that_no_deletion_lists_is_refused_also_by_an_old_checkpoint() {
+    let server = Server::with_entries();
+    let early = server.checkpoint(T0);
+    server.take_out(&[2, 4]);
+    server.refused(&early, "entry 2 was removed, and no deletion lists it");
+    server.list(&[2], 0, 0);
+    let late = server.checkpoint(LATER);
+    for held in [&early, &late] {
+        server.refused(held, "entry 4 was removed, and no deletion lists it");
+    }
+}
+
+#[test]
+fn an_entry_that_is_listed_and_still_there_is_refused() {
+    let server = Server::with_entries();
+    server.take_out(&[2]);
+    server.list(&[2, 3], 0, 0);
+    let held = server.checkpoint(T0);
+    server.refused(&held, "entry 3 is still there");
+
+    // Also if its place is among the removed ones as well.
+    server.tamper(
+        "INSERT INTO removed_log_entries
+             SELECT chain_number, prev_hash, entry_hash FROM audit_log WHERE chain_number = 3",
+    );
+    server.refused(&held, "entry 3 appears more than once");
+}
+
+#[test]
+fn a_listed_entry_whose_place_is_gone_too_is_refused() {
+    let server = Server::with_entries();
+    server.take_out(&[2]);
+    server.list(&[2], 0, 0);
+    let held = server.checkpoint(T0);
+    server.tamper("DELETE FROM removed_log_entries");
+    server.refused(&held, "entry 2 is missing");
+    server.tamper("DROP TABLE removed_log_entries");
+    server.refused(&held, "entry 2 is missing");
+}
+
+#[test]
+fn a_count_that_does_not_fit_the_list_is_refused() {
+    let server = Server::with_entries();
+    server.take_out(&[2]);
+    server.append_list(&json!({
+        "entries": 2, "older_audit_rows": 0, "older_event_rows": 0,
+        "removed": [[2, 2]], "started_by": "person",
+    }));
+    let held = server.checkpoint(T0);
+    server.refused(&held, "it counts 2 entries, but lists 1");
+}
+
+#[test]
+fn a_list_that_was_changed_or_is_outside_the_chain_is_refused() {
+    let server = Server::with_entries();
+    server.take_out(&[2]);
+    server.list(&[2], 0, 0);
+    let held = server.checkpoint(T0);
+    server.take_out(&[3]);
+    server.tamper(
+        r#"UPDATE audit_log SET details_json = replace(replace(details_json, '[2,2]', '[2,3]'),
+             '"entries":1', '"entries":2') WHERE action = 'RECORD_DELETED'"#,
+    );
+    server.refused(&held, "entry 7 was changed after it was written");
+
+    let outside = Server::with_entries();
+    let held = outside.checkpoint(T0);
+    outside.take_out(&[2]);
+    outside.tamper(
+        r#"INSERT INTO audit_log (actor_type, actor_id, action, target_id, details_json, created_at)
+         VALUES ('system', 'server', 'RECORD_DELETED', 'del_0123456789abcdef0123456789abcdef',
+             '{"entries":1,"older_audit_rows":0,"older_event_rows":0,"removed":[[2,2]],"started_by":"person"}', 1)"#,
+    );
+    outside.refused(&held, "entry 2 was removed, and no deletion lists it");
+}
+
+#[test]
+fn a_list_that_the_server_has_not_signed_is_refused_until_it_has() {
+    let server = Server::with_entries();
+    let held = server.checkpoint(T0);
+    server.take_out(&[2]);
+    server.list(&[2], 0, 0);
+    let unsigned = "entry 7 lists removed entries, but no signed checkpoint covers it";
+    server.refused(&held, unsigned);
+
+    // Signed with a key that is not the one of the checkpoint that was kept.
+    let other = ServerKeypair::generate();
+    assert!(
+        server
+            .db
+            .sign_log_checkpoint_if_due(&other, LATER)
+            .expect("sign")
+    );
+    server.refused(&held, unsigned);
+
+    server.checkpoint(LATER);
+    server.accepted(&held);
+}
+
+#[test]
+fn a_log_with_a_removal_still_shows_an_edited_reordered_or_cut_off_entry() {
+    for (change, reason) in [
+        (
+            "UPDATE audit_log SET actor_id = 'other' WHERE chain_number = 5",
+            "entry 5 was changed",
+        ),
+        (
+            "UPDATE removed_log_entries SET entry_hash = prev_hash WHERE chain_number = 2",
+            "entry 3 does not follow the entry before it",
+        ),
+        (
+            "UPDATE removed_log_entries SET chain_number = 4 - chain_number + 100;
+             UPDATE removed_log_entries SET chain_number = chain_number - 99",
+            "entry 2 does not follow the entry before it",
+        ),
+        (
+            "DELETE FROM audit_log WHERE chain_number = 8;
+             UPDATE log_chain SET entries = 7,
+                 head_hash = (SELECT entry_hash FROM audit_log WHERE chain_number = 7)",
+            "ends at entry 7, but the checkpoint covers 8 entries",
+        ),
+        (
+            "INSERT INTO removed_log_entries
+                 SELECT chain_number, prev_hash, entry_hash FROM audit_log WHERE chain_number = 8;
+             DELETE FROM audit_log WHERE chain_number = 8",
+            "entry 8 was removed, and no deletion lists it",
+        ),
+    ] {
+        let server = Server::with_entries();
+        server.take_out(&[2, 3]);
+        server.list(&[2, 3], 0, 0);
+        audit(&server.db, "AFTER").expect("audit");
+        let held = server.checkpoint(T0);
+        server.accepted(&held);
+        server.tamper(change);
+        server.refused(&held, reason);
+    }
+}
+
+#[test]
+fn a_removal_among_the_rows_from_before_the_chain_is_counted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    Connection::open(dir.path().join("vigil.db"))
+        .expect("create")
+        .execute_batch(VERSION_0_2_0)
+        .expect("old schema");
+    let server = Server::open(dir);
+    audit(&server.db, "NEW").expect("audit");
+    server.tamper("DELETE FROM audit_log WHERE id = 1; DELETE FROM tamper_events");
+    server.list(&[], 1, 1);
+    let held = server.checkpoint(T0);
+
+    let summary = server.accepted(&held);
+    let result = summary["result"].as_str().expect("text");
+    assert!(result.contains("2 entries were removed by 1 deletion"));
+    assert_eq!(summary["removed_entries"], 0);
+    assert_eq!(summary["removed_older_audit_rows"], 1);
+    assert_eq!(summary["removed_older_event_rows"], 1);
+    assert_eq!(summary["older_audit_rows_not_covered"], 1);
+    assert_eq!(summary["older_event_rows_not_covered"], 0);
+
+    // One more than the deletion lists.
+    server.tamper("DELETE FROM audit_log WHERE id = 2");
+    server.refused(
+        &held,
+        "audit_log has 0 rows outside the chain, but it had 2 when the chain started, \
+         and deletions list 1 of them",
+    );
+    // An entry of the chain does not make up for it.
+    server.tamper(
+        "INSERT INTO removed_log_entries
+             SELECT chain_number, prev_hash, entry_hash FROM audit_log WHERE action = 'NEW';
+         UPDATE audit_log SET chain_number = NULL, prev_hash = NULL, entry_hash = NULL
+             WHERE action = 'NEW'",
+    );
+    server.refused(&held, "entry 1 was removed, and no deletion lists it");
+}
+
+#[test]
+fn a_deletion_that_lists_more_older_rows_than_are_gone_is_refused() {
+    for listed in [1, u64::MAX] {
+        let server = Server::with_entries();
+        server.list(&[], listed, 0);
+        let held = server.checkpoint(T0);
+        server.refused(
+            &held,
+            if listed == 1 {
+                "audit_log has 0 rows outside the chain, but it had 0"
+            } else {
+                "more entries than a log can have"
+            },
+        );
+    }
 }

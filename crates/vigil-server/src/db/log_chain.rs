@@ -12,6 +12,17 @@ use super::{Database, DbError, TamperEventRecord, audit_details, from_i64, to_i6
 /// Seconds between signed checkpoints of a log that is growing.
 pub const CHECKPOINT_INTERVAL_SECS: u64 = 3_600;
 
+/// The place in the chain of each entry whose row a deletion removed. `vigilctl verify-log` reads it. Nothing
+/// writes it yet.
+///
+/// It does not say which table the row was in, because the gaps in the chain do not say that either.
+pub(super) const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS removed_log_entries (
+        chain_number  INTEGER PRIMARY KEY,
+        prev_hash     TEXT NOT NULL,
+        entry_hash    TEXT NOT NULL
+    );";
+
 /// A row to add to `audit_log`.
 pub(super) struct NewAuditEntry<'a> {
     /// The organization the entry is about, or `None` for the server itself. The chain does not cover it.

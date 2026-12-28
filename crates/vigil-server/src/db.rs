@@ -1685,6 +1685,7 @@ impl Database {
         tx.execute_batch(unlisted_sites::SCHEMA)?;
         tx.execute_batch(end_dates::SCHEMA)?;
         tx.execute_batch(moderator_password::SCHEMA)?;
+        tx.execute_batch(log_chain::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {
             step(&tx)?;
