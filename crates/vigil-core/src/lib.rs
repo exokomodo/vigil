@@ -56,6 +56,7 @@ pub mod process_names;
 pub mod profiles;
 pub mod protocol;
 pub mod quic;
+pub mod recovery;
 pub mod release;
 pub mod search_engines;
 pub mod send_order;
@@ -247,6 +248,10 @@ pub use quic::{
     QUIC_VERSION_1, QUIC_VERSION_2, QuicInitialHeader, QuicInspectResult,
     build_test_quic_initial_packet, build_test_quic_initial_part, inspect_quic_initial,
     is_quic_initial_packet, parse_quic_initial_header,
+};
+pub use recovery::{
+    MAX_RECOVERY_EMAIL_LEN, RECOVERY_CHALLENGE_TEXT_PREFIX, RECOVERY_DOMAIN_PREFIX,
+    RecoveryChallenge, RecoveryError,
 };
 pub use release::{
     CosignedEnvelope, CosignedKind, KEY_HOLDERS_DOMAIN_PREFIX, KeyHolderChange, KeySignature,

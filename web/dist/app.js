@@ -23,6 +23,7 @@ import { setupFirstAccount } from "./first-account.js";
 import { setupModerators } from "./moderators.js";
 import { setupPauseDevice } from "./pause-device.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
+import { setupPasswords } from "./password.js";
 import { setupReadiness } from "./readiness.js";
 import { renewalsHtml } from "./renewals.js";
 import { recordViewText } from "./record-views.js";
@@ -41,6 +42,7 @@ import { serverRequest } from "./server-request.js";
 import { showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
 import { markSetUpAgain, setUpAgainFormHtml, setUpAgainHtml, } from "./set-up-again.js";
+import { describeSignInChange } from "./sign-in-changes.js";
 import { setupTableScroll } from "./table-scroll.js";
 import { recordTab, tabFromSearch } from "./tab-url.js";
 import { tabForKey } from "./tabs.js";
@@ -234,6 +236,12 @@ async function loadBlockChoices() {
         byId(`${view}-block-choices`).innerHTML = html;
     }
 }
+const passwords = setupPasswords({
+    request: apiFetch,
+    publicRequest: (path, init) => apiFetch(path, init, null),
+    setStatus,
+    reload: loadDashboard,
+});
 async function loadDashboard(notice) {
     const token = sessionToken;
     try {
@@ -253,6 +261,7 @@ async function loadDashboard(notice) {
         renderRequests(data.pending_requests, distinct, users, data.moderator_id);
         byId("approvals-list").innerHTML = runningApprovalsHtml(data.running_approvals, distinct, Date.now() / 1000);
         renderEvents(data);
+        renderSignInChanges("mod", data.sign_in_changes);
         renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
         publishRules.show(data.moderator_id, users, distinct, data.unlisted_sites ?? []);
         limitsEditor.show(data.moderator_id, users, distinct);
@@ -351,6 +360,7 @@ function renderModeratorUnavailable() {
     byId("requests-list").innerHTML = mutedText("Could not load access requests.");
     byId("approvals-list").innerHTML = mutedText("Could not load approvals, so it is unknown whether the devices have them.");
     byId("events-tbody").innerHTML = mutedRow(5, "Could not load tamper events.");
+    renderSignInChanges("mod", undefined);
 }
 function userRoles(users) {
     return new Map(users.map((u) => [u.id, u.role]));
@@ -945,6 +955,30 @@ function renderModeratorViews(views) {
         .map((v) => `<p><strong>${escapeHtml(v.display_name)}:</strong> ${escapeHtml(recordViewText(v, now))}</p>`)
         .join("");
 }
+function renderSignInChanges(view, changes) {
+    const box = byId(`${view}-sign-in-changes`);
+    if (!changes) {
+        box.innerHTML = mutedText("Unknown. Changes to how moderators sign in could not be loaded.");
+        return;
+    }
+    if (changes.length === 0) {
+        box.innerHTML = mutedText("No change has been recorded.");
+        return;
+    }
+    box.innerHTML = changes
+        .map((change) => {
+        const { text, badge, label } = describeSignInChange(change.change_kind);
+        return `
+        <div class="card-row">
+          <div>
+            <strong>${escapeHtml(change.display_name)}</strong> ${escapeHtml(text)}
+            <div class="muted">${timeHtml(change.changed_at)}</div>
+          </div>
+          <span class="badge ${badge}">${escapeHtml(label)}</span>
+        </div>`;
+    })
+        .join("");
+}
 function renderUserSummary(summary) {
     const label = deviceLabels(summary.devices);
     const healthyCount = summary.devices.filter((d) => d.deadman_state === "healthy").length;
@@ -967,6 +1001,7 @@ function renderUserSummary(summary) {
     void ownSuggestions.show(summary.user_id);
     renderModeratorViews(summary.moderator_views);
     renderKeyHolders("user", summary.key_checks, KEY_HOLDERS_UNKNOWN, summary.devices);
+    renderSignInChanges("user", summary.moderator_sign_in_changes);
     renderLogCheckpoint("user-log-checkpoint", summary.log_checkpoint);
     const devicesBox = byId("user-devices-list");
     if (summary.devices.length === 0) {
@@ -1022,6 +1057,7 @@ function renderUserUnavailable() {
     ownSuggestions.showUnavailable();
     renderModeratorViews(undefined);
     renderKeyHolders("user", undefined, KEY_HOLDERS_UNKNOWN);
+    renderSignInChanges("user", undefined);
     renderGapsUnknown("user");
     renderTimeUse("user", undefined, "Your week of time use is unknown, because it could not be loaded.");
     byId("user-devices-list").innerHTML = mutedText("Could not load devices, so it is unknown whether one is paused.");
@@ -1032,6 +1068,7 @@ function showSessionControls() {
     const modSession = byId("mod-session");
     syncModeratorSession({ form: loginForm, password: loginPassword, session: modSession }, loginForm, sessionToken !== null);
     firstAccount.showWhenSignedOut(sessionToken !== null);
+    passwords.showFor(sessionToken !== null);
     syncUserSession({
         form: userLoginForm,
         code: userLoginCode,
@@ -1332,6 +1369,9 @@ window.addEventListener("DOMContentLoaded", () => {
     setupTabHistory();
     setupTableScroll();
     onSubmit(loginForm, handleLogin);
+    onSubmit(passwords.changeForm, passwords.change);
+    onSubmit(passwords.startForm, passwords.start);
+    onSubmit(passwords.finishForm, passwords.recover);
     onSubmit(byId("offline-form"), handleOfflineCalc);
     onSubmit(byId("user-login-form"), handleUserLogin);
     onSubmit(askAccess.form, askAccess.submit);

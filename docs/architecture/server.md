@@ -28,6 +28,7 @@ refuse a database that no server has used:
 | --- | --- |
 | `assign-primary --user <id> --moderator <id>` | [Gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator) |
 | `set-hold --user <id> --kind case\|order`, `list-holds`, `keep-hold --id <id>`, `end-hold --id <id>` | Set, list, confirm and end a [hold](#holds) on one person's record |
+| `create-recovery-code --email <address>` | [Lets a moderator set a new password](#a-forgotten-password) who lost both the old one and the signing key |
 | `create-operator --name <name> --password-file <path>` | [Creates an account](#operator-accounts) that sees how the server is doing, and writes its password to a new file |
 | `remove-operator --name <name>` | Removes that account and ends its sessions |
 | `replace-lost-keys` | [Moves the database to other keys](./trust-and-keys.md#lost-keys) |
@@ -74,6 +75,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `destination.rs` | Where alert channels may connect |
 | `email_alerts.rs` | [Alerts by email](#email-from-the-servers-account) to an address that got a code |
 | `login.rs` | Rules for new moderator passwords, and limited sign-in attempts |
+| `moderator_password.rs`, `db/moderator_password.rs` | [Changing a password](#changing-a-password), [recovering an account](#a-forgotten-password), and the alerts about both |
 | `grant_limits.rs` | Re-export of the grant limits in `vigil-core` |
 | `refusals.rs` | Bounded records of refused requests |
 | `category_lists.rs`, `db/category_lists.rs` | [Compiled lists of sites](#category-lists), from a moderator to devices |
@@ -113,6 +115,8 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `organization_setup_tokens` | Hashes of the tokens that register the [first moderator of an organization](#adding-an-organization), until they are used |
 | `moderators` | Accounts: email, Argon2id password hash, public signing key |
 | `moderator_sessions` | SHA-256 hashes of session tokens, with expiry |
+| `moderator_sign_in_changes` | [Password changes, recoveries and recovery codes](#who-is-told) of moderators, and when the alerts about each went out. For a recovery with a signing key, the hash of the challenge |
+| `moderator_recovery_codes` | Hash of the one [recovery code](#a-forgotten-password) that a moderator can have, with its expiry |
 | `users` | Protected people |
 | `user_login_codes` | Hashes of single-use portal sign-in codes |
 | `user_sessions` | Hashes of user session tokens, and [whose sign-in code](#what-outlasts-a-role) opened each |
@@ -195,6 +199,8 @@ All routes are registered in `build_router` in `api.rs`.
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session, or in the same header the setup token of an [organization](#adding-an-organization) |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
+| Moderator recovery | `/api/v1/mod/recover/challenge` | None. It returns [a challenge](#a-forgotten-password), stores nothing and answers the same for an address without an account |
+| Moderator recovery | `/api/v1/mod/recover/key`, `/api/v1/mod/recover/code` | A challenge signed with the account's signing key, or a recovery code, in the body |
 | Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session, [in a header](#where-the-cookie-is-enough) except on two routes |
 | Age of the last backup | `/api/v1/mod/last-backup` | Moderator session, in a header. No assignment, because it is about the server and not about a user. See [Age of the last backup](#age-of-the-last-backup) |
 | Operator sign-in | `/api/v1/operator/login` | Name and password of an [operator account](#operator-accounts) |
@@ -260,7 +266,7 @@ Whoever has no usable token is told only what is wrong with the token.
 
 Secrets go in a header or the request body, never in the URL, because proxies, browsers and access logs keep
 URLs. The bootstrap token is read only from `X-Bootstrap-Token`, sessions only from `Authorization`, `X-Moderator-Token` or the
-`vigil_session` cookie, and enrollment tokens, login codes and passwords only from the JSON body. The one exception is
+`vigil_session` cookie, and enrollment tokens, login codes, recovery codes and passwords only from the JSON body. The one exception is
 the [Apple MDM enrollment secret](#apple-mdm), because Apple fixes the shape of the URLs a device calls.
 
 The server repeats none of them in an error, an audit entry or its log. Error messages name a field, never its
@@ -482,11 +488,13 @@ to the audit log. A plain link in a browser therefore cannot download a profile.
 | --- | --- |
 | `POST /api/v1/mod/logout` | The moderator session that the request was made with |
 | `POST /api/v1/mod/logout-all` | Every session of that moderator |
+| `POST /api/v1/mod/password` | Every session of that moderator, except the one that the request was made with |
+| `POST /api/v1/mod/recover/key`, `/recover/code` | Every session of the recovered account |
 | `POST /api/v1/user/logout` | The user session that the request was made with |
 | `POST /api/v1/user/logout-all` | Every session of that user |
 
 The server deletes the sessions, so the next request with one gets a 401. The answer has the number in
-`sessions_ended`, and the audit log gets a `MODERATOR_LOGOUT` or `USER_LOGOUT` entry. The moderator routes also
+`sessions_ended`, and the audit log gets an entry. The moderator sign-out routes also
 tell the browser to drop the cookie. The console has both controls in both views.
 
 The console keeps a user's session token but not their ID. When the page loads, it asks `GET /api/v1/user/session`
@@ -496,16 +504,60 @@ clears the summary.
 A session holds no permissions. Every request looks up the moderator's current role, so a moderator who
 becomes a `viewer`, or has no assignment, stays signed in and at once has only
 [what that role allows](#roles-and-routes). There is no way to disable or delete a moderator account, and nobody can
-end another person's sessions directly. A change of a moderator's role [ends some of a user's](#what-outlasts-a-role).
+end another person's sessions directly, unless they recover the account. A change of a moderator's role [ends some of a user's](#what-outlasts-a-role).
 
 #### Passwords
 
-A password chosen at registration needs at least 15 characters, the minimum that NIST SP 800-63B-4 sets
+A new password needs at least 15 characters, the minimum that NIST SP 800-63B-4 sets
 where a password is the only factor. It must not be the account's email address. There are no other rules.
-Registration answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
-working. No route changes a password. A signed-in moderator can register another
+The server answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
+working. A signed-in moderator can register another
 one in the console. The [first moderator](./trust-and-keys.md#first-moderator) registers with a token, in the console
 or through the API.
+
+##### Changing a password
+
+`POST /api/v1/mod/password` takes `current_password` and `new_password` from a signed-in moderator. A wrong current
+password is a 403, because a 401 means that the session has ended. It counts as a
+[failed sign-in](#sign-in-attempts), so a stolen session gives no further guesses. The change cancels an open recovery
+code and every challenge that was issued before it.
+
+##### A forgotten password
+
+A recovery sets a new password, ends every session of the account and gives no session. It cannot sign anything and
+does not touch the signing key or what devices pinned. There are two proofs:
+
+| Proof | How | Lasts |
+| --- | --- | --- |
+| The signing key | `POST /mod/recover/challenge` returns [a challenge](./protocol.md#recovery-challenge) for an email address. `vigilctl sign-recovery` signs it, and `POST /mod/recover/key` takes the challenge, the signature and the new password | 10 minutes, once |
+| A code from the operator | `vigil-server create-recovery-code` prints it, and `POST /mod/recover/code` takes the email address, the code and the new password | From 24 hours after its alerts to 3 days after it was made, once. A newer code replaces it |
+
+- **The server stores no challenge**, because anyone can ask for one. It recognizes its own by a code made with a key
+  that is only in memory, so a restart ends every open challenge.
+- **A code starts to work 24 hours after the alerts about it were handed over for delivery.** That does not mean that
+  they arrived. The command stores the code, and the running server sends the alerts at its next sweep. Until the wait is
+  over, the right code gets a 409.
+- **Ten failed attempts for one account in a five-minute window** make further ones a 429, for both proofs together.
+  Sign-in has a counter of its own. As there, somebody who keeps failing on purpose can delay the owner.
+- **Refusals for an existing account are in the audit log** as `MODERATOR_RECOVERY_FAILED` and
+  `MODERATOR_RECOVERY_LIMITED`, at most once per account and window. Those of a password change are
+  `MODERATOR_PASSWORD_CHANGE_FAILED` and `MODERATOR_PASSWORD_CHANGE_LIMITED`. An address without an account gets
+  the same answers.
+
+##### Who is told
+
+Each password change, recovery and recovery code
+
+- is in the audit log as `MODERATOR_PASSWORD_CHANGED`, `MODERATOR_RECOVERED` or `MODERATOR_RECOVERY_CODE_CREATED`,
+  for that moderator and everybody who shares a user with them
+- sends a `MODERATOR_SIGN_IN_CHANGED` alert to the channels of the same people, at `HIGH_TAMPER` if a code is involved
+  and at `WARN` otherwise. An alert that a crash prevented goes out at the next sweep, and one that a channel did not take is
+  [sent again](#alerts-that-are-sent-again) without the name of the moderator
+- is among the latest ten in `sign_in_changes` on the dashboard, and in `moderator_sign_in_changes` in the summary of
+  each user of that moderator. The console shows both. Users have no alert channels, so they see it when they open
+  their summary
+
+What this does not stop is in [trust-and-keys.md](./trust-and-keys.md#recovering-a-moderators-sign-in).
 
 #### Asking for access
 
@@ -674,8 +726,9 @@ known.
 
 #### Console forms
 
-Password managers can save and fill the moderator sign-in, and save the password of a moderator who is being registered. A signing key that they fill in there is
-[taken out](#key-setup-page). The user's sign-in code is marked
+Password managers can save and fill the moderator sign-in, update it when the password is changed or recovered, and save the password of a moderator who is being registered. A
+signing key that they fill in there is [taken out](#key-setup-page). The field for a signature or recovery code takes only
+text of that shape. Anything else is cleared and not sent, because it could be the signing key. The user's sign-in code is marked
 as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
 takes a signing key (`/key-setup`, `/rules-setup`, `/rules-renew` and `/pause-sign` do), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
 with a random topic that the page makes, shows once and drops at sign-out, or when a request shows that the session has ended. The settings for a Linux computer
@@ -1807,7 +1860,8 @@ Channels are third-party services, so an alert only says that something happened
 the severity, the time, the device ID (`portal` for a check-in and a request to get in touch, `several-devices` for new rules, devices to check, or missing devices marked as set up again, that concern more than one), the user ID and a line telling the
 moderator to sign in to the console. For an access request, the link to
 [its page](#the-page-for-one-request) follows, if the operator set `--public-address`. The link holds the request ID and
-gives no access. A webhook also gets it as `link`, and a tap on an ntfy push opens it. No other alert has a link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
+gives no access. A webhook also gets it as `link`, and a tap on an ntfy push opens it. An alert about [a moderator's sign-in](#who-is-told) has `none` for both IDs, and says in one sentence what happened to
+which moderator ID. No other alert has a link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
 the reason and scope of an access request and the note and mood of a check-in. The [weekly time-use digest](#weekly-time-use-digest) is the
 one exception. Its body holds the whole summary: hours by category, unusual days, limits, silent periods, pauses and
 findings with their evidence. A moderator asks for it by setting a channel to `INFO`. The body of an alert about new rules, a new
@@ -1815,7 +1869,7 @@ device, devices to check or a device marked as set up again also has what its `m
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `ASKED_TO_GET_IN_TOUCH`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `MODERATOR_SIGN_IN_CHANGED`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console. The same goes for
 `KEY_CHECK_DUE`, which only the holder of the key gets, for `WEEKLY_REVIEW_MISSED`, which only the moderator who missed the week gets, and for the two [about backups](#when-backups-stop).
@@ -1829,6 +1883,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Several missing devices that are marked as set up again | `devices`: for each its `device_id`, `elapsed_sec` and `set_up_again` as above. Its body names each |
 | [Hold](#holds) set, renewed or ending soon | `days_left`, null if it has no end date |
 | Device marked as set up again | `moderator_id`, `new_device_id` |
+| Moderator sign-in | `moderator_id`, `change`, `changed_at` |
 | Sequence problem | `incoming_seq`, `last_heartbeat_seq` |
 | Release that was [reported late](./trust-and-keys.md#what-the-server-records) | `reported_late`, `handed_over_at` |
 | Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |
@@ -1895,7 +1950,8 @@ Each delivery runs in a background task. The request or sweep that raised the al
 - a [lower protection tier](#a-lower-protection-tier),
 - a release or a change of key holders that was asked for, a signed release, and changed key holders,
 - new rules that loosen something, or may do so,
-- a request to get in touch, and a new device.
+- a request to get in touch, and a new device,
+- a [changed sign-in](#who-is-told) of a moderator.
 
 Messages [about backups](#when-backups-stop) and [reminders of key check-ups](./trust-and-keys.md#reminders-of-a-check-up) or of [missed reviews](#reminder-of-a-missed-review) wait
 there too, but keep their text. The rules are:
@@ -2215,6 +2271,7 @@ itself. Every read of a user's usage or week of time use is logged, and for each
 `GET /api/v1/mod/audit` returns the latest 200 entries that concern the moderator who asks:
 
 - what they did themselves, and what happened to their account or alert channels
+- password changes and recoveries of [moderators who share a user with them](#who-is-told)
 - everything about a user assigned to them in any role, with that user's devices, requests, policies, grants and MDM
   commands, whoever did it. The assignment counts as it is now, so a new moderator also sees earlier entries
 - entries about the server itself, which name no target. `SERVER_KEYS_REPLACED` has the IDs of devices and channels,

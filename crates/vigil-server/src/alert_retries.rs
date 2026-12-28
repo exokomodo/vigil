@@ -18,7 +18,7 @@ use crate::notify::{
 
 /// The kinds that are sent again. Others either come again by themselves, are about something that a device
 /// reported, or only wait for somebody in the console.
-pub const RETRIED_KINDS: [AlertKind; 17] = [
+pub const RETRIED_KINDS: [AlertKind; 18] = [
     AlertKind::Event(TamperEventKind::CriticalDeadman),
     AlertKind::Event(TamperEventKind::GatewayWitnessMissing),
     AlertKind::Event(TamperEventKind::MdmProfileRemoved),
@@ -36,16 +36,19 @@ pub const RETRIED_KINDS: [AlertKind; 17] = [
     AlertKind::Notice(NoticeKind::HoldRenewed),
     AlertKind::Notice(NoticeKind::HoldEndsSoon),
     AlertKind::Notice(NoticeKind::HoldEnded),
+    SIGN_IN_CHANGED,
 ];
 
 const KEY_CHECK_DUE: AlertKind = AlertKind::Notice(NoticeKind::KeyCheckDue);
 const REVIEW_MISSED: AlertKind = AlertKind::Notice(NoticeKind::WeeklyReviewMissed);
+const SIGN_IN_CHANGED: AlertKind = AlertKind::Notice(NoticeKind::ModeratorSignInChanged);
 
 /// The kinds that are about no user and no device, with what they say. Each waits only for channels that are to
 /// get it.
-const GENERAL_KINDS: [(AlertKind, AlertDetails); 4] = [
+const GENERAL_KINDS: [(AlertKind, AlertDetails); 5] = [
     (KEY_CHECK_DUE, AlertDetails::KeyCheckDue),
     (REVIEW_MISSED, AlertDetails::WeeklyReviewMissed),
+    (SIGN_IN_CHANGED, AlertDetails::LateModeratorSignIn),
     (
         AlertKind::Notice(NoticeKind::BackupsStopped),
         AlertDetails::BackupsStopped,
@@ -142,8 +145,12 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
     let now = state.clock.now_unix_ts();
     for due in state.db.claim_alert_retries(now)? {
         let general = GENERAL_KINDS.iter().find(|(k, _)| k.as_str() == due.kind);
-        let about_backups =
-            general.is_some_and(|(kind, _)| *kind != KEY_CHECK_DUE && *kind != REVIEW_MISSED);
+        let about_backups = general.is_some_and(|(_, details)| {
+            matches!(
+                details,
+                AlertDetails::BackupsStopped | AlertDetails::BackupsRunAgain
+            )
+        });
         if about_backups && state.backup_dir.is_none() {
             state.db.finish_alert_retry(due.id)?;
             continue;

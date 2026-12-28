@@ -37,6 +37,7 @@ pub mod login;
 pub mod mdm;
 pub mod mdm_signature;
 pub mod metrics;
+pub mod moderator_password;
 pub mod notify;
 pub mod operators;
 mod organizations;
@@ -78,6 +79,7 @@ use crate::end_dates::{DEFAULT_HEARTBEAT_RETENTION_DAYS, MIN_HEARTBEAT_RETENTION
 use crate::list_fetch::ListFetcher;
 use crate::login::PasswordChecker;
 use crate::metrics::{MetricsToken, ServerMetrics};
+use crate::moderator_password::RecoveryDesk;
 use crate::notify::AlertDispatcher;
 use crate::public_address::PublicAddress;
 use crate::rate_limit::{RateLimiter, SharedCounters};
@@ -110,6 +112,8 @@ pub struct AppState {
     pub refusals: RefusalLog,
     /// Limits and checks moderator sign-ins.
     pub password_checker: PasswordChecker,
+    /// Makes and recognizes the challenges for moderators who forgot their password.
+    pub recovery: RecoveryDesk,
     /// Token that authorizes the first moderator. Without one, no first moderator can register.
     pub bootstrap_token: Option<BootstrapToken>,
     /// Days that reported usage is kept.
@@ -164,6 +168,7 @@ impl AppState {
             email_codes: EmailCodes::default(),
             refusals: RefusalLog::default(),
             password_checker: PasswordChecker::default(),
+            recovery: RecoveryDesk::default(),
             bootstrap_token: None,
             usage_retention_days: DEFAULT_USAGE_RETENTION_DAYS,
             heartbeat_retention_days: DEFAULT_HEARTBEAT_RETENTION_DAYS,

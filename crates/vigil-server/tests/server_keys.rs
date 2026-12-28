@@ -366,3 +366,33 @@ fn the_binary_replaces_lost_keys_when_told_to() {
     assert!(shown.contains("saved again: 1") && shown.contains("with these keys: 1"));
     files.open().expect("start");
 }
+
+#[test]
+fn the_binary_creates_a_recovery_code_only_for_a_known_moderator_and_records_it() {
+    let files = Files::new();
+    let db = files.open().expect("first start").0;
+    seed(&db);
+    let unknown = files.run(
+        &["create-recovery-code", "--email", "nobody@example.test"],
+        None,
+    );
+    assert!(!unknown.status.success());
+    assert_eq!(String::from_utf8_lossy(&unknown.stdout), "");
+    assert_eq!(db.list_audit_log(10).expect("audit").len(), 0);
+
+    let output = files.run(
+        &["create-recovery-code", "--email", "ally@example.test"],
+        None,
+    );
+    assert!(output.status.success(), "{output:?}");
+    let code = String::from_utf8(output.stdout).expect("utf8");
+    assert!(code.starts_with("mrc_") && code.trim().len() > 40);
+    let audit = db.list_audit_log(10).expect("audit");
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].actor_type, "operator");
+    assert_eq!(audit[0].action, "MODERATOR_RECOVERY_CODE_CREATED");
+    assert_eq!(audit[0].target_id.as_deref(), Some(MODERATOR));
+    assert!(!audit[0].details_json.contains(code.trim()));
+    let waiting = db.list_unannounced_sign_in_changes().expect("changes");
+    assert_eq!(waiting.len(), 1, "the server that runs sends the alerts");
+}

@@ -24,13 +24,14 @@ use serde::{Deserialize, Serialize};
 use vigil_core::{
     BlocklistBuilder, BlocklistRef, CategoryListState, CategoryReport, Challenge, GrantScope,
     KeyTextError, MobileConfigOptions, ModeratorKeypair, ModeratorPublicKey, OfflineAction,
-    OfflineSecret, PolicyBundle, PolicyTarget, PolicyVersionGuard, ReleaseKeyHolders,
-    SignedEnvelope, StarterProfileKind, UnlockGrant, allowed_engines_without_safesearch,
-    blocked_help_site, build_starter_policy, check_grant_limits, check_policy_limits,
-    check_policy_version_step, compute_response_code, denied_exact_names, denied_help_sites,
-    keep_help_sites_open, moderator_key_json, moderator_key_text, parse_moderator_key,
-    render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum, validate_device_id,
-    validate_https_url, validate_sha256_hex, validate_web_url, verify_policy_with_unlisted_sites,
+    OfflineSecret, PolicyBundle, PolicyTarget, PolicyVersionGuard, RecoveryChallenge,
+    ReleaseKeyHolders, SignedEnvelope, StarterProfileKind, UnlockGrant,
+    allowed_engines_without_safesearch, blocked_help_site, build_starter_policy,
+    check_grant_limits, check_policy_limits, check_policy_version_step, compute_response_code,
+    denied_exact_names, denied_help_sites, keep_help_sites_open, moderator_key_json,
+    moderator_key_text, parse_moderator_key, render_mobileconfig, sign_grant, sign_policy,
+    validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
+    validate_web_url, verify_policy_with_unlisted_sites,
 };
 use zeroize::Zeroizing;
 
@@ -165,6 +166,19 @@ enum Commands {
 
     /// Show a release or a change of the key holders that somebody else signed, and sign it as well.
     Cosign(release::Cosign),
+
+    /// Sign the challenge that the console shows to a moderator who forgot their password.
+    ///
+    /// Prints the signature, which goes back into the console. It proves that you have the key, and
+    /// approves nothing else.
+    SignRecovery {
+        /// The challenge, starting with `vigil_recovery_v1_`.
+        #[arg(long)]
+        challenge: String,
+
+        #[command(flatten)]
+        key: KeySource,
+    },
 
     /// Generate a new Ed25519 Moderator signing keypair.
     Keygen {
@@ -567,6 +581,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Commands::SignRelease(args) => release::sign_release(&args),
         Commands::SignKeyHolders(args) => release::sign_key_holders(&args),
         Commands::Cosign(args) => release::cosign(&args),
+        Commands::SignRecovery { challenge, key } => cmd_sign_recovery(&challenge, &key),
         Commands::SignPolicy {
             policy,
             key,
@@ -776,6 +791,26 @@ fn parse_cli_grant_scope(raw: &str) -> Result<GrantScope, String> {
             "unknown grant scope '{other}' (expected pause_all, captive_portal_bypass, travel_window, domain:<host>, or app:<id>)"
         )),
     }
+}
+
+fn cmd_sign_recovery(challenge: &str, key: &KeySource) -> Result<(), String> {
+    let challenge = RecoveryChallenge::parse(challenge).map_err(|e| e.to_string())?;
+    if unix_now_secs() >= challenge.expires_at {
+        eprintln!(
+            "warning: by this computer's clock the challenge has expired; get a new one if the console refuses it"
+        );
+    }
+    // Escaped, because the text may come from somebody else and is shown in a terminal.
+    eprintln!(
+        "This lets whoever has the signature set a new password for {}.\n\
+         Go on only if you asked for it yourself, and paste it only into your own Vigil console.",
+        challenge.email.escape_debug()
+    );
+    let signature = challenge
+        .sign(&key.load()?)
+        .map_err(|e| format!("signing failed: {e}"))?;
+    println!("{signature}");
+    Ok(())
 }
 
 fn cmd_sign_grant(args: &SignGrantArgs<'_>) -> Result<(), String> {
