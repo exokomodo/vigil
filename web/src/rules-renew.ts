@@ -3,7 +3,7 @@
 
 import type { BlockChoice } from "./block-choices.js";
 import { saveRulesLink, textEl } from "./elements.js";
-import { type OldRules, type OlderLists, type Renewal, isSignedByKey, readOldRules, renew } from "./renew-rules.js";
+import { type OldRules, type OlderLists, type Renewal, ageOf, isSignedByKey, readOldRules, renew } from "./renew-rules.js";
 import { type SiteList, signRules, signingProblem } from "./starter-rules.js";
 import { showStatus } from "./status.js";
 
@@ -77,10 +77,14 @@ function show(rules: OldRules | null): void {
   exactRules.textContent = "Choose the file with your last signed rules first.";
   shown = null;
   if (!rules) return;
-  const renewal = renew(rules, newest, older, choices, Math.floor(Date.now() / 1000), randomText());
+  const now = Math.floor(Date.now() / 1000);
+  const renewal = renew(rules, newest, older, choices, now, randomText());
+  const age = ageOf(rules, now, day);
   shown = { old: rules, renewal };
   const whom = rules.deviceId === null ? `every device of ${rules.userId}` : `the device ${rules.deviceId}`;
   summary.append(
+    textEl("p", age.from),
+    ...(age.warning === null ? [] : [textEl("p", age.warning, "banner banner-error")]),
     textEl("p", `For ${whom}. Version ${renewal.version} takes the place of version ${rules.version}.`),
     textEl("p", `In force from ${day(renewal.startsAt)} until ${day(renewal.expiresAt)}. The old rules end ${day(rules.expiresAt)}.`),
     textEl("p", renewal.about),

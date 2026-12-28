@@ -336,10 +336,15 @@ enter the key. The page has the same content security policy as the one for the 
 - **Only the version, the ID, the dates and the list of sites change.** The new rules last 90 days, and do not begin earlier
   than the old ones. A file with something in it that the page could not write again exactly, such as a very large number, is
   refused.
-- **Only the key that signed the old rules can renew them.** The page checks their signature before it signs.
+- **Only the key that signed the old rules can renew them.** The page checks their signature before it signs. So a moderator
+  who lost the file can take [the copy on the server](#what-each-version-changed): if the server changed it, the page refuses it.
+  If the server gives out an older version that the moderator did sign, the renewed one is not higher than the version in
+  force, and devices that have that one refuse it.
 - **What is different** from the old list is said for each blocked choice, as the number of sites added and removed. Up to ten
   examples of each are hidden at first, because the names can be explicit. The server compares each list that it keeps
   with the newest one when it makes that (`fetched_list_changes`), and puts the result in the page.
+- **An old copy is pointed out.** The page says which version is in the file and from when. It warns if the rules are more than
+  90 days old, have ended, or do not say when they were made. It cannot know whether there are newer ones.
 - **A separate tick is needed** if a blocked category lost more than a tenth of its sites or has none any more, or if the
   server does not have the old list and cannot compare. The page is a help and no protection: `vigilctl` signs without it.
 - If the server has fetched no list, or none with sites for what the rules block, they keep the list that they name. A
@@ -823,6 +828,10 @@ record. Both use the comparison that `vigil-core` also makes before publishing. 
   they show up for the first version too, which has nothing to compare with. It has
   10 versions, newest first. `?before=` lists older ones, so that later versions cannot hide an earlier change.
 - A user has 30 requests a minute, and each writes `USER_POLICY_CHANGES_VIEWED`.
+- `GET /api/v1/mod/users/{user_id}/policies/{policy_id}/signed` gives an assigned moderator one version as it was signed:
+  the stored text and signature, unchanged. It counts as a view of the record. A policy of another user is a 404, like one that
+  does not exist. The console offers it for the newest version of each signer, to a moderator who lost their own file and wants
+  to [renew the rules](#page-for-renewing-rules).
 
 The server makes the comparison and does not check the signatures again, so the page is only as honest as the server.
 
@@ -1078,8 +1087,9 @@ The console edits `apps.limits` (`web/src/limits-editor.ts`, `limit-rules.ts`) a
 [prompts on a blocked page](./protocol.md#prompts-on-a-blocked-page) (`prompts-editor.ts`, `prompt-rules.ts`). Each has a form of
 its own, and neither has a route of its own. `rules-file.ts` does what both share:
 
-- **The rules come from the moderator's own computer**, as the latest signed file. The console does not offer the stored
-  copy: a server that somebody took over could put other rules into it, and the moderator would sign them.
+- **The rules come from the moderator's own computer**, as the latest signed file. A server that somebody took over could
+  put other rules into the stored copy, and the moderator would sign them, because nothing here checks the signature. So the
+  console offers that copy only for [renewing](#page-for-renewing-rules), and says there that it is not for these forms.
 - **Only the limits or the prompts, `policy_version` and `policy_id` change.** Settings that the console does not know stay,
   in the policy, in a limit and in `interrupts`. Rules that the console cannot write back byte for byte are refused, and so
   are rules with limits or prompts that it cannot read. A prompt that it does not know is shown with its name, and the form

@@ -165,6 +165,7 @@ const WORDINGS = {
       429: "Your request was not sent, because there were too many in the last hour. Try again later.",
     },
   },
+  mod_signed_rules: { failed: "Could not get the signed file.", view: "mod" },
   mod_rule_changes: {
     failed: "What changed in this person's rules is unknown, because it could not be loaded.",
   },

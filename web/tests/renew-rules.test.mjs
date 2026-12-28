@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 
 import { KeyTextError, createSigningKey } from "../dist/key-text.js";
-import { isSignedByKey, readOldRules, renew } from "../dist/renew-rules.js";
+import { ageOf, isSignedByKey, readOldRules, renew } from "../dist/renew-rules.js";
 import { signRules } from "../dist/starter-rules.js";
 
 const known = JSON.parse(
@@ -140,4 +140,18 @@ test("rules that begin later do not begin earlier", () => {
   const { startsAt, expiresAt, payload } = renewWith(rules(["gambling"], OLD_LIST, { not_before: later }));
   assert.deepEqual([startsAt, expiresAt], [later, later + 90 * 86_400]);
   assert.equal(JSON.parse(payload).not_before, later);
+});
+
+test("the page says from when the rules are, and warns about a file that could be an old copy", () => {
+  const DAY = 86_400;
+  const old = read(known.renewed[0].old);
+  assert.equal(old.issuedAt, JSON.parse(old.envelope.payload_jcs).issued_at);
+  const age = (issuedAt, expiresAt) => ageOf({ ...old, version: 4, issuedAt, expiresAt }, now, (secs) => `day ${(secs - now) / DAY}`);
+  assert.deepEqual(age(now - 90 * DAY, now + 1), { from: "These rules are version 4, from day -90.", warning: null });
+  assert.match(age(now - 91 * DAY, now + DAY).warning, /these rules are more than 90 days old\./);
+  assert.match(age(now - 30 * DAY, now).warning, /these rules ended day 0\./);
+  assert.match(age(now - 91 * DAY, now - DAY).warning, /are more than 90 days old and ended day -1\./);
+  const unknown = age(null, now + DAY);
+  assert.match(unknown.from, /from an unknown date/);
+  assert.match(unknown.warning, /do not say when they were made/);
 });

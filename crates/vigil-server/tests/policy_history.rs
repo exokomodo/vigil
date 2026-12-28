@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{
-    DeviceKeypair, ModeratorKeypair, PolicyBundle, SafeSearchLevel, ServerKeypair,
-    StarterProfileKind, build_starter_policy, sign_device_request,
+    DeviceKeypair, ModeratorKeypair, PolicyBundle, SafeSearchLevel, ServerKeypair, SignedEnvelope,
+    StarterProfileKind, build_starter_policy, sign_device_request, sign_policy, verify_policy,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, PolicyRecord};
@@ -411,6 +411,76 @@ async fn an_assigned_moderator_sees_the_same_list_and_the_view_is_recorded() {
         assert_eq!(page["versions"], json!(own));
         assert_eq!(views(), count);
     }
+}
+
+#[tokio::test]
+async fn an_assigned_moderator_gets_a_policy_back_as_it_was_signed() {
+    let h = harness();
+    let key = ModeratorKeypair::generate();
+    let store = |policy: &PolicyBundle| {
+        let signed = sign_policy(policy, &key).expect("sign");
+        let record = PolicyRecord {
+            id: policy.policy_id.clone(),
+            user_id: policy.user_id.clone(),
+            device_id: None,
+            version: policy.policy_version,
+            payload_jcs: signed.payload_jcs.clone(),
+            payload_sha256: String::new(),
+            moderator_key_id: signed.moderator_key_id.clone(),
+            signature_b64: signed.signature_ed25519.clone(),
+            created_at: h.now(),
+        };
+        h.state.db.insert_policy(&record).expect("store");
+        signed
+    };
+    let of_sam = policy(1, None);
+    let signed = store(&of_sam);
+    let mut of_alex = policy(1, None);
+    ALEX.clone_into(&mut of_alex.user_id);
+    store(&of_alex);
+    let path = |user: &str, id: &str| format!("/api/v1/mod/users/{user}/policies/{id}/signed");
+    let views = || {
+        let views = h.state.db.list_moderator_views(SAM, h.now());
+        let views = views.expect("views").into_iter();
+        views.filter(|view| view.last_viewed_day.is_some()).count()
+    };
+
+    let own = path(SAM, &of_sam.policy_id);
+    for (path, token, expected) in [
+        (&own, None, StatusCode::UNAUTHORIZED),
+        // The user's own session is not a moderator's.
+        (&own, Some(SAM), StatusCode::UNAUTHORIZED),
+        (&own, Some(STRANGER), StatusCode::FORBIDDEN),
+        (
+            &path(ALEX, &of_alex.policy_id),
+            Some(PAT),
+            StatusCode::FORBIDDEN,
+        ),
+        // Naming a user of one's own does not open the policy of another.
+        (
+            &path(SAM, &of_alex.policy_id),
+            Some(PAT),
+            StatusCode::NOT_FOUND,
+        ),
+        (&path(SAM, "pol_unknown"), Some(PAT), StatusCode::NOT_FOUND),
+    ] {
+        let (status, body) = h.get(path, token.map(session).as_deref()).await;
+        assert_eq!(status, expected);
+        assert_eq!(body.get("payload_jcs"), None);
+    }
+    assert_eq!(views(), 0);
+
+    for (count, moderator) in [(1, PAT), (2, VIEWER)] {
+        let (status, body) = h.get(&own, Some(&session(moderator))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!(signed));
+        let envelope: SignedEnvelope = serde_json::from_value(body).expect("envelope");
+        assert!(verify_policy(&envelope, key.public_key()).is_ok());
+        assert_eq!(views(), count);
+    }
+
+    // The list names the policy, so that the console can ask for it.
+    assert_eq!(h.versions().await[0]["policy_id"], of_sam.policy_id);
 }
 
 #[tokio::test]

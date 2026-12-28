@@ -1,6 +1,6 @@
 // Shows a user and their allies what each published version of the user's rules changed. The server compares the versions. What it could not
 // compare is shown as unknown, never as a version that changed nothing.
-import { button, textEl } from "./elements.js";
+import { button, saveRulesLink, textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { NOT_VALID, promptText, readPrompts } from "./prompt-rules.js";
 import { NOT_COMPARED, effectSections } from "./publish-rules.js";
@@ -74,6 +74,14 @@ export function versionTitle({ version, published_at, published_by }) {
     const signer = published_by === null ? "with a key that this server does not know" : `by ${published_by}`;
     return `Version ${version}, published ${localTime(published_at)}, signed ${signer}`;
 }
+/** Finds the newest version for each audience and signer in a list that is newest first, also across its pages. Only those are worth renewing. */
+export function newestVersions() {
+    const seen = new Set();
+    return ({ device_id, published_by }) => {
+        const before = seen.size;
+        return seen.add(JSON.stringify([device_id, published_by])).size > before;
+    };
+}
 function versionElement(version, label) {
     const box = textEl("details", "", "details-box");
     const summary = textEl("summary", `${versionTitle(version)} `);
@@ -103,6 +111,24 @@ export function setupRuleChanges(view, page) {
     function say(text) {
         box.replaceChildren(textEl("p", text, "muted"));
     }
+    /** The button that saves the signed file of a version, and what the file is for. */
+    function signedFile(userId, { policy_id, version }) {
+        const save = button("Save the Signed File", async () => {
+            try {
+                const path = `${users}/${encodeURIComponent(userId)}/policies/${encodeURIComponent(policy_id)}/signed`;
+                saveRulesLink(await page.request(path)).click();
+            }
+            catch (err) {
+                page.setStatus(reportFailure("mod_signed_rules", err), true);
+            }
+        });
+        save.setAttribute("aria-label", `Save the signed file of version ${version}`);
+        const why = textEl("p", "Did you sign this version and lose your file? Save it here to ", "muted");
+        const renew = textEl("a", "renew the rules");
+        renew.href = "/rules-renew";
+        why.append(renew, ". That page checks with your key that nobody changed the file. The forms that change time limits and prompts do not check this. For those, use only a file that you kept yourself.");
+        return [why, save];
+    }
     async function show(userId, label) {
         const thisLoad = ++latestLoad;
         const path = `${users}/${encodeURIComponent(userId)}/policy-changes`;
@@ -123,12 +149,18 @@ export function setupRuleChanges(view, page) {
             return;
         }
         box.replaceChildren();
+        const isNewest = newestVersions();
         const newest = append(first);
         if (newest)
             newest.open = true;
         /** Adds a page and returns its first version. */
         function append({ versions, older, next_before }) {
-            const added = versions.map((version) => versionElement(version, label));
+            const added = versions.map((version) => {
+                const element = versionElement(version, label);
+                if (view === "mod" && isNewest(version))
+                    element.append(...signedFile(userId, version));
+                return element;
+            });
             box.append(...added);
             if (next_before === null)
                 return added[0];
