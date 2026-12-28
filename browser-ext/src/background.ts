@@ -18,6 +18,7 @@ import {
   type ExtensionPolicy,
 } from "./filter.js";
 import { helpFor } from "./help.js";
+import { LateRedirects } from "./late-redirects.js";
 import { areImageResults, areVideoResults, type PagePictures } from "./media-results.js";
 import { hidesPictures, isSearchEngine, judgeMediaSearch, type MediaSearchPolicy } from "./media-search.js";
 import { DEFAULT_INTERRUPTS, type Interrupts } from "./interrupts.js";
@@ -55,6 +56,13 @@ interface NavigationEvent {
 
 interface BrowserEvent {
   addListener(cb: () => void): void;
+}
+
+interface RequestEvent {
+  addListener(
+    cb: (details: { tabId: number; requestId: string; url: string; method: string }) => void,
+    filter: { urls: string[]; types: string[] },
+  ): void;
 }
 
 declare const chrome: {
@@ -133,6 +141,7 @@ declare const chrome: {
     onHistoryStateUpdated: NavigationEvent;
     onReferenceFragmentUpdated: NavigationEvent;
   };
+  webRequest: Record<"onBeforeRequest" | "onCompleted" | "onErrorOccurred", RequestEvent>;
 };
 
 /** The managed settings, empty when there are none, or null when they cannot be read. */
@@ -372,12 +381,44 @@ async function judgeHost(
   return { reason: page ? UNLISTED_REASONS[page] : "daemon_silent", detail: "unlisted_sites" };
 }
 
+const lateRedirects = new LateRedirects();
+
+/**
+ * Sends the tab on from the block page to the step that it stands for, if an open site redirected to the step. Judges the
+ * pages in the order in which the browser should have told of them.
+ */
+async function leaveBlockPage(tabId: number): Promise<void> {
+  const redirected = lateRedirects.redirected(tabId);
+  if (!redirected) {
+    return;
+  }
+  const { step, origins } = redirected;
+  for (const url of [...origins, step.url]) {
+    if ((await judgeTabPage(url, tabId)) !== null) {
+      return;
+    }
+  }
+  if (lateRedirects.leaveBlock(tabId, step)) {
+    chrome.tabs.update(tabId, { url: step.url });
+  }
+}
+
 /** The same as `blockedUrlFor`, for a page that opens in the tab `tabId`. It remembers whether a step may follow. */
-async function blockedUrlForPage(url: string, tabId: number): Promise<string | null> {
+async function judgeTabPage(url: string, tabId: number): Promise<string | null> {
   const blockedUrl = await blockedUrlFor(url, true, tabId);
   const current = await policy;
   if (tabId !== NO_TAB && current && (await blocksUnlisted(current))) {
     await stepTabs.show(tabId, blockedUrl === null && pageAddress(url) !== null);
+  }
+  return blockedUrl;
+}
+
+/** The same as `judgeTabPage`. It also remembers a step that is blocked, because a site may turn out to have led to it. */
+async function blockedUrlForPage(url: string, tabId: number): Promise<string | null> {
+  const blockedUrl = await judgeTabPage(url, tabId);
+  if (blockedUrl !== null && new URL(blockedUrl).searchParams.get("reason") === UNLISTED_REASONS.step) {
+    lateRedirects.block(tabId, url, blockedUrl);
+    void leaveBlockPage(tabId);
   }
   return blockedUrl;
 }
@@ -708,6 +749,7 @@ const begun = new Map<number, { url: string; isAllowed: Promise<boolean> }>();
 function beginNavigation(details: NavigationDetails): void {
   const isAllowed = blockTab(details, true);
   if (details.frameId === 0) {
+    lateRedirects.begin(details.tabId, details.url);
     begun.set(details.tabId, { url: details.url, isAllowed });
     lastBlocked.delete(details.tabId);
   }
@@ -721,6 +763,8 @@ async function commitNavigation(details: NavigationDetails): Promise<void> {
   if (details.frameId !== 0) {
     return;
   }
+  lateRedirects.show(details.tabId, details.url);
+  void leaveBlockPage(details.tabId);
   const judged = begun.get(details.tabId);
   begun.delete(details.tabId);
   if (await (details.url === judged?.url ? judged.isAllowed : blockTab(details, true))) {
@@ -786,12 +830,23 @@ chrome.storage.onChanged.addListener((_changes, area) => {
 connectDaemon();
 
 chrome.webNavigation.onBeforeNavigate.addListener(beginNavigation);
+// Only Firefox tells of redirects in the wrong order, or not of all of them.
+if (chrome.runtime.getURL("").startsWith("moz-extension:")) {
+  const wholePages = { urls: ["<all_urls>"], types: ["main_frame"] };
+  chrome.webRequest.onBeforeRequest.addListener((details) => {
+    lateRedirects.request(details);
+    void leaveBlockPage(details.tabId);
+  }, wholePages);
+  chrome.webRequest.onCompleted.addListener((details) => lateRedirects.requestEnded(details), wholePages);
+  chrome.webRequest.onErrorOccurred.addListener((details) => lateRedirects.requestEnded(details), wholePages);
+}
 chrome.webNavigation.onCommitted.addListener((details) => void commitNavigation(details));
 chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => {
   void stepTabs.follow(sourceTabId, tabId);
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   void stepTabs.close(tabId);
+  lateRedirects.close(tabId);
   lastBlocked.delete(tabId);
   void updateOpenPages(tabId, () => null);
 });

@@ -630,6 +630,29 @@ const LISTED_CHECKS = {
     await (await browser.open(step)).assertBlocked("page_step");
   },
 
+  async "a step opens after several redirects in a row"(browser) {
+    await (await browser.open("http://known.test/to-to-step")).assertShown("http://login.test/");
+    await (await browser.open("http://known.test/to-steps")).assertShown("http://login.test/");
+  },
+
+  async "a form that a known site passes on to a step is sent once at most"(browser) {
+    const page = "http://known.test/with-step-form";
+    const tab = await browser.open(page);
+    await tab.assertShown(page);
+    await tab.eval("void document.forms[0].submit()");
+    const step = "http://login.test/form";
+    // Firefox may tell of the known site too late. The step then stays blocked.
+    const shown = await until("the step or the block page", async () => {
+      const url = await tab.eval("location.href");
+      return (url === step || url?.startsWith(tab.blockPage)) && url;
+    });
+    if (shown === step) await tab.assertShown(step);
+    else await tab.assertBlocked("page_step");
+    await sleep(500);
+    assert.equal(await tab.eval("location.href"), shown);
+    assert.ok(formMethods.length <= 1 && formMethods.every((method) => method === "POST"), formMethods.join(" "));
+  },
+
   async "the tab of a known site is remembered while the background script is stopped"(browser) {
     const tab = await browser.open("http://known.test/");
     await tab.assertShown("http://known.test/");
@@ -954,6 +977,7 @@ const CONTENTS = new Map([
     `<input name="p" type="search"><p id="suggestion">forbidden words</p>
      <script>suggestion.onpointerdown = () => (document.querySelector("[name=p]").value = suggestion.textContent);</script>`,
   ],
+  ["/with-step-form", '<form method="post" action="/form-to-step"><input name="q" value="words"></form>'],
   ["/with-results", '<input name="p" type="search" value="forbidden words">'],
   [
     "/with-fields",
@@ -1006,9 +1030,14 @@ const CONTENTS = new Map([
 /** What the search form sent. The browser posts requests of its own too. */
 const posted = [];
 
+/** How a step was asked for the page that a form leads to. */
+const formMethods = [];
+
 const REDIRECTS = new Map([
   ["/to-part", "http://img.cdn.test/"],
   ["/to-step", "http://login.test/"],
+  ["/to-to-step", "http://known.test/to-step"],
+  ["/to-steps", "http://login.test/to-step"],
 ]);
 
 const server = createServer(async (request, response) => {
@@ -1027,6 +1056,12 @@ const server = createServer(async (request, response) => {
   // The page allows itself only the scripts and pictures of the test, and no style beside those of the page.
   if (pathname === "/strict-parts") {
     response.setHeader("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; img-src data:; frame-src blob: data:");
+  }
+  if (pathname === "/form") formMethods.push(request.method);
+  if (pathname === "/form-to-step") {
+    // The browser sends the form again to the new address.
+    response.writeHead(307, { location: "http://login.test/form" }).end();
+    return;
   }
   if (pathname === "/found") posted.push((await request.toArray()).join(""));
   if (REDIRECTS.has(pathname)) response.writeHead(302, { location: REDIRECTS.get(pathname) });

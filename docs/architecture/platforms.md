@@ -917,6 +917,13 @@ With such a policy, the extension asks the daemon about the host of every page b
 - **A site** opens. **A part** never does. **A step**, such as a sign-in page, opens in a tab that shows a site that may
   open or another step, or did so in the last 10 minutes, and in a tab that such a tab opened. The extension keeps the
   numbers of the tabs and the times for that until the browser closes, and no website (`step-tabs.ts`).
+  Firefox sometimes tells of the site that redirected to a step only after the step, or not at all. The step is then
+  blocked first. The tab goes on to it if the requests of the tab show that such a site redirected to it, every page
+  between them may open too, and the step was asked for by a plain GET. A form that was sent is never sent again. The
+  extension needs the permission `webRequest` for this, because only that tells it which page redirected to the step. It
+  uses it in Firefox only and for whole pages only. It keeps the addresses in memory only, and drops them once the tab
+  went on, or 5 seconds after the page was answered (`late-redirects.ts`). The browsers share one manifest, so Chromium
+  lists the permission too, unused.
 - **Everything else is blocked**, also an address made of numbers, and `localhost`, unless the ally approved it. The block
   page says why.
 - **Without an answer the page is blocked**: if the daemon does not run, is silent for 2 seconds, is older than the
