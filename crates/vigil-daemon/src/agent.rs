@@ -1610,18 +1610,19 @@ impl DaemonAgent {
             .active_policy
             .as_ref()
             .map_or(&nothing_named, |policy| &policy.apps);
-        let process_name = sample.app.as_ref();
+        let own_names = [sample.app.clone(), sample.package.clone()];
         let sample = &ForegroundSample {
-            app: sample
-                .app
-                .as_ref()
-                .map(|app| identify_app(app, sample.window_class.as_ref(), named)),
+            app: sample.app.as_ref().map(|process| {
+                let (package, class) = (sample.package.as_ref(), sample.window_class.as_ref());
+                identify_app(process, package, class, named)
+            }),
             ..sample.clone()
         };
         let app = sample.app.as_ref().filter(|_| !sample.idle);
-        let by_name = app.zip(process_name);
-        let by_name = by_name
-            .is_some_and(|(app, process)| app.as_str().eq_ignore_ascii_case(process.as_str()));
+        let by_name = app.is_some_and(|app| {
+            let mut own_names = own_names.iter().flatten();
+            own_names.any(|name| app.as_str().eq_ignore_ascii_case(name.as_str()))
+        });
         let front = look.as_ref().and_then(|look| look.front.as_ref());
         let front = front.map(|front| (front, by_name));
         let own_category = app.map(|app| categorize_app(app).0);

@@ -1,6 +1,6 @@
 //! The part of `held_process.rs` that the usage sampler needs, for systems on which nothing says what is in front.
 
-use vigil_core::CloseOrder;
+use vigil_core::{AppId, CloseOrder};
 
 use crate::usage::FrontWindow;
 
@@ -11,6 +11,8 @@ pub struct FrontProcess {
     pub account: u32,
     /// Its name.
     pub name: String,
+    /// The ID of the Flatpak app that it belongs to, if it belongs to one.
+    pub package: Option<AppId>,
     /// The order that would end it.
     pub order: Option<CloseOrder>,
     /// Whether it may have started Vigil's own reader of the foreground.

@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
-use vigil_core::{CloseOrder, ObservedProcess};
+use vigil_core::{AppId, CloseOrder, ObservedProcess};
 
+use crate::flatpak::app_of_process;
 use crate::usage::FrontWindow;
 
 /// A process that the kernel holds. It needs no rights over the process.
@@ -117,6 +118,8 @@ pub struct FrontProcess {
     pub account: u32,
     /// Its name. A byte that is not text is replaced.
     pub name: String,
+    /// The ID of the Flatpak app that it belongs to, if it belongs to one.
+    pub package: Option<AppId>,
     /// The order that would end this process and no other. `None` if the kernel did not say enough for one.
     pub order: Option<CloseOrder>,
     /// Whether Vigil's own reader of the foreground may have been started by it. A desktop starts that, so ending this
@@ -144,6 +147,7 @@ impl FrontProcess {
             hold: Arc::new(hold),
             account,
             name: String::from_utf8_lossy(&name).into_owned(),
+            package: app_of_process(&dir),
             order: observed.map(|observed| CloseOrder::new(pid, &observed)),
             is_above_reader: false,
             window: None,

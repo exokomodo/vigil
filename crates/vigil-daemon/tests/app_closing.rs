@@ -302,10 +302,14 @@ impl Device {
     }
 
     fn look_with_class(&mut self, program: Option<&Program>, class: Option<&str>) {
+        self.look_with(program, None, class);
+    }
+
+    fn look_with(&mut self, program: Option<&Program>, package: Option<&str>, class: Option<&str>) {
         self.now += 15;
         let other = Program::start("editor", 0);
         let program = program.unwrap_or(&other);
-        self.look_at(program.front(), program.name, class);
+        self.look_at_package(program.front(), program.name, package, class);
     }
 
     /// A look, 15 seconds after the last one, that cannot tell what is in front.
@@ -330,6 +334,7 @@ impl Device {
         });
         let sample = ForegroundSample {
             app: None,
+            package: None,
             window_class: None,
             idle: true,
             utc_offset_min: 0,
@@ -340,6 +345,16 @@ impl Device {
     }
 
     fn look_at(&mut self, front: FrontProcess, name: &str, class: Option<&str>) {
+        self.look_at_package(front, name, None, class);
+    }
+
+    fn look_at_package(
+        &mut self,
+        front: FrontProcess,
+        name: &str,
+        package: Option<&str>,
+        class: Option<&str>,
+    ) {
         let id = |name: &str| AppId::try_from(name.to_owned()).expect("app id");
         self.agent.begin_look(Look {
             uptime: START + self.now * 100,
@@ -347,6 +362,7 @@ impl Device {
         });
         let sample = ForegroundSample {
             app: Some(id(name)),
+            package: package.map(id),
             window_class: class.map(id),
             idle: false,
             utc_offset_min: 0,
@@ -915,6 +931,7 @@ async fn a_window_whose_process_is_not_certain_is_no_ground_for_closing_or_for_e
         });
         let sample = ForegroundSample {
             app: Some(AppId::try_from(GAME.to_owned()).expect("app id")),
+            package: None,
             window_class: None,
             idle: false,
             utc_offset_min: 0,
@@ -1890,4 +1907,27 @@ async fn what_happened_to_a_denied_app_waits_for_a_newer_server_and_survives_a_r
     device.beat().await;
     device.look(None);
     assert_eq!(device.told().await, [("WARN".to_owned(), 1, 0, None)]);
+}
+
+#[tokio::test]
+async fn a_flatpak_app_is_closed_whole_by_the_name_of_its_process_or_its_id() {
+    let id = "org.supertuxproject.SuperTux";
+    for named in [GAME, id] {
+        let limit = AppLimit {
+            apps: vec![named.to_owned()],
+            ..cool_down()
+        };
+        let mut device = Device::new(vec![limit], Vec::new()).await;
+        device.look(None);
+        let mut game = Program::start(GAME, device.now + 1);
+        device.look_with(Some(&game), Some(id), None);
+        assert!(!device.has_job(), "{named}: the first open");
+        game.end();
+        device.look(None);
+        let game = Program::start(GAME, device.now + 1);
+        device.look_with(Some(&game), Some(id), None);
+        let job = device.agent.take_close_job().expect("something to close");
+        assert_eq!(job.app.as_str(), named);
+        assert!(!job.only_window, "{named}: the process is the app");
+    }
 }

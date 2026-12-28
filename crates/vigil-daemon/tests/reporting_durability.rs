@@ -102,6 +102,7 @@ async fn an_answer_with_a_time_from_before_the_heartbeat_acknowledges_nothing() 
     let mut agent = world.enroll(tmp.path()).await;
     let game = ForegroundSample {
         app: Some(AppId::try_from("steam".to_owned()).expect("app id")),
+        package: None,
         window_class: None,
         idle: false,
         utc_offset_min: 0,

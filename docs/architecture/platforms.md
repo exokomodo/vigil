@@ -368,8 +368,8 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
 - A [usage](./protocol.md#usage) sampler (`usage.rs`). Every 15 seconds it asks `loginctl` for the session at
   `seat0`, and for an X11 session asks `xprop` for the focused window and its class, asks the X server
   which process the window belongs to (`x_server.rs`), and reads the name of that process from `/proc`. Only if the X server does
-  not say it, the window's own word counts, and then only for a process of the account whose session it is. It never reads a window title. `identify_app` in `vigil-core` goes by the class
-  instead of the process if the policy names it, or if it is a known browser. Time while the session is idle or locked, or nobody is signed in, as at the sign-in screen,
+  not say it, the window's own word counts, and then only for a process of the account whose session it is. It never reads a window title. `identify_app` in `vigil-core` decides [which app it
+  is](#apps-the-daemon-recognises). Time while the session is idle or locked, or nobody is signed in, as at the sign-in screen,
   counts for nothing. A session that says it is idle or locked is so only once the X server has had no input for a
   minute. If the X server does not say, the foreground is unknown. The X server has to let the `_vigil` user connect, for example after
   `xhost +si:localuser:_vigil`. Otherwise the foreground is unknown, and the usage report only says for how long. `UsageAggregator` in `vigil-core` sorts apps into categories, reports password managers,
@@ -485,9 +485,8 @@ enforced](./protocol.md#whether-app-limits-are-enforced) (`limit_watch.rs`):
 - Use of an app in `apps.deny` counts as time. The list queues no usage event. [It closes an app](#denied-apps-on-linux) only
   if the policy says so. Limits and curfews that
   cover the app too apply to it as to any other.
-- The daemon sorts apps into `browsers`, `finance`, `health`, `system` and `uncategorized` only. A limit or curfew on
-  another category, such as `social` and `video` in the starter profiles, covers no app, and counts websites if it includes them. One that names the process,
-  such as `steam`, works.
+- A limit or curfew on a category covers the [apps that the daemon recognises](#apps-the-daemon-recognises) as part of
+  it, and counts websites if it includes them. One that names the process, such as `steam`, works for any app.
 - Time is trusted time. If the wall clock is more than 5 minutes off at any sample, the next heartbeat reports
   `CLOCK_TAMPER`, as it does after a long sleep. While the clock is not trusted, app time goes on counting. With
   `fail_closed_on_clock_tamper` a limit reached then is reported only once the server has confirmed the time, and
@@ -495,7 +494,7 @@ enforced](./protocol.md#whether-app-limits-are-enforced) (`limit_watch.rs`):
 
 ### Names of apps on Linux
 
-The daemon knows an app by the name of its process and by the class of its window. Linux keeps only the first 15 bytes of the
+The daemon knows an app by the name of its process, by the ID of its Flatpak package and by the class of its window. Linux keeps only the first 15 bytes of the
 name of a process. So a rule for `gnome-calculator` also means a process that is called `gnome-calculato`, and a rule for
 `gnome-calculato` goes on working. `AppNames::means` in `crates/vigil-core/src/process_names.rs` decides this for `apps.deny`,
 limits, curfews and `allow_app` grants. A shorter name has to be the same.
@@ -504,12 +503,43 @@ limits, curfews and `allow_app` grants. A shorter name has to be the same.
   rule or a grant for one of them applies to them all.
 - **If one of them is a program that Vigil never closes, none is closed.** When it is in front, the ally hears `refused`. If it has a name
   that many programs share, such as `wine64-preloader`, a denied app with the same beginning stays open too, and no report says so.
-- The class of a window is never cut, so it has to be the same as in the rule.
+- The class of a window and the ID of a Flatpak package are never cut, so they have to be the same as in the rule. If the name
+  of a process is the beginning of its package's ID, the ID decides, and a rule for another app with that beginning does not
+  apply.
 - Reports about time use the cut name. Those about [a denied app](#denied-apps-on-linux) use the name in the rules. So do the
   [notices](#the-notice-before-an-app-closes) on the computer (`name_in_rules`). If the rules have several names that mean the
   app, or only its category, a notice keeps the cut name, because nothing tells which one it is.
 
 On a phone the whole name counts: `com.example.bet` and `com.example.bets` are two apps.
+
+### Apps the daemon recognises
+
+An app can go by the name of its process, by the ID of its Flatpak package and by the class that its window gives itself.
+`identify_app` in `usage_collect.rs` takes the first of these that fits:
+
+1. One that the policy names: the Flatpak ID, then the process, then the class.
+2. The class, if it is a known browser and the app itself is none, or if it is on the list of social and video apps and
+   nothing is known about the app itself. Many apps run under the name of a runtime, such as `electron`.
+3. The Flatpak ID, or the process if there is none or only the process is known.
+
+`categorize_app` then sorts the app. The first match counts:
+
+1. Password managers, banking, health and lock screens, from the fixed lists in `sensitive_apps.rs`. They are reported by
+   category only, and the list of apps cannot take one out of them.
+2. Browsers, from a fixed list.
+3. `social` and `video`, from [`data/app-list.toml`](../../data/app-list.toml). The whole name has to match, or what Linux
+   keeps of a long process name. What is left of a long ID does not match, because apps of one maker often begin alike. A
+   name that programs of another kind have too, such as `dragon`, is left out.
+4. Anything else is `uncategorized`. The [weekly time use](./server.md#weekly-time-use-digest) in the console names these
+   apps to the user and their moderators.
+
+**Chat apps**, such as Discord and Telegram, are `uncategorized`. Their category is `messaging`, which has no list yet.
+
+A Flatpak app is known by the control group of its process, `app-flatpak-<ID>-<number>.scope` (`flatpak.rs`). If the X
+server does not say whose a window is, only the window's own word is left, and a Flatpak app gives the number that its
+process has inside the package. If no process of the account has that number outside, the daemon looks for the Flatpak app
+that has it inside, and uses the class to tell apart several of them. If it still cannot tell, the foreground is unknown.
+Nothing is closed because of such a window.
 
 ### Closing apps on Linux
 

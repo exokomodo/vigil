@@ -19,6 +19,7 @@ const FEW: usize = 13;
 
 fn sample(app: &str, idle: bool) -> ForegroundSample {
     ForegroundSample {
+        package: None,
         window_class: None,
         app: Some(AppId::try_from(app.to_owned()).expect("app")),
         idle,

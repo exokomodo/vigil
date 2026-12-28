@@ -1,12 +1,14 @@
 //! Samples of which app has the input focus, and whether anyone is using the device.
 //!
-//! Only the process name of the focused window is read, never its title or contents. On Linux this works
+//! Only the process of the focused window is read, with the Flatpak app that it belongs to, and never the title or
+//! contents of the window. On Linux this works
 //! for an X11 session at `seat0` whose X server lets the daemon's user connect, for example after
 //! `xhost +si:localuser:_vigil`, and for a Wayland session that reports what is in front ([`SessionReports`]).
 //! Anything else counts as unknown.
 //! Whether an X11 session is idle is checked against the last input that the X server saw.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,6 +16,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use vigil_core::{AppId, app_id_text, is_account_of_a_person};
 
+#[cfg(target_os = "linux")]
+use crate::flatpak::app_that_sees_itself_as;
 use crate::held_process::{FrontProcess, may_have_started};
 
 /// How often the foreground is sampled.
@@ -36,6 +40,8 @@ const MIN_IDLE: Duration = Duration::from_mins(1);
 pub struct ForegroundSample {
     /// The app with the input focus, if any has it, by the name of its process.
     pub app: Option<AppId>,
+    /// The ID of the Flatpak app that this process belongs to, if it belongs to one.
+    pub package: Option<AppId>,
     /// The class that the focused window gives itself.
     pub window_class: Option<AppId>,
     /// Whether the session is idle or locked and gets no input, or nobody is signed in at the seat.
@@ -247,6 +253,7 @@ pub fn sample_foreground(
     let utc_offset_min = local_utc_offset()?;
     let nobody = |idle| ForegroundSample {
         app: None,
+        package: None,
         window_class: None,
         idle,
         utc_offset_min,
@@ -314,14 +321,20 @@ pub fn sample_foreground(
     let about = xprop(&["-id", &window, "_NET_WM_PID", "WM_CLASS"])?;
     let owner = window_owner(display, &window);
     let said = || about.lines().find_map(parse_window_pid);
-    let mut process = FrontProcess::open(owner.or_else(said)?)?;
-    if owner.is_none() && process.account != account {
-        // Only the window says that this process is its own, and it cannot be.
-        return None;
-    }
+    let window_class = about.lines().find_map(parse_window_class);
+    let pid = owner.or_else(said)?;
+    let is_of_account = |process: &FrontProcess| owner.is_some() || process.account == account;
+    let Some(mut process) = FrontProcess::open(pid).filter(is_of_account) else {
+        if owner.is_some() {
+            return None;
+        }
+        let sample = sample_by_inner_pid(pid, account, window_class, utc_offset_min)?;
+        return Some((sample, None));
+    };
     let sample = ForegroundSample {
         app: Some(app_id_from_name(&process.name)?),
-        window_class: about.lines().find_map(parse_window_class),
+        package: process.package.clone(),
+        window_class,
         idle: false,
         utc_offset_min,
     };
@@ -331,6 +344,25 @@ pub fn sample_foreground(
         window,
     });
     Some((sample, owner.map(|_| process)))
+}
+
+/// The sample for a window that says it belongs to `pid`, if that is no process of `account`. In a Flatpak app it can be
+/// right, by the numbers that the app sees. That does not tell for sure which process it is, so nothing holds one.
+fn sample_by_inner_pid(
+    pid: u32,
+    account: u32,
+    window_class: Option<AppId>,
+    utc_offset_min: i32,
+) -> Option<ForegroundSample> {
+    let class = window_class.as_ref();
+    let (process, package) = app_that_sees_itself_as(Path::new("/proc"), pid, account, class)?;
+    Some(ForegroundSample {
+        app: Some(app_id_from_name(&process)?),
+        package: Some(package),
+        window_class,
+        idle: false,
+        utc_offset_min,
+    })
 }
 
 /// Whether a session shows the sign-in screen, where nobody is signed in. Only root can start a session of an account
@@ -348,6 +380,7 @@ fn sample_of_session(
 ) -> Option<ForegroundSample> {
     let nobody = |idle| ForegroundSample {
         app: None,
+        package: None,
         window_class: None,
         idle,
         utc_offset_min,
@@ -364,6 +397,7 @@ fn sample_of_session(
     }
     Some(ForegroundSample {
         app: Some(app_id_from_name(&process.name)?),
+        package: process.package.clone(),
         window_class: class.as_deref().and_then(app_id_from_name),
         ..nobody(false)
     })
@@ -387,6 +421,16 @@ const fn time_since_input(_display: &str) -> Option<Duration> {
 
 #[cfg(not(target_os = "linux"))]
 const fn window_owner(_display: &str, _window: &str) -> Option<u32> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+const fn app_that_sees_itself_as(
+    _proc_dir: &Path,
+    _pid: u32,
+    _account: u32,
+    _window_class: Option<&AppId>,
+) -> Option<(String, AppId)> {
     None
 }
 
@@ -565,6 +609,7 @@ mod tests {
         let expected = |app: Option<&str>, class: Option<&str>, idle| {
             Some(ForegroundSample {
                 app: app.and_then(app_id_from_name),
+                package: None,
                 window_class: class.and_then(app_id_from_name),
                 idle,
                 utc_offset_min: 60,

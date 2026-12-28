@@ -50,6 +50,8 @@ pub mod dns_proxy;
 pub mod extension_setup;
 pub mod extension_watch;
 pub mod firewall;
+#[cfg(target_os = "linux")]
+mod flatpak;
 pub mod grant_ledger;
 pub mod health;
 #[cfg(target_os = "linux")]
