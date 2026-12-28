@@ -20,8 +20,9 @@ use crate::db::{DbError, StoredSource, sha256_hex};
 use crate::destination::{DestinationError, DestinationPolicy, HttpEndpoint};
 use crate::notify::NotifyError;
 
-/// Whether a server fetches lists if `--fetch-lists` does not say. Change this line to turn it on for new servers.
-pub const FETCH_LISTS_BY_DEFAULT: bool = false;
+/// Whether a server fetches lists if `--fetch-lists` does not say. Only the program reads it: an [`AppState`] has no fetcher
+/// until it is given one, so tests and the demo contact nobody.
+pub const FETCH_LISTS_BY_DEFAULT: bool = true;
 
 /// Largest text that is accepted from a source. The largest today has 9 MB.
 const MAX_TEXT_BYTES: usize = 32 * 1024 * 1024;

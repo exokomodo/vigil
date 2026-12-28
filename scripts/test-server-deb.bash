@@ -107,6 +107,7 @@ said() { grep -qF -- "$1" /test/output || fail "the package did not say: $1"; }
 property() { systemctl show --property "$1" --value "${unit}"; }
 running() { systemctl --quiet is-active "${unit}"; }
 runs_packaged_binary() { [[ $(readlink "/proc/$(property MainPID)/exe") == /usr/bin/vigil-server ]]; }
+lists_failed() { grep -q "a list of sites was not renewed.*unreachable" <(journalctl --no-pager --unit "${unit}"); }
 ready() { [[ $(curl -fsS --max-time 5 "${server}/api/v1/health/ready" | jq -r .status) == ok ]]; }
 mode() { stat --format '%a %U:%G' "$1"; }
 query() { runuser -u vigil-server -- sqlite3 -readonly "$1" "$2"; }
@@ -228,6 +229,9 @@ inside() {
   [[ $(mode "${keys}") == "600 vigil-server:vigil-server" ]] || fail "the key file is $(mode "${keys}")"
   curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$(cat "${settings}/metrics-token")") "${server}/api/v1/metrics" >/dev/null
   ok "the metrics token works"
+  # It fetches the lists of sites by default, and nothing in this container has a network.
+  wait_for "it says in the log that no list could be fetched" 30 lists_failed
+  running && ready || fail "it does not go on without the lists"
   password=$(head -c 16 /dev/urandom | sha256sum | cut -d ' ' -f 1)
   /test/vigilctl keygen --out /test/moderator.key --pub-out /test/moderator.pub >/dev/null
   curl -fsS "${server}/api/v1/mod/register" -H 'Content-Type: application/json' \

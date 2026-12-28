@@ -132,7 +132,7 @@ cd "${work}"
 bootstrap=$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')
 printf '%s\n' "${bootstrap}" >bootstrap
 chmod 600 bootstrap
-vigil-server --listen 0.0.0.0:8080 --db vigil.db --bootstrap-token-file bootstrap --sweep-interval-sec 1 >server.log 2>&1 &
+vigil-server --listen 0.0.0.0:8080 --db vigil.db --bootstrap-token-file bootstrap --sweep-interval-sec 1 --fetch-lists false >server.log 2>&1 &
 wait_for "the server is healthy" 20 curl -fsS "${server}/api/v1/health"
 
 vigilctl keygen --out moderator.key --pub-out moderator.pub >/dev/null

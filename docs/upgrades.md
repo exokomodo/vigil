@@ -24,7 +24,7 @@ What a release brings, in plain words, is in its release notes. Those of the nex
 
 | Component | Upgrade from `N-1` | Notes |
 | --- | --- | --- |
-| `vigil-server` | Supported and tested | Upgrades the database in place at start, in one transaction. A failed upgrade leaves the database as it was, and the server does not start. Keeps the key file |
+| `vigil-server` | Supported and tested | Upgrades the database in place at start, in one transaction. A failed upgrade leaves the database as it was, and the server does not start. Keeps the key file. An upgraded server [fetches lists of sites](./self-hosting.md#lists-that-the-server-fetches) too, unless it is started with `--fetch-lists false` |
 | `vigil-daemon` | Supported, tested for `state.json` | Continues as the same device from `state.json`, enforcing the saved policy before it reaches the server. The [Debian package](./linux-hardening.md#with-the-debian-package), the [Arch Linux package](./linux-hardening.md#with-the-arch-linux-package) and the [Fedora package](./linux-hardening.md#with-the-fedora-package) restart it. `make test/deb`, `make test/arch` and `make test/rpm` test that with one build under two versions, not with the previous release |
 | `vigilctl` | Supported | Signs policies and grants. A policy field that an older client does not know is ignored there, as the wire-format guide says |
 | Browser extension | Not versioned against the server | Reads its settings from managed browser storage. [Some rules](./architecture/platforms.md#browser-extension) come from the signed policy, which the Linux daemon hands over. Never talks to the server. No package or release contains it |

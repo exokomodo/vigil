@@ -14,6 +14,7 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 | `--mail-account-file` | None | JSON file with the [mail account](#email-from-the-servers-account) that alerts by email are sent from |
 | `--public-address` | None | Where moderators open this server, such as `https://vigil.example.org`. The alert for an access request then [links to its page](#the-page-for-one-request). `https` only, or `http` for a loopback address, and nothing after the host and port. The server does not start with another value |
 | `--dns-queries-per-minute` | `3000` | DNS queries answered per minute for [one source address](#query-limit). 0 answers none |
+| `--fetch-lists` | `true` | Whether the server [fetches the lists of sites](#lists-that-the-server-fetches) itself. `false` turns that off |
 | `--usage-retention-days` | `90` | Days that [usage](#usage) is kept, from 1 to 3650 |
 | `--heartbeat-retention-days` | `90` | Days that [heartbeats are kept](#what-is-deleted-on-schedule), from 30 to 3650. The server does not start with another value |
 
@@ -924,8 +925,10 @@ that `vigilctl` wrote, up to 64 MiB.
 
 #### Lists that the server fetches
 
-With `--fetch-lists true` the server fetches the sources in `data/list-sources.toml` itself and compiles all of them into
-one list for everybody. It is off by default (`FETCH_LISTS_BY_DEFAULT` in `list_fetch.rs`). The [page for the first
+The server fetches the sources in `data/list-sources.toml` itself and compiles all of them into one list for everybody.
+Every server does that (`FETCH_LISTS_BY_DEFAULT` in `list_fetch.rs`), also one that is upgraded, unless it is started with
+`--fetch-lists false`. Then it contacts none of them. A list that it has already stays, and is not renewed. Only the program has
+this default, so the tests and the demo fetch nothing. The [page for the first
 rules](#page-for-the-first-rules) puts its digest in the rules, and any enrolled device can get the list under that digest.
 Later rules name a newer list only if somebody signs that, on the [page for renewing](#page-for-renewing-rules) or with
 `vigilctl`: no device takes a list without a signature.
@@ -935,13 +938,13 @@ Later rules name a newer list only if somebody signs that, on the [page for rene
   here. No redirect is followed, a text has at most 32 MB, and a download at most five minutes.
 - **A bad answer never replaces a good list.** That is an error, a text that fails the checks of `vigilctl fetch-lists`, or
   one with less than half of the sites of the last. The last good text stays in use with its own date, the other
-  sources are still renewed, and the operator sees the problem.
+  sources are still renewed, and the operator sees the problem. The server goes on, also if it never got a list.
 - **If no new list can be made**, the one from before stays, for all categories. That can happen after an upgrade, if a stored
   text fails a new check. The operator's page says so, and that text is fetched again after a day.
 - **What is kept:** the newest list, those that a policy in force names, and those replaced in the last two weeks, so that
   rules signed for them can still be published. Each stays with its original texts, which takes about 28 MB for a list.
-- **Memory:** one text is in memory at a time. On 2026-12-27, a release build that fetched and compiled all sources used at
-  most 104 MB, and 47 MB afterwards. Without the lists it used at most 31 MB.
+- **Memory:** one text is in memory at a time. On 2026-12-28, a release build that fetched and compiled all sources used at
+  most 108 MB, and still 102 MB five seconds later. With `--fetch-lists false` it used at most 31 MB.
 - **Licences:** some lists are under the GPL. The page `/lists` has the licence, the credits and the original texts of every
   list that is kept.
 - **Checking the server:** `/lists/compiled/{sha256}` gives anybody the compiled list, and `vigilctl compare-lists` says how

@@ -323,7 +323,7 @@ fn the_binary_refuses_wrong_or_missing_keys_in_every_mode_and_does_not_print_the
     let foreign = std::fs::read_to_string(other.keys()).expect("read");
     let truncated = &text[..text.len() - 4];
 
-    let serve = ["--listen", "127.0.0.1:0"];
+    let serve = ["--listen", "127.0.0.1:0", "--fetch-lists", "false"];
     let assign = [
         "assign-primary",
         "--user",

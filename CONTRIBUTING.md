@@ -23,7 +23,8 @@ and components are pinned in `rust-toolchain.toml`. Run `make help` to list ever
 ```sh
 make setup                  # Rust toolchain, git hooks and Node.js (through nvm)
 make build                  # release build; use `make build PROFILE=debug` for a debug build
-cargo run -p vigil-server   # control plane and web console on http://127.0.0.1:8080
+# Control plane and web console on http://127.0.0.1:8080, without fetching lists of sites from their publishers
+cargo run -p vigil-server -- --fetch-lists false
 ./target/release/vigilctl --help
 ```
 

@@ -41,7 +41,7 @@ Development files go in `target/dev`, which git ignores.
 ```sh
 mkdir -p target/dev
 export VIGIL=http://127.0.0.1:8080
-./target/debug/vigil-server --db target/dev/vigil.db > target/dev/server.log 2>&1 &
+./target/debug/vigil-server --db target/dev/vigil.db --fetch-lists false > target/dev/server.log 2>&1 &
 SERVER_PID=$!
 sleep 1
 curl -fsS $VIGIL/api/v1/health

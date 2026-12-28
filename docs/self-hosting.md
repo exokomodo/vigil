@@ -680,14 +680,12 @@ moderator and the protected person together. `vigilctl block-choices` says in pl
 [page](./architecture/server.md#page-for-the-first-rules) takes the signing key and cannot send it, but whoever runs the
 server controls the page. Whether its rules block sites by category, such as adult sites, depends on the server:
 
-- **With `--fetch-lists true`** they do. The page says what is on the list.
-- **Without it**, they name no list of sites and block nothing by category. The steps below do.
+- **If it has fetched the lists of sites**, they do. The page says what is on the list. The first fetch starts with the
+  server and takes a minute or so.
+- **If it has none**, the rules block nothing by category. The steps below do. See
+  [Lists that the server fetches](#lists-that-the-server-fetches).
 
-A server that is started with `--fetch-lists true` fetches the lists of sites itself once a week. The option goes where
-`--public-address` is: in the service file, or in `VIGIL_SERVER_OPTIONS` with the package. It then connects to
-`nsfw.oisd.nl` and `raw.githubusercontent.com`, and passes the lists on to devices, some of them under the GPL. The page
-`/lists` has what that licence asks for. The first fetch starts with the server and takes a minute or
-so. Rules keep the list that they were signed with, so new sites are blocked only once somebody signs rules with a newer
+Rules keep the list that they were signed with, so new sites are blocked only once somebody signs rules with a newer
 list. See [Change or renew the rules](#change-or-renew-the-rules).
 
 The moderator's computer needs `vigilctl`, from [step 1](#get-the-program). They also need the ID of the protected
@@ -726,6 +724,29 @@ Now set up the first device. The console writes its settings under **Add a Perso
 [guide for its platform](./README.md#hardening--deployment-guides) says how to install the client. Afterwards **Is Protection
 Working?** in the console says whether the device reported, uses the rules and filters.
 
+### Lists that the server fetches
+
+- **Whom it contacts:** `nsfw.oisd.nl` and `raw.githubusercontent.com`, over HTTPS. That is where the
+  [publishers](../data/list-sources.toml) keep the lists.
+- **How often:** once a week. If a list could not be fetched, the server tries again after a day.
+- **What they learn:** the address of your server, and that it fetches these lists. Nothing about a user is sent.
+- **Licences:** your server passes the lists on to devices. Some are under the GPL-3.0, others under the Unlicense or
+  CC0-1.0. The page `/lists` of your server has the licence, the credits and the original texts that the GPL asks for. Leave it
+  reachable.
+- **Room:** a list takes about 30 MB in the database, and a few weeks of them are kept. So each daily backup can grow to about
+  90 MB, and 30 of them to almost 3 GB. While it makes a list, the server needs about 110 MB of memory.
+
+**To turn it off**, add `--fetch-lists false` where `--public-address` is: in the service file, or in `VIGIL_SERVER_OPTIONS` with
+the package. Then restart the server. It contacts none of them any more, and a list that it has already gets old. The
+moderator then makes lists with `vigilctl fetch-lists`, as above.
+
+**Whether it works** is on the [operator's page](#watch-it), under **Lists of sites**: how old the oldest list is, and which
+one could not be renewed and why. A failed fetch stops nothing else, and the last good list stays in use. The log has it too:
+
+```sh
+sudo journalctl -u vigil-server | grep -E 'lists? of sites'
+```
+
 ### Change or renew the rules
 
 **Rules end 90 days after they were made.** A device keeps the ones it has. A new device cannot join with rules that have
@@ -735,7 +756,7 @@ month. The console says under **Rules to Renew** when it is time.
 
 **Without a terminal**, if only the dates and the list of sites should be new: in the console, under **Publish Signed Rules**,
 follow the link **Renew rules that you signed**. Choose the last signed file, read what is different, enter the key, and
-publish the new file. If you lost that file, save the copy under **What Changed in the Rules** in the console. The list is renewed only on a server with `--fetch-lists true`.
+publish the new file. If you lost that file, save the copy under **What Changed in the Rules** in the console. The list is renewed only if the server [fetches lists](#lists-that-the-server-fetches).
 
 **With `vigilctl`**, also to change something:
 
@@ -1394,8 +1415,8 @@ Wait. If you did not cause it, somebody is guessing. That does not
 ### The disk is full
 
 `df -h` shows it. The server keeps its records for good, except for [what it deletes on schedule](./architecture/server.md#what-is-deleted-on-schedule), such as
-heartbeats after 90 days. `--heartbeat-retention-days` changes that number, to 30 at least. Move old
-backups to another computer or give the server more space. Do not delete anything in `/var/lib/vigil-server`.
+heartbeats after 90 days. `--heartbeat-retention-days` changes that number, to 30 at least. The [lists of sites](#lists-that-the-server-fetches) are in the database and in
+every backup. Move old backups to another computer or give the server more space. Do not delete anything in `/var/lib/vigil-server`.
 
 ### Something looks like a security problem
 

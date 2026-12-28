@@ -463,7 +463,7 @@ serve/server: ## Run vigil-server on localhost with a new temporary database (SE
 	(umask 077 && openssl rand -hex 32 > $(DEMO_TOKEN_FILE))
 	exec $(CARGO) run --quiet --package vigil-server -- \
 		--listen 127.0.0.1:$(SERVER_PORT) --db "$$db" --sweep-interval-sec 5 \
-		--bootstrap-token-file $(DEMO_TOKEN_FILE)
+		--bootstrap-token-file $(DEMO_TOKEN_FILE) --fetch-lists false
 
 ##@ Site deployment (run on the web server, see docs/site-deployment.md)
 

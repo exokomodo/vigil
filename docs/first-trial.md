@@ -175,6 +175,7 @@ The two guides have the commands. Tick a line only when you saw the last column 
 | --- | --- | --- | --- |
 | ☐ | Install the server and save its keys | [Install](./self-hosting.md#1-install-the-server) | The key file is in the password manager |
 | ☐ | Domain and certificate | [HTTPS](./self-hosting.md#2-put-https-in-front) | A phone on mobile data opens the console, without a warning |
+| ☐ | The lists of sites. The server fetches them by itself, once a week | [Lists](./self-hosting.md#lists-that-the-server-fetches) | A few minutes after the start, the page `/lists` of the server shows a list with today's date |
 | ☐ | The ally's account and key | [First moderator](./self-hosting.md#3-register-the-first-moderator) | The ally signs out and in again with the saved password |
 | ☐ | The user, and how alerts reach the ally | [Person and alerts](./self-hosting.md#add-the-protected-person-and-an-alert-channel) | A test alert appears on the ally's phone. Choose **Everything** there (`INFO` on the command line), or requests do not arrive |
 | ☐ | The two other key holders | [Second moderator](./self-hosting.md#add-a-second-moderator) | Both can sign in, and have a role for the user |

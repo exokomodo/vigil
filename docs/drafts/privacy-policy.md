@@ -76,6 +76,7 @@ a person sends a picture by mistake, the server is made to recognize and remove 
 | --- | --- |
 | The DNS service that a Linux computer uses, by default `9.9.9.9` | The name of every allowed website or service that the computer looks up, and its internet address. [Name of the service, if another one is set] |
 | The services over which your allies get alerts, such as an email provider or ntfy | The kind of event, the time, and IDs of you and your device. No name and no text of yours. For allies who chose it, also the weekly summary with hours by kind of app |
+| The publishers of the lists of blocked sites, unless the server was told not to fetch them | The address of this server, once a week. Nothing about you |
 | [The company where the server or its backups are] | [The data on them] |
 
 This server does not sell data and shows no ads. [Whoever runs the server confirms this, or changes it.]

@@ -22,7 +22,7 @@ use vigil_core::{
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, FetchedList, PolicyRecord};
 use vigil_server::destination::{DestinationPolicy, HostResolver};
-use vigil_server::list_fetch::{FETCH_LISTS_BY_DEFAULT, ListFetcher, ListProblem};
+use vigil_server::list_fetch::{ListFetcher, ListProblem};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -201,9 +201,10 @@ impl Harness {
 }
 
 #[test]
-fn a_server_fetches_nothing_unless_its_operator_asks_for_it() {
-    // The owner of the project decides about this. Change it together with the setup guide.
-    const { assert!(!FETCH_LISTS_BY_DEFAULT) };
+fn only_the_program_fetches_by_default() {
+    // The other tests and the demo make their state like this, and must never contact the publishers.
+    let state = AppState::new(Database::open_in_memory(generate_master_key()).expect("db"));
+    assert!(state.list_fetcher.is_none());
 }
 
 #[tokio::test]
