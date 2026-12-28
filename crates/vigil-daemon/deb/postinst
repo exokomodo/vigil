@@ -82,10 +82,10 @@ if [ -n "$released" ]; then
     say "policies back."
 elif [ ! -e "$state/state.json" ]; then
     say "this device is not enrolled, so nothing is filtered or reported yet. As root:"
-    say "  1. Fill in $settings"
-    say "  2. Run: systemctl enable --now $unit"
-    say "  3. Send the system's DNS lookups to 127.0.0.1, as the guide says:"
-    say "     https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md"
+    say "  1. Save the settings for this computer in the console, as vigil-setup.txt"
+    say "  2. Run: vigil-daemon set-up vigil-setup.txt"
+    say "The guide has the steps by hand too, with $settings and systemctl enable --now $unit:"
+    say "https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md"
 elif [ -d /run/systemd/system ] && ! systemctl --quiet is-active "$unit"; then
     say "this device is enrolled, but the daemon is not running, so its moderator will be told that it is silent."
     say "To start it, run: systemctl enable --now $unit"

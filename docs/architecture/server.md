@@ -627,7 +627,8 @@ Password managers can save and fill the moderator sign-in, and save the password
 as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
 takes a signing key (`/key-setup`, `/rules-setup` and `/rules-renew` do), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
 with a random topic that the page makes, shows once and drops at sign-out, or when a request shows that the session has ended. The settings for a Linux computer
-hold an enrollment token. They are hidden at sign-out, when the dashboard finds that the session has ended, and when the
+hold an enrollment token. The link that saves them as a file is made in the page, so the server gets no request for it.
+They are hidden at sign-out, when the dashboard finds that the session has ended, and when the
 token expires. Every form is `method="post"`, so if the script
 does not run, what was typed goes into the request body and not into the address, and the server answers 405.
 The moderator sign-in form is removed from the page while a session is active, not only hidden, because Firefox offers

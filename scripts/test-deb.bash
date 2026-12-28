@@ -40,7 +40,7 @@ outside() {
   step "Build a system to test on"
   suite=$(. /etc/os-release && echo "${VERSION_CODENAME}")
   debootstrap --variant=minbase \
-    --include=systemd,systemd-sysv,dbus,libpam-systemd,polkitd,nftables,e2fsprogs,curl,jq "${suite}" "${root}" \
+    --include=systemd,systemd-sysv,dbus,libpam-systemd,polkitd,nftables,e2fsprogs,iproute2,curl,jq "${suite}" "${root}" \
     >"${work}/debootstrap.log" 2>&1 || {
     tail -n 25 "${work}/debootstrap.log" >&2
     fail "debootstrap could not build ${suite}"
@@ -199,6 +199,7 @@ inside() {
     echo '{"policies": {"DisablePocket": true}}' >"${policy}"
   done
   packages install /test/first.deb
+  said "vigil-daemon set-up vigil-setup.txt"
   said "systemctl enable --now ${unit}"
   for policy in "${firefox}" "${flatpak_firefox}"; do
     said "${policy} differs"
@@ -299,31 +300,56 @@ inside() {
   vigilctl sign-policy --policy policy.toml --key moderator.key --out policy.json >/dev/null
   api mod/policies -d @policy.json >/dev/null
 
-  sed -i -e "s#^VIGIL_SERVER_URL=.*#VIGIL_SERVER_URL=${server}#" \
-    -e "s#^VIGIL_MODERATOR_PK=.*#VIGIL_MODERATOR_PK=$(cat moderator.pub)#" \
-    -e "s#^VIGIL_RELEASE_HOLDERS=.*#VIGIL_RELEASE_HOLDERS=$(cat second.pub)#" \
-    -e "s#^VIGIL_DEVICE_NAME=.*#VIGIL_DEVICE_NAME=\"Sam's computer 1\"#" \
-    -e "s#^VIGIL_ENROLLMENT_TOKEN=.*#VIGIL_ENROLLMENT_TOKEN=$(api mod/enrollment-tokens \
-      -d "$(jq -n --arg u "${user}" '{user_id: $u}')" | jq -r .enrollment_token)#" "${settings}"
-  systemctl enable --now "${unit}"
+  rm -f /etc/resolv.conf
+  echo 'nameserver 192.0.2.1' >/etc/resolv.conf
+  # Nothing here reaches the resolver that the daemon asks. This one answers in its place that no name exists.
+  ip address add 9.9.9.9/32 dev lo
+  systemd-run --quiet --unit vigil-test-resolver perl -MIO::Socket::INET -e '
+    my $socket = IO::Socket::INET->new(LocalAddr => "9.9.9.9", LocalPort => 53, Proto => "udp") or die "$!\n";
+    while (defined $socket->recv(my $query, 512)) {
+      substr($query, 2, 2) = pack("n", 0x8183);
+      $socket->send($query);
+    }'
+  # As the console writes it.
+  (umask 077 && cat >vigil-setup.txt) <<EOF
+VIGIL_SERVER_URL=${server}
+VIGIL_MODERATOR_PK=$(cat moderator.pub)
+VIGIL_RELEASE_HOLDERS=$(cat second.pub)
+VIGIL_DEVICE_NAME="Sam's computer 1"
+VIGIL_ENROLLMENT_TOKEN=$(api mod/enrollment-tokens -d "$(jq -n --arg u "${user}" '{user_id: $u}')" | jq -r .enrollment_token)
+EOF
+  before=$(sha256sum "${settings}" vigil-setup.txt)
+  ! vigil-daemon set-up vigil-setup.txt <<<no || fail "it joined without a yes"
+  ! vigil-daemon set-up vigil-setup.txt </dev/null || fail "it joined without an answer"
+  [[ $(sha256sum "${settings}" vigil-setup.txt) == "${before}" ]] && ! enabled || fail "something changed without a yes"
+  ok "nothing changes until somebody says that the keys are right"
+  vigil-daemon set-up vigil-setup.txt <<<yes | tee /test/output
+  said "$(cat moderator.pub)"
+  said "$(cat second.pub)"
+  ! grep -q enr_ /test/output || fail "it printed the token"
+  [[ $(journalctl --no-pager --unit "${unit}") != *enr_* ]] || fail "the token is in the log"
+  [[ ! -s vigil-setup.txt ]] && ! grep -q '^VIGIL_ENROLLMENT_TOKEN=' "${settings}" || fail "the token was left"
+  [[ $(mode "${settings}") == "600 root:root" ]] || fail "the settings are $(mode "${settings}")"
+  enabled || fail "the daemon does not start with the computer"
+  [[ $(cat /etc/resolv.conf) == $'nameserver 127.0.0.1\noptions edns0' && $(mode /etc/resolv.conf) == "644 root:root" ]] ||
+    fail "the lookups do not go to the daemon"
+  ! grep -qF 'could not be locked' /test/output || printf '   NOT COVERED: a resolver file with chattr +i\n'
+  ok "one command joined, and sent the lookups to the daemon"
+  systemctl stop vigil-test-resolver
+  ip address delete 9.9.9.9/32 dev lo
   wait_for "the server accepts its heartbeats" 30 heartbeat_after 1
   device=$(devices '.[0].id')
   [[ $(devices '.[0].name') == "Sam's computer 1" ]] || fail "the device does not have the name from the settings"
   wait_for "the firewall rules are in place" 10 rules
-  sed -i '/^VIGIL_ENROLLMENT_TOKEN=/d' "${settings}"
   [[ ! -e /run/vigil/browser.sock ]] || fail "the socket for browsers is open without being asked for"
   [[ ! -e /run/vigil/foreground.sock ]] || fail "the socket for Wayland sessions is open without being asked for"
   [[ ! -e /run/vigil/notices.sock ]] || fail "the socket for notices is open without being asked for"
-
-  step "Point the system at the daemon, as the guide says"
-  rm -f /etc/resolv.conf
-  echo 'nameserver 192.0.2.1' >/etc/resolv.conf
-  mv --no-clobber /etc/resolv.conf /etc/vigil/resolv.conf.before
-  printf 'nameserver 127.0.0.1\noptions edns0\n' >/etc/resolv.conf
-  chattr +i /etc/resolv.conf
+  before=$(sha256sum "${settings}")
+  ! vigil-daemon set-up vigil-setup.txt <<<yes || fail "a device was set up again"
+  [[ $(sha256sum "${settings}") == "${before}" ]] || fail "the settings of a device were changed"
   ! vigil-daemon restore-system || fail "the settings were restored without a release"
   grep -q 127.0.0.1 /etc/resolv.conf || fail "the resolver was changed without a release"
-  ok "root cannot restore the settings of an enrolled device by accident"
+  ok "root cannot set up or restore an enrolled device by accident"
 
   step "Connect the browser extension"
   sed -i 's/^#VIGIL_BROWSER_SOCKET=/VIGIL_BROWSER_SOCKET=/' "${settings}"

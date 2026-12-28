@@ -43,7 +43,7 @@ make_packages() {
 }
 tools=(rpmbuild)
 image='FROM registry.fedoraproject.org/fedora:latest
-RUN dnf -q -y install diffutils e2fsprogs jq nftables perl-interpreter perl-IO polkit procps-ng shadow-utils systemd util-linux && dnf clean all'
+RUN dnf -q -y install diffutils e2fsprogs iproute jq nftables perl-interpreter perl-IO polkit procps-ng shadow-utils systemd util-linux && dnf clean all'
 
 # --- In the container ---
 
