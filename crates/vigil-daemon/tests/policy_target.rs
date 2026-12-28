@@ -76,6 +76,35 @@ async fn a_policy_for_another_user_or_device_is_refused_and_reported_once() {
 }
 
 #[tokio::test]
+async fn a_first_policy_for_another_user_or_device_is_refused_and_reported_once() {
+    for (user, device) in [
+        ("usr_alex", None),
+        ("usr_alex", Some("dev_alex")),
+        ("usr_sam", Some("dev_sam_phone")),
+    ] {
+        let world = World::new().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        world.store_policy(&policy(7, user, device), &world.moderator);
+        let enrolled = world.try_enroll(tmp.path()).await;
+        assert!(enrolled.is_err());
+
+        // The device is enrolled all the same, without a policy, and does not take this one later either.
+        let mut agent = world.restart(tmp.path(), T0).await.expect("restart");
+        assert!(agent.active_policy().is_none());
+        assert!(!heartbeat(&world, &mut agent, 1).await);
+        assert!(!heartbeat(&world, &mut agent, 2).await);
+        assert!(agent.active_policy().is_none());
+        assert_eq!(agent.active_policy_version(), 0);
+        assert_eq!(refusals(&world), [json!("policy_for_another_device")]);
+
+        world.store_policy(&policy(8, "usr_sam", None), &world.moderator);
+        assert!(heartbeat(&world, &mut agent, 3).await);
+        assert_eq!(agent.active_policy_version(), 8);
+        assert!(blocks_the_site(&agent));
+    }
+}
+
+#[tokio::test]
 async fn a_policy_signed_with_another_key_is_reported() {
     let world = World::new().await;
     let tmp = tempfile::tempdir().expect("tempdir");
