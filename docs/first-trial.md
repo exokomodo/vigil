@@ -302,9 +302,8 @@ Two rules for that:
 
 - **For a moment:** ask for a pause, as in week 2.
 - **For good:** the ally and a second key holder [release the computer](./self-hosting.md#release-a-device). That puts the
-  settings back. Then remove the package, as the [Linux guide](./linux-hardening.md#7-after-a-release) says. Otherwise Vigil
-  is started again with the computer and fills the log
-  ([#293](https://github.com/exokomodo/vigil/issues/293)). It filters nothing any more.
+  settings back and keeps Vigil from starting with the computer. Then remove the package, as the
+  [Linux guide](./linux-hardening.md#7-after-a-release) says.
 - **If something is broken**, or the server is gone: [section 1](#1-the-way-back), as administrator. The computer works
   again, but the server goes on calling it missing until it is released.
 

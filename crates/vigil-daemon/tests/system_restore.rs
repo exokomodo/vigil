@@ -28,6 +28,7 @@ use vigil_daemon::{FirewallBackend as _, InMemoryFirewallBackend, StateStore};
 const RESOLV_CONF: &str = "/etc/resolv.conf";
 const VIGIL_RESOLVER: &str = "nameserver 127.0.0.1\noptions edns0\n";
 const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/50-vigil-lockdown.rules";
+const ENABLED_LINK: &str = "/etc/systemd/system/multi-user.target.wants/vigil-daemon.service";
 const FIREFOX: &str = "/etc/firefox/policies/policies.json";
 
 /// The files of a computer, in a temporary directory.
@@ -69,6 +70,9 @@ impl Computer {
         for path in EXTENSION_FILES {
             computer.write(path, "{}");
         }
+        let link = computer.at(ENABLED_LINK);
+        fs::create_dir_all(link.parent().expect("parent")).expect("directory");
+        symlink("/usr/lib/systemd/system/vigil-daemon.service", link).expect("link");
         computer.firewall.apply_ruleset("rules").expect("rules");
         computer
     }
@@ -257,9 +261,12 @@ fn everything_from_the_guide_is_taken_back_and_recorded_for_root_only() {
     let policies = policies.chain(FIREFOX_BROWSERS.iter().map(|b| b.path));
     let flatpak = FLATPAK_BROWSERS.iter().flat_map(|b| b.paths);
     let policies = policies.chain(flatpak.map(|(_, path)| path));
-    for path in policies.chain(EXTENSION_FILES).chain([POLKIT_RULE]) {
+    for path in policies
+        .chain(EXTENSION_FILES)
+        .chain([POLKIT_RULE, ENABLED_LINK])
+    {
         assert_eq!(outcome(&report, path), Some(Outcome::Restored), "{path}");
-        assert!(!computer.at(path).exists(), "{path}");
+        assert!(fs::symlink_metadata(computer.at(path)).is_err(), "{path}");
     }
     let settings = outcome(&report, "/etc/vigil/daemon.env");
     assert_eq!(settings, Some(Outcome::Remains));
@@ -283,6 +290,18 @@ fn everything_from_the_guide_is_taken_back_and_recorded_for_root_only() {
     assert_eq!(entries[0]["steps"][0]["outcome"], "restored");
     let mode = fs::metadata(computer.at(RELEASE_LOG)).expect("log");
     assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn a_service_that_cannot_be_disabled_is_reported() {
+    let computer = Computer::new();
+    // In the way, so that nothing can be removed there.
+    fs::create_dir_all(computer.at(ENABLED_LINK)).expect("directory");
+    let report = computer.restore();
+    assert_eq!(outcome(&report, ENABLED_LINK), Some(Outcome::NotRestored));
+    assert!(!report.is_complete());
+    // Not enabled, so there is nothing to say.
+    assert_eq!(outcome(&Computer::new().restore(), ENABLED_LINK), None);
 }
 
 #[test]

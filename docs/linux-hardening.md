@@ -698,7 +698,8 @@ Execute every check below from the **non-`sudo` daily user** account. `dig` and 
 | Files of the browser extension | Removed for every browser. The extension itself stays, so remove it in the browser |
 | `/etc/polkit-1/rules.d/50-vigil-lockdown.rules` | Removed, also one that an earlier version installed |
 | The sockets of `vigil-closer` and `vigil-rights-check` | Stopped with the daemon |
-| The service, the programs, `/etc/vigil/daemon.env`, a copied category list, and the packaged Polkit rule | They stay, and the output says how to remove them. `sudo apt purge vigil-daemon` removes all of them but the list. On Fedora, `sudo dnf remove vigil-daemon` does that, and on Arch Linux `sudo pacman -R vigil-daemon` |
+| The start of the service with the computer | Disabled |
+| The unit, the programs, `/etc/vigil/daemon.env`, a copied category list, and the packaged Polkit rule | They stay, and the output says how to remove them. `sudo apt purge vigil-daemon` removes all of them but the list. On Fedora, `sudo dnf remove vigil-daemon` does that, and on Arch Linux `sudo pacman -R vigil-daemon` |
 | The `_vigil` account, empty directories, `nftables.service`, and the group changes of [section 1](#1-threat-posture--account-separation-mandatory-for-tier-2) | They stay. Vigil does not mention them |
 
 What users set up in their own accounts stays too: the ring in the desktop bar, the start of `report-foreground` and `show-notices`, and the GNOME extension that is turned on. They do nothing without the daemon.
@@ -714,4 +715,4 @@ The record is in `/var/log/vigil-releases.jsonl`, which only `root` can read: th
 
 **Installed by hand with an older version?** Print the unit [again](#3-install-the-systemd-unit-and-polkit-lockdown) and run `sudo systemctl daemon-reload`, or run the second command above yourself after the release. A device that was released before this version has no signed release to check, so its settings have to be changed back by hand.
 
-**To enroll the computer again**, purge the package (on Fedora and Arch Linux, remove it) and install it again, or repeat sections 2 to 4 by hand. Otherwise the browser policies stay away.
+**To enroll the computer again**, purge the package (on Fedora and Arch Linux, remove it) and install it again, or repeat sections 2 to 4 by hand. Otherwise the browser policies stay away, and the service does not start with the computer.

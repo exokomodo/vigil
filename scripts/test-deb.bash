@@ -140,6 +140,7 @@ said() { grep -qF -- "$1" /test/output || fail "the package did not say: $1"; }
 
 property() { systemctl show --property "$1" --value "${unit}"; }
 running() { systemctl --quiet is-active "${unit}"; }
+enabled_link=/etc/systemd/system/multi-user.target.wants/${unit}
 enabled() { systemctl --quiet is-enabled "${unit}" 2>/dev/null; }
 runs_packaged_binary() { [[ $(readlink "/proc/$(property MainPID)/exe") == /usr/bin/vigil-daemon ]]; }
 rules() { nft list table inet vigil >/dev/null 2>&1; }
@@ -734,6 +735,7 @@ END
   sockets_are_gone || fail "the socket of a helper is still there"
   [[ -s ${state} && -s ${settings} && -s ${firefox} ]] && all_filled "${chromium[@]}" "${flatpak_firefox}" "${firefox_based[@]}" || fail "files were deleted"
   ok "the device, the settings and the browser policies stay"
+  [[ -L ${enabled_link} ]] || fail "the service was disabled without a release"
   rules || fail "the firewall rules were removed"
   grep -q 127.0.0.1 /etc/resolv.conf && [[ ! -e ${releases} ]] || fail "the resolver was restored without a release"
   ok "the firewall rules and the resolver stay"
@@ -773,6 +775,13 @@ END
     >/dev/null || fail "the record says: $(cat "${releases}")"
   [[ $(mode "${releases}") == "600 root:root" ]] || fail "the record is $(mode "${releases}")"
   ok "the unit restored the resolver and the browsers, and recorded that"
+  ! enabled || fail "the unit is still enabled"
+  # What starts at the next boot.
+  systemctl daemon-reload
+  systemctl start multi-user.target
+  sleep 3
+  [[ $(property ActiveState) == inactive && $(property NRestarts) == 0 ]] || fail "it would start at the next boot"
+  ok "nothing starts at the next boot"
   ln -s /dev/null "/etc/systemd/system/${unit}"
   packages install --reinstall /test/next2.deb
   said "not enrolled"

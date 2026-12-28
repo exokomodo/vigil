@@ -38,15 +38,14 @@ pub(crate) const VIGIL_RESOLV_CONF: [&str; 2] = ["nameserver 127.0.0.1", "option
 
 const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/50-vigil-lockdown.rules";
 
+/// The link that `systemctl enable` makes, and that starts the daemon with the computer.
+const ENABLED_LINK: &str = "/etc/systemd/system/multi-user.target.wants/vigil-daemon.service";
+
 /// What stays without filtering anything, and how to remove it.
-const LEFTOVERS: [(&str, &str); 9] = [
-    (
-        "/etc/systemd/system/multi-user.target.wants/vigil-daemon.service",
-        "the service is still enabled; run: systemctl disable vigil-daemon.service",
-    ),
+const LEFTOVERS: [(&str, &str); 8] = [
     (
         "/etc/systemd/system/vigil-daemon.service",
-        "from an installation by hand; disable the service, then delete this file",
+        "from an installation by hand; delete this file",
     ),
     (
         "/etc/systemd/system/vigil-closer.socket",
@@ -221,6 +220,7 @@ impl<'a> SystemRestore<'a> {
         steps.extend(self.resolved_settings());
         steps.extend(self.remove_browser_policies());
         steps.extend(self.remove_polkit_rule());
+        steps.extend(self.disable_service());
         steps.extend(
             LEFTOVERS
                 .iter()
@@ -457,6 +457,12 @@ impl<'a> SystemRestore<'a> {
             ),
             Err(err) => Step::failed(POLKIT_RULE, &err),
         })
+    }
+
+    /// Keep the daemon from starting with the computer. Without a device it would fail and be started again for ever.
+    fn disable_service(&self) -> Option<Step> {
+        let link = self.at(ENABLED_LINK);
+        exists(&link).then(|| removed(ENABLED_LINK, fs::remove_file(&link)))
     }
 }
 
