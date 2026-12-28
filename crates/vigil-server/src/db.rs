@@ -4583,7 +4583,7 @@ fn tier_item(dev: &DeviceRecord, people_lack_root: Option<&Option<bool>>) -> Tri
         ),
         Some(None) => (
             format!("Vigil could not check who has administrator rights on {name}"),
-            "With these rights, Vigil can be switched off. Ask who knows the administrator password. Where sudo is installed, Vigil may not read its rules, so this message can stay although all is well.",
+            "With these rights, Vigil can be switched off. Ask who knows the administrator password. If the computer has rules for sudo that Vigil cannot read or does not understand, this message can stay although all is well.",
         ),
         Some(Some(true)) | None => (
             format!(

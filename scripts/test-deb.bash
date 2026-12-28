@@ -458,7 +458,7 @@ EOF
   says() { [[ $(rights _vigil) == "$1" ]] || fail "$2: it says $(rights _vigil)"; }
   [[ $(mode "${rights_check}") == "600 _vigil:_vigil" ]] || fail "the socket is $(mode "${rights_check}")"
   mkdir /test/sudo
-  for file in sudoers sudoers.d sudoers-rs doas.conf; do
+  for file in sudoers sudoers.d sudoers-rs doas.conf sudo.conf; do
     [[ ! -e /etc/${file} ]] || mv "/etc/${file}" /test/sudo/
   done
   says yes "without sudo"
@@ -471,8 +471,11 @@ END
   install -d -m 0750 /etc/sudoers.d
   ! runuser -u _vigil -- cat /etc/sudoers >/dev/null 2>&1 || fail "the daemon can read the rules here without the helper"
   says yes "with sudo and no administrator among the people"
+  reports() { [[ $(devices '.[0].protection_tier') == "$1" ]]; }
+  wait_for "the daemon asks, and reports the higher tier" 30 reports TIER_2_HARDENED
   rule_file "${rules_file}" <<<'sam ALL=(ALL) ALL'
   says no "with a rule for a person"
+  wait_for "the daemon reports the standard tier because of that rule" 30 reports TIER_1_STANDARD
   ok "it reads the rules that the daemon may not read, and finds the one for a person"
   rule_file "${rules_file}" <<<'User_Alias SOMEBODY = sam'
   says unknown "with a rule that it does not understand"
@@ -489,6 +492,9 @@ END
     says unknown "with ${file}"
     rm "/etc/${file}"
   done
+  echo 'Plugin sudoers_policy sudoers.so sudoers_file=/etc/other' >/etc/sudo.conf
+  says unknown "with settings that name another file"
+  rm /etc/sudo.conf
   says yes "with the rules from before"
   usermod --append --groups adm sam
   says no "with a person in a group that leads to root"

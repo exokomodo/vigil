@@ -18,13 +18,14 @@ const FIRST_PERSON_UID: u32 = 1_000;
 const NOBODY_UID: u32 = 65_534;
 
 /// What [`people_lack_root`] reads below `/etc`. The unit of `vigil-rights-check` shows that program these files only.
-pub const RIGHTS_FILES: [&str; 6] = [
+pub const RIGHTS_FILES: [&str; 7] = [
     "passwd",
     "group",
     "sudoers",
     "sudoers.d",
     "sudoers-rs",
     "doas.conf",
+    "sudo.conf",
 ];
 
 /// Whether every person with an account on this machine is kept from becoming root, as far as the
@@ -46,12 +47,51 @@ pub fn people_lack_root(etc: &Path) -> Option<bool> {
         etc.join("doas.conf"),
         etc.join("sudoers-rs"),
         etc.with_file_name("usr/etc/sudoers"),
+        etc.with_file_name("usr/etc/sudo.conf"),
     ];
     let none_there = || {
         let mut found = other_rules.iter().map(|path| path.try_exists());
         found.all(|there| matches!(there, Ok(false)))
     };
-    lack_root.filter(|lack_root| !lack_root || none_there())
+    lack_root.filter(|lack_root| !lack_root || (none_there() && sudo_reads_its_usual_rules(etc)))
+}
+
+/// Whether `sudo.conf` leaves it to the usual plugin, with its usual settings, who has rights.
+fn sudo_reads_its_usual_rules(etc: &Path) -> bool {
+    let settings = match fs::read_to_string(etc.join("sudo.conf")) {
+        Ok(settings) => settings,
+        Err(err) => return err.kind() == io::ErrorKind::NotFound,
+    };
+    settings.lines().all(|line| {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let starts_with = |word: &str| words.first().is_some_and(|w| w.eq_ignore_ascii_case(word));
+        if line.ends_with('\\') {
+            // What the next line adds is not looked at.
+            false
+        } else if starts_with("Plugin") {
+            matches!(
+                words[1..],
+                [
+                    "sudoers_policy" | "sudoers_io" | "sudoers_audit",
+                    "sudoers.so"
+                ]
+            )
+        } else {
+            !(starts_with("Path") && words.get(1) == Some(&"plugin_dir"))
+        }
+    })
+}
+
+/// What is known from the daemon's own look and from what `vigil-rights-check` said. One of them is enough to know that
+/// somebody can become root.
+#[must_use]
+pub const fn both_looks(own: Option<bool>, helper: Option<bool>) -> Option<bool> {
+    match (own, helper) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (None, None) => None,
+    }
 }
 
 /// How `vigil-rights-check` says the result of [`people_lack_root`].
@@ -61,6 +101,16 @@ pub const fn lack_root_answer(people_lack_root: Option<bool>) -> &'static str {
         Some(true) => "yes",
         Some(false) => "no",
         None => "unknown",
+    }
+}
+
+/// Read what [`lack_root_answer`] wrote, with the line break after it. Anything else is unknown.
+#[must_use]
+pub fn read_lack_root_answer(line: &[u8]) -> Option<bool> {
+    match line {
+        b"yes\n" => Some(true),
+        b"no\n" => Some(false),
+        _ => None,
     }
 }
 
@@ -339,6 +389,57 @@ mod tests {
         assert_eq!(lack_root_answer(Some(true)), "yes");
         assert_eq!(lack_root_answer(Some(false)), "no");
         assert_eq!(lack_root_answer(None), "unknown");
+        for answer in [Some(true), Some(false), None] {
+            let line = format!("{}\n", lack_root_answer(answer));
+            assert_eq!(read_lack_root_answer(line.as_bytes()), answer);
+        }
+        for odd in ["", "yes", "YES\n", "yes\nno\n", "yes \n"] {
+            assert_eq!(read_lack_root_answer(odd.as_bytes()), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn one_look_is_enough_to_find_somebody_with_rights() {
+        let all = [Some(true), Some(false), None];
+        for other in all {
+            assert_eq!(both_looks(Some(false), other), Some(false));
+            assert_eq!(both_looks(other, Some(false)), Some(false));
+        }
+        assert_eq!(both_looks(None, Some(true)), Some(true));
+        assert_eq!(both_looks(Some(true), None), Some(true));
+        assert_eq!(both_looks(None, None), None);
+    }
+
+    #[test]
+    fn settings_that_change_where_sudo_looks_are_unknown() {
+        let etc = tempfile::tempdir().expect("tempdir");
+        fs::write(etc.path().join("passwd"), PASSWD).expect("write");
+        fs::write(etc.path().join("group"), GROUP).expect("write");
+        fs::write(etc.path().join("sudoers"), SUDOERS).expect("write");
+        for (settings, expected) in [
+            ("", Some(true)),
+            (
+                "# Plugin other other.so \\\nSet disable_coredump false\n",
+                Some(true),
+            ),
+            ("Plugin sudoers_policy sudoers.so # usual\n", Some(true)),
+            (
+                "Path askpass /usr/bin/ask\nDebug sudo /x all@warn\n",
+                Some(true),
+            ),
+            ("Plugin sudoers_policy sudoers.so sudoers_file=/x\n", None),
+            ("plugin other_policy other.so\n", None),
+            ("Plugin sudoers_policy /srv/sudoers.so\n", None),
+            ("Path plugin_dir /srv\n", None),
+            ("Plugin sudoers_policy \\\n sudoers.so\n", None),
+        ] {
+            fs::write(etc.path().join("sudo.conf"), settings).expect("write");
+            assert_eq!(people_lack_root(etc.path()), expected, "{settings}");
+        }
+        fs::remove_file(etc.path().join("sudo.conf")).expect("remove");
+        // A directory cannot be read as a file, whoever runs the test.
+        fs::create_dir(etc.path().join("sudo.conf")).expect("mkdir");
+        assert_eq!(people_lack_root(etc.path()), None);
     }
 
     #[test]
