@@ -29,14 +29,16 @@ use vigil_daemon::held_process::uptime_ticks;
 use vigil_daemon::learning_week::DEFAULT_LEARNING_SOCKET;
 #[cfg(unix)]
 use vigil_daemon::learning_week::{LearningList, allow_snippet, ask_learning, offer_learning};
-use vigil_daemon::linux_status::{Device, Enrolled, Findings, Rules, firewall_in_snapshot};
+use vigil_daemon::linux_status::{
+    Device, Enrolled, Findings, Resolver, Rules, Verdict, firewall_in_snapshot,
+};
 use vigil_daemon::macos::protection_tier_label;
 #[cfg(target_os = "linux")]
 use vigil_daemon::notice_link::{self, serve_notices};
 use vigil_daemon::notices::{DEFAULT_NOTICE_SOCKET, NoticeFor};
 #[cfg(target_os = "linux")]
 use vigil_daemon::session_link::{self, receive_sessions};
-use vigil_daemon::state::{read_saved, uncounted_release};
+use vigil_daemon::state::{PauseState, read_saved, uncounted_release};
 use vigil_daemon::status::{
     DNS_PROBE_TIMEOUT, probe_dns_proxy, probe_service_state, render_operational_lines,
     saved_policy_version,
@@ -395,6 +397,10 @@ enum Commands {
         #[arg(long, default_value = DEFAULT_USAGE_SOCKET)]
         usage_socket: PathBuf,
 
+        /// Where the resolver of this computer is set. Only tests have another file.
+        #[arg(long, default_value = "/etc/resolv.conf", hide = true)]
+        resolv_conf: PathBuf,
+
         /// Optional accountability web portal URL to include in the report.
         #[arg(long)]
         portal_url: Option<String>,
@@ -674,19 +680,27 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             dns_addr,
             status_file,
             usage_socket,
+            resolv_conf,
             portal_url,
         } => {
             let status_file = status_file.as_deref();
             if cfg!(target_os = "macos") {
                 print_macos_status(json, &state_dir, dns_addr, status_file, portal_url)
+                    .map(|()| ExitCode::SUCCESS)
             } else if cfg!(target_os = "linux") {
-                let socket = usage_socket.as_path();
-                print_linux_status(json, &state_dir, dns_addr, status_file, socket, portal_url)
-                    .await
+                let asked = LinuxStatus {
+                    json,
+                    state_dir: &state_dir,
+                    dns_addr,
+                    status_file,
+                    usage_socket: &usage_socket,
+                    resolv_conf: &resolv_conf,
+                    portal_url,
+                };
+                asked.print().await
             } else {
                 Err(NO_STATUS.to_owned())
             }
-            .map(|()| ExitCode::SUCCESS)
         }
         Commands::PrintMacosTemplates {
             kind,
@@ -1418,6 +1432,7 @@ async fn checkpoint(
         agent.follow_learning_week(computer_up_secs(), look.as_ref(), uptime, unix_now());
         agent.report_browsers(survey_browsers(Path::new("/")), look.as_ref());
     }
+    agent.follow_pause(uptime, unix_now());
     agent.checkpoint();
     utc_offset_min
 }
@@ -1704,6 +1719,9 @@ fn current_macos_status(
     ))
 }
 
+/// Exit code of `status` on Linux after a report that does not say that Vigil works. An error of the command itself is 1.
+const NOT_KNOWN_TO_WORK: u8 = 3;
+
 const NO_STATUS: &str = "there is no status report for this system. Vigil does not protect it yet";
 
 fn macos_snapshot(portal_url: Option<&str>, agent: &DaemonAgent) -> Result<Vec<u8>, String> {
@@ -1730,8 +1748,12 @@ fn linux_snapshot(portal_url: Option<&str>, agent: &DaemonAgent) -> Result<Vec<u
             policy,
             agent.last_heartbeat_ack_at(),
             None,
+            PauseState::Unknown,
         )),
         heartbeat_from_daemon: None,
+        pause_from_daemon: agent.pause(),
+        resolver: Resolver::Unknown,
+        utc_offset_min: None,
         firewall_enforced: agent.last_firewall_check(),
     };
     let report = findings.report(portal_url.map(str::to_owned));
@@ -1770,45 +1792,68 @@ async fn current_usage(_: &Path, _: u64) -> Option<UsageToday> {
     std::future::ready(None).await
 }
 
-async fn print_linux_status(
+/// What was asked of `status` on Linux.
+struct LinuxStatus<'a> {
     json: bool,
-    state_dir: &Path,
+    state_dir: &'a Path,
     dns_addr: SocketAddr,
-    status_file: Option<&Path>,
-    usage_socket: &Path,
+    status_file: Option<&'a Path>,
+    usage_socket: &'a Path,
+    resolv_conf: &'a Path,
     portal_url: Option<String>,
-) -> Result<(), String> {
-    let from_file = status_file.and_then(|path| {
-        fs::read_to_string(path)
-            .inspect_err(|e| eprintln!("warning: could not read {}: {e}", path.display()))
-            .ok()
-    });
-    let usage = current_usage(usage_socket, unix_now()).await;
-    let service_state = probe_service_state();
-    let lookups_answered = probe_dns_proxy(dns_addr, DNS_PROBE_TIMEOUT);
-    let device = Device::read(state_dir);
-    // Read last, so that a heartbeat during the checks is not after it.
-    let now = unix_now();
-    let findings = Findings {
-        now,
-        service_state,
-        lookup_addr: Some(dns_addr),
-        lookups_answered,
-        device,
-        heartbeat_from_daemon: usage.as_ref().and_then(|usage| usage.last_heartbeat_ack_at),
-        firewall_enforced: usage
-            .and_then(|usage| usage.firewall_enforced)
-            .or_else(|| firewall_in_snapshot(&from_file?, now)),
-    };
-    let report = findings.report(portal_url);
-    if json {
-        let json = serde_json::to_string_pretty(&report)
-            .map_err(|e| format!("serialize status JSON: {e}"))?;
-        println!("{json}");
-    } else {
-        println!("{}", report.text());
+}
+
+impl LinuxStatus<'_> {
+    async fn print(self) -> Result<ExitCode, String> {
+        let Self {
+            json,
+            state_dir,
+            dns_addr,
+            status_file,
+            usage_socket,
+            resolv_conf,
+            portal_url,
+        } = self;
+        let from_file = status_file.and_then(|path| {
+            fs::read_to_string(path)
+                .inspect_err(|e| eprintln!("warning: could not read {}: {e}", path.display()))
+                .ok()
+        });
+        let usage = current_usage(usage_socket, unix_now()).await;
+        let service_state = probe_service_state();
+        let lookups_answered = probe_dns_proxy(dns_addr, DNS_PROBE_TIMEOUT);
+        let device = Device::read(state_dir);
+        // Read last, so that a heartbeat during the checks is not after it.
+        let now = unix_now();
+        let findings = Findings {
+            now,
+            service_state,
+            lookup_addr: Some(dns_addr),
+            lookups_answered,
+            device,
+            heartbeat_from_daemon: usage.as_ref().and_then(|usage| usage.last_heartbeat_ack_at),
+            pause_from_daemon: usage
+                .as_ref()
+                .map_or(PauseState::Unknown, |usage| usage.pause),
+            resolver: Resolver::read(resolv_conf, dns_addr),
+            utc_offset_min: local_utc_offset(),
+            firewall_enforced: usage
+                .and_then(|usage| usage.firewall_enforced)
+                .or_else(|| firewall_in_snapshot(&from_file?, now)),
+        };
+        let report = findings.report(portal_url);
+        if json {
+            let json = serde_json::to_string_pretty(&report)
+                .map_err(|e| format!("serialize status JSON: {e}"))?;
+            println!("{json}");
+        } else {
+            println!("{}", report.text());
+        }
+        Ok(match report.state {
+            Verdict::Working => ExitCode::SUCCESS,
+            _ => ExitCode::from(NOT_KNOWN_TO_WORK),
+        })
     }
-    Ok(())
 }
 
 fn print_macos_status(

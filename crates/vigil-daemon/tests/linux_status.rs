@@ -19,7 +19,7 @@ use vigil_core::{
 };
 use vigil_daemon::StateStore;
 use vigil_daemon::browser_link::listen;
-use vigil_daemon::state::{DaemonState, ReleaseProof};
+use vigil_daemon::state::{DaemonState, PauseState, ReleaseProof};
 use vigil_daemon::usage_today::{UsageToday, account_id, serve_usage};
 
 const VERSION: u64 = 7;
@@ -74,6 +74,8 @@ impl Computer {
         } else {
             Some(socket)
         };
+        let resolver = "nameserver 127.0.0.1\noptions edns0\n";
+        fs::write(dir.path().join("resolv.conf"), resolver).expect("resolver");
         Self {
             dir,
             lookups,
@@ -115,6 +117,7 @@ impl Computer {
             not_blocked: [].into(),
             incomplete: Some([].into()),
         });
+        state.pause = PauseState::None;
         change(&mut state);
         self.secrets.extend([
             state.device_id.clone(),
@@ -136,11 +139,15 @@ impl Computer {
             .arg(self.state_dir())
             .arg("--usage-socket")
             .arg(self.dir.path().join("usage.sock"))
+            .arg("--resolv-conf")
+            .arg(self.dir.path().join("resolv.conf"))
             .args(options)
             .output()
             .expect("run vigil-daemon");
-        assert!(output.status.success(), "the command failed");
         let text = String::from_utf8(output.stdout).expect("text");
+        let works = text.contains("\"state\": \"working\"") || text.contains("Vigil works");
+        let code = if works { 0 } else { 3 };
+        assert_eq!(output.status.code(), Some(code), "the exit code");
         let errors = String::from_utf8(output.stderr).expect("text");
         let shown = |secret: &String| text.contains(secret) || errors.contains(secret);
         assert!(
@@ -187,6 +194,7 @@ fn a_computer_on_which_all_is_well() {
         "Last report that the server confirmed: less than a minute ago\n",
         "Firewall rules: unknown\n",
         "Released: no\n",
+        "Pause: none\n",
     ] {
         assert!(text.contains(line), "a line is missing");
     }
@@ -402,11 +410,14 @@ async fn an_account_that_may_not_read_the_state() {
     assert!(has(&json, "next_steps", "sudo vigil-daemon status"));
     assert!(text.contains("Rules: unknown, because this account may not read it\n"));
     assert!(text.contains("Set up: unknown, because this account may not read it\n"));
+    assert!(json["paused"].is_null());
+    assert!(text.contains("Pause: unknown, because this account may not read it. The console"));
 
     let today = UsageToday {
         as_of_unix_ts: now(),
         firewall_enforced: Some(true),
         last_heartbeat_ack_at: Some(now()),
+        pause: PauseState::Until(now() + 900),
         ..UsageToday::default()
     };
     let (_sender, receiver) = tokio::sync::watch::channel(Some(today));
@@ -420,9 +431,119 @@ async fn an_account_that_may_not_read_the_state() {
     assert_eq!(json["firewall_enforced"], true);
     assert!(json["last_heartbeat_ack_at"].is_u64());
     assert!(text.contains("Firewall rules: in force when Vigil last looked\n"));
+    assert_eq!(json["paused"], true);
+    assert!(text.starts_with("An ally paused blocking on this computer"));
 
     let open = fs::Permissions::from_mode(0o700);
     fs::set_permissions(computer.state_dir(), open).expect("mode");
+}
+
+#[test]
+fn a_pause_is_no_problem_and_the_first_line_says_it() {
+    let mut computer = Computer::new("active", true);
+    let until = now() + 900;
+    computer.enroll(|state| state.pause = PauseState::Until(until));
+    let (json, text) = computer.status();
+    assert_eq!(json["state"], "working");
+    assert_eq!(json["paused"], true);
+    assert_eq!(json["paused_until"], until);
+    assert_eq!(json["issues"], serde_json::json!([]));
+    assert_eq!(json["next_steps"], serde_json::json!([]));
+    let first = text.lines().next().expect("a line");
+    assert!(first.starts_with("An ally paused blocking on this computer until "));
+    assert!(first.ends_with("reports to the server go on."));
+    assert!(text.contains("Pause: an ally paused blocking until "));
+
+    computer.enroll(|state| {
+        state.pause = PauseState::Until(until);
+        state.policy = None;
+    });
+    let (json, text) = computer.status();
+    assert_eq!(json["state"], "attention");
+    let first = text.lines().next().expect("a line");
+    assert!(first.contains("Something is wrong") && first.contains("an ally paused blocking"));
+}
+
+#[test]
+fn a_pause_that_nobody_can_confirm_is_unknown_and_never_none() {
+    for (service, pause) in [
+        ("active", PauseState::Unknown),
+        ("active", PauseState::Until(now() - 60)),
+        ("inactive", PauseState::None),
+        ("inactive", PauseState::Until(now() + 900)),
+        ("", PauseState::None),
+    ] {
+        let mut computer = Computer::new(service, true);
+        computer.enroll(|state| state.pause = pause);
+        let (json, text) = computer.status();
+        assert!(json["paused"].is_null());
+        assert!(json["paused_until"].is_null());
+        assert!(text.contains("Pause: unknown. The console shows a pause\n"));
+    }
+}
+
+/// Before the setup and after a release, an account that may not read the state sees a stopped service and a resolver that
+/// leads elsewhere. So does one on a computer that is set up, if somebody did both.
+#[test]
+fn a_computer_that_may_not_be_set_up_is_neither_broken_nor_well() {
+    let mut computer = Computer::new("inactive", false);
+    computer.enroll(|_| {});
+    fs::set_permissions(computer.state_dir(), fs::Permissions::from_mode(0o000)).expect("mode");
+    let runs_as_root = fs::read_dir(computer.state_dir()).is_ok();
+    let resolver = computer.dir.path().join("resolv.conf");
+    if !runs_as_root {
+        // Lookups go to Vigil, which does not answer. That is a problem.
+        let (json, _) = computer.status();
+        assert_eq!(json["state"], "attention");
+        assert!(has(&json, "issues", "websites may not open"));
+
+        fs::write(&resolver, "nameserver 192.0.2.1\n").expect("resolver");
+        let (json, text) = computer.status();
+        assert_eq!(json["state"], "unknown");
+        assert_eq!(json["release"], "unknown");
+        assert_eq!(json["issues"], serde_json::json!([]));
+        assert!(has(&json, "next_steps", "sudo vigil-daemon status"));
+        assert!(has(
+            &json,
+            "next_steps",
+            "Tell your ally if you did not expect this"
+        ));
+        let first = text.lines().next().expect("a line");
+        for part in [
+            "may not be set up",
+            "may have been released",
+            "An administrator can find out",
+            "does not protect it now",
+        ] {
+            assert!(first.contains(part));
+        }
+        assert!(!text.contains("systemctl start"));
+
+        fs::remove_file(&resolver).expect("remove");
+        assert_eq!(computer.status().0["state"], "attention");
+    }
+    fs::set_permissions(computer.state_dir(), fs::Permissions::from_mode(0o700)).expect("mode");
+    if !runs_as_root {
+        // Whoever may read the state is told what is wrong.
+        fs::write(&resolver, "nameserver 192.0.2.1\n").expect("resolver");
+        assert_eq!(computer.status().0["state"], "attention");
+    }
+}
+
+#[test]
+fn a_service_that_failed_is_a_problem_wherever_lookups_go() {
+    let computer = Computer::new("failed", false);
+    drop(computer.store());
+    fs::write(
+        computer.dir.path().join("resolv.conf"),
+        "nameserver 192.0.2.1\n",
+    )
+    .expect("resolver");
+    fs::set_permissions(computer.state_dir(), fs::Permissions::from_mode(0o000)).expect("mode");
+    if fs::read_dir(computer.state_dir()).is_err() {
+        assert_eq!(computer.status().0["state"], "attention");
+    }
+    fs::set_permissions(computer.state_dir(), fs::Permissions::from_mode(0o700)).expect("mode");
 }
 
 #[test]

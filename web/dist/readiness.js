@@ -1,6 +1,7 @@
 // Shows whether each device is protected, and looks again while one is not. The server repeats what the device reported.
 import { reportFailure } from "./failure-messages.js";
-import { escapeHtml, stateBadgeHtml } from "./readable.js";
+import { escapeHtml, stateBadgeHtml, timeHtml } from "./readable.js";
+import { pausedUntil, runningPausesHtml } from "./running-pauses.js";
 const POLICY = {
     active: { passed: true, text: "The device checked the signature of the latest rules and uses them." },
     not_in_force: { passed: false, text: "The rules on the device have ended or not begun. Sign and publish new ones." },
@@ -40,18 +41,33 @@ function badge(passed) {
         return `<span class="badge badge-warn">Unknown</span>`;
     return passed ? `<span class="badge badge-ok">Yes</span>` : `<span class="badge badge-bad">No</span>`;
 }
-export function readinessHtml(devices, label) {
+/** The answer for one device. A pause is no fault of the device, but nobody may read that sites are blocked now. */
+function answerHtml(isReady, until) {
+    if (until === null)
+        return isReady ? "protection is working" : "not ready yet";
+    if (until === undefined) {
+        return isReady ? "ready, but it is unknown whether blocking is paused" : "not ready yet";
+    }
+    const paused = `blocking is paused until ${timeHtml(until)}`;
+    return isReady ? `${paused}, and the rest is working` : `not ready yet, and ${paused}`;
+}
+export function readinessHtml(devices, label, { devices: known, running }) {
     if (devices.length === 0)
         return `<p class="muted">No device has joined yet.</p>`;
     return devices
         .map((device) => {
-        const ready = isReady(device);
+        const paused = known.find(({ id }) => id === device.device_id);
+        const until = paused && pausedUntil(paused, running);
+        const pauses = paused
+            ? runningPausesHtml(paused, running)
+            : "<div>It is unknown whether blocking is paused here, because the dashboard does not have this device yet.</div>";
         return `
       <div class="triage-card">
         <div class="triage-head">
-          <strong>${escapeHtml(label(device.device_id))}: ${ready ? "protection is working" : "not ready yet"}</strong>
+          <strong>${escapeHtml(label(device.device_id))}: ${answerHtml(isReady(device), until)}</strong>
           ${stateBadgeHtml(device.deadman_state)}
         </div>
+        ${pauses}
         <ul>${checksOf(device)
             .map(({ passed, text }) => `<li>${badge(passed)} ${text}</li>`)
             .join("")}</ul>
@@ -68,6 +84,7 @@ export function setupReadiness(page) {
     if (!list || !note)
         throw new Error("Missing required element #readiness-list or #readiness-note");
     let label = (id) => id;
+    let known = { devices: [], running: undefined };
     let timer;
     // Changes when the dashboard is loaded again or the session ends, so that an earlier answer shows nothing.
     let run = 0;
@@ -92,7 +109,7 @@ export function setupReadiness(page) {
                 const devices = await page.request("/api/v1/mod/readiness");
                 if (thisRun !== run)
                     return;
-                put(readinessHtml(devices, label));
+                put(readinessHtml(devices, label, known));
                 again = devices.length === 0 || !devices.every(isReady);
             }
             catch (err) {
@@ -110,8 +127,9 @@ export function setupReadiness(page) {
         if (goesOn)
             timer = setTimeout(() => void look(thisRun, left - 1), LOOK_AGAIN_MS);
     }
-    function show(deviceLabel) {
+    function show(deviceLabel, knownPauses) {
         clearTimeout(timer);
+        known = knownPauses;
         label = deviceLabel;
         void look(++run, LOOKS);
     }

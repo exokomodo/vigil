@@ -332,6 +332,7 @@ pub fn render_chart(today: &UsageToday, now: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::PauseState;
     use crate::usage_today::{BudgetToday, CategoryTime};
 
     const NOW: u64 = 1_798_200_000;
@@ -352,6 +353,7 @@ mod tests {
             budgets: vec![budget(Some(5_400), 0)],
             firewall_enforced: Some(true),
             last_heartbeat_ack_at: Some(NOW - 60),
+            pause: PauseState::Unknown,
         }
     }
 

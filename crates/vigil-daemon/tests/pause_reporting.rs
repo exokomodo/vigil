@@ -6,6 +6,7 @@ mod common;
 use common::{Link, T0, UPTIME, World};
 use vigil_core::{GrantScope, OfflineAction, TYPE_A, build_query, compute_response_code};
 use vigil_daemon::DaemonAgent;
+use vigil_daemon::state::{PauseState, read_saved};
 use vigil_server::gaps::GapCover;
 
 const INTERVAL: u64 = 900;
@@ -120,4 +121,71 @@ async fn an_offline_pause_is_reported_with_the_next_heartbeat_and_does_not_stop_
     );
     let pauses = world.state.db.summarize_pauses(USER, T0, now);
     assert_eq!(pauses.expect("pauses").paused_sec, now - paused_at);
+}
+
+/// What `vigil-daemon status` finds is saved with every change, and goes by the grants that the device checked.
+#[tokio::test]
+async fn a_pause_is_saved_when_it_begins_and_ends_and_is_unknown_after_a_restart() {
+    let mut world = World::new().await;
+    block_a_domain(&world);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let saved = || {
+        let state = read_saved(tmp.path()).expect("read").expect("state");
+        state.pause
+    };
+    let mut agent = world.enroll(tmp.path()).await;
+    agent.follow_pause(UPTIME, T0);
+    assert_eq!(saved(), PauseState::Unknown);
+
+    // A grant for one website is no pause, and neither is one that somebody else signed.
+    let site = GrantScope::AllowDomain("blocked.example.test".to_owned());
+    world.grant(agent.device_id(), "grt_site", site);
+    let forged = World::unsigned_grant(agent.device_id(), "grt_forged", GrantScope::PauseFiltering);
+    let envelope = vigil_core::sign_grant(&forged, &world.cosigner).expect("sign");
+    world.store_grant(forged, envelope);
+    world.clock.set(T0 + 10);
+    agent
+        .send_heartbeat(UPTIME + 10, T0 + 10)
+        .await
+        .expect("heartbeat");
+    assert_eq!(saved(), PauseState::None);
+
+    world.grant(agent.device_id(), "grt_pause", GrantScope::PauseFiltering);
+    world.clock.set(T0 + 20);
+    agent
+        .send_heartbeat(UPTIME + 20, T0 + 20)
+        .await
+        .expect("heartbeat");
+    let end = T0 + 100_000;
+    assert_eq!(saved(), PauseState::Until(end));
+    assert_eq!(agent.pause(), PauseState::Until(end));
+    agent.stop();
+    drop(agent);
+
+    // Without the server, nobody knows whether there is a pause.
+    world.set_link(Link::Down).await;
+    let mut agent = world.restart(tmp.path(), T0 + 30).await.expect("restart");
+    assert_eq!(saved(), PauseState::Unknown);
+    agent.follow_pause(UPTIME + 30, T0 + 30);
+    assert_eq!(saved(), PauseState::Unknown);
+}
+
+#[tokio::test]
+async fn a_pause_ends_by_trusted_time_without_the_server() {
+    let world = World::new().await;
+    block_a_domain(&world);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+    world.grant(agent.device_id(), "grt_pause", GrantScope::PauseFiltering);
+    world.clock.set(T0 + 10);
+    agent
+        .send_heartbeat(UPTIME + 10, T0 + 10)
+        .await
+        .expect("heartbeat");
+    // Trusted time is never ahead of the server, so it can be a second or two behind.
+    agent.follow_pause(UPTIME + 99_990, T0 + 99_990);
+    assert_eq!(agent.pause(), PauseState::Until(T0 + 100_000));
+    agent.follow_pause(UPTIME + 100_010, T0 + 100_010);
+    let state = read_saved(tmp.path()).expect("read").expect("state");
+    assert_eq!(state.pause, PauseState::None);
 }

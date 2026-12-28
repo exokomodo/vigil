@@ -4,14 +4,18 @@
 //! not read stays unknown for it. Unknown is never shown as good news.
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use vigil_core::usage::local_day;
 use vigil_core::{CategoryListState, CategoryReport, EnforcementConfig, PolicyBundle};
 
-use crate::state::{DaemonState, StateError, read_release_proof, read_saved, uncounted_release};
+use crate::state::{
+    DaemonState, PauseState, StateError, read_release_proof, read_saved, uncounted_release,
+};
 use crate::status::saved_policy;
 use crate::usage_today::duration;
 
@@ -46,6 +50,8 @@ pub struct Enrolled {
     pub heartbeat_interval_secs: u64,
     /// How many denied categories nothing blocks, or only in part. `None` if that is unknown.
     pub category_gaps: Option<usize>,
+    /// Whether blocking was paused when the daemon last looked. It counts only while the daemon runs.
+    pub pause: PauseState,
 }
 
 impl Enrolled {
@@ -56,6 +62,7 @@ impl Enrolled {
         policy: Option<&PolicyBundle>,
         heartbeat_at: Option<u64>,
         categories: Option<&CategoryReport>,
+        pause: PauseState,
     ) -> Self {
         let current = categories
             .filter(|report| policy.is_some_and(|p| p.policy_version == report.policy_version));
@@ -67,6 +74,7 @@ impl Enrolled {
                 |policy| policy.enforcement.heartbeat_interval_sec,
             ),
             category_gaps: current.and_then(category_gaps),
+            pause,
         }
     }
 
@@ -83,6 +91,7 @@ impl Enrolled {
             policy.as_ref(),
             state.last_heartbeat_ack_at,
             categories,
+            state.pause,
         )
     }
 }
@@ -165,6 +174,45 @@ impl Device {
     }
 }
 
+/// Where the lookups of this computer go. Every account can read that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolver {
+    /// Nobody could tell.
+    Unknown,
+    /// To the address where Vigil answers, perhaps among others.
+    Vigil,
+    /// To other addresses only.
+    Elsewhere,
+}
+
+impl Resolver {
+    /// Read `resolv_conf`. Vigil answers at `vigil`.
+    #[must_use]
+    pub fn read(resolv_conf: &Path, vigil: SocketAddr) -> Self {
+        fs::read_to_string(resolv_conf).map_or(Self::Unknown, |text| Self::of(&text, vigil.ip()))
+    }
+
+    fn of(text: &str, vigil: IpAddr) -> Self {
+        let servers = text.lines().filter_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next() == Some("nameserver")).then(|| words.next())
+        });
+        let mut found = Self::Unknown;
+        for server in servers {
+            // An address with a zone, as in `fe80::1%eth0`, is never the one of Vigil.
+            let address = server.map(|s| s.split('%').next().unwrap_or(s).parse::<IpAddr>());
+            match address {
+                Some(Ok(ip)) if ip == vigil || (vigil.is_unspecified() && ip.is_loopback()) => {
+                    return Self::Vigil;
+                }
+                Some(Ok(_)) => found = Self::Elsewhere,
+                _ => return Self::Unknown,
+            }
+        }
+        found
+    }
+}
+
 /// Everything that was found out. `None` means unknown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Findings {
@@ -180,6 +228,12 @@ pub struct Findings {
     pub device: Device,
     /// The last confirmed heartbeat as the running daemon tells it, for an account that may not read the state.
     pub heartbeat_from_daemon: Option<u64>,
+    /// Whether blocking is paused, as the running daemon tells it.
+    pub pause_from_daemon: PauseState,
+    /// Where the lookups of this computer go.
+    pub resolver: Resolver,
+    /// Minutes that local time is ahead of UTC.
+    pub utc_offset_min: Option<i32>,
     /// Whether the daemon found its firewall rules in force at its last check.
     pub firewall_enforced: Option<bool>,
 }
@@ -243,6 +297,10 @@ pub struct LinuxStatusReport {
     pub category_gaps: Option<usize>,
     /// Whether the daemon found its firewall rules in force at its last check.
     pub firewall_enforced: Option<bool>,
+    /// Whether an ally paused blocking.
+    pub paused: Option<bool>,
+    /// When the pause ends (Unix seconds).
+    pub paused_until: Option<u64>,
     /// What is known about a release.
     pub release: ReleaseStatus,
     /// Address of the console, if it was given.
@@ -302,6 +360,50 @@ impl Findings {
         }
     }
 
+    /// What the daemon saved counts only while it runs. An end that is over is one that nobody has noted yet, or this
+    /// clock is wrong.
+    fn pause(&self) -> PauseState {
+        let saved = self
+            .enrolled()
+            .filter(|_| self.runs() == Some(true))
+            .map_or(PauseState::Unknown, |enrolled| enrolled.pause);
+        let pause = match saved {
+            PauseState::Unknown => self.pause_from_daemon,
+            known => known,
+        };
+        match pause {
+            PauseState::Until(until) if until < self.now => PauseState::Unknown,
+            pause => pause,
+        }
+    }
+
+    /// The end of a pause, such as `until 14:35`.
+    fn pause_end(&self) -> Option<String> {
+        let PauseState::Until(until) = self.pause() else {
+            return None;
+        };
+        let time = self.utc_offset_min.and_then(|offset| {
+            let day = match local_day(until, offset) - local_day(self.now, offset) {
+                0 => "",
+                1 => "tomorrow at ",
+                _ => return None,
+            };
+            let minute = i64::try_from(until / 60).ok()? + i64::from(offset);
+            let (hour, minute) = (minute.div_euclid(60).rem_euclid(24), minute.rem_euclid(60));
+            Some(format!("until {day}{hour:02}:{minute:02}"))
+        });
+        Some(time.unwrap_or_else(|| format!("for another {}", duration(until - self.now))))
+    }
+
+    /// Whether nothing that this account sees says that the computer is set up now. A computer that is looks the same if
+    /// somebody stopped the service and changed the resolver.
+    fn may_have_no_device(&self) -> bool {
+        self.device == Device::Unreadable(Unreadable::NotAllowed)
+            && self.service_state.as_deref() == Some("inactive")
+            && self.lookups_answered == Some(false)
+            && self.resolver == Resolver::Elsewhere
+    }
+
     /// `None` if there was none, or if it is after the present, so that its age cannot be trusted.
     fn heartbeat_age(&self) -> Option<u64> {
         self.now.checked_sub(self.heartbeat_at()?)
@@ -340,7 +442,14 @@ impl Findings {
             }
         };
         let enrolled = self.enrolled();
+        let (paused, paused_until) = match self.pause() {
+            PauseState::Unknown => (None, None),
+            PauseState::None => (Some(false), None),
+            PauseState::Until(until) => (Some(true), Some(until)),
+        };
         LinuxStatusReport {
+            paused,
+            paused_until,
             platform: "linux".to_owned(),
             state,
             summary,
@@ -425,6 +534,13 @@ impl Findings {
 
     fn protected(&self, advice: &mut Advice) -> (Verdict, String) {
         self.check_state(advice);
+        if self.may_have_no_device() {
+            advice.steps(&["Tell your ally if you did not expect this."]);
+            let summary = "Vigil does not run here. This computer may not be set up with Vigil, or it may have been \
+                           released. An administrator can find out. If neither is so, Vigil does not protect it now, and \
+                           your ally may be told that it is silent";
+            return (Verdict::Unknown, summary.to_owned());
+        }
         self.check_service(advice);
         self.check_lookups(advice);
         self.check_heartbeat(advice);
@@ -446,6 +562,10 @@ impl Findings {
                 1 => "Something is wrong with Vigil on this computer".to_owned(),
                 count => format!("{count} things are wrong with Vigil on this computer"),
             };
+            let summary = match self.pause_end() {
+                Some(end) => format!("{summary}. Apart from that, an ally paused blocking {end}"),
+                None => summary,
+            };
             return (Verdict::Attention, summary);
         }
         let rules_known = self
@@ -455,6 +575,20 @@ impl Findings {
             && self.lookups_answered == Some(true)
             && self.heartbeat_is_late() == Some(false)
             && rules_known;
+        if let Some(end) = self.pause_end() {
+            let paused = format!("An ally paused blocking on this computer {end}");
+            return if all_known {
+                let summary = format!(
+                    "{paused}. Vigil works apart from that, and reports to the server go on"
+                );
+                (Verdict::Working, summary)
+            } else {
+                let summary = format!(
+                    "{paused}. Reports go on. Not everything could be checked. See what is unknown below"
+                );
+                (Verdict::Unknown, summary)
+            };
+        }
         if all_known {
             let summary = "Vigil works on this computer: it runs, answers lookups, has rules, and the server hears from it";
             return (Verdict::Working, summary.to_owned());
@@ -616,6 +750,7 @@ impl Findings {
         };
         lines.extend([
             format!("Rules: {}", self.rules()),
+            format!("Pause: {}", self.pause_line()),
             format!(
                 "Last report that the server confirmed: {}",
                 self.heartbeat()
@@ -642,6 +777,20 @@ impl Findings {
                 (Rules::Invalid, _) => "unknown, because the signature is wrong".to_owned(),
             },
             _ => UNKNOWN.to_owned(),
+        }
+    }
+
+    fn pause_line(&self) -> String {
+        match (self.pause(), &self.device) {
+            (PauseState::None, _) => "none".to_owned(),
+            (PauseState::Until(_), _) => {
+                let end = self.pause_end().unwrap_or_default();
+                format!("an ally paused blocking {end}")
+            }
+            (PauseState::Unknown, Device::Unreadable(Unreadable::NotAllowed)) => {
+                format!("{NOT_READABLE}. The console shows a pause")
+            }
+            (PauseState::Unknown, _) => format!("{UNKNOWN}. The console shows a pause"),
         }
     }
 
@@ -695,4 +844,75 @@ pub fn firewall_in_snapshot(json: &str, now: u64) -> Option<bool> {
     snapshot
         .firewall_enforced
         .filter(|_| age <= interval * 2 + SPARE_SECS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_797_600_000; // 13:20 UTC
+
+    fn paused(until: u64, utc_offset_min: Option<i32>) -> Findings {
+        Findings {
+            now: NOW,
+            service_state: None,
+            lookup_addr: None,
+            lookups_answered: None,
+            device: Device::Unreadable(Unreadable::NotAllowed),
+            heartbeat_from_daemon: None,
+            pause_from_daemon: PauseState::Until(until),
+            resolver: Resolver::Unknown,
+            utc_offset_min,
+            firewall_enforced: None,
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_pause_is_a_local_time_if_that_is_known() {
+        let end = |until, offset| paused(until, offset).pause_end();
+        let midnight = NOW - NOW % 86_400;
+        assert_eq!(
+            end(midnight + 86_340, Some(0)).as_deref(),
+            Some("until 23:59")
+        );
+        assert_eq!(
+            end(midnight + 86_340, Some(60)).as_deref(),
+            Some("until tomorrow at 00:59")
+        );
+        assert_eq!(
+            end(midnight + 86_340, Some(-210)).as_deref(),
+            Some("until 20:29")
+        );
+        assert_eq!(end(NOW + 900, None).as_deref(), Some("for another 15 min"));
+        assert_eq!(
+            end(NOW + 3 * 86_400, Some(0)).as_deref(),
+            Some("for another 72 h 00 min")
+        );
+        assert_eq!(end(NOW - 1, Some(0)), None);
+        assert_eq!(paused(NOW - 1, None).pause(), PauseState::Unknown);
+    }
+
+    #[test]
+    fn only_a_resolver_that_names_other_addresses_leads_elsewhere() {
+        let vigil = "127.0.0.1".parse().expect("address");
+        for (text, resolver) in [
+            ("nameserver 192.0.2.1\n", Resolver::Elsewhere),
+            (
+                "# nameserver 127.0.0.1\nnameserver fe80::1%eth0\n",
+                Resolver::Elsewhere,
+            ),
+            ("nameserver 127.0.0.1\noptions edns0\n", Resolver::Vigil),
+            (
+                "nameserver 192.0.2.1\nnameserver 127.0.0.1\n",
+                Resolver::Vigil,
+            ),
+            ("", Resolver::Unknown),
+            ("nameserver\n", Resolver::Unknown),
+            ("nameserver 192.0.2.1\nnameserver here\n", Resolver::Unknown),
+        ] {
+            assert_eq!(Resolver::of(text, vigil), resolver);
+        }
+        let any = "0.0.0.0".parse().expect("address");
+        assert_eq!(Resolver::of("nameserver 127.0.0.1", any), Resolver::Vigil);
+    }
 }

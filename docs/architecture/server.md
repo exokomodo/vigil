@@ -792,7 +792,8 @@ enrollment. It leaves out released devices and [closed setups](#closing-a-setup-
 
 All of this is what the device reports. It does not show which sites are blocked. The console asks again every 15 seconds
 while a device is not ready, the page is visible and it was loaded less than about 30 minutes ago. Each answer counts as a
-view of the record.
+view of the record. The answer does not have pauses. The console takes them from `running_pauses` in the dashboard, and says that
+blocking is paused, or that this is unknown, instead of that protection is working.
 
 #### Rules to renew
 
