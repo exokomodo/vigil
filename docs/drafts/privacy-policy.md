@@ -40,7 +40,7 @@ nothing of it. It is not built, and it will not cover everything. This page has 
 | Your name, and your email address if somebody entered it | No end date |
 | Who your allies are and what they may do | No end date |
 | Your devices: a name, the system, when each was set up and last heard from, how well it is protected | No end date |
-| A report about every 15 minutes, or as often as the rules say: how the protection is doing, and how many lookups were made and blocked. It does not have the names that were looked up | No end date |
+| A report about every 15 minutes, or as often as the rules say: how the protection is doing, and how many lookups were made and blocked. It does not have the names that were looked up | [90] days. The latest one of each device stays, and the one before each use of an offline code |
 | Silent periods, with start and end | No end date. Vigil refuses to change or delete them |
 | Events, such as a changed setting or a lookup of a blocked VPN or DNS service, with the name of that service. With some rules also which blocked app was open, how often and when | No end date |
 | Browsers from a fixed list that are installed without Vigil's settings | No end date |
@@ -51,6 +51,7 @@ nothing of it. It is not built, and it will not cover everything. This page has 
 | Your suggestions of what to block, with notes and answers | No end date |
 | All versions of your rules. They say what is blocked for you, and that can say something about your health or your sex life | No end date |
 | Weekly reviews by your allies, with their private notes. You are not told of these notes | No end date |
+| Your sign-ins, the codes for them, and the codes that set up a device | 30 days after they ended or were used |
 | A log of who did what, such as signing in or opening your record. The entry for a check-in says that there was one, and not your mood. [Only if this server ran an earlier version: older entries can still have the mood that you chose, and stay as they are.] | No end date |
 
 [If Apple devices are managed through this server: commands to the device and its answers, which can hold the list of installed
@@ -105,7 +106,8 @@ A lawyer has to write this part.]
 - **Delete it.** **Vigil has no way to delete one person's record.** [What whoever runs the server does instead when somebody asks, and within how many days.]
 - **Stop it.** [Letting a device go](./consent.md#how-to-stop) takes two people. It ends new reports and deletes nothing.
 
-Deleting the time in apps after [90] days is the only deletion of your record that Vigil does by itself.
+Vigil deletes only three things of your record by itself: the time in apps and the regular reports after [90] days each, and
+sign-ins and codes 30 days after they ended.
 
 [Where to complain if you do not agree with an answer.]
 
@@ -113,7 +115,7 @@ Deleting the time in apps after [90] days is the only deletion of your record th
 
 The server stores for each ally: name, email address, the password in a form that cannot be read back, the public signing key, when they
 signed in, what they did, on which days they opened a record, whether they reviewed each week, when they last proved that they have their key, and where
-their alerts go. The last one is encrypted, with a key that the server has. None of it has an end date, and
+their alerts go. The last one is encrypted, with a key that the server has. Except for ended sign-ins, which go after 30 days, none of it has an end date, and
 **Vigil has no way to delete the account of an ally.**
 
 The person they help sees the ally's name, when they opened the record by day, which weeks they reviewed, and when they

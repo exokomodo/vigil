@@ -125,6 +125,8 @@ of it. They may ask why. They may not make you wait for a better reason. Vigil c
 ## What happens to your data
 
 - The time in apps is deleted after 90 days, unless whoever runs the server chose another number.
+- The regular reports of your devices about the protection are deleted after 90 days as well, unless that number was changed. The latest one stays, and those that
+  show when an offline code was used. Sign-ins and codes go 30 days after they ended.
 - **Everything else has no end date**: silent periods, events, check-ins, requests, rules and the log. Vigil keeps some of it so that nobody
   can hide something later.
 - **Letting a device go deletes nothing on the server.**

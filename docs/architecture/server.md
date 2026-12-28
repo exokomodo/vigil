@@ -15,6 +15,7 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 | `--public-address` | None | Where moderators open this server, such as `https://vigil.example.org`. The alert for an access request then [links to its page](#the-page-for-one-request). `https` only, or `http` for a loopback address, and nothing after the host and port. The server does not start with another value |
 | `--dns-queries-per-minute` | `3000` | DNS queries answered per minute for [one source address](#query-limit). 0 answers none |
 | `--usage-retention-days` | `90` | Days that [usage](#usage) is kept, from 1 to 3650 |
+| `--heartbeat-retention-days` | `90` | Days that [heartbeats are kept](#what-is-deleted-on-schedule), from 30 to 3650. The server does not start with another value |
 
 The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file,
 `VIGIL_SERVER_KEYS` the contents of the key file, and `VIGIL_MAIL_ACCOUNT` those of the mail account file.
@@ -55,6 +56,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `db/log_chain.rs` | The [log chain](#log-chain) and its signed checkpoints |
 | `db/gaps.rs` | Tables and queries of the gap ledger |
 | `journal.rs`, `db/journal.rs` | [Journal backfill](#journal-backfill) and the gaps it explains |
+| `end_dates.rs`, `db/end_dates.rs` | [Deleting old heartbeats and ended credentials](#what-is-deleted-on-schedule) |
 | `usage.rs`, `db/usage.rs` | Receiving, storing, showing and deleting [usage](#usage) |
 | `time_use.rs` | The [weekly time-use digest](#weekly-time-use-digest): outliers, its text, its routes and its weekly alert |
 | `weekly_reviews.rs`, `db/weekly_reviews.rs` | The [weekly review](#weekly-review) by each moderator, and what the user sees of it |
@@ -97,6 +99,7 @@ the chain columns. Step 2 is `cross_check::upgrade` in `db/cross_check.rs`, whic
 Step 4 is `upgrade` in `db/user_sign_in.rs`, which adds the moderator whose code opened a session to `user_sessions`.
 Step 5 is `upgrade` in `db/organizations.rs`, which adds [organizations](#organizations) and puts every row in the
 default one. It copies `users` to a new table, so foreign keys are off until the upgrade is stored.
+Step 6 is `upgrade` in `db/end_dates.rs`, which notes for every device that none of its heartbeats was deleted so far.
 The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
@@ -118,7 +121,8 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `access_requests` | Exceptions requested for a device, by the device or by its user, and their outcome |
 | `grant_pickups` | When a device first [fetched a grant or refused it](#whether-the-device-has-the-grant). No row means that neither was seen |
 | `grant_uses` | What a device last said about [the use of an approval for one use](#approvals-for-one-use). No row means unknown |
-| `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON |
+| `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON. [Old ones are deleted](#what-is-deleted-on-schedule) |
+| `heartbeat_deletions` | Before which time the heartbeats of each device were deleted, empty if none were. No row means unknown |
 | `tamper_events` | Events reported by devices or created by the server |
 | `device_contacts` | When something first arrived from each device. [A setup can be closed](#closing-a-setup-that-never-finished) only without a row |
 | `closed_setups` | Who closed the entry of a setup that never finished, when, and when the device was heard from after all. Rows are never deleted |
@@ -1334,10 +1338,40 @@ daemon reports any: hourly time, and limit events
 - **No row means that nothing was reported**, not that no time was spent. `devices` says for each device when it last
   reported usage, or null if it never did, and how many items were refused. An item sent again is counted again.
 - **Retention.** After each sweep the server deletes usage from days more than `--usage-retention-days` before the
-  current day in UTC. A shorter value takes effect at the next start and cannot be undone. Nothing else is
-  deleted: tamper events, the audit log and heartbeats stay. Deleted usage can remain in backups, and in unused parts of the
+  current day in UTC. A shorter value takes effect at the next start and cannot be undone.
+  [Heartbeats and ended credentials](#what-is-deleted-on-schedule) have end dates of their own. Deleted usage can remain in backups, and in unused parts of the
   database file until they are overwritten.
 - **The rows are not encrypted**, like events and check-ins, so whoever can read the database file can read them (#38).
+
+## What is deleted on schedule
+
+After each sweep the server deletes old rows of these kinds, by its own clock. [Usage](#usage) is the third kind. Everything
+else stays: events, the audit log, silent periods, outages, findings, journals, check-ins, requests, policies and grants.
+
+| Data | Deleted |
+| --- | --- |
+| Heartbeats | `--heartbeat-retention-days` after they arrived |
+| Sessions of moderators, users and operators | 30 days after they expired. Signing out deletes one at once |
+| Sign-in codes and enrollment tokens | 30 days after they were used, or expired unused |
+| Setup tokens of organizations | At their use. An expired one when the next is made, or after 30 days |
+
+Some heartbeats stay longer, so that nothing that is worked out from them changes:
+
+- **The last one before the limit, for each device.** It is the start of what came after it, and goes when the next one is
+  as old. So the latest heartbeat of a device always stays, however long the device has been silent. Its health flags are
+  shown, and the next heartbeat is compared with it.
+- **The one before each use of an offline code.** The time of the use is [never taken to be earlier](#pauses-and-travel-windows).
+- **Those that the [cross-checks](#cross-checks) still look at**, if their rules look back further than the limit.
+
+An enrollment token also stays while nobody recorded which moderator's key its device was given, because the server works
+that out from the tokens.
+
+**The console says that heartbeats were deleted.** Each device in the answers has `heartbeats_deleted`, from
+`heartbeat_deletions`. With `before`, the page says "Older heartbeats were deleted on schedule, before 3 March 2027". A `before` of null means that none was
+deleted. If `heartbeats_deleted` itself is null, the page says "unknown".
+
+A shorter time takes effect at the next start, cannot be undone, and nobody is told (#654). Deleted rows can remain in backups, and in
+unused parts of the database file until they are overwritten.
 
 ## Dead-man's switch
 

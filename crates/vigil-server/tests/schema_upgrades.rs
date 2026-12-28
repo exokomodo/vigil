@@ -70,6 +70,7 @@ fn old_database(path: &Path, key: [u8; 32]) {
          DROP TABLE log_chain;
          DROP TABLE log_checkpoint;
          ALTER TABLE cross_check_findings DROP COLUMN evidence_json;
+         DROP TABLE heartbeat_deletions;
          PRAGMA user_version = 0;",
     )
     .expect("old schema");
@@ -147,6 +148,14 @@ fn an_old_database_is_upgraded_in_place_and_keeps_every_row() {
 
     let conn = Connection::open(&path).expect("open");
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    let deleted_before: Option<i64> = conn
+        .query_row(
+            "SELECT deleted_before FROM heartbeat_deletions WHERE device_id = ?1",
+            [LAPTOP],
+            |r| r.get(0),
+        )
+        .expect("the old device is known to have lost no heartbeat");
+    assert_eq!(deleted_before, None);
     let mut after = counts(&conn);
     after[2] -= 1; // the entry appended after the upgrade
     assert_eq!(after, before);

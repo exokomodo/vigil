@@ -11,6 +11,12 @@ use crate::pauses::{
     offline_pause_secs, offline_use_at, summarize,
 };
 
+/// Which heartbeat `h` is the last before the event `e`. No use of an offline code is taken to be earlier than it, so
+/// it is not [deleted](Database::delete_heartbeats_before).
+pub(super) const HEARTBEAT_BEFORE_EVENT: &str = "WHERE h.device_id = e.device_id AND h.seq <= e.seq
+    AND h.received_at < e.received_at
+    ORDER BY h.seq DESC LIMIT 1";
+
 /// Longest pause that an offline code gives.
 const LONGEST_OFFLINE_PAUSE_SECS: u64 = 86_400;
 
@@ -91,16 +97,14 @@ impl Relaxations {
         user_id: &str,
         within: Period,
     ) -> Result<(), DbError> {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT e.device_id, e.event_ts, e.received_at, e.metadata_json, d.unenrolled_at,
-                    COALESCE((SELECT h.received_at FROM heartbeats h
-                              WHERE h.device_id = e.device_id AND h.seq <= e.seq
-                                AND h.received_at < e.received_at
-                              ORDER BY h.seq DESC LIMIT 1), d.enrolled_at)
+                    COALESCE((SELECT h.received_at FROM heartbeats h {HEARTBEAT_BEFORE_EVENT}),
+                             d.enrolled_at)
              FROM tamper_events e JOIN devices d ON d.id = e.device_id
              WHERE d.user_id = ?1 AND e.kind = 'OFFLINE_UNLOCK_USED' AND e.received_at > ?2
-             ORDER BY e.received_at, e.id",
-        )?;
+             ORDER BY e.received_at, e.id"
+        ))?;
         let since = within.0.saturating_sub(LONGEST_OFFLINE_PAUSE_SECS);
         let mut rows = stmt.query(params![user_id, to_i64(since)])?;
         while let Some(row) = rows.next()? {

@@ -15,6 +15,7 @@ use vigil_server::deadman::spawn_deadman_scheduler;
 use vigil_server::destination::{Destination, DestinationPolicy};
 use vigil_server::dns_gateway::DEFAULT_QUERIES_PER_MINUTE;
 use vigil_server::email_alerts::{MAIL_ACCOUNT_ENV, MailAccount};
+use vigil_server::end_dates::{DEFAULT_HEARTBEAT_RETENTION_DAYS, MIN_HEARTBEAT_RETENTION_DAYS};
 use vigil_server::keys::{
     KeyError, KeySource, SERVER_KEYS_ENV, open_database, open_used_database, replace_lost_keys,
 };
@@ -95,6 +96,16 @@ struct Args {
         value_parser = clap::value_parser!(u32).range(1..=3650)
     )]
     usage_retention_days: u32,
+
+    /// Days that heartbeats are kept, from 30 to 3650. Older ones are deleted, except the latest of each device. Silent
+    /// periods stay.
+    #[arg(
+        long,
+        value_name = "DAYS",
+        default_value_t = DEFAULT_HEARTBEAT_RETENTION_DAYS,
+        value_parser = clap::value_parser!(u32).range(i64::from(MIN_HEARTBEAT_RETENTION_DAYS)..=3650)
+    )]
+    heartbeat_retention_days: u32,
 
     /// File of rules that compare the signals of a device, in the shape of
     /// `data/cross-check-rules.toml`. Without it, the rules built into the server apply.
@@ -228,6 +239,18 @@ fn assign_primary(
     Ok(())
 }
 
+/// Tell the operator the generated token that registers the first moderator.
+fn print_bootstrap_token(token: &str) {
+    // Not a log event: `RUST_LOG` could hide it, and nothing could register without it.
+    eprintln!(
+        "\nNo moderator exists yet. Registering the first one needs this bootstrap token:\n\n  \
+         {token}\n\n\
+         Open the web console and choose \"Create your account with a setup token\", or send the token in\n\
+         the {BOOTSTRAP_TOKEN_HEADER} header of POST /api/v1/mod/register.\n\
+         It stops working once a moderator is registered, and a restart before then replaces it.\n"
+    );
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -253,7 +276,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_cross_check_rules(rules)
         .with_server_keypair(server_keypair)
         .with_dns_queries_per_minute(args.dns_queries_per_minute)
-        .with_usage_retention_days(args.usage_retention_days);
+        .with_usage_retention_days(args.usage_retention_days)
+        .with_heartbeat_retention_days(args.heartbeat_retention_days);
     if let Some(token) = MetricsToken::from_operator(
         std::env::var_os(METRICS_TOKEN_ENV),
         args.metrics_token_file.as_deref(),
@@ -316,14 +340,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     if let Some(token) = generated_token {
-        // Not a log event: `RUST_LOG` could hide it, and nothing could register without it.
-        eprintln!(
-            "\nNo moderator exists yet. Registering the first one needs this bootstrap token:\n\n  \
-             {token}\n\n\
-             Open the web console and choose \"Create your account with a setup token\", or send the token in\n\
-             the {BOOTSTRAP_TOKEN_HEADER} header of POST /api/v1/mod/register.\n\
-             It stops working once a moderator is registered, and a restart before then replaces it.\n"
-        );
+        print_bootstrap_token(&token);
     }
 
     let dispatcher = state.dispatcher.clone();

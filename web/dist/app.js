@@ -28,6 +28,7 @@ import { recordViewText } from "./record-views.js";
 import { enrollerHtml, setUpHtml } from "./device-enroller.js";
 import { setupLimitsEditor } from "./limits-editor.js";
 import { setupPromptsEditor } from "./prompts-editor.js";
+import { deletedHeartbeatsHtml } from "./end-dates.js";
 import { setupExcludedSites, setupSiteForm } from "./excluded-sites.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
@@ -609,7 +610,7 @@ function renderDevices(devices, roles, releaseKeys, coverage, categories, limits
         <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}${setUpAgainHtml(d, devices)}${setUpAgainFormHtml(d, devices, roles.get(d.user_id))}</td>
         <td>${releaseBadge(d, releaseKeys)}</td>
         <td>${d.last_heartbeat_at === null ? "unknown" : `v${d.active_policy_version}`}</td>
-        <td>${d.last_heartbeat_at === null ? "never" : `${timeHtml(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}</td>
+        <td>${d.last_heartbeat_at === null ? "never" : `${timeHtml(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}${deletedHeartbeatsHtml(d.heartbeats_deleted)}</td>
       </tr>`)
         .join("");
     tbody.querySelectorAll("form[data-rename-id]").forEach((form) => {
@@ -964,6 +965,7 @@ function renderUserSummary(summary) {
           <div>
             <strong>${escapeHtml(label(d.id))}</strong> (${escapeHtml(d.platform)})
             <div class="muted">Last check-in: ${timeHtml(d.last_heartbeat_at)}</div>
+            ${deletedHeartbeatsHtml(d.heartbeats_deleted)}
             ${runningPausesHtml(d, summary.running_pauses, "user")}
             ${setUpAgainHtml(d, summary.devices)}
             ${browsersOf(d, summary.browser_coverage ?? [], true)}

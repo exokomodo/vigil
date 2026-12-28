@@ -175,6 +175,8 @@ column grant_uses.ends_at INTEGER private
 column grant_uses.ends_day INTEGER private
 column grant_uses.grant_id TEXT clear
 column grant_uses.reported_at INTEGER clear
+column heartbeat_deletions.deleted_before INTEGER clear
+column heartbeat_deletions.device_id TEXT clear
 column heartbeat_schedules.device_id TEXT clear
 column heartbeat_schedules.interval_sec INTEGER clear
 column heartbeats.active_policy_version INTEGER clear
