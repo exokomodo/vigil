@@ -25,7 +25,7 @@ use crate::templates::{
 /// Where every release is recorded, one JSON object in a line. Purging the package keeps it.
 pub const RELEASE_LOG: &str = "/var/log/vigil-releases.jsonl";
 
-const RESOLV_CONF: &str = "/etc/resolv.conf";
+pub(crate) const RESOLV_CONF: &str = "/etc/resolv.conf";
 
 /// Where the Linux guide keeps the resolver settings from before Vigil.
 pub const RESOLV_CONF_BEFORE: &str = "/etc/vigil/resolv.conf.before";
@@ -34,7 +34,7 @@ pub const RESOLV_CONF_BEFORE: &str = "/etc/vigil/resolv.conf.before";
 const BEFORE_SUFFIX: &str = ".before-vigil";
 
 /// The resolver settings of the Linux guide.
-const VIGIL_RESOLV_CONF: [&str; 2] = ["nameserver 127.0.0.1", "options edns0"];
+pub(crate) const VIGIL_RESOLV_CONF: [&str; 2] = ["nameserver 127.0.0.1", "options edns0"];
 
 const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/50-vigil-lockdown.rules";
 
@@ -469,7 +469,7 @@ fn removed(path: &str, result: io::Result<()>) -> Step {
 
 /// Whether there is something at `path`, a link that leads nowhere included. What cannot be looked at counts as
 /// there, so that the next step reports why.
-fn exists(path: &Path) -> bool {
+pub(crate) fn exists(path: &Path) -> bool {
     !matches!(fs::symlink_metadata(path), Err(e)
         if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))
 }
@@ -481,7 +481,7 @@ fn settings(text: &str) -> impl Iterator<Item = &str> {
         .filter(|line| !line.is_empty() && !line.starts_with(['#', ';']))
 }
 
-fn is_vigil_resolv_conf(text: &str) -> bool {
+pub(crate) fn is_vigil_resolv_conf(text: &str) -> bool {
     settings(text).eq(VIGIL_RESOLV_CONF) || settings(text).eq([VIGIL_RESOLV_CONF[0]])
 }
 

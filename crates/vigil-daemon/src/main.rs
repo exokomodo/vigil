@@ -280,6 +280,13 @@ enum Commands {
         heartbeat_secs: u64,
     },
 
+    /// Set up this computer with the file that the console saved, start the daemon, and send the lookups of the system to
+    /// it. Asks first whether the keys in the file are the right ones. Needs root, and an installed package. Linux only.
+    SetUp {
+        /// The file with the settings, which has the enrollment token. It is emptied once the computer joined.
+        file: PathBuf,
+    },
+
     /// Put back the resolver, the browser policies and the Polkit rule after this device was released. Needs root. The
     /// systemd unit runs it, so it is needed by hand only if that did not work. Linux only.
     RestoreSystem {
@@ -621,6 +628,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 Ended::Stopped => ExitCode::from(STOPPED_EXIT_CODE),
             })
         }
+        Commands::SetUp { file } => set_up(&file),
         Commands::RestoreSystem {
             state_dir,
             after_stop,
@@ -1072,6 +1080,108 @@ fn receive_foreground(path: Option<&Path>, _: &SessionReports) -> JoinSet<()> {
         tracing::warn!("--foreground-socket is not available on this system");
     }
     JoinSet::new()
+}
+
+/// How long the daemon has to join, and then to answer lookups.
+#[cfg(target_os = "linux")]
+const SETUP_PATIENCE: Duration = Duration::from_mins(1);
+
+#[cfg(target_os = "linux")]
+const LINUX_GUIDE: &str = "https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md";
+
+/// Set up this computer with the settings in `path`, if a person says that the keys are the right ones.
+#[cfg(target_os = "linux")]
+fn set_up(path: &Path) -> Result<ExitCode, String> {
+    use vigil_daemon::set_up::{Settings, SettingsFile, Setup, ThisComputer};
+
+    let setup = Setup::new(
+        Path::new("/"),
+        Path::new("/var/lib/vigil"),
+        &ThisComputer,
+        SETUP_PATIENCE,
+    );
+    if !rustix::process::geteuid().is_root() {
+        return Err("this changes the system, so run it with sudo".to_owned());
+    }
+    setup.check().map_err(|e| e.to_string())?;
+    let unusable = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let (file, text) = SettingsFile::open(path).map_err(|e| unusable(&e))?;
+    let settings = Settings::parse(&text).map_err(|e| unusable(&e))?;
+
+    println!("This computer will join Vigil:\n");
+    println!("  Server:                {}", settings.server_url());
+    println!("  Name of this computer: {}", settings.device_name());
+    println!("  Key of the moderator:  {}", settings.moderator());
+    for key in settings.holders() {
+        println!("  Can help to release:   {key}");
+    }
+    match settings.holders().len() {
+        0 => println!(
+            "\nNobody else can help to release this computer. It takes two people, so it cannot be released until \
+             another key is added."
+        ),
+        1 => println!(
+            "\nA release takes both of these keys. If one is lost, this computer can never be released. A third key \
+             prevents that."
+        ),
+        _ => {}
+    }
+    println!(
+        "\nThe computer will trust these keys, and the file came from the server. So compare every key with the copy that \
+         its owner saved."
+    );
+    if !says_yes("Is every key the right one? Type yes to go on: ")? {
+        return Err("nothing was changed".to_owned());
+    }
+
+    println!("Joining. This can take a minute.");
+    let mut is_empty = false;
+    let finished = setup
+        .run(&settings, || is_empty = file.empty())
+        .map_err(|e| format!("{e}\nThe guide: {LINUX_GUIDE}"))?;
+    println!("\nThis computer joined, and its lookups go through Vigil.");
+    if !finished.is_locked {
+        println!(
+            "/etc/resolv.conf could not be locked, so another program can change it. If websites stop opening, look \
+             whether it still names 127.0.0.1."
+        );
+    }
+    println!("\nWhat is left to do:");
+    if is_empty {
+        println!(
+            "- The file is empty now. If there is another copy, for example on a USB stick, delete it."
+        );
+    } else {
+        println!("- The file could not be emptied. Delete it, and every other copy.");
+    }
+    println!(
+        "- See in the console under \"Is Protection Working?\" whether all four checks say yes."
+    );
+    println!("- Restart the browsers.");
+    println!(
+        "- The person who uses this computer should have no administrator rights, or they can switch Vigil off. \
+         The guide says how: {LINUX_GUIDE}"
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_up(_: &Path) -> Result<ExitCode, String> {
+    Err("set-up works on Linux only".to_owned())
+}
+
+/// Ask a question. Anything but a whole yes counts as a no.
+#[cfg(target_os = "linux")]
+fn says_yes(question: &str) -> Result<bool, String> {
+    use std::io::Write as _;
+
+    print!("{question}");
+    std::io::stdout().flush().map_err(|e| e.to_string())?;
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|e| e.to_string())?;
+    Ok(answer.trim().eq_ignore_ascii_case("yes"))
 }
 
 /// Restore the settings below `root` if the device was released, and say what became of each.

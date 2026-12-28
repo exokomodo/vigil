@@ -68,6 +68,8 @@ web:
   # Shared with the console's tests of the key format and of the first rules.
   - crates/vigil-core/testdata/key_text_kat.json
   - crates/vigil-server/testdata/starter_rules_kat.json
+  # The settings that the console writes and the daemon reads.
+  - crates/vigil-daemon/testdata/vigil-setup.txt
   # web-ext, for the extension package check.
   - package.json
   - package-lock.json

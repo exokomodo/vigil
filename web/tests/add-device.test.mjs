@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 
 import { addPerson, prepareDevice, readKeys, settingsHtml, usableOrigin } from "../dist/add-device.js";
 import { HttpError, NoAnswerError } from "../dist/failure-messages.js";
@@ -70,6 +71,21 @@ test("the settings hold the key that the moderator entered", async () => {
   assert.match(settingsHtml(two), /Only two people can release this device[\s\S]*add a third person/);
   assert.ok(!JSON.stringify(seen.said).includes("enr_made-up"));
   assert.match(settingsHtml(await prepare(page(TOKEN))), /Nobody else can help/);
+});
+
+test("the saved file is the one that the daemon reads", async () => {
+  // crates/vigil-daemon/tests/set_up.rs reads the same file.
+  const wanted = readFileSync(new URL("../../crates/vigil-daemon/testdata/vigil-setup.txt", import.meta.url), "utf8");
+  const [, own, others] = wanted.match(/MODERATOR_PK=(.*)\nVIGIL_RELEASE_HOLDERS=(.*)/);
+  const name = "Zoë's \"2nd\" $HOME `id` \\ <b>computer</b> #;";
+  const settings = await prepare(page({ ...TOKEN, moderator_pk_b64: own }), { name, own, others });
+  const html = settingsHtml(settings);
+  const [, address, fileName] = html.match(/<a href="([^"]*)" download="([^"]*)">/);
+  assert.equal(fileName, "vigil-setup.txt");
+  const saved = await (await fetch(address.replaceAll("&#39;", "'").replaceAll("&#039;", "'"))).text();
+  assert.equal(saved, wanted);
+  assert.match(html, /sudo vigil-daemon set-up vigil-setup\.txt/);
+  assert.ok(!html.includes("<b>"));
 });
 
 test("a shell reads the name in the settings as it was typed", { skip: process.platform === "win32" }, async () => {

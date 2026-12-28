@@ -1055,6 +1055,11 @@ counts as one query. Reading the state directory (`--state-dir`, `/var/lib/vigil
 user. `--dns-addr` defaults to `run`'s `127.0.0.1:5353`, so under the shipped unit, which listens on port 53, pass
 `--dns-addr 127.0.0.1:53`.
 
+**Setting it up.** `vigil-daemon set-up <file>` (`crates/vigil-daemon/src/set_up.rs`, Linux only) takes
+[the file that the console saves](../linux-hardening.md#set-up-with-the-file-from-the-console). It accepts the five settings
+that the console writes and nothing else, and refuses a computer that has a device or a release. A person has to say that
+the keys are right. The resolver is changed last, once the daemon answers a lookup that it passes on.
+
 **Running it as a service.** The unit in `crates/vigil-daemon/templates/` reads the server address, the moderator
 key, the [release key holders](./trust-and-keys.md#who-can-release-a-device) and the first enrollment token from `/etc/vigil/daemon.env`. A test parses its command line, and that of the
 macOS `LaunchDaemon`, with the daemon's own argument parser. The daemon exits with status 0 only after a reported

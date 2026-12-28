@@ -55,9 +55,6 @@ start() {
 
 # --- In the container ---
 
-# Only the root of the computer may mark a file as unchangeable.
-chattr() { command chattr "$@" 2>/dev/null || printf '   NOT COVERED without root: a resolver file with chattr +i\n'; }
-
 changed_files() {
   local brave=/etc/brave/policies/managed/vigil.json vivaldi=/etc/vivaldi/policies/managed/vigil.json
   local plain=/etc/chromium/policies/managed/vigil.json before polkit

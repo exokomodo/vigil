@@ -37,13 +37,13 @@ On Debian and Ubuntu, a [release](https://github.com/exokomodo/vigil/releases) a
 
 ```sh
 sudo apt install ./vigil-daemon_<version>_amd64.deb
-sudoedit /etc/vigil/daemon.env
-sudo systemctl enable --now vigil-daemon.service
+sudo vigil-daemon set-up vigil-setup.txt
 ```
 
-The second command opens the settings: the server address, the Moderator's public key, the other release key holders
-and the enrollment token. Section 3 shows an example and says whom to name as a key holder. The package does what sections 2 and 3 and the browser part of section 4 describe by hand, so
-continue with the [system resolver](#system-resolver). What it installs:
+`vigil-setup.txt` is the file that the console saves under **Add a Person or a Device**.
+[Set up with the file from the console](#set-up-with-the-file-from-the-console) says what the second command does. The
+package and that command do what sections 2 and 3, the [system resolver](#system-resolver) and the browser part of
+section 4 describe by hand. So continue with the [content categories](#content-categories). What the package installs:
 
 | Path | Contents |
 | --- | --- |
@@ -81,6 +81,33 @@ the units of `vigil-closer` and `vigil-rights-check` in the same directory and t
 `sudo systemctl daemon-reload`, `sudo systemctl reenable vigil-daemon.service` and
 `sudo systemctl restart vigil-daemon.service`. The device and `/etc/vigil/daemon.env` carry over.
 
+### Set up with the file from the console
+
+The Moderator makes the file in the console, under **Add a Person or a Device**, and brings it to the computer. **It
+holds an enrollment token**, which works for one device and for 30 minutes. Until then, whoever has it can add a device
+to the user's record, so carry it on a USB stick and do not send it through a chat. In the folder with the file, an
+administrator of the computer runs:
+
+```sh
+sudo vigil-daemon set-up vigil-setup.txt
+```
+
+1. It shows the server, the name of the computer and every key, and changes nothing until you type `yes`. **Compare the
+   keys with the copies that their owners saved.** The computer will trust them, and the file came from the server.
+2. It writes the settings to `/etc/vigil/daemon.env`, starts the daemon now and at every start of the computer, and waits
+   until it joined. The token is never on a command line or in the log.
+3. It empties the file and takes the token out of the settings. Delete every other copy of the file.
+4. Once the daemon answers lookups, it changes the [system resolver](#system-resolver) as described there.
+
+If the computer does not join within a minute, the daemon is stopped again, the token is taken out of the settings, and
+the lookups stay as they were. Your file stays too, so delete it if you do not try again. If the computer joined but the
+daemon does not answer lookups, the resolver is not changed and websites may not open. Then look at the log, and
+continue with the system resolver by hand. The command refuses a computer that joined already, so it cannot give it
+another server or other keys.
+
+What stays to be done by hand: installing the package, [taking away the user's administrator rights](#1-threat-posture--account-separation-mandatory-for-tier-2),
+restarting the browsers, and publishing rules.
+
 ### With the Arch Linux package
 
 There is no download, and the package is not in the AUR. Build it on a computer that runs Arch Linux, with Rust,
@@ -89,8 +116,7 @@ Node.js and `base-devel`:
 ```sh
 make build/arch
 sudo pacman -U target/arch/vigil-daemon-<version>-1-x86_64.pkg.tar.zst
-sudoedit /etc/vigil/daemon.env
-sudo systemctl enable --now vigil-daemon.service
+sudo vigil-daemon set-up vigil-setup.txt
 ```
 
 It installs the same files as [the Debian package](#with-the-debian-package) and keeps the same promises: it neither
@@ -116,8 +142,7 @@ There is no download. Build it on a computer that runs Fedora, with Rust, Node.j
 ```sh
 make build/rpm
 sudo dnf install ./target/rpm/vigil-daemon-<version>-1.x86_64.rpm
-sudoedit /etc/vigil/daemon.env
-sudo systemctl enable --now vigil-daemon.service
+sudo vigil-daemon set-up vigil-setup.txt
 ```
 
 The package is not signed, so `dnf` says that it skipped a check, and `rpm --install` refuses it. It installs the same
@@ -174,6 +199,8 @@ vigil-daemon print-templates --kind polkit  | sudo tee /etc/polkit-1/rules.d/50-
 
 The Moderator gets these settings from the console, under **Add a Person or a Device**, with the token filled in. It is
 valid for 30 minutes and for one device.
+[`vigil-daemon set-up`](#set-up-with-the-file-from-the-console) does the rest of this section, and the system resolver
+in the next one, with the same settings.
 
 Create `/etc/vigil/daemon.env`, which the unit reads. systemd reads it as `root`, so nobody else needs access:
 

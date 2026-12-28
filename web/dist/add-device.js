@@ -104,27 +104,37 @@ export async function prepareDevice(userId, nameText, ownKeyText, otherKeysText,
         holders: others.length + 1,
     };
 }
+/** The file that `vigil-daemon set-up` reads. It has the token in it, so it is made here and not kept by the server. */
+const SETTINGS_FILE = "vigil-setup.txt";
+/** A link that saves the settings as a file, without asking the server for anything. */
+function saveLinkHtml(text) {
+    const address = `data:application/octet-stream,${encodeURIComponent(`${text}\n`)}`;
+    return `<a href="${escapeHtml(address)}" download="${SETTINGS_FILE}">${SETTINGS_FILE}</a>`;
+}
 function holdersWarning(holders) {
     if (holders < RELEASE_THRESHOLD) {
         return `<p><strong>Nobody else can help to release this device.</strong> It takes two people, so with only your key it cannot be released until another one is added.</p>`;
     }
     if (!oneLostKeyLocks(holders, RELEASE_THRESHOLD))
         return "";
-    return `<p><strong>Only two people can release this device, and it takes both.</strong> If one of them loses their key, nobody can ever release it. To prevent that, add a third person's key to the line that starts with <code>VIGIL_RELEASE_HOLDERS</code>, after a comma, before the device joins.</p>`;
+    return `<p><strong>Only two people can release this device, and it takes both.</strong> If one of them loses their key, nobody can ever release it. To prevent that, add a third person's key above and make the settings again, before the device joins.</p>`;
 }
 export function settingsHtml(settings) {
     return `
       <h4>Now set up the computer</h4>
       <ol>
         <li>On the computer, install Vigil as the Linux guide says.</li>
-        <li>Run <code>sudoedit /etc/vigil/daemon.env</code>, and replace everything in the file with this:
-          <pre class="key-text">${escapeHtml(settings.text)}</pre></li>
-        <li><strong>Compare every key in the file</strong> with the copies that you and the others saved yourselves. The computer trusts the keys in this file, and this page comes from the server.</li>
-        <li>Run <code>sudo systemctl enable --now vigil-daemon.service</code>.</li>
+        <li>Save the settings as ${saveLinkHtml(settings.text)}. If you are at another computer, bring the file over on a USB stick.</li>
+        <li>In the folder with the file, run <code>sudo vigil-daemon set-up ${SETTINGS_FILE}</code>. You need the password of an administrator of that computer.</li>
+        <li><strong>Compare every key that it shows</strong> with the copies that you and the others saved yourselves, and type yes only if they are the same. The computer will trust these keys, and this page comes from the server.</li>
+        <li>Do what it says at the end. It empties the file that it read, so delete every other copy.</li>
         <li>Press Refresh Dashboard. The computer is in the table of devices once it has joined.</li>
-        <li>Take the line with the token out of the file again.</li>
-        <li>Go on with "System Resolver" in the Linux guide. Until then, websites are not filtered.</li>
       </ol>
+      <details class="details-box">
+        <summary>If the command is not there, or you want to do it by hand</summary>
+        <p>Follow the Linux guide, with these settings in <code>/etc/vigil/daemon.env</code>. Compare every key first, and take the line with the token out once the computer has joined.</p>
+        <pre class="key-text">${escapeHtml(settings.text)}</pre>
+      </details>
       ${holdersWarning(settings.holders)}
       <p>The token works for one device, until ${timeHtml(settings.expiresAt)}. Until then, whoever has it can add a device to this person's record, so do not send it through a chat. Signing out does not cancel it.</p>
       <button type="button" class="btn" data-settings-done>Done, Hide the Settings</button>`;
