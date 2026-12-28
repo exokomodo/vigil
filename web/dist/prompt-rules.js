@@ -63,7 +63,7 @@ export function promptText({ steps, windowMinutes, delaySeconds }) {
         ...(steps.length < PROMPTS.length ? ["The last one stays for every later time."] : []),
         `After ${count(windowMinutes, "minute")} without such a page, the first one comes again.`,
         ...(steps.includes("delay") ? [`A delay waits ${count(delaySeconds, "second")}.`] : []),
-        "Only Vigil's browser extension follows this, where it is connected to Vigil on Linux, and only for searches on the explicit and gambling lists. What is blocked stays blocked.",
+        "Only Vigil's browser extension follows this, where it is connected to Vigil on Linux, and only for searches on the explicit, gambling and alcohol lists. What is blocked stays blocked.",
     ].join(" ");
 }
 /** The form's fields for prompts that this page knows. */

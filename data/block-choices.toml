@@ -87,6 +87,14 @@ leaves_open = "Banks, pensions, news, wallets, and brokers that also offer ordin
 ask_first = "Does the user have money or open trades on one of these sites? Blocking closes the way to them. Take the money out first, or agree on how to reach it."
 
 [[choices]]
+id = "alcohol"
+name = "Alcohol"
+categories = ["alcohol"]
+covers = "About 175 well-known websites that sell or deliver beer, wine and spirits, clubs for them, brands, breweries and wineries, and sites about cocktails, bars and ratings. A site can be allowed by name."
+leaves_open = "Groceries, restaurants and general delivery services that also sell alcohol, places to get help, and medical information. The many shops, breweries and bars that are not on this short list. Apps, except where they stop working because their website is blocked. Searches, unless the browser extension is set to block them. Advertising for alcohol, and pictures of it."
+ask_first = "Does the user work with alcohol, or shop for groceries on one of these sites?"
+
+[[choices]]
 id = "image-search"
 name = "Image search"
 switch = "block_image_search"

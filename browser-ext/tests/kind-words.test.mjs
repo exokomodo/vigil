@@ -18,7 +18,7 @@ const wordsFor = (prompt, { reason = DENY, detail = EXPLICIT, ...more } = {}) =>
   kindWords(new URLSearchParams({ reason, detail, prompt, ...more }));
 
 test("a blocked search that people get help for has kind words, and others for each prompt", () => {
-  for (const detail of [EXPLICIT, "cc0-gambling-terms-v1:form:free bet"]) {
+  for (const detail of [EXPLICIT, "cc0-gambling-terms-v1:form:free bet", "cc0-alcohol-terms-v1:q:vodka delivery"]) {
     const titles = PROMPTS.map((prompt) => wordsFor(prompt, { detail }).title);
     assert.equal(new Set(titles).size, 4);
   }

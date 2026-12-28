@@ -678,7 +678,10 @@ mod tests {
             .filter(|(_, list)| list.category.is_none())
             .map(|(name, _)| name)
             .collect();
-        assert_eq!(without_category, ["cc0-gambling-terms-v1"]);
+        assert_eq!(
+            without_category,
+            ["cc0-alcohol-terms-v1", "cc0-gambling-terms-v1"]
+        );
     }
 
     const STATES: [ContentAnalysisState; 5] = [

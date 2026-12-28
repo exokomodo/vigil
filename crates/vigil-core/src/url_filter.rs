@@ -759,6 +759,7 @@ mod tests {
         for cases in [
             include_str!("../testdata/explicit_searches.json"),
             include_str!("../testdata/gambling_searches.json"),
+            include_str!("../testdata/alcohol_searches.json"),
         ] {
             let cases: SearchCases = serde_json::from_str(cases).expect("cases");
             let mut policy = sample_policy();

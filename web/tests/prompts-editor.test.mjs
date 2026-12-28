@@ -199,6 +199,6 @@ test("as usual takes the section out of a file that has one", async (t) => {
 
 test("the form says who follows the prompts, and has each of them for each time", () => {
   const card = PAGE.split("<h2>Prompts for Blocked Searches</h2>")[1].split('<div class="card">')[0];
-  assert.match(card, /What is blocked stays blocked, whatever you choose\.<\/strong> Only Vigil's browser extension .* connected to Vigil on Linux, .* explicit and gambling lists/);
+  assert.match(card, /What is blocked stays blocked, whatever you choose\.<\/strong> Only Vigil's browser extension .* connected to Vigil on Linux, .* explicit, gambling and alcohol lists/);
   for (const prompt of PROMPTS) assert.equal(card.split(`<option value="${prompt}">`).length, 5);
 });
