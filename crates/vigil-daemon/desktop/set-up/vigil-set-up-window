@@ -3,13 +3,20 @@
 # the password of an administrator, and `vigil-daemon set-up` shows the keys and waits for a yes.
 if [ $# -ne 1 ]; then
     echo "Open the file setup.vigil that the console saved." >&2
+    status=2
 # pkexec takes the password of any administrator. sudo only works in the account of one.
 elif [ -x /usr/bin/pkexec ]; then
     /usr/bin/pkexec /usr/bin/vigil-daemon set-up -- "$1"
+    status=$?
+    # What pkexec says if it got no right password. On Ubuntu 24.04 a right one fails too, where no window asks for it.
+    if [ "$status" -eq 126 ] || [ "$status" -eq 127 ]; then
+        echo "Nothing was changed. If the password was right, open a terminal as an administrator, go to the" >&2
+        echo "folder with the file, and run: sudo vigil-daemon set-up setup.vigil. As root, leave out sudo." >&2
+    fi
 else
     /usr/bin/sudo /usr/bin/vigil-daemon set-up -- "$1"
+    status=$?
 fi
-status=$?
 printf '\nPress Enter to close this window. '
 read -r _
 exit "$status"

@@ -109,7 +109,7 @@ test("a loss of more than a tenth, a category without sites and an unknown old l
 
   for (const older of [{}, { ["bb".repeat(32)]: { gambling: change(1, 0, 0) } }]) {
     const unknown = renewWith(rules(["gambling"]), older);
-    assert.match(unknown.losses.join(), /does not have the old list/);
+    assert.match(unknown.losses.join(), /cannot compare the old list with the new one/);
     assert.match(unknown.changes.join(), /73,956 sites on the new list/);
   }
 });

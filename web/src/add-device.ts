@@ -145,6 +145,8 @@ export async function prepareDevice(
   };
 }
 
+const LINUX_GUIDE = "https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md";
+
 /** The file that `vigil-daemon set-up` reads. It has the token in it, so it is made here and not kept by the server. */
 const SETTINGS_FILE = "setup.vigil";
 
@@ -166,16 +168,16 @@ export function settingsHtml(settings: DeviceSettings): string {
   return `
       <h4>Now set up the computer</h4>
       <ol>
-        <li>On the computer, install Vigil as the Linux guide says.</li>
+        <li>On the computer, install Vigil as <a href="${LINUX_GUIDE}#2-install-the-daemon" target="_blank" rel="noopener">the Linux guide</a> says.</li>
         <li>Save the settings as ${saveLinkHtml(settings.text)}. If you are at another computer, bring the file over on a USB stick.</li>
-        <li>On that computer, open the file. A window asks for the password of an administrator. If no such window opens, go to the folder with the file in a terminal, and run <code>sudo vigil-daemon set-up ${SETTINGS_FILE}</code>.</li>
+        <li>On that computer, open the file. A window asks for the password of an administrator. If no such window opens, go to the folder with the file in a terminal, and run <code>sudo vigil-daemon set-up ${SETTINGS_FILE}</code>. Leave out <code>sudo</code> if you signed in as <code>root</code>.</li>
         <li><strong>Compare every key that it shows</strong> with the copies that you and the others saved yourselves, and type yes only if they are the same. The computer will trust these keys, and this page comes from the server.</li>
         <li>Do what it says at the end. It empties the file that it read, so delete every other copy.</li>
         <li>Press Refresh Dashboard. The computer is in the table of devices once it has joined.</li>
       </ol>
       <details class="details-box">
         <summary>If the command is not there, or you want to do it by hand</summary>
-        <p>Follow the Linux guide, with these settings in <code>/etc/vigil/daemon.env</code>. Compare every key first, and take the line with the token out once the computer has joined.</p>
+        <p>Follow <a href="${LINUX_GUIDE}#by-hand" target="_blank" rel="noopener">the Linux guide</a>, with these settings in <code>/etc/vigil/daemon.env</code>. Compare every key first, and take the line with the token out once the computer has joined.</p>
         <pre class="key-text">${escapeHtml(settings.text)}</pre>
       </details>
       ${holdersWarning(settings.holders)}

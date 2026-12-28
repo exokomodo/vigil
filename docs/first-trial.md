@@ -9,7 +9,8 @@ anything else first. It says what to agree on, what to set up, what to try each 
 - **The operator** keeps the server running. The ally can be the operator. **The user must not be**: whoever runs the
   server can stop the alerts.
 
-**Nobody has done this yet.** Most single steps were tried in containers, not on real computers over days.
+**Nobody has done this yet.** Most single steps were tried by a program in virtual machines and containers, not by people on
+real computers over days.
 [Steps nobody has tried](#steps-nobody-has-tried) lists what is new. Do not begin on a computer that somebody needs for
 work the next morning.
 
@@ -107,6 +108,7 @@ Fill this in before you start. Nobody can reset the things marked with a star.
 | Password for the disk, if it is encrypted, and for the computer's own settings (BIOS) | The user knows the first one. The ally keeps the second | The computer does not start without the first |
 | Ally's signing key ★ | The ally only, in a password manager or on paper, in two places | It signs rules, approvals and releases. A lost key cannot be replaced yet ([#71](https://github.com/exokomodo/vigil/issues/71)) |
 | Ally's password for the console ★ | The ally's password manager | It cannot be changed or reset yet ([#283](https://github.com/exokomodo/vigil/issues/283)) |
+| The three public keys, one for each signing key | Each owner saves their own. The ally has all three at hand for the setup | The page that makes a key shows the public key at the end. The setup of the computer asks you to compare all three |
 | Two more signing keys ★ | Two other people you trust, each with an account on the server | See below |
 | Administrator password of the server | The operator, never the user | Whoever has it can stop the alerts and read most records |
 | The server's key file and the password of the backups | The operator, in a password manager, not beside the backups | A backup is of little use without them |
@@ -127,6 +129,10 @@ Do these in this order on the user's computer:
 - [ ] Put the copy in the envelope, and check that it is the right one.
 - [ ] Only now take the administrator rights away from the user's account.
 - [ ] Restart, and check that both accounts can still sign in.
+
+From now on `sudo` does not work in the user's account. For every command with `sudo` on this page and in the Linux guide,
+the ally signs in with the administrator account first. If that is `root`, run `su -` in a terminal, type its password,
+and leave out `sudo`.
 
 ### Agree on this, in writing
 
@@ -152,6 +158,12 @@ Do these in this order on the user's computer:
   git rev-parse HEAD
   ```
 
+  **These packages are called 0.2.0 as well**, because the number changes only with a release. So do not go by the file name.
+  Build them on a system that is no newer than the computers that they are for, or they refuse to install.
+- **`vigilctl` for the ally and for the server.** The same build leaves it at `target/release/vigilctl`. Copy that one file to both,
+  and make it a command with `sudo install -m 0755 vigilctl /usr/local/bin/`. The server's package does not have it. Do not install
+  the package for the user's computer on the ally's: it also changes the settings of the browsers there.
+
 - **An afternoon together** for the setup, and about half an hour each week.
 
 ## 4. Set it up, in this order
@@ -163,12 +175,12 @@ The two guides have the commands. Tick a line only when you saw the last column 
 | ☐ | Install the server and save its keys | [Install](./self-hosting.md#1-install-the-server) | The key file is in the password manager |
 | ☐ | Domain and certificate | [HTTPS](./self-hosting.md#2-put-https-in-front) | A phone on mobile data opens the console, without a warning |
 | ☐ | The ally's account and key | [First moderator](./self-hosting.md#3-register-the-first-moderator) | The ally signs out and in again with the saved password |
-| ☐ | The user, and how alerts reach the ally | [Person and alerts](./self-hosting.md#add-the-protected-person-and-an-alert-channel) | A test alert appears on the ally's phone. Choose the setting `INFO`, or requests do not arrive |
+| ☐ | The user, and how alerts reach the ally | [Person and alerts](./self-hosting.md#add-the-protected-person-and-an-alert-channel) | A test alert appears on the ally's phone. Choose **Everything** there (`INFO` on the command line), or requests do not arrive |
 | ☐ | The two other key holders | [Second moderator](./self-hosting.md#add-a-second-moderator) | Both can sign in, and have a role for the user |
-| ☐ | The first rules, with the test site below | [First rules](./self-hosting.md#4-publish-the-first-rules) | The console shows them in plain words |
+| ☐ | The first rules, with the test site below. Use the steps with `vigilctl`: the page in the console cannot add a single site | [First rules](./self-hosting.md#4-publish-the-first-rules) | The console shows them in plain words |
 | ☐ | Backups | [Back up](./self-hosting.md#5-back-up) | There is a file, a copy on another computer, and a [log checkpoint](./self-hosting.md#save-a-log-checkpoint) |
 | ☐ | Section 2 of this page: passwords and rights | [Accounts](./linux-hardening.md#1-threat-posture--account-separation-mandatory-for-tier-2) | The user's account can no longer use `sudo` |
-| ☐ | Vigil on the user's computer: install the package, then `sudo vigil-daemon set-up vigil-setup.txt` with the file that the console saves. **Compare the three keys that it shows** with the copies that their owners saved | [Set up with the file](./linux-hardening.md#set-up-with-the-file-from-the-console) | The command says "This computer joined, and its lookups go through Vigil". **Is Protection Working?** in the console says yes. Ordinary sites open, and the test site does not |
+| ☐ | Vigil on the user's computer. Install the package first. Then make the file `setup.vigil` in the console, because it is good for 30 minutes only, and open it on the computer. If no window opens, or it says "Not authorized", run `sudo vigil-daemon set-up setup.vigil`. **Compare the three keys that it shows** with the copies that their owners saved | [Set up with the file](./linux-hardening.md#set-up-with-the-file-from-the-console) | The command says "This computer joined, and its lookups go through Vigil". **Is Protection Working?** in the console says yes. Ordinary sites open, and the test site does not |
 | ☐ | Practise the way back | [Section 1](#1-the-way-back) | You were out, and in again |
 
 The browser extension is optional. It filters searches and single pages, and is installed by hand. Leave it out in the
@@ -197,8 +209,8 @@ computer.
 | ☐ | The user opens `https://example.net` | The browser says that it cannot find the site. Other sites open as before |
 | ☐ | The user works as usual for some days: mail, video calls, printer, games | Nothing breaks. If something does, write it down. This is the most useful part of the trial |
 | ☐ | Restart the computer | Sites open again without any help. The ally may see an event that Vigil was restarted |
-| ☐ | Try the [checks for the user](./linux-hardening.md#6-adversarial-verification-checklist-run-as-protected-user), except those about a release or for the ally | Each does what the table there says. The ally sees some of them as events |
-| ☐ | The ally looks at the console once | **Is Protection Working?** says yes. If `sudo` is installed, the level says "Standard". That is known |
+| ☐ | Try the [checks for the user](./linux-hardening.md#6-adversarial-verification-checklist-run-as-protected-user), except those about a release or for the ally. They need the programs `dig` and `kdig`, in the packages `dnsutils` and `knot-dnsutils` on Debian and Ubuntu | Each does what the table there says. The ally sees some of them as events |
+| ☐ | The ally looks at the console once | **Is Protection Working?** says yes, and **Enrolled Devices** shows the level "Hardened". "Standard" means that somebody who uses the computer can still become administrator, or that Vigil could not tell |
 
 ### Week 2: asking and answering
 
@@ -209,6 +221,11 @@ computer.
 | ☐ | Wait until the time is over | The site is blocked again, a minute or so later. A page that is still open may stay |
 | ☐ | The user asks again and the ally says no | The user sees the answer. The site stays blocked |
 | ☐ | **Pause.** The ally pauses the filter for 15 minutes, as below | `example.net` opens. The computer goes on reporting. Afterwards the site is blocked again |
+
+**The signing key.** The commands that the console shows for an answer or a pause need `vigilctl`, and the key as a text file
+in place of `PATH-TO-YOUR-KEY-FILE`. If it is only in a password manager or on paper,
+[this page](./signing-key-storage.md) says how to use it from there. An ally who is out with only a phone can read a request and say
+no, but cannot say yes.
 
 **The pause.** In the console, under **Pause a Device**, the ally chooses the computer, 15 minutes and a reason. They run
 the command that appears on the computer that has their signing key, paste everything it prints into the box, and press
@@ -222,14 +239,25 @@ choose 30 minutes.
 | | Try this | This should happen |
 | --- | --- | --- |
 | ☐ | **New rules.** The ally [renews the rules](./self-hosting.md#change-or-renew-the-rules), and adds `"*.example.org"` and an app to close, as below | The console says what gets stricter. After up to 15 minutes the computer shows the new version, and `example.org` is blocked |
-| ☐ | **An app that closes.** The user opens that app, with nothing unsaved in it | It closes within about half a minute. If you set up notices, a message says so. The ally sees it under **Apps That Vigil Closes** |
+| ☐ | **An app that closes.** The user opens that app, with nothing unsaved in it | It closes within about half a minute. If you set up notices, a message says so. The ally sees "Denied app was open" under **Recent Telemetry & Tamper Events**, once a day for each app. The user finds the list of such apps under **Apps That Vigil Closes** |
 | ☐ | Let the app run while the ally publishes rules that name it | With notices set up: a message, then it closes after a minute. Without: it stays open until it is closed and opened again |
 | ☐ | **A day off.** Switch the computer off for 24 hours | The ally gets an alert that the computer is missing, after 4 hours or the time you chose, and again each day |
 | ☐ | Switch it on again | It reports by itself. **Silent Periods** keeps the time, with a likely cause |
 
-**The app.** Choose a harmless one, such as the calculator, and close it before you read on. Vigil needs the name of the
-program, which is not always the name in the menu. The ally adds it to the rules with `vigilctl block --app`;
-`vigilctl block --help` shows how. On most modern desktops (Wayland), first set up
+**The app.** Choose a harmless one, such as the calculator. While it is open, run `ps -e` in a terminal and look for it in the
+last column. **Vigil needs the name exactly as it is there**, which is not always the name in the menu. Linux cuts it off after
+15 characters, so the calculator of GNOME is `gnome-calculato`, without the last letter. The one of KDE is `kcalc`. A longer name
+closes nothing, and nothing says so ([#677](https://github.com/exokomodo/vigil/issues/677)). Then close the app. The ally adds
+the name to the rules from before they were signed:
+
+```sh
+vigilctl block --app gnome-calculato --policy rules-next.json --out rules-edit.json
+```
+
+Then they add `"*.example.org"` to `deny` in the new file, and go on with step 2 of
+[renewing](./self-hosting.md#change-or-renew-the-rules), with `rules-edit.json` in place of `rules-next.json`.
+
+On most modern desktops (Wayland), first set up
 [screen time in the session](./linux-hardening.md#screen-time-in-a-wayland-session), or Vigil does not know which app is
 open. [Notices](./linux-hardening.md#notices-before-an-app-closes) are a second step. **Closing an app can lose unsaved
 work.** Vigil does not save anything first.
@@ -288,8 +316,6 @@ what happens to the server's records and backups.
 - **No password can be changed, and no lost key replaced** ([#283](https://github.com/exokomodo/vigil/issues/283),
   [#71](https://github.com/exokomodo/vigil/issues/71)).
 - **There is no place on the computer** for the offline codes that the console can make.
-- **A computer with `sudo` always shows the level "Standard"**, even if the user has no rights
-  ([#630](https://github.com/exokomodo/vigil/issues/630)).
 - **Time limits for social media and video** count no Linux app
   ([#291](https://github.com/exokomodo/vigil/issues/291)). Limits for an app that you name do work.
 - **The browser extension is in no store**, and has to be installed by hand
@@ -303,15 +329,18 @@ The [list of features](./architecture/features.md) has everything else.
 
 These are new. Expect the first snags here, and write them down even if they work.
 
-- **Section 1 as it is written.** It follows from how Vigil works, but nobody has run it from start to end. That is one
-  more reason to practise it on the first day.
+- **Section 1 on a computer with a real problem.** On 28 December 2026 its commands worked as written, on an Ubuntu 24.04
+  virtual machine without a desktop, where nothing was broken. Practise it on the first day all the same.
 - A person and a computer on a server with a real domain name and a real certificate. A first test server of that kind
   runs. So far only its health check, HTTPS, the backup and the download of the lists were looked at.
-- The setup with one command on a computer that somebody uses. It was tried in containers.
+- The setup on a computer that somebody uses. The command was tried in containers and a virtual machine. The window that opens
+  the file was never seen on a full desktop.
 - Alerts through the real ntfy service, and through a mail account with a password.
-- The server guide together with the server's packages, and any of this by people who did not build Vigil.
-- Closing an app, and the notices before it, on a real desktop. Tests use stand-ins for the desktops.
-- A computer that sleeps, moves between networks and is off for a day. In tests, silence lasted minutes.
+- Any of this by people who did not build Vigil.
+- Closing an app, and the notices before it, on a desktop that somebody uses. It worked with the calculator in sway, in a virtual
+  machine. For GNOME and KDE Plasma, tests use stand-ins.
+- A computer that sleeps, moves between networks and is off for a day. In tests, silence lasted minutes,
+  and an alert came.
 - The login page of a café or a hotel. It may not open while Vigil filters.
 - Thirty days in a row, of anything.
 

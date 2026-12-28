@@ -141,7 +141,7 @@ export function renew(old, newest, older, choices, nowSecs, random, locale) {
         }
         else {
             about = "The rules get the newest list of sites.";
-            losses.push("This server does not have the old list, so nobody can say here what is different. The new list can block less.");
+            losses.push("This server cannot compare the old list with the new one, so nobody can say here what is different. The new list can block less.");
         }
     }
     const startsAt = Math.max(nowSecs, old.startsAt);
