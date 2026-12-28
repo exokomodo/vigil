@@ -743,6 +743,12 @@ field ExcludedSites.not_in_use_device_ids: Vec<String>
 field ExcludedSites.sites: Option<Vec<String>>
 field Exclusions.host_labels: BTreeMap<String, NotAnalysed>
 field Exclusions.network_names: Vec<String>
+field ExitNotice.device_id: String
+field ExitNotice.exit_id: String
+field ExitNotice.previous_sha256: Option<String>
+field ExitReceipt.device_id: String
+field ExitReceipt.exit_id: String
+field ExitReceipt.notice_sha256: String
 field FetchSummary.categories_without_sites: Vec<String>
 field FetchSummary.out: String
 field FetchSummary.payload_sha256: String
@@ -1160,6 +1166,7 @@ field RulesToRenew.device_id: Option<String>
 field RulesToRenew.user_id: String
 field RunningPause.device_id: String
 field RunningPauses.unreadable_device_ids: Vec<String>
+field RunningTime.boot: String
 field SafeSearchConfig.known_sites_sha256: Option<String>
 field SafeSearchProvider.description: String
 field SafeSearchProvider.domains: Vec<String>
@@ -1169,6 +1176,7 @@ field SafeSearchTomlFile.providers: BTreeMap<String, SafeSearchProvider>
 field SendCodeReq.address: String
 field ServerEmailConfig.to: String
 field ServerStatusResp.version: &'static str
+field ServerTime.boot: String
 field Session.token: String
 field SessionFront::Window.class: Option<String>
 field SessionReport.session: String
@@ -1192,6 +1200,8 @@ field SignalConfig.sender_number: String
 field SignedEnvelope.moderator_key_id: String
 field SignedEnvelope.payload_jcs: String
 field SignedEnvelope.signature_ed25519: String
+field SignedExitMessage.payload_jcs: String
+field SignedExitMessage.signature_ed25519: String
 field SignedHeartbeat.signature_ed25519: String
 field SignedLogCheckpoint.payload_jcs: String
 field SignedLogCheckpoint.server_pk_b64: String
