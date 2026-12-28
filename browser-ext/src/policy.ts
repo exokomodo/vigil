@@ -4,7 +4,7 @@
 
 import type { ExtensionPolicy } from "./filter.js";
 
-/** What applies when nobody manages the extension, and to each setting that is not managed. */
+/** What applies when no administrator installed the extension, and to each setting that is not managed. */
 export const DEFAULT_POLICY: Readonly<ExtensionPolicy> = {
   fail_closed_on_clock_tamper: true,
   url_path_deny: ["/r/nsfw", "/adult/"],
@@ -12,8 +12,8 @@ export const DEFAULT_POLICY: Readonly<ExtensionPolicy> = {
 };
 
 /**
- * The policy in `managed`, or null when a setting has the wrong type. Chrome checks managed settings
- * against `managed_schema.json` itself, and Firefox does not.
+ * The policy in `managed`, or null when a setting has the wrong type. Firefox passes such a setting on. Chromium
+ * checks each one against `managed_schema.json` and leaves it out, so here it looks like one that is not managed.
  */
 export function readPolicy(managed: Readonly<Record<string, unknown>>): ExtensionPolicy | null {
   const policy: ExtensionPolicy = { ...DEFAULT_POLICY };

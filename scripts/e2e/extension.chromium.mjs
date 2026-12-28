@@ -1,9 +1,11 @@
 // Drives Chromium through its DevTools protocol.
 
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { createHash, createPublicKey } from "node:crypto";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 import { Page, until, untilStarted } from "./extension.shared.mjs";
 
@@ -11,13 +13,43 @@ const { BROWSER, EXTENSION, SETTINGS_DIR, WORK } = process.env;
 const NATIVE_HOSTS = join(SETTINGS_DIR, "native-messaging-hosts");
 const POLICIES = join(SETTINGS_DIR, "policies/managed");
 
-// Chromium derives the ID of an unpacked extension from its path, in hexadecimal with the digits a to p.
-const extensionId = createHash("sha256")
-  .update(EXTENSION)
-  .digest("hex")
-  .slice(0, 32)
-  .replace(/./g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)));
-const BLOCK_PAGE = `chrome-extension://${extensionId}/blocked.html`;
+/** The ID that Chromium derives from `source`, in hexadecimal with the digits a to p. */
+function idFrom(source) {
+  const digits = createHash("sha256").update(source).digest("hex").slice(0, 32);
+  return digits.replace(/./g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)));
+}
+
+/** The package that Chromium makes of the extension, and its ID, which comes from the key that Chromium makes. */
+async function pack() {
+  const copy = join(WORK, "packed");
+  for (const name of ["manifest.json", "managed_schema.json", "blocked.html", "pictures.css", "dist"]) {
+    await cp(join(EXTENSION, name), join(copy, name), { recursive: true });
+  }
+  const profile = `--user-data-dir=${join(WORK, "pack")}`;
+  await promisify(execFile)(BROWSER, ["--headless=new", "--no-sandbox", profile, `--pack-extension=${copy}`]);
+  const key = createPublicKey(await readFile(`${copy}.pem`));
+  return { crx: await readFile(`${copy}.crx`), id: idFrom(key.export({ type: "spki", format: "der" })) };
+}
+
+const packed = await pack();
+const { version } = JSON.parse(await readFile(join(EXTENSION, "manifest.json"), "utf8"));
+
+/** Where a policy tells the browser to get the extension. */
+const UPDATE_HOST = "update.test";
+const UPDATE_MANIFEST = `<?xml version="1.0" encoding="UTF-8"?>
+<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">
+  <app appid="${packed.id}">
+    <updatecheck codebase="http://${UPDATE_HOST}/vigil.crx" version="${version}"/>
+  </app>
+</gupdate>`;
+
+/** What the web server of the test answers to the browser when that installs the extension. */
+export function answerInstall({ headers, url }) {
+  if (headers.host !== UPDATE_HOST) return undefined;
+  return url === "/vigil.crx"
+    ? { type: "application/x-chrome-extension", body: packed.crx }
+    : { type: "text/xml", body: UPDATE_MANIFEST };
+}
 
 /** The result of `call`, or undefined if its target has ended since the browser listed it. */
 function unlessGone(call) {
@@ -26,13 +58,25 @@ function unlessGone(call) {
   });
 }
 
-/** A browser whose extension has `settings` as its managed settings, and may start `helper`. */
+/**
+ * A browser whose extension has `settings` as its managed settings, if any, and may start `helper`. The extension
+ * is loaded from its directory, as somebody does by hand, or a policy installs it from a package.
+ */
 export class Browser {
-  static async start(settings, helper, port) {
+  static async start(settings, helper, port, { byPolicy = false } = {}) {
+    const extensionId = byPolicy ? packed.id : idFrom(EXTENSION);
+    const install = {
+      ExtensionInstallForcelist: [`${extensionId};http://${UPDATE_HOST}/update.xml`],
+      // By default the browser keeps DevTools away from the pages of an extension that a policy installed.
+      DeveloperToolsAvailability: 1,
+    };
     await mkdir(POLICIES, { recursive: true });
     await writeFile(
       join(POLICIES, "vigil.json"),
-      JSON.stringify({ "3rdparty": { extensions: { [extensionId]: settings } } }),
+      JSON.stringify({
+        ...(byPolicy && install),
+        ...(settings && { "3rdparty": { extensions: { [extensionId]: settings } } }),
+      }),
     );
     await mkdir(NATIVE_HOSTS, { recursive: true });
     await writeFile(
@@ -40,6 +84,7 @@ export class Browser {
       JSON.stringify({ ...helper, allowed_origins: [`chrome-extension://${extensionId}/`] }),
     );
     const browser = new Browser();
+    browser.extensionId = extensionId;
     browser.profile = await mkdtemp(join(WORK, "profile-"));
     browser.log = "";
     browser.process = spawn(
@@ -52,7 +97,6 @@ export class Browser {
         // The reading mode, which some browsers built on Chromium have without this.
         "--enable-dom-distiller",
         "--disable-gpu",
-        "--disable-background-networking",
         // Nobody clicks in this test.
         "--disable-popup-blocking",
         // The web server of this test has no certificates.
@@ -60,7 +104,8 @@ export class Browser {
         "--remote-debugging-port=0",
         `--user-data-dir=${browser.profile}`,
         `--host-resolver-rules=MAP * 127.0.0.1:${port}`,
-        `--load-extension=${EXTENSION}`,
+        // The browser gets the package in the background.
+        ...(byPolicy ? [] : ["--disable-background-networking", `--load-extension=${EXTENSION}`]),
         "about:blank",
       ],
       { stdio: ["ignore", "ignore", "pipe"] },
@@ -84,6 +129,7 @@ export class Browser {
       if (error) call?.reject(new Error(error.message));
       else call?.resolve(result);
     };
+    if (byPolicy) await until("the extension is installed", () => browser.worker());
     return browser;
   }
 
@@ -99,7 +145,7 @@ export class Browser {
   }
 
   worker() {
-    return this.target("service_worker", `chrome-extension://${extensionId}/`);
+    return this.target("service_worker", `chrome-extension://${this.extensionId}/`);
   }
 
   async backgroundRuns() {
@@ -145,11 +191,10 @@ export class Browser {
 }
 
 class ChromiumPage extends Page {
-  blockPage = BLOCK_PAGE;
-
   constructor(browser, sessionId) {
     super();
-    Object.assign(this, { browser, sessionId });
+    const blockPage = `chrome-extension://${browser.extensionId}/blocked.html`;
+    Object.assign(this, { browser, sessionId, blockPage });
   }
 
   /** The value of an expression in the page, or undefined while the page is being replaced. */
@@ -184,3 +229,37 @@ class ChromiumPage extends Page {
     return target && unlessGone(this.browser.attach(target.targetId));
   }
 }
+
+/** The browser leaves out a setting of the wrong type, and here nothing remains. */
+const MISTYPED_SETTINGS = { domains_deny: "denied.test" };
+
+const FIRST_PAGE_CHECKS = {
+  // The browser hands over the settings only seconds after it starts.
+  async "the first page after the browser starts is judged by the managed settings"(browser) {
+    await (await browser.open("http://denied.test/")).assertBlocked("domain_deny");
+    await (await browser.open("http://fine.test/")).assertShown("http://fine.test/");
+  },
+};
+
+const MISTYPED_CHECKS = {
+  async "every page is blocked when no setting has the right type, and the block page says why"(browser) {
+    for (const url of ["http://denied.test/", "http://fine.test/"]) {
+      const tab = await browser.open(url);
+      await tab.assertBlocked("policy_unreadable");
+      await until("the block page names the settings", async () =>
+        (await tab.eval("document.body.innerText"))?.includes("check the managed settings"),
+      );
+      const [link] = await tab.eval("[...document.querySelectorAll('#blocked-help a')].map((place) => place.href)");
+      assert.equal(new URL(link).hostname, "findahelpline.com");
+    }
+    // The web server of the test has no certificates, and Chromium opens some places only with one.
+    const help = "http://988lifeline.org/";
+    await (await browser.open(help)).assertShown(help);
+  },
+};
+
+/** Checks with an extension that a policy installed, and its settings. */
+export const POLICY_RUNS = [
+  [FIRST_PAGE_CHECKS, { domains_deny: ["denied.test"] }],
+  [MISTYPED_CHECKS, MISTYPED_SETTINGS],
+];

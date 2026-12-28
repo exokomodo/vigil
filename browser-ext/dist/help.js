@@ -2,7 +2,8 @@
 //
 // Places to get help that `blocked.html` shows. Each is one of `help_sites` in
 // data/list-sources.toml, which `usage.ts` never names.
-const ANY_COUNTRY = {
+/** Also shown when the extension has no usable settings and opens nothing else. */
+export const ANY_COUNTRY = {
     name: "Find A Helpline",
     about: "Over 170 countries. Lists helplines to call, text or chat with.",
     url: "https://findahelpline.com/",

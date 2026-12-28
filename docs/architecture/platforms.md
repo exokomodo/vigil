@@ -24,7 +24,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server. The debug app [in an emulator](#the-android-app-in-an-emulator) with the real server | Release build, lint, a phone, setup from a QR code, blocked apps, grants for an app or for one use, a pause, a release, Android's own events about apps |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
-| Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium and Firefox | The extension installed from a package, or running in another browser |
+| Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, the extension running in Chromium and Firefox, and installed by policy in Chromium | The extension installed by policy in Firefox, or running in another browser |
 
 - `make test/deb` boots a small system with systemd and no network. It checks that the daemon runs under the
   packaged unit, that Polkit refuses to let an ordinary user stop, disable or mask it, that systemd replaces a
@@ -45,8 +45,9 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
   not root plays the person who tries to get around it.
 - `make test/e2e/browser-ext` loads `browser-ext/` into a headless Chromium and a headless Firefox with managed
   settings: page loads, addresses changed with `history.pushState`, embedded frames, searches in
-  addresses and forms, exceptions from a stand-in for the daemon, and the first page after the background script has stopped. It does not cover managed
-  settings that cannot be read, or the extension together with the real daemon.
+  addresses and forms, exceptions from a stand-in for the daemon, and the first page after the background script has stopped. It also runs the
+  extension without managed settings. In Chromium, a policy installs a package of it too, to check the first page after the
+  browser starts, and settings of which none has the right type. It does not cover the extension together with the real daemon.
 - The network extension and Screen Time code needs entitlements and, for some of it, a supervised device, so a
   CI runner cannot exercise it.
 
@@ -1713,7 +1714,8 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
 - `content.ts` hides page elements that match a list of CSS selectors. It also hides each document, in a
   tab or an embedded frame, until `background.ts` has allowed its address, and shows the block page in its place
   otherwise. Right after the browser starts, that can take a few seconds.
-- `policy.ts` reads the managed settings and refuses values of the wrong type.
+- `policy.ts` reads the managed settings and refuses values of the wrong type. Chromium leaves such a value out before the
+  extension can see it.
 - `filter.ts` holds the rules: domains, URL paths and search terms. It looks for search terms in the address of every
   site: in parameters with a usual name for a search, or a name that contains `search`, `query` or `keyword`, in the
   path after a part such as `/search/`, and in the same places after a `#`.
@@ -1818,7 +1820,12 @@ prompts of a policy like `crates/vigil-core/src/interrupts.rs`, so a change to o
   while somebody types. An engine gets each letter as it is typed, for its suggestions, before anything is judged. The
   extension cannot see the address bar of the browser: a search from there is judged by its address. Judging while typing was tried
   with pages made for the tests, in Chromium and Firefox, and not with the real engines.
-- Without managed settings it falls back to a few built-in path rules and search terms.
+- Without managed settings it blocks every page if an administrator's policy installed it (`installType` is `admin`), and
+  the block page says that the settings are missing or damaged. Chromium hands over the settings a few seconds after it
+  starts, so pages can stay hidden for up to 10 seconds before that. Installed in any other way, such as by hand, the
+  extension falls back to a few built-in path rules and search terms.
+- While the settings are missing or cannot be read, the `help_sites` stay open, under the built-in rules, and the block page
+  links to one of them. It goes on looking for the settings, and the block ends when they arrive.
 - An exception that a moderator approves reaches it only after a
   [setup by hand](../linux-hardening.md#exceptions-in-the-browser-extension) for each browser, on Linux. The files of
   `print-extension-setup` were tried with Chromium 159, Brave 1.101, Firefox 162 and the
@@ -1855,7 +1862,9 @@ prompts of a policy like `crates/vigil-core/src/interrupts.rs`, so a change to o
   photo libraries, forums and others, 58 of them with 5 pictures or more. The rule for videos hid nothing on any of them.
   The rule for pictures hid those of one: the search of a forum whose posts link to pictures on many websites. Many
   other sites turned the automated browser away, so they are not measured.
-- When the managed settings cannot be read or have the wrong type, it blocks every page.
+- When the managed settings cannot be read, or Firefox passes on one of the wrong type, it blocks every page.
+- In Chromium, one setting of the wrong type beside others that are right is ignored, and nothing reports it. The other
+  settings apply. Only when no setting is left does the extension block every page.
 - Content analysis is planned in #55.
 
 ### Asking the ally from the block page

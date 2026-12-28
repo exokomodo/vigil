@@ -158,6 +158,8 @@ These are the settings of the [Linux templates](./architecture/platforms.md#mana
 
 To enable Layer 3 URL-path and search-query keyword filtering without TLS MITM, configure `ExtensionInstallForcelist` (Chrome/Edge) or `ExtensionSettings` (Firefox) to force-install the Vigil WebExtension from [`browser-ext/`](../browser-ext/).
 
+**The extension needs managed settings.** When a policy installs it and it receives none, it blocks every page except places to get help. Write them in the format of [`managed_schema.json`](../browser-ext/managed_schema.json), and set at least one. Then open a page that they deny: Chrome and Edge ignore a setting of the wrong type, such as text in place of a list, and say nothing about it on the page.
+
 Verify inside browsers:
 
 - Chrome: `chrome://policy` (every policy has the status `OK`, `DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false`, `ProxySettings = {"ProxyMode":"direct"}`)

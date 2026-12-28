@@ -42,8 +42,10 @@ let starts = 0;
 /**
  * Start the background script as the browser does. `answer` replies to its read of managed storage.
  * Only the one started last works, because the scripts share the global `chrome`.
+ * `noError` is `chrome.runtime.lastError` when nothing went wrong: undefined in Chromium and null in Firefox.
  */
-async function startBackground({ unsupported = false, local = {}, session = {} } = {}) {
+async function startBackground(options = {}) {
+  const { unsupported = false, installType = "development", noError, local = {}, session = {} } = options;
   const reads = [];
   const browserState = { idle: "active", window: { focused: true, tabs: [{ active: true, url: "about:blank" }] } };
   const redirects = [];
@@ -75,6 +77,7 @@ async function startBackground({ unsupported = false, local = {}, session = {} }
         return port;
       },
     },
+    management: { getSelf: (cb) => cb({ installType }) },
     storage: {
       managed: unsupported ? undefined : { get: (_keys, cb) => reads.push(cb) },
       onChanged: event(),
@@ -131,9 +134,9 @@ async function startBackground({ unsupported = false, local = {}, session = {} }
     /** Ends the time that the daemon has to answer. */
     endWait: () => timers.splice(0).forEach((cb) => cb()),
     async answer(items, error) {
-      chrome.runtime.lastError = error ? { message: error } : undefined;
+      chrome.runtime.lastError = error ? { message: error } : noError;
       reads.shift()(items);
-      chrome.runtime.lastError = undefined;
+      chrome.runtime.lastError = noError;
       await settled();
     },
     async navigate(url, frameId = 0) {
@@ -425,6 +428,89 @@ test("an embedded frame is blocked on its own and leaves the tab alone", async (
   assert.deepEqual(browser.redirects, []);
 });
 
+/** How often the extension asks for its settings before it takes them as missing: every 250 ms for 10 seconds. */
+const SETTINGS_READS = 41;
+
+test("an extension that somebody installed by hand opens pages without managed settings", async () => {
+  for (const [noError, ...answer] of [[undefined, {}], [null, undefined, "Managed storage manifest not found"]]) {
+    for (const installType of ["development", "normal", "sideload"]) {
+      const browser = await startBackground({ installType, noError });
+      await browser.answer(...answer);
+      await browser.navigate("https://docs.rs/");
+      assert.deepEqual(browser.redirects, []);
+    }
+  }
+});
+
+test("settings that arrive late are waited for when an administrator installed the extension", async () => {
+  const browser = await startBackground({ installType: "admin" });
+  await browser.navigate("https://managed.example.test/");
+  await browser.answer({});
+  browser.endWait();
+  await settled();
+  assert.deepEqual(browser.redirects, []);
+
+  await browser.answer({ domains_deny: ["managed.example.test"] });
+  assert.deepEqual(reasons(browser), ["domain_deny"]);
+});
+
+test("every page is blocked when an administrator installed the extension and no settings arrive", async () => {
+  for (const answer of [[{}], [undefined, "Managed storage manifest not found"]]) {
+    const browser = await startBackground({ installType: "admin" });
+    await browser.navigate("https://docs.rs/");
+    for (let read = 1; read < SETTINGS_READS; read += 1) {
+      await browser.answer(...answer);
+      assert.deepEqual(browser.redirects, []);
+      browser.endWait();
+      await settled();
+    }
+    await browser.answer(...answer);
+    assert.deepEqual(reasons(browser), ["policy_unreadable"]);
+
+    browser.chrome.storage.onChanged.fire({}, "managed");
+    await browser.answer({ domains_deny: ["managed.example.test"] });
+    browser.redirects.length = 0;
+    await browser.navigate("https://docs.rs/");
+    assert.deepEqual(browser.redirects, []);
+  }
+});
+
+test("settings that arrive after the wait end the block without a word from the browser", async () => {
+  const browser = await startBackground({ installType: "admin" });
+  for (let read = 1; read < SETTINGS_READS; read += 1) {
+    await browser.answer({});
+    browser.endWait();
+    await settled();
+  }
+  await browser.answer({});
+  await browser.navigate("https://docs.rs/");
+  assert.deepEqual(reasons(browser), ["policy_unreadable"]);
+
+  for (const useless of [[{}], [{ domains_deny: "text" }], [undefined, "storage is corrupted"]]) {
+    browser.endWait();
+    await settled();
+    await browser.answer(...useless);
+    await browser.navigate("https://docs.rs/");
+    assert.equal(reasons(browser).at(-1), "policy_unreadable");
+  }
+  browser.endWait();
+  await settled();
+  await browser.answer({ domains_deny: ["managed.example.test"] });
+  browser.redirects.length = 0;
+  await browser.navigate("https://docs.rs/");
+  assert.deepEqual(browser.redirects, []);
+  await browser.navigate("https://managed.example.test/");
+  assert.deepEqual(reasons(browser), ["domain_deny"]);
+});
+
+test("the policy is not read again when the extension stores its own data", async () => {
+  const browser = await startBackground();
+  await browser.answer({ domains_deny: ["managed.example.test"] });
+  browser.chrome.storage.onChanged.fire({}, "local");
+  await browser.navigate("https://managed.example.test/");
+  assert.deepEqual(reasons(browser), ["domain_deny"]);
+});
+
 test("unmanaged browsers get the built-in rules", async () => {
   for (const unsupported of [false, true]) {
     const browser = await startBackground({ unsupported });
@@ -474,6 +560,15 @@ test("every page is blocked when the managed policy cannot be read", async () =>
     await browser.answer(...answer);
     await browser.navigate("https://docs.rs/");
     assert.deepEqual(reasons(browser), ["policy_unreadable"]);
+    // Somebody may need help before the settings are repaired. A search there is still judged.
+    for (const url of ["https://988lifeline.org/", "https://findahelpline.com/", "https://www.samaritans.org/"]) {
+      await browser.navigate(url);
+      assert.equal((await browser.ask({ type: "vigil:check_document" }, { url })).blockedUrl, null);
+    }
+    await browser.navigate("https://988lifeline.org.example.test/");
+    assert.deepEqual(reasons(browser), ["policy_unreadable", "policy_unreadable"]);
+    await browser.navigate("https://findahelpline.com/?q=porn+videos");
+    assert.equal(reasons(browser).at(-1), "search_query_keyword_deny");
     const { blockedUrl } = await browser.ask({ type: "vigil:check_document" }, { url: "https://docs.rs/" });
     assert.ok(blockedUrl);
     const { selectors } = await browser.ask({ type: "vigil:get_safe_mode_selectors", host: "docs.rs" });
