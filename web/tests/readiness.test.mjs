@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { localTime } from "../dist/readable.js";
+import { timeHtml } from "../dist/readable.js";
 import { isReady, readinessHtml, setupReadiness } from "../dist/readiness.js";
 
 const READY = {
@@ -60,11 +60,11 @@ const paused = (change = {}, { device = {}, unreadable = [], kind = "pause" } = 
     unreadable_device_ids: unreadable,
   },
 });
-const heading = (markup) => /<strong>([\s\S]*?)<\/strong>/.exec(markup)[1].replace(/<[^>]+>/g, "");
+const heading = (markup) => /<strong>([\s\S]*?)<\/strong>/.exec(markup)[1];
 
 test("during a pause the answer is that blocking is paused, and until when", () => {
   const shown = html({}, paused());
-  assert.ok(heading(shown).endsWith(`blocking is paused until ${localTime(UNTIL)}, and the rest is working`));
+  assert.ok(heading(shown).endsWith(`blocking is paused until ${timeHtml(UNTIL)}, and the rest is working`));
   assert.doesNotMatch(shown, /protection is working/);
   assert.match(shown, /Reporting goes on\./);
   assert.match(heading(html({ dns_answering: false }, paused())), /not ready yet, and blocking is paused until/);
