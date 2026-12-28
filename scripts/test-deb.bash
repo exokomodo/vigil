@@ -346,7 +346,7 @@ EOF
     [[ -e ${name} ]] || cp setup.vigil "${name}"
     gio open "${name}"
     wait_for "opening ${name} starts the command" 30 grep -q 'ended with 1$' /test/window
-    grep -qF "$(cat moderator.pub)" /test/window && grep -qF 'nothing was changed' /test/window ||
+    grep -qF -- "$(cat moderator.pub)" /test/window && grep -qF 'nothing was changed' /test/window ||
       fail "the window did not ask about the keys"
   done
   rm 'setup (1).vigil' /usr/local/bin/xdg-terminal-exec
