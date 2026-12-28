@@ -12,7 +12,8 @@ use crate::list_fetch::{ListChanges, ListFacts, ListProblem, SourceFacts};
 const KEEP_REPLACED_SECS: u64 = 14 * 86_400;
 
 /// `list_texts` has the lists as their publishers wrote them. `list_sources` has at most one row for each source:
-/// the last good text, and why the last attempt failed if it did. `fetched_lists` has the compiled lists, of which one
+/// the last good text, and why the last attempt failed if it did. `list_source_failures` counts the failures in a row of a
+/// source. `fetched_lists` has the compiled lists, of which one
 /// has no `replaced_at`, `fetched_list_texts` what each was made of, and `fetched_list_changes` how the newest differs from
 /// each older one.
 pub(super) const SCHEMA: &str = "
@@ -28,6 +29,11 @@ pub(super) const SCHEMA: &str = "
         fetched_at   INTEGER,
         tried_at     INTEGER NOT NULL,
         problem      TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS list_source_failures (
+        source_id  TEXT PRIMARY KEY,
+        failures   INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS fetched_lists (
@@ -59,6 +65,8 @@ pub struct StoredSource {
     pub tried_at: u64,
     /// Why the last attempt failed, or `None` if it did not.
     pub problem: Option<ListProblem>,
+    /// How many attempts in a row failed.
+    pub failures: u64,
 }
 
 /// The last good text from a source.
@@ -93,8 +101,9 @@ impl Database {
     pub fn list_source(&self, source_id: &str) -> Result<Option<StoredSource>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         conn.query_row(
-            "SELECT s.text_sha256, s.fetched_at, t.entries, s.tried_at, s.problem
+            "SELECT s.text_sha256, s.fetched_at, t.entries, s.tried_at, s.problem, f.failures
              FROM list_sources s LEFT JOIN list_texts t ON t.sha256 = s.text_sha256
+             LEFT JOIN list_source_failures f ON f.source_id = s.source_id
              WHERE s.source_id = ?1",
             params![source_id],
             |row| {
@@ -112,6 +121,7 @@ impl Database {
                     ),
                     tried_at: from_i64(row.get(3)?),
                     problem: problem.map(|problem| ListProblem::parse(&problem)),
+                    failures: row.get::<_, Option<i64>>(5)?.map_or(0, from_i64),
                 })
             },
         )
@@ -145,29 +155,38 @@ impl Database {
                      tried_at = excluded.tried_at, problem = NULL",
                 params![source_id, sha256, to_i64(now)],
             )?;
+            tx.0.execute(
+                "DELETE FROM list_source_failures WHERE source_id = ?1",
+                params![source_id],
+            )?;
             Ok(())
         })
     }
 
-    /// Record that an attempt failed. The last good text stays.
+    /// Record that an attempt failed, and count it. The last good text stays.
     ///
     /// # Errors
     ///
     /// Returns [`DbError`] on failure.
-    #[allow(clippy::missing_panics_doc)]
     pub fn record_list_problem(
         &self,
         source_id: &str,
         problem: ListProblem,
         now: u64,
     ) -> Result<(), DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO list_sources (source_id, tried_at, problem) VALUES (?1, ?2, ?3)
-             ON CONFLICT (source_id) DO UPDATE SET tried_at = excluded.tried_at, problem = excluded.problem",
-            params![source_id, to_i64(now), problem.as_str()],
-        )?;
-        Ok(())
+        self.in_transaction(|tx| {
+            tx.0.execute(
+                "INSERT INTO list_sources (source_id, tried_at, problem) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (source_id) DO UPDATE SET tried_at = excluded.tried_at, problem = excluded.problem",
+                params![source_id, to_i64(now), problem.as_str()],
+            )?;
+            tx.0.execute(
+                "INSERT INTO list_source_failures (source_id, failures) VALUES (?1, 1)
+                 ON CONFLICT (source_id) DO UPDATE SET failures = failures + 1",
+                params![source_id],
+            )?;
+            Ok(())
+        })
     }
 
     /// A text that a kept list was made of, or that the next one will be made of.

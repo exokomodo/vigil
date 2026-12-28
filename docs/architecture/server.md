@@ -157,7 +157,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `block_suggestions` | [What a user asks to have blocked](#suggesting-what-to-block): the choice, a note, and the answer with its reason |
 | `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
 | `category_lists` | [Compiled lists of sites](#category-lists) that a moderator uploaded for a user, by digest |
-| `list_sources`, `list_texts`, `fetched_lists`, `fetched_list_texts`, `fetched_list_changes` | [Lists of sites that the server fetches](#lists-that-the-server-fetches): the state of each source, the original texts, the compiled lists, what each was made of, and how the newest differs from the older ones. The same for everybody |
+| `list_sources`, `list_source_failures`, `list_texts`, `fetched_lists`, `fetched_list_texts`, `fetched_list_changes` | [Lists of sites that the server fetches](#lists-that-the-server-fetches): the state of each source, the original texts, the compiled lists, what each was made of, and how the newest differs from the older ones. The same for everybody |
 | `held_passcodes` | That a moderator holds a passcode for a device, of which kind, since when, and who takes over. Ended records stay. Never the passcode |
 | `usage_records` | Seconds in one app, or on one website in it, for one device and hour |
 | `usage_hours` | How much of an hour one device could not measure |
@@ -933,14 +933,17 @@ rules](#page-for-the-first-rules) puts its digest in the rules, and any enrolled
 Later rules name a newer list only if somebody signs that, on the [page for renewing](#page-for-renewing-rules) or with
 `vigilctl`: no device takes a list without a signature.
 
-- **Once a week for each source**, and after a day if that failed. Only over HTTPS, from the addresses in that file, and by
+- **Once a week for each source**, and after a day if that failed. A server that never made a list waits only 5 minutes
+  after the first failure of a source, and twice as long after each further one, up to a day. A restart changes neither
+  the count nor the wait. With a list the server looks once an hour at what is due, and without one when the next try is
+  due, but at most once a minute. The operator's page says after which time each failed source is tried again. Only over HTTPS, from the addresses in that file, and by
   the [rules for alerts](#where-alerts-may-go) about public addresses. `--allow-alert-destination` makes no exception
   here. No redirect is followed, a text has at most 32 MB, and a download at most five minutes.
 - **A bad answer never replaces a good list.** That is an error, a text that fails the checks of `vigilctl fetch-lists`, or
   one with less than half of the sites of the last. The last good text stays in use with its own date, the other
   sources are still renewed, and the operator sees the problem. The server goes on, also if it never got a list.
 - **If no new list can be made**, the one from before stays, for all categories. That can happen after an upgrade, if a stored
-  text fails a new check. The operator's page says so, and that text is fetched again after a day.
+  text fails a new check. The operator's page says so, and that text is fetched again after that wait.
 - **What is kept:** the newest list, those that a policy in force names, and those replaced in the last two weeks, so that
   rules signed for them can still be published. Each stays with its original texts, which takes about 28 MB for a list.
 - **Memory:** one text is in memory at a time. On 2026-12-28, a release build that fetched and compiled all sources used at

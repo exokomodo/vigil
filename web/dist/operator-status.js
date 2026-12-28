@@ -41,6 +41,11 @@ const LIST_PROBLEMS = {
     failed_check: "it was not a working list",
     shrunk: "it lost more than half of its sites",
 };
+function nextTry(at, now, format) {
+    if (at === null)
+        return "When the server tries again is unknown.";
+    return at <= now ? "The server tries again soon." : `The server tries again after ${localTime(at, format)}.`;
+}
 /** How old the oldest list is, and which ones could not be renewed. The last good ones stay in use. */
 function listLine(status, format) {
     const { list_sources: sources, list_made_at: madeAt } = status;
@@ -52,7 +57,12 @@ function listLine(status, format) {
     const missing = sources.filter((source) => source.fetched_at === null).map(({ id }) => id);
     const times = sources.flatMap(({ fetched_at }) => (fetched_at === null ? [] : [fetched_at]));
     const age = times.length > 0 ? `The oldest was fetched ${localTime(Math.min(...times), format)}.` : "None yet.";
-    const problems = sources.flatMap(({ id, problem }) => problem === null ? [] : [`${id} was not renewed: ${LIST_PROBLEMS[problem] ?? "the reason is unknown"}.`]);
+    const problems = sources.flatMap(({ id, problem, next_try_at }) => {
+        if (problem === null)
+            return [];
+        const reason = LIST_PROBLEMS[problem] ?? "the reason is unknown";
+        return [`${id} was not renewed: ${reason}. ${nextTry(next_try_at, status.server_unix_ts, format)}`];
+    });
     const lacking = times.length > 0 && missing.length > 0 ? [`Never fetched: ${missing.join(", ")}.`] : [];
     const facts = [age, ...lacking, ...problems];
     if (status.list_remake_failed) {

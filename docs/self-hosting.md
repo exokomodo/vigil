@@ -728,7 +728,8 @@ Working?** in the console says whether the device reported, uses the rules and f
 
 - **Whom it contacts:** `nsfw.oisd.nl` and `raw.githubusercontent.com`, over HTTPS. That is where the
   [publishers](../data/list-sources.toml) keep the lists.
-- **How often:** once a week. If a list could not be fetched, the server tries again after a day.
+- **How often:** once a week. If a list could not be fetched, the server tries again after a day. A server that never
+  had a list does not wait that long: it tries again after 5 minutes, then after 10, 20 and so on, up to once a day.
 - **What they learn:** the address of your server, and that it fetches these lists. Nothing about a user is sent.
 - **Licences:** your server passes the lists on to devices. Some are under the GPL-3.0, others under the Unlicense or
   CC0-1.0. The page `/lists` of your server has the licence, the credits and the original texts that the GPL asks for. Leave it
