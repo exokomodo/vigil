@@ -269,9 +269,12 @@ wait_for "the phone says that its list has sites for one denied category, and no
 step "Ask the ally for the blocked name"
 # As a person would paste it. The page must not go out with it.
 echo "https://${denied}/some/page" >ask.new
+seq=$(device .last_heartbeat_seq)
 mv ask.new ask
 asked() { api mod/requests | jq -e --arg scope "domain:${denied}" 'length == 1 and .[0].requested_scope == $scope'; }
 wait_for "the request that was typed on the phone reached the ally, with the name of the site only" 60 asked
+# The usual wait is 15 minutes. An answer to a request must not take that long.
+wait_for "a heartbeat follows the request" 30 device ".last_heartbeat_seq > ${seq}"
 says() { grep -qF "$1" screen.txt; }
 wait_for "the phone says that it waits for an answer" 60 says "Waiting for your ally"
 before=$(($(newest_round) + 1))
@@ -284,6 +287,7 @@ wait_for "once the ally signed, the name resolves" 50 reported "${before}" '.vpn
 says "Approved until" || wait_for "the phone says until when" 5 says "Approved until"
 wait_for "after the end of the approval the name is blocked again" 90 reported "$(newest_round)" '.denied == "refused"'
 wait_for "the phone says that the time is over" 10 says "The time is over"
+! says "Notification: Your ally" || fail "a notification told of an answer that the open page shows"
 
 step "Open the filter with a code"
 type_code() {
@@ -292,6 +296,9 @@ type_code() {
 }
 type_code "open the page"
 wait_for "the phone shows what to read out to the ally" 30 grep -qxE '([0-9A-Z]{4}-){4}[0-9A-Z]{4}' screen.txt
+second_request() { api mod/requests | jq -er 'map(select(.status == "pending")) | .[0].id'; }
+wait_for "the phone sent a second request before that" 30 second_request
+jq -n '{approve: false}' | api "mod/requests/$(second_request)/resolve" -d @- >/dev/null
 challenge=$(grep -xE '([0-9A-Z]{4}-){4}[0-9A-Z]{4}' screen.txt)
 type_code "1-0000-0000"
 wait_for "a wrong code is refused" 30 says "This is not the code"
@@ -302,6 +309,9 @@ type_code "$(api "mod/devices/$(device .id | jq -r .)/offline-code" -d @code-req
 wait_for "with the code of the ally the name resolves" 30 reported "${before}" '.vpn and .denied == "resolved"'
 arrived "$(newest_round)" "${denied}" || fail "the relay did not carry a connection to the site that the code opened"
 says "It closes again in" || wait_for "the phone says for how long" 10 says "It closes again in"
+
+# The page for requests is not in front, so only a heartbeat can find the answer. The server asks for one a minute.
+wait_for "a notification says that the ally said no" 100 says "Notification: Your ally said no"
 
 step "Look at what the phone reported"
 # The heartbeats after the enrollment follow each other for 15 seconds at most. Only an alarm brings one after that.

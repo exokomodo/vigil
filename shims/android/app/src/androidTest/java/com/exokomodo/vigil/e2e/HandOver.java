@@ -4,10 +4,13 @@ package com.exokomodo.vigil.e2e;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.app.Notification;
+import android.app.NotificationManager;
 import android.app.admin.DevicePolicyManager;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.PersistableBundle;
+import android.service.notification.StatusBarNotification;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,7 +24,7 @@ import java.nio.charset.StandardCharsets;
 /**
  * Gives the Vigil app the settings from a QR code the way Android's setup does at its end, which `adb` cannot. Later, when
  * the computer says so, it fills in the app's pages for a request to the ally and for an offline code, and tells the computer
- * what they say.
+ * what they and the app's notifications say.
  *
  * It runs in the process of the Vigil app, and never finishes, because Android would end that process with it. It uses the
  * views of the page only, and none of the app's own code.
@@ -59,16 +62,22 @@ public final class HandOver extends Instrumentation {
 
     private void ask(String address) {
         Activity page = open("VigilAskActivity");
+        send(page, address);
+        while (exchange("GET /code", "").isEmpty()) {
+            tellWhatStandsIn(find(page, "list"));
+            pause();
+        }
+        // The answer to this one comes when the page is not in front any more.
+        send(page, address);
+        useCodes();
+    }
+
+    private void send(Activity page, String address) {
         runOnMainSync(() -> {
             ((EditText) find(page, "address")).setText(address);
             ((EditText) find(page, "reason")).setText("The test needs it");
             find(page, "send").performClick();
         });
-        while (exchange("GET /code", "").isEmpty()) {
-            tellWhatStandsIn(find(page, "list"));
-            pause();
-        }
-        useCodes();
     }
 
     /** Type each code that the computer has. The first thing that it says only opens the page. */
@@ -92,6 +101,10 @@ public final class HandOver extends Instrumentation {
     private void tellWhatStandsIn(View part) {
         StringBuilder shown = new StringBuilder();
         runOnMainSync(() -> read(part, shown));
+        NotificationManager notifications = getTargetContext().getSystemService(NotificationManager.class);
+        for (StatusBarNotification notice : notifications.getActiveNotifications()) {
+            shown.append("Notification: ").append(notice.getNotification().extras.getString(Notification.EXTRA_TITLE)).append('\n');
+        }
         exchange("POST /screen", shown.toString());
     }
 

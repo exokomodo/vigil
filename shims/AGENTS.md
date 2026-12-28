@@ -115,7 +115,7 @@ make test/e2e/android          # the app in an emulator; needs Linux with KVM, a
 
 - **Keep Android out of `VigilDeviceClient.kt`, `VigilAppBlocks.kt`, `VigilDecisions.kt`, `VigilDeviceOwnerLocks.kt`, `VigilDnsForwarder.kt`, `VigilFilterWatch.kt`, `VigilOtherProfiles.kt`, `VigilRelay.kt`, `VigilRequests.kt`, `VigilStatus.kt`, `VigilUnnamedConnections.kt`, `VigilUsage.kt`, `VigilJournal.kt` and `VigilIpPacket.kt`.** The client takes the key, the server, the clocks and the health through
   interfaces, so the unit tests run it on a computer against the real `vigil-ffi`. What only Android can answer goes in
-  `VigilHeartbeatReceiver.kt`, `VigilKeystoreKey.kt`, `VigilUsageAccess.kt`, `VigilAsk.kt`, `VigilAndroidApps.kt`, `VigilFilterNotice.kt`, `VigilAndroidRelease.kt` or one of the services, which only `make test/e2e/android` runs, and only [in part](../docs/architecture/platforms.md#the-android-app-in-an-emulator).
+  `VigilHeartbeatReceiver.kt`, `VigilKeystoreKey.kt`, `VigilUsageAccess.kt`, `VigilAsk.kt`, `VigilAndroidApps.kt`, `VigilFilterNotice.kt`, `VigilAnswerNotice.kt`, `VigilAndroidRelease.kt` or one of the services, which only `make test/e2e/android` runs, and only [in part](../docs/architecture/platforms.md#the-android-app-in-an-emulator).
 - **Change the stored state only through `change` in `VigilDeviceClient`.** The VPN service begins uses of grants while a
   heartbeat is under way, and `change` lets neither undo the other.
 - **Only `VigilStateStore` holds what the device pinned at enrollment.** A file that cannot be read is an error, never an

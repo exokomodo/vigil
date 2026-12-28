@@ -63,7 +63,8 @@ run proves this, with the real `vigil-server` and `vigilctl`:
 - Two names resolve for the test app before that, through the VPN. When a new policy blocks one of them, only the other one still resolves.
 - The app says whether the denied categories are blocked: not with rules that name no list, and with a list only those that it has sites for.
 - [Asking the ally](#asking-the-ally-on-android) works for a whole round. A request that is typed on the phone's page reaches the ally and opens
-  nothing. The site opens once the ally signed, the page says until when, and the site is blocked again after that.
+  nothing. The site opens once the ally signed, the page says until when, and the site is blocked again after that. When the ally refuses a second request while the page is
+  not open, a notification says so.
 - [A code from the ally](#offline-codes-on-android) works for a whole round. The phone shows what to read out, refuses a wrong code, and opens
   the blocked site with the code from the server. The ally's list of events says that a code was used.
 - The relay carries TCP connections and UDP of the test app. A TLS connection that names the blocked site does not arrive any more, on
@@ -1242,6 +1243,7 @@ cargo build --release -p vigil-daemon
 - `VigilFilterWatch.kt` and `VigilFilterNotice.kt` tell the user when the filter is not running.
 - `VigilStatus.kt` says for the start screen whether the phone is protected and who the ally is.
 - `VigilAsk.kt` and `VigilRequests.kt` let the user [ask the ally](#asking-the-ally-on-android) and show how each request stands.
+  `VigilAnswerNotice.kt` tells the user of an answer.
 - `VigilOfflineCode.kt` and `VigilOfflineCodes.kt` take [a code from the ally](#offline-codes-on-android) when there is no network.
 - `VigilOtherProfiles.kt` reports users and profiles that Vigil does not cover.
 - `VigilAppBlocks.kt` and `VigilAndroidApps.kt` suspend the apps that the policy blocks at every hour.
@@ -1327,11 +1329,15 @@ filter, for a time and with a reason. Rust (`access_request.rs`) checks and make
 - **"Your ally said no" is the word of the server**, without a signature. A server that lies about it opens nothing.
 - **The phone asks the server for the state** with [`GET /access-requests`](server.md#asking-for-access), every 20 seconds
   while the page is open. If that fails, the page says that the state is not known, or that it is an old one.
+- **A notification says that the ally answered**, or that nobody did in time, unless the page is open. The phone asks the server
+  after each heartbeat while a request waits. It sends a heartbeat right after the request, and the server wants one each minute from then on. "Your ally said yes" appears only once the
+  grant is on the phone, and goes away when its time is over. Others can see the screen, so the notification does not say what was
+  asked for. A request that was made in the console counts only if the page showed it while it waited.
 - **A request that could not be sent stays on the phone**, also after a restart. The page says why, and it goes out with a later
   heartbeat. If there was no answer, the phone first looks whether the server has the request, so that the ally does not get it
   twice. A request that the server refuses stays until the user sends it again or drops it. Only one can wait.
 - **The reason is on the phone only until the server has it**, in `request.json`. Neither the reason nor what was asked for goes into
-  the log or an event. The list of requests is in memory only.
+  the log or an event. The list of requests is in memory only. `awaited-answers.json` holds the IDs of those that wait for an answer.
 - **The apps to choose from are those that Vigil closed on this phone.** Limits on time are not
   [enforced on Android](#blocked-apps-on-android), so there is no more time to ask for.
 - **A website is asked for by its name.** The rest of a pasted address stays on the phone. A name with letters such as `ü` has to

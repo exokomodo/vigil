@@ -30,13 +30,18 @@ internal class VigilWaitingRequest(
 /**
  * Sends what the user asks for, and keeps in [store] only the one request that the server does not have yet.
  *
+ * In [answers] it keeps the IDs of the requests whose answer the user waits for, and nothing else about them.
+ *
  * Asking opens nothing. Only a grant that Rust verified does, and that comes to the phone with a heartbeat. Neither the
  * reason nor what was asked for goes into an event or the log.
  */
 internal class VigilRequests(
     private val store: VigilStateStore,
+    private val answers: VigilStateStore,
     /** Send a signed request. `null` if this phone is not enrolled or was released. */
     private val send: (path: String, body: ByteArray?) -> VigilReply?,
+    /** Is told once of each request that was answered, as Rust describes it. */
+    private val tell: (JSONObject) -> Unit,
     private val log: (String) -> Unit,
 ) {
     /** Held for as long as something is sent, and never by [ask] and [shown], which the screen calls. */
@@ -52,11 +57,17 @@ internal class VigilRequests(
     private var listed: JSONArray? = null
     private var isCurrent = false
 
+    /** As in [answers]. `null` until it was read. */
+    private var awaited: List<String>? = null
+
     /** Whether a try is under way. What is on disk says "no answer" during that time. */
     private var isSending = false
 
     /** Whether there is a request that the server does not have yet, and that takes the place of a new one. */
     fun isWaiting(): Boolean = synchronized(lock) { waiting() != null }
+
+    /** Whether the user waits for an answer, so that it is worth to [refresh] without the page. */
+    fun isAwaiting(): Boolean = synchronized(lock) { awaited().isNotEmpty() }
 
     /**
      * Take over what the user asks for. [sendWaiting] sends it.
@@ -75,8 +86,19 @@ internal class VigilRequests(
         }
     }
 
-    /** Send what waits. With [byItself], only if the server did not refuse it before. */
-    fun sendWaiting(byItself: Boolean) {
+    /**
+     * Send what waits. With [byItself], only if the server did not refuse it before.
+     *
+     * Returns whether the server has it now. Then a heartbeat should follow soon: the answer to it says how often the
+     * server wants the next ones, so that the ally's answer does not come to the phone late.
+     */
+    fun sendWaiting(byItself: Boolean): Boolean = synchronized(sending) {
+        val waited = isWaiting()
+        trySending(byItself)
+        waited && !isWaiting()
+    }
+
+    private fun trySending(byItself: Boolean) {
         synchronized(sending) {
             try {
                 val waits = synchronized(lock) { waiting() } ?: return
@@ -145,6 +167,8 @@ internal class VigilRequests(
             if (sent != null) listed = JSONArray(listOf(sent) + (listed?.objects().orEmpty()))
             isCurrent = isCurrent && sent != null
         }
+        // In case the server cannot be asked right after this.
+        sent?.stringOrNull("id")?.let { await(awaited() + it) }
         refresh()
     }
 
@@ -160,7 +184,13 @@ internal class VigilRequests(
         }
     }
 
-    /** Ask the server how the requests of this phone stand. */
+    /** Vigil has ended on this phone, so there is nothing to send or to wait for. */
+    fun end() {
+        discard()
+        synchronized(sending) { if (isAwaiting()) await(emptyList()) }
+    }
+
+    /** Ask the server how the requests of this phone stand, and [tell] of new answers. */
     fun refresh() {
         synchronized(sending) {
             val found = try {
@@ -175,6 +205,22 @@ internal class VigilRequests(
                 isCurrent = found != null
                 if (found != null) listed = found
             }
+            if (found != null) tellAnswers(found)
+        }
+    }
+
+    private fun tellAnswers(list: JSONArray) {
+        try {
+            val before = awaited()
+            val shown = show(list, null, before)
+            val news = shown.getJSONObject("news")
+            val answered = news.getJSONArray("answered").strings()
+            shown.getJSONArray("requests").objects().filter { it.getString("id") in answered }.forEach(tell)
+            // Only now. If the app ends in between, the user is told twice and not never.
+            val next = news.getJSONArray("awaited").strings()
+            if (next != before) await(next)
+        } catch (failure: Exception) {
+            log("the user was not told of an answer: ${failure.javaClass.simpleName}")
         }
     }
 
@@ -209,7 +255,7 @@ internal class VigilRequests(
         return show(list, unconfirmed).getBoolean("has_arrived")
     }
 
-    private fun show(list: JSONArray, unconfirmed: JSONObject?): JSONObject {
+    private fun show(list: JSONArray, unconfirmed: JSONObject?, awaited: List<String>? = null): JSONObject {
         val now = now()
         return VigilNative.dataOf(
             VigilNative.showAccessRequests(
@@ -220,6 +266,7 @@ internal class VigilRequests(
                     .put("trusted_now", now.trustedNow)
                     .put("clock_tampered", now.clockTampered)
                     .putOpt("unconfirmed", unconfirmed)
+                    .putOpt("awaited", awaited?.let(::JSONArray))
                     .toString(),
             ),
         )
@@ -258,14 +305,38 @@ internal class VigilRequests(
         }
     }
 
+    private fun awaited(): List<String> = synchronized(lock) {
+        awaited ?: try {
+            answers.load()?.getJSONArray(AWAITED)?.strings().orEmpty()
+        } catch (failure: Exception) {
+            // Those that wait are found again when the server is asked. Only an answer from before that is not told.
+            log("the requests that wait for an answer cannot be read: ${failure.javaClass.simpleName}")
+            emptyList()
+        }.also { awaited = it }
+    }
+
+    private fun await(ids: List<String>) {
+        synchronized(lock) {
+            awaited = ids
+            try {
+                answers.save(JSONObject().put(AWAITED, JSONArray(ids)))
+            } catch (failure: IOException) {
+                log("the requests that wait for an answer were not saved: ${failure.javaClass.simpleName}")
+            }
+        }
+    }
+
     private fun withoutReason(record: JSONObject): JSONObject =
         LISTED.fold(JSONObject()) { kept, name -> kept.putOpt(name, record.opt(name)) }
 
     private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map(::getJSONObject)
 
+    private fun JSONArray.strings(): List<String> = (0 until length()).map(::getString)
+
     companion object {
         private const val PATH = "/api/v1/access-requests"
         private const val NO_ANSWER = "no_answer"
+        private const val AWAITED = "awaited"
 
         /** Trusted time of the first try that may have arrived. Not there if none can have. */
         private const val FIRST_TRY = "first_try_at"

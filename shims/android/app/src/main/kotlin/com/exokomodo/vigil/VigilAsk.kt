@@ -53,7 +53,7 @@ class VigilAskActivity : Activity() {
             showParts()
         }
         findViewById<Button>(R.id.send).setOnClickListener { ask() }
-        findViewById<Button>(R.id.again).setOnClickListener { inBackground { requests.sendWaiting(byItself = false) } }
+        findViewById<Button>(R.id.again).setOnClickListener { send(byItself = false) }
         findViewById<Button>(R.id.drop).setOnClickListener { inBackground { requests.discard() } }
         findViewById<Button>(R.id.refresh).setOnClickListener { askServer() }
         showParts()
@@ -61,14 +61,17 @@ class VigilAskActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        VigilAnswerNotice.isPageOpen = true
+        VigilAnswerNotice.clear(this)
         findApps()
         // In case the app ended before the first try.
-        if (requests.isWaiting()) inBackground { requests.sendWaiting(byItself = true) }
+        if (requests.isWaiting()) send(byItself = true)
         askServerAt = 0L
         showNow.run()
     }
 
     override fun onPause() {
+        VigilAnswerNotice.isPageOpen = false
         window.decorView.removeCallbacks(showNow)
         super.onPause()
     }
@@ -89,6 +92,10 @@ class VigilAskActivity : Activity() {
             requests.refresh()
             runOnUiThread { wasAsked = true }
         }
+    }
+
+    private fun send(byItself: Boolean) = inBackground {
+        if (requests.sendWaiting(byItself)) VigilHeartbeatReceiver.runNow(this)
     }
 
     private fun inBackground(task: () -> Unit) {
@@ -159,7 +166,7 @@ class VigilAskActivity : Activity() {
             reason.text.clear()
             findViewById<EditText>(R.id.address).text.clear()
             findViewById<CheckBox>(R.id.whole_site).isChecked = false
-            inBackground { requests.sendWaiting(byItself = false) }
+            send(byItself = false)
             R.string.ask_saved
         } catch (refusal: VigilRefusal) {
             ERRORS[refusal.code] ?: R.string.ask_error_other

@@ -4,8 +4,9 @@ use std::ffi::c_char;
 
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    AccessRequest, AskedFor, GrantUses, GrantsNow, ListedRequest, SendResult, ShownRequest,
-    UnconfirmedRequest, UnlockGrant, prepare_access_request, show_requests,
+    AccessRequest, AnswerNews, AskedFor, GrantUses, GrantsNow, ListedRequest, SendResult,
+    ShownRequest, UnconfirmedRequest, UnlockGrant, news_of_answers, prepare_access_request,
+    show_requests,
 };
 
 use crate::{FfiError, make_clock_health, requests, run_ffi_json};
@@ -59,6 +60,9 @@ struct ShowAccessRequestsRequest {
     /// The request for which there was no answer, if there is one.
     #[serde(default)]
     unconfirmed: Option<UnconfirmedRequest>,
+    /// IDs of the requests that waited for an answer the last time.
+    #[serde(default)]
+    awaited: Option<Vec<String>>,
 }
 
 /// JSON response data for `vigil_ffi_show_access_requests`.
@@ -67,6 +71,8 @@ struct ShowAccessRequestsResponse {
     requests: Vec<ShownRequest>,
     /// Whether `unconfirmed` is among them. Null if there was none.
     has_arrived: Option<bool>,
+    /// Which of them the person should hear about. Null without `awaited`.
+    news: Option<AnswerNews>,
 }
 
 requests!(without_policy: PrepareAccessRequestRequest, SettleAccessRequestRequest, ShowAccessRequestsRequest);
@@ -95,8 +101,13 @@ fn handle_show(req: &ShowAccessRequestsRequest) -> ShowAccessRequestsResponse {
         clock: make_clock_health(req.trusted_now, req.clock_tampered),
         opening: None,
     };
+    let shown = show_requests(&req.requests, now);
     ShowAccessRequestsResponse {
-        requests: show_requests(&req.requests, now),
+        news: req
+            .awaited
+            .as_ref()
+            .map(|awaited| news_of_answers(awaited, &shown)),
+        requests: shown,
         has_arrived: req
             .unconfirmed
             .as_ref()
@@ -220,6 +231,7 @@ mod tests {
         let without = show(json!([]));
         assert_eq!(without["requests"][0]["state"], "approval_missing");
         assert_eq!(without["has_arrived"], true);
+        assert_eq!(without["news"], Value::Null);
         let with = show(json!([{
             "grant_id": "grt_1", "device_id": "dev_1", "issued_by_moderator_id": "mod_1",
             "scope": { "type": "pause_filtering" }, "reason": "r", "not_before": NOW,
@@ -232,6 +244,18 @@ mod tests {
                 "state": "approved", "opens": { "kind": "pause" }, "differs": false,
                 "begins_at": null, "ends_at": NOW + 600, "waits_for_use": false,
             })
+        );
+        let denied = json!({
+            "requests": [{
+                "id": "req_1", "requested_scope": "pause_filtering", "requested_ttl_s": 600,
+                "status": "denied", "grant_id": null, "approved_until": null, "created_at": NOW,
+            }],
+            "trusted_now": NOW,
+            "awaited": ["req_1"],
+        });
+        assert_eq!(
+            call_ffi(vigil_ffi_show_access_requests, &denied)["data"]["news"],
+            json!({ "answered": ["req_1"], "awaited": [] })
         );
         let refused = call_ffi(
             vigil_ffi_show_access_requests,

@@ -371,6 +371,39 @@ pub fn show_requests(listed: &[ListedRequest], now: GrantsNow<'_>) -> Vec<ShownR
         .collect()
 }
 
+/// Which requests got an answer that the person has not heard of.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AnswerNews {
+    /// IDs of the requests to tell the person about now.
+    pub answered: Vec<String>,
+    /// IDs of the requests that still wait. The device keeps them for the next time.
+    pub awaited: Vec<String>,
+}
+
+/// Compare how the requests stand with those that were `awaited` the last time.
+///
+/// An approval counts only once the device has its grant, because nothing is open before that. A request that the
+/// server does not list any more is dropped, and one that was never awaited is no news.
+#[must_use]
+pub fn news_of_answers(awaited: &[String], shown: &[ShownRequest]) -> AnswerNews {
+    let mut news = AnswerNews::default();
+    for request in shown {
+        let was_awaited = awaited.contains(&request.id);
+        match request.state {
+            RequestState::Waiting => news.awaited.push(request.id.clone()),
+            _ if !was_awaited => {}
+            RequestState::ApprovalMissing | RequestState::Unknown => {
+                news.awaited.push(request.id.clone());
+            }
+            RequestState::Refused
+            | RequestState::Expired
+            | RequestState::Approved { .. }
+            | RequestState::Over => news.answered.push(request.id.clone()),
+        }
+    }
+    news
+}
+
 fn state_of(request: &ListedRequest, asked_for: &Subject, now: GrantsNow<'_>) -> RequestState {
     match request.status.as_str() {
         "pending" => return RequestState::Waiting,
@@ -605,6 +638,38 @@ mod tests {
         assert_eq!(state(listed("pending"), &[]), RequestState::Waiting);
         assert_eq!(state(listed("expired"), &[]), RequestState::Expired);
         assert_eq!(state(listed("new word"), &[grant()]), RequestState::Unknown);
+    }
+
+    #[test]
+    fn an_answer_is_news_once_and_an_approval_only_with_its_grant() {
+        let news = |awaited: &[&str], status: &str, grants: &[UnlockGrant], time| {
+            let uses = GrantUses::default();
+            let now = GrantsNow {
+                grants,
+                uses: &uses,
+                clock: ClockHealth::Verified { trusted_now: time },
+                opening: None,
+            };
+            let awaited: Vec<_> = awaited.iter().map(|&id| id.to_owned()).collect();
+            let news = news_of_answers(&awaited, &show_requests(&[listed(status)], now));
+            (news.answered.len(), news.awaited.len())
+        };
+        let id = listed("pending").id;
+        let waits: &[&str] = &[&id];
+        assert_eq!(news(&[], "pending", &[], NOW), (0, 1));
+        assert_eq!(news(waits, "pending", &[], NOW), (0, 1));
+        // The word of the server alone is not told as an approval.
+        assert_eq!(news(waits, "approved", &[], NOW), (0, 1));
+        assert_eq!(news(waits, "new word", &[], NOW), (0, 1));
+        assert_eq!(news(waits, "approved", &[grant()], NOW), (1, 0));
+        assert_eq!(news(waits, "approved", &[grant()], NOW + 2 * HOUR), (1, 0));
+        assert_eq!(news(waits, "denied", &[], NOW), (1, 0));
+        assert_eq!(news(waits, "expired", &[], NOW), (1, 0));
+        // What nobody waited for is no news, and neither is another request.
+        for status in ["approved", "denied", "expired", "new word"] {
+            assert_eq!(news(&[], status, &[grant()], NOW), (0, 0), "{status}");
+            assert_eq!(news(&["req_other"], status, &[], NOW), (0, 0), "{status}");
+        }
     }
 
     #[test]

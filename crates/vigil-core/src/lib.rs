@@ -71,9 +71,9 @@ pub mod usage_collect;
 pub mod use_reports;
 
 pub use access_request::{
-    AccessRequest, AccessRequestError, AskedFor, ListedRequest, MAX_REASON_CHARS, RequestState,
-    SendResult, ShownRequest, Subject, UnconfirmedRequest, check_reason, prepare_access_request,
-    show_requests,
+    AccessRequest, AccessRequestError, AnswerNews, AskedFor, ListedRequest, MAX_REASON_CHARS,
+    RequestState, SendResult, ShownRequest, Subject, UnconfirmedRequest, check_reason,
+    news_of_answers, prepare_access_request, show_requests,
 };
 pub use address_names::AddressNames;
 pub use ally_request::{ALLY_REQUEST_MOOD, ALLY_REQUEST_NOTE, AllyRequest, AskedAt};

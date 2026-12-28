@@ -78,6 +78,14 @@
     <string name="ask_subject_whole_site">%1$s and everything under it</string>
     <string name="ask_subject_other">Something that this app has no words for</string>
     <string name="ask_item">%1$s, for %2$s\nAsked: %3$s\n%4$s</string>
+    <string name="answer_channel">Answers from your ally</string>
+    <string name="answer_yes">Your ally said yes</string>
+    <string name="answer_yes_text">Tap to see what is open, and until when.</string>
+    <string name="answer_over_text">The time is over already. You can ask again.</string>
+    <string name="answer_no">Your ally said no</string>
+    <string name="answer_no_text">Nothing was opened.</string>
+    <string name="answer_none">No answer from your ally</string>
+    <string name="answer_none_text">Nobody answered your request in time. You can ask again.</string>
     <string name="ask_state_waiting">Waiting for your ally\'s answer.</string>
     <string name="ask_state_refused">Your ally said no.</string>
     <string name="ask_state_expired">Nobody answered in time. You can ask again.</string>
