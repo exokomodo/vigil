@@ -35,6 +35,10 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 - [No Image Data: the guarantee and what checks it](./no-image-data.md)
 - [Optional On-Device Local AI (`vigil-ai`) Privacy & Architecture Specification](./local-ai-privacy.md)
 
+## Drafts
+
+- [Consent, privacy policy and terms](./drafts/README.md): drafts that no lawyer has read. Do not use them yet
+
 ## Development
 
 - [Demo Server with Seeded Data](./demo.md)
