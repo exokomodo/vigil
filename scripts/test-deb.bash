@@ -40,7 +40,7 @@ outside() {
   step "Build a system to test on"
   suite=$(. /etc/os-release && echo "${VERSION_CODENAME}")
   debootstrap --variant=minbase \
-    --include=systemd,systemd-sysv,dbus,libpam-systemd,polkitd,nftables,e2fsprogs,iproute2,curl,jq "${suite}" "${root}" \
+    --include=systemd,systemd-sysv,dbus,libpam-systemd,polkitd,nftables,e2fsprogs,iproute2,shared-mime-info,desktop-file-utils,libglib2.0-bin,pkexec,curl,jq "${suite}" "${root}" \
     >"${work}/debootstrap.log" 2>&1 || {
     tail -n 25 "${work}/debootstrap.log" >&2
     fail "debootstrap could not build ${suite}"
@@ -198,6 +198,7 @@ inside() {
   finish() {
     local status=$?
     if ((status != 0)); then
+      [[ ! -e /test/window ]] || cat /test/window
       journalctl --no-pager --lines 60 --unit "${unit}" --unit vigil-test-server
     fi
   }
@@ -210,7 +211,7 @@ inside() {
     echo '{"policies": {"DisablePocket": true}}' >"${policy}"
   done
   packages install /test/first.deb
-  said "vigil-daemon set-up vigil-setup.txt"
+  said "run: vigil-daemon set-up setup.vigil"
   said "systemctl enable --now ${unit}"
   for policy in "${firefox}" "${flatpak_firefox}"; do
     said "${policy} differs"
@@ -322,24 +323,40 @@ inside() {
       $socket->send($query);
     }'
   # As the console writes it.
-  (umask 077 && cat >vigil-setup.txt) <<EOF
+  (umask 077 && cat >setup.vigil) <<EOF
 VIGIL_SERVER_URL=${server}
 VIGIL_MODERATOR_PK=$(cat moderator.pub)
 VIGIL_RELEASE_HOLDERS=$(cat second.pub)
 VIGIL_DEVICE_NAME="Sam's computer 1"
 VIGIL_ENROLLMENT_TOKEN=$(api mod/enrollment-tokens -d "$(jq -n --arg u "${user}" '{user_id: $u}')" | jq -r .enrollment_token)
 EOF
-  before=$(sha256sum "${settings}" vigil-setup.txt)
-  ! vigil-daemon set-up vigil-setup.txt <<<no || fail "it joined without a yes"
-  ! vigil-daemon set-up vigil-setup.txt </dev/null || fail "it joined without an answer"
-  [[ $(sha256sum "${settings}" vigil-setup.txt) == "${before}" ]] && ! enabled || fail "something changed without a yes"
+  before=$(sha256sum "${settings}" setup.vigil)
+  ! vigil-daemon set-up setup.vigil <<<no || fail "it joined without a yes"
+  ! vigil-daemon set-up setup.vigil </dev/null || fail "it joined without an answer"
+  [[ $(sha256sum "${settings}" setup.vigil) == "${before}" ]] && ! enabled || fail "something changed without a yes"
   ok "nothing changes until somebody says that the keys are right"
-  vigil-daemon set-up vigil-setup.txt <<<yes | tee /test/output
+  # Opens the file as a desktop does, with this in place of the terminal. No desktop is asked here.
+  mkdir -p /usr/local/bin
+  printf '%s\n' '#!/bin/sh' "printf 'no\\n\\n' | \"\$@\" >/test/window 2>&1" 'echo "ended with $?" >>/test/window' \
+    >/usr/local/bin/xdg-terminal-exec
+  chmod 755 /usr/local/bin/xdg-terminal-exec
+  for name in setup.vigil 'setup (1).vigil'; do
+    rm -f /test/window
+    [[ -e ${name} ]] || cp setup.vigil "${name}"
+    gio open "${name}"
+    wait_for "opening ${name} starts the command" 30 grep -q 'ended with 1$' /test/window
+    grep -qF "$(cat moderator.pub)" /test/window && grep -qF 'nothing was changed' /test/window ||
+      fail "the window did not ask about the keys"
+  done
+  rm 'setup (1).vigil' /usr/local/bin/xdg-terminal-exec
+  [[ $(sha256sum "${settings}" setup.vigil) == "${before}" ]] && ! enabled || fail "opening the file changed something"
+  ok "opening the file asks about the keys, and changes nothing by itself"
+  vigil-daemon set-up setup.vigil <<<yes | tee /test/output
   said "$(cat moderator.pub)"
   said "$(cat second.pub)"
   ! grep -q enr_ /test/output || fail "it printed the token"
   [[ $(journalctl --no-pager --unit "${unit}") != *enr_* ]] || fail "the token is in the log"
-  [[ ! -s vigil-setup.txt ]] && ! grep -q '^VIGIL_ENROLLMENT_TOKEN=' "${settings}" || fail "the token was left"
+  [[ ! -s setup.vigil ]] && ! grep -q '^VIGIL_ENROLLMENT_TOKEN=' "${settings}" || fail "the token was left"
   [[ $(mode "${settings}") == "600 root:root" ]] || fail "the settings are $(mode "${settings}")"
   enabled || fail "the daemon does not start with the computer"
   [[ $(cat /etc/resolv.conf) == $'nameserver 127.0.0.1\noptions edns0' && $(mode /etc/resolv.conf) == "644 root:root" ]] ||
@@ -356,7 +373,7 @@ EOF
   [[ ! -e /run/vigil/foreground.sock ]] || fail "the socket for Wayland sessions is open without being asked for"
   [[ ! -e /run/vigil/notices.sock ]] || fail "the socket for notices is open without being asked for"
   before=$(sha256sum "${settings}")
-  ! vigil-daemon set-up vigil-setup.txt <<<yes || fail "a device was set up again"
+  ! vigil-daemon set-up setup.vigil <<<yes || fail "a device was set up again"
   [[ $(sha256sum "${settings}") == "${before}" ]] || fail "the settings of a device were changed"
   ! vigil-daemon restore-system || fail "the settings were restored without a release"
   grep -q 127.0.0.1 /etc/resolv.conf || fail "the resolver was changed without a release"

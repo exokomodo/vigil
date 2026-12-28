@@ -96,6 +96,11 @@ cinnamon=crates/vigil-daemon/desktop/cinnamon
 applet=$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "${cinnamon}/metadata.json")
 [[ -n ${applet} ]] || fail "the Cinnamon applet has no ID."
 install -D -m 0644 -t "${root}/usr/share/cinnamon/applets/${applet}" "${cinnamon}/"*
+# What opening the file from the console starts. The desktops find it by the ending of the file.
+window=crates/vigil-daemon/desktop/set-up
+install -D -m 0755 -t "${root}/usr/libexec" "${window}/vigil-set-up-window"
+install -D -m 0644 -t "${root}/usr/share/applications" "${window}/com.exokomodo.vigil.set-up.desktop"
+install -D -m 0644 -t "${root}/usr/share/mime/packages" "${window}/com.exokomodo.vigil.set-up.xml"
 install -D -m 0644 LICENSE "${root}/usr/share/doc/vigil-daemon/copyright"
 # A release builds the server in the same command.
 node scripts/third-party-licenses.mjs --output "${root}/usr/share/doc/vigil-daemon/THIRD-PARTY-LICENSES.txt" \

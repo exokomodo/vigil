@@ -105,7 +105,7 @@ export async function prepareDevice(userId, nameText, ownKeyText, otherKeysText,
     };
 }
 /** The file that `vigil-daemon set-up` reads. It has the token in it, so it is made here and not kept by the server. */
-const SETTINGS_FILE = "vigil-setup.txt";
+const SETTINGS_FILE = "setup.vigil";
 /** A link that saves the settings as a file, without asking the server for anything. */
 function saveLinkHtml(text) {
     const address = `data:application/octet-stream,${encodeURIComponent(`${text}\n`)}`;
@@ -125,7 +125,7 @@ export function settingsHtml(settings) {
       <ol>
         <li>On the computer, install Vigil as the Linux guide says.</li>
         <li>Save the settings as ${saveLinkHtml(settings.text)}. If you are at another computer, bring the file over on a USB stick.</li>
-        <li>In the folder with the file, run <code>sudo vigil-daemon set-up ${SETTINGS_FILE}</code>. You need the password of an administrator of that computer.</li>
+        <li>On that computer, open the file. A window asks for the password of an administrator. If no such window opens, go to the folder with the file in a terminal, and run <code>sudo vigil-daemon set-up ${SETTINGS_FILE}</code>.</li>
         <li><strong>Compare every key that it shows</strong> with the copies that you and the others saved yourselves, and type yes only if they are the same. The computer will trust these keys, and this page comes from the server.</li>
         <li>Do what it says at the end. It empties the file that it read, so delete every other copy.</li>
         <li>Press Refresh Dashboard. The computer is in the table of devices once it has joined.</li>

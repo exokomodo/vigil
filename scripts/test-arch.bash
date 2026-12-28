@@ -42,7 +42,7 @@ make_packages() {
 tools=(bsdtar)
 # -Syu, because Arch Linux supports no other way to add packages to an older system.
 image='FROM docker.io/archlinux/archlinux:base
-RUN pacman -Syu --noconfirm --needed diffutils e2fsprogs iproute2 jq nftables perl polkit && pacman -Scc --noconfirm'
+RUN pacman -Syu --noconfirm --needed desktop-file-utils diffutils e2fsprogs glib2 iproute2 jq nftables perl polkit shared-mime-info && pacman -Scc --noconfirm'
 
 # --- In the container ---
 

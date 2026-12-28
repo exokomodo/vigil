@@ -1,0 +1,15 @@
+#!/bin/sh
+# What opening the file from the console starts, in a terminal window. It takes nothing from the file itself: it asks for
+# the password of an administrator, and `vigil-daemon set-up` shows the keys and waits for a yes.
+if [ $# -ne 1 ]; then
+    echo "Open the file setup.vigil that the console saved." >&2
+# pkexec takes the password of any administrator. sudo only works in the account of one.
+elif [ -x /usr/bin/pkexec ]; then
+    /usr/bin/pkexec /usr/bin/vigil-daemon set-up -- "$1"
+else
+    /usr/bin/sudo /usr/bin/vigil-daemon set-up -- "$1"
+fi
+status=$?
+printf '\nPress Enter to close this window. '
+read -r _
+exit "$status"

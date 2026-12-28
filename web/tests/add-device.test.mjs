@@ -75,16 +75,16 @@ test("the settings hold the key that the moderator entered", async () => {
 
 test("the saved file is the one that the daemon reads", async () => {
   // crates/vigil-daemon/tests/set_up.rs reads the same file.
-  const wanted = readFileSync(new URL("../../crates/vigil-daemon/testdata/vigil-setup.txt", import.meta.url), "utf8");
+  const wanted = readFileSync(new URL("../../crates/vigil-daemon/testdata/setup.vigil", import.meta.url), "utf8");
   const [, own, others] = wanted.match(/MODERATOR_PK=(.*)\nVIGIL_RELEASE_HOLDERS=(.*)/);
   const name = "Zoë's \"2nd\" $HOME `id` \\ <b>computer</b> #;";
   const settings = await prepare(page({ ...TOKEN, moderator_pk_b64: own }), { name, own, others });
   const html = settingsHtml(settings);
   const [, address, fileName] = html.match(/<a href="([^"]*)" download="([^"]*)">/);
-  assert.equal(fileName, "vigil-setup.txt");
+  assert.equal(fileName, "setup.vigil");
   const saved = await (await fetch(address.replaceAll("&#39;", "'").replaceAll("&#039;", "'"))).text();
   assert.equal(saved, wanted);
-  assert.match(html, /sudo vigil-daemon set-up vigil-setup\.txt/);
+  assert.match(html, /sudo vigil-daemon set-up setup\.vigil/);
   assert.ok(!html.includes("<b>"));
 });
 

@@ -37,7 +37,7 @@ case ${machine} in
 esac
 
 # rpm deletes only the directories that the package names. These belong to the system.
-system='^/(etc(/opt)?|usr(/(bin|libexec|lib|lib/systemd|lib/systemd/system|share|share/(licenses|polkit-1|polkit-1/rules\.d)))?|var(/lib)?)$'
+system='^/(etc(/opt)?|usr(/(bin|libexec|lib|lib/systemd|lib/systemd/system|share|share/(applications|licenses|mime|mime/packages|polkit-1|polkit-1/rules\.d)))?|var(/lib)?)$'
 (cd "${work}/files" && find . -mindepth 1 -type d -printf '/%P\n') | grep -vE "${system}" | sort |
   sed 's/.*/%dir "&"/' >"${work}/files.list"
 (cd "${work}/files" && find . -type f -printf '/%P\n') | sort | while read -r file; do

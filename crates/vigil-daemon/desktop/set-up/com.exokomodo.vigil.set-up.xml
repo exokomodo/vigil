@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.exokomodo.vigil-setup">
+    <comment>Vigil settings for a computer</comment>
+    <sub-class-of type="text/plain"/>
+    <!-- An ending of its own: programs look at *.txt before any longer pattern. -->
+    <glob pattern="*.vigil"/>
+  </mime-type>
+</mime-info>
