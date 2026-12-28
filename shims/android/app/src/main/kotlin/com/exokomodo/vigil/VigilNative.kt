@@ -24,6 +24,7 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_evaluate_url(requestJson: String): Pointer?
     fun vigil_ffi_evaluate_blocklist(requestJson: String): Pointer?
     fun vigil_ffi_verify_blocklist_file(requestJson: String): Pointer?
+    fun vigil_ffi_check_categories(requestJson: String): Pointer?
     fun vigil_ffi_check_antibypass(requestJson: String): Pointer?
     fun vigil_ffi_issue_offline_challenge(requestJson: String): Pointer?
     fun vigil_ffi_begin_offline_try(requestJson: String): Pointer?
@@ -212,6 +213,10 @@ object VigilNative {
         val req = JSONObject().put("path", path).put("expected_sha256", expectedSha256)
         return invokeJson(req.toString()) { lib.vigil_ffi_verify_blocklist_file(it) }
     }
+
+    /** Say which denied categories the list of the policy does not block, if that has to be reported now. */
+    fun checkCategories(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_check_categories(it) }
 
     /** Check an outbound connection tuple against Layer 4 anti-bypass rules. */
     fun checkAntiBypass(requestJson: String): JSONObject =

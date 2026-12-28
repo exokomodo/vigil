@@ -384,6 +384,8 @@ struct VerifyHeartbeatAnswerResponse {
     usage_schema_version: Option<u32>,
     /// Whether the next heartbeat may have `one_use_grants`. After a failed heartbeat, it may not.
     reads_grant_uses: bool,
+    /// Whether the server reads reports about denied categories, for `vigil_ffi_check_categories`.
+    reads_category_reports: bool,
     /// To save. `None` if the request had no `use_report`.
     use_reports: Option<UseReports>,
     /// How long to wait before the next heartbeat. The server can only shorten the interval of the policy.
@@ -729,6 +731,7 @@ fn handle_verify_heartbeat_answer(
         fetch_grants: !answer.pending_grant_ids.is_empty(),
         usage_schema_version: answer.usage_schema_version,
         reads_grant_uses: answer.reads_grant_uses,
+        reads_category_reports: answer.reads_category_reports,
         use_reports: sent_uses.map(|(report, _)| report.use_reports),
         next_heartbeat_sec: next_heartbeat_wait(
             Duration::from_secs(req.heartbeat_interval_sec),

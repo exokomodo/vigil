@@ -61,6 +61,7 @@ run proves this, with the real `vigil-server` and `vigilctl`:
   what happens on the phone.
 - The app takes a signed policy and fetches the next one with a later heartbeat.
 - Two names resolve for the test app before that, through the VPN. When a new policy blocks one of them, only the other one still resolves.
+- The app says whether the denied categories are blocked: not with rules that name no list, and with a list only those that it has sites for.
 - [Asking the ally](#asking-the-ally-on-android) works for a whole round. A request that is typed on the phone's page reaches the ally and opens
   nothing. The site opens once the ally signed, the page says until when, and the site is blocked again after that.
 - [A code from the ally](#offline-codes-on-android) works for a whole round. The phone shows what to read out, refuses a wrong code, and opens
@@ -123,6 +124,7 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_evaluate_url` | Decide on a URL |
 | `vigil_ffi_evaluate_blocklist` | Look up a domain in a compiled blocklist |
 | `vigil_ffi_verify_blocklist_file` | Check a compiled blocklist in a file against the digest in the policy |
+| `vigil_ffi_check_categories` | Say which denied categories the list of the policy does not block, if that has to be reported now |
 | `vigil_ffi_check_antibypass` | Check a connection against anti-bypass rules |
 | `vigil_ffi_issue_offline_challenge` | Make the next challenge for an offline code |
 | `vigil_ffi_begin_offline_try` | Count the try of an offline code, before the code is checked |
@@ -1404,6 +1406,11 @@ before the file is moved to its place. A new policy waits for its list, as [on L
 the list does not come. The first policy does not wait: until its list is here, Rust blocks what no other rule decides. A list
 that is not here is asked for again with each heartbeat. The app looks only for the list of the policy that waits, or else of
 the one in force. Lists that neither needs are deleted when a policy takes effect.
+
+The app says [whether the denied categories are blocked](./protocol.md#denied-categories) as [on Linux](#category-lists): once for
+each policy and each change of its list, after the answer to a heartbeat. Rust makes the report and says when one is due. A list
+that is not here, damaged or another one is `unusable` in it. A new phone can say that first and `in_use` once its list has
+arrived. If the report cannot be made, the app sends none, and the console goes on saying that nobody knows.
 
 **Grants.** When the answer to a heartbeat names grants, the app fetches them, and Rust checks each one: the pinned
 moderator's signature, the device, the time and whether it was used. One that is refused does not affect the others. If the

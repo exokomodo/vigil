@@ -1145,6 +1145,7 @@ fn a_grant_is_forgotten_once_the_server_heard_of_it_after_its_end() {
     let ask = |reads_grant_uses: bool, server_unix_ts: u64, trusted_now: u64| {
         let mut request = answered(&server, &clock, 700, server_unix_ts);
         request["answer"]["reads_grant_uses"] = json!(reads_grant_uses);
+        request["answer"]["reads_category_reports"] = json!(reads_grant_uses);
         let mut request = signed_whole(&request, &server, DEVICE, &body);
         request["request_body_b64"] = json!(BASE64_STANDARD.encode(&body));
         request["use_report"] = json!({ "use_reports": reports, "trusted_now": trusted_now });
@@ -1156,6 +1157,7 @@ fn a_grant_is_forgotten_once_the_server_heard_of_it_after_its_end() {
     );
     assert_eq!(data["acknowledged"], true);
     assert_eq!(data["reads_grant_uses"], true);
+    assert_eq!(data["reads_category_reports"], true);
     assert_eq!(
         data["use_reports"],
         reports_of(&[("grt_runs", NOW + 600), ("grt_unsent", NOW)])

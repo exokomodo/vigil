@@ -72,9 +72,12 @@ internal class TestAlly {
         deny: String = "none.test",
         /** The section `apps`, in canonical form. */
         apps: String? = null,
+        /** Deny a category without a list. */
+        deniesAdult: Boolean = false,
     ): JSONObject {
-        val categories = list?.let { "\"categories\":{\"deny\":[\"adult\"],\"list_bundle_sha256\":\"${it.digest}\"}," }
-        val payload = "{${apps?.let { "\"apps\":$it," }.orEmpty()}${categories.orEmpty()}\"domains\":{\"deny\":[\"$deny\"]},\"expires_at\":${beginsAt + 86_400}," +
+        val named = list?.let { ",\"list_bundle_sha256\":\"${it.digest}\"" }.orEmpty()
+        val categories = if (list != null || deniesAdult) "\"categories\":{\"deny\":[\"adult\"]$named}," else ""
+        val payload = "{${apps?.let { "\"apps\":$it," }.orEmpty()}$categories\"domains\":{\"deny\":[\"$deny\"]},\"expires_at\":${beginsAt + 86_400}," +
             "\"issued_at\":${Kat.now},\"not_before\":$beginsAt,\"policy_id\":\"pol_test\"," +
             "\"policy_version\":$version,\"user_id\":\"${Kat.USER_ID}\"}"
         return envelope("policy", payload, signedBy)
@@ -306,6 +309,9 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
     /** Whether it reads whether grants for one use were used. An older one refuses a heartbeat that says so. */
     var readsGrantUses = false
 
+    /** Whether it reads reports about denied categories. An older one says nothing about them. */
+    var readsCategories = false
+
     /** Whether it signs its whole answer to a heartbeat. An older one does not. */
     var signsAnswers = false
     private var lastBody = ByteArray(0)
@@ -405,6 +411,7 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
             .put("server_time_sig_ed25519", signedBy.signTime(unixSecs, versionOf(policy)))
             .putOpt("usage_schema_version", usageVersion)
             .apply { if (readsGrantUses) put("reads_grant_uses", true) }
+            .apply { if (readsCategories) put("reads_category_reports", true) }
             .apply { if (signsAnswers) put("answer_sig_ed25519", signedBy.signAnswer(this, requestBody)) }
             .apply(change)
             .toString(),

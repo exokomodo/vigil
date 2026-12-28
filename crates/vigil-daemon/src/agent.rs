@@ -1174,27 +1174,27 @@ impl DaemonAgent {
     ///
     /// The first report waits until the server says that it reads these reports.
     fn report_categories(&mut self) -> bool {
-        let too_early = self.categories_reported.is_none() && !self.server_reads_categories;
         let Some(policy) = &self.active_policy else {
             return false;
         };
-        if self.released || self.unenrolled || too_early {
+        if self.released || self.unenrolled {
             return false;
         }
         let report = self.lists.check_categories(policy);
-        if self.categories_reported.as_ref() == Some(&report) {
+        if !report.is_due(
+            self.categories_reported.as_ref(),
+            self.server_reads_categories,
+        ) {
             return false;
         }
-        let kind = if report.has_problem() {
+        if report.has_problem() {
             tracing::warn!(
                 not_blocked = ?report.not_blocked,
                 incomplete = ?report.incomplete,
                 "the list blocks nothing, or not all that it should, for denied categories"
             );
-            TamperEventKind::CategoryNotBlocked
-        } else {
-            TamperEventKind::CategoriesChecked
-        };
+        }
+        let kind = report.kind();
         self.pending_events.push(TelemetryEvent {
             event_id: format!("evt_{}", Uuid::new_v4().simple()),
             ts: self.clock.high_water_unix_ts(),

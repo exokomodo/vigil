@@ -644,7 +644,7 @@ start, the daemon repeats what it reported last about versions until the first a
 
 ### Denied categories
 
-The Linux daemon reports [whether the categories that the policy denies are blocked](./platforms.md#category-lists):
+The Linux daemon and the Android app report [whether the categories that the policy denies are blocked](./platforms.md#category-lists):
 `CATEGORY_NOT_BLOCKED` if at least one is not, or if its list lacks well-known sites, and `CATEGORIES_CHECKED` otherwise. The metadata of both is a
 `CategoryReport` (`crates/vigil-core/src/categories.rs`):
 
@@ -655,7 +655,7 @@ The Linux daemon reports [whether the categories that the policy denies are bloc
 | `not_blocked` | The denied categories that nothing blocks, in lowercase. Empty with `unusable`, when nobody knows |
 | `incomplete` | The other denied categories for which the list lacks at least one [well-known site](./platforms.md#category-lists). Left out if no list is in use, and by a daemon from before the field. A server from before the field ignores it |
 
-The daemon sends none before a heartbeat response had `reads_category_reports`, for the reason given under
+A device sends none before a heartbeat response had `reads_category_reports`, for the reason given under
 [Browsers](#browsers).
 
 ### Whether app limits are enforced

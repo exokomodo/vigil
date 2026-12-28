@@ -86,6 +86,16 @@ char *vigil_ffi_evaluate_blocklist(const char *request_json);
 char *vigil_ffi_verify_blocklist_file(const char *request_json);
 
 /**
+ * Say which denied categories the list of the policy in force does not block, if that has to be reported now. Call it
+ * after each answer to a heartbeat. If data.tamper_kind is not null, queue the event with data.tamper_metadata, and
+ * then save data.tamper_metadata for the next call as reported. A list that is not there or damaged is "unusable" in it.
+ * reads_category_reports is from the last answer of vigil_ffi_verify_heartbeat_answer, and false before the first.
+ * Response data: { tamper_kind, tamper_severity, tamper_metadata }
+ * Request JSON: { policy, lists_blk_path?, reported?, reads_category_reports }
+ */
+char *vigil_ffi_check_categories(const char *request_json);
+
+/**
  * Evaluate a Layer 3 URL against domain policy, url_path_deny, search_query_deny_lists,
  * and active UnlockGrants.
  * Request JSON: { policy, grants?, grant_uses?, offline_opening?, url, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
@@ -412,7 +422,7 @@ char *vigil_ffi_show_access_requests(const char *request_json);
  * vigil_ffi_report_grant_uses. Save data.use_reports then. data.reads_grant_uses says whether the next heartbeat may have
  * one_use_grants. An older server refuses such a heartbeat, so leave them out after a failure and after a restart.
  * Request JSON: { answer, device_id, server_pk_b64, clock, asked_at_monotonic_secs, answered_after_secs, wall_unix_ts, active_policy_version, heartbeat_interval_sec, grant_uses, request_body_b64?, answer_record?, use_report? }
- * Response data: { acknowledged, fetch_policy, fetch_grants, usage_schema_version, reads_grant_uses, use_reports, next_heartbeat_sec, grant_uses, set_back_secs, answer_record, findings: [{ tamper_kind, tamper_severity, tamper_metadata }], + the data of check_clock }
+ * Response data: { acknowledged, fetch_policy, fetch_grants, usage_schema_version, reads_grant_uses, reads_category_reports, use_reports, next_heartbeat_sec, grant_uses, set_back_secs, answer_record, findings: [{ tamper_kind, tamper_severity, tamper_metadata }], + the data of check_clock }
  */
 char *vigil_ffi_verify_heartbeat_answer(const char *request_json);
 
