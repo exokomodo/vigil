@@ -239,6 +239,18 @@ fn assign_primary(
     Ok(())
 }
 
+/// Tell the operator the generated token that registers the first moderator.
+fn print_bootstrap_token(token: &str) {
+    // Not a log event: `RUST_LOG` could hide it, and nothing could register without it.
+    eprintln!(
+        "\nNo moderator exists yet. Registering the first one needs this bootstrap token:\n\n  \
+         {token}\n\n\
+         Open the web console and choose \"Create your account with a setup token\", or send the token in\n\
+         the {BOOTSTRAP_TOKEN_HEADER} header of POST /api/v1/mod/register.\n\
+         It stops working once a moderator is registered, and a restart before then replaces it.\n"
+    );
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -328,14 +340,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     if let Some(token) = generated_token {
-        // Not a log event: `RUST_LOG` could hide it, and nothing could register without it.
-        eprintln!(
-            "\nNo moderator exists yet. Registering the first one needs this bootstrap token:\n\n  \
-             {token}\n\n\
-             Open the web console and choose \"Create your account with a setup token\", or send the token in\n\
-             the {BOOTSTRAP_TOKEN_HEADER} header of POST /api/v1/mod/register.\n\
-             It stops working once a moderator is registered, and a restart before then replaces it.\n"
-        );
+        print_bootstrap_token(&token);
     }
 
     let dispatcher = state.dispatcher.clone();
