@@ -2360,7 +2360,7 @@ async fn user_create_check_in(
         &actor.actor_id,
         "USER_CHECK_IN_CREATED",
         Some(&user_id),
-        &serde_json::json!({ "check_in_id": record.id, "mood": record.mood }),
+        &serde_json::json!({ "check_in_id": record.id }),
         now,
     )?;
 

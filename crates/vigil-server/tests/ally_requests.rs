@@ -159,6 +159,8 @@ async fn the_ally_hears_once_and_sees_when_it_was_asked() {
         .collect::<Vec<_>>();
     assert_eq!(created.len(), 1);
     assert_eq!(created[0].actor_id, LAPTOP);
+    let details: Value = serde_json::from_str(&created[0].details_json).expect("details");
+    assert_eq!(details, json!({ "check_in_id": stored[0].id }));
 
     // The alert says that it is late, and nothing of the text.
     let alerts = h.notifier.snapshot();
