@@ -25,7 +25,7 @@ export const APP_CATEGORIES = [
     "uncategorized",
 ];
 /** The categories into which the Linux daemon sorts apps. */
-const SORTED_ON_LINUX = ["browsers", "finance", "health", "system", "uncategorized"];
+const SORTED_ON_LINUX = ["browsers", "social", "video", "finance", "health", "system", "uncategorized"];
 export const WEEK = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 export const BOUNDS = {
     limits: 64,

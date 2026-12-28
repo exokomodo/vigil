@@ -47,6 +47,7 @@ fn serve(
 
 fn sample(app: Option<&str>) -> ForegroundSample {
     ForegroundSample {
+        package: None,
         window_class: None,
         app: app.map(|app| AppId::try_from(app.to_owned()).expect("app")),
         idle: app.is_none(),

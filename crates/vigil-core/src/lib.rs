@@ -9,6 +9,7 @@ pub mod android_usage;
 pub mod antibypass;
 pub mod app_blocks;
 pub mod app_limits;
+mod app_list;
 pub mod app_requests;
 pub mod app_time;
 pub mod block_choices;

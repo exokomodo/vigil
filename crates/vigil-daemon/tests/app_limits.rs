@@ -150,6 +150,7 @@ async fn a_soft_override_reaches_the_server() {
     assert!(agent.has_unsent_events());
     // The foreground sampler's time goes in the same report as the events.
     let focused = ForegroundSample {
+        package: None,
         window_class: None,
         app: Some(game()),
         idle: false,
@@ -311,6 +312,7 @@ async fn a_limit_covers_an_app_by_the_class_of_its_window() {
     beat(&world, &mut agent, UPTIME, T0).await;
     let runtime = ForegroundSample {
         app: Some(AppId::try_from("python3".to_owned()).expect("app id")),
+        package: None,
         window_class: Some(game()),
         ..focused()
     };
@@ -328,6 +330,7 @@ async fn a_limit_covers_an_app_by_the_class_of_its_window() {
 
 fn focused() -> ForegroundSample {
     ForegroundSample {
+        package: None,
         window_class: None,
         app: Some(game()),
         idle: false,

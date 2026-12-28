@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::app_list::listed_category;
 use crate::content::RegistrableDomain;
 use crate::policy::AppsConfig;
 use crate::process_names::kept_by_linux;
@@ -46,7 +47,8 @@ const BROWSERS: &[&str] = &[
     "org.torproject.torbrowser",
 ];
 
-/// The category of an app, and whether it is sensitive and so reported by category only.
+/// The category of an app, and whether it is sensitive and so reported by category only. The sensitive
+/// lists come first, so nothing else can take an app out of them.
 #[must_use]
 pub fn categorize_app(app: &AppId) -> (AppCategory, bool) {
     let app = app.as_str().to_ascii_lowercase();
@@ -61,19 +63,28 @@ pub fn categorize_app(app: &AppId) -> (AppCategory, bool) {
     } else if matches_any_pattern(&app, BROWSERS) {
         (AppCategory::Browsers, false)
     } else {
-        (AppCategory::Uncategorized, false)
+        let listed = listed_category(&app).unwrap_or(AppCategory::Uncategorized);
+        (listed, false)
     }
 }
 
-/// Which app has the focus, from the name of its process and the class that its window gives itself.
+/// Which app has the focus, from the name of its process, the ID of the Flatpak `package` that the process belongs to,
+/// and the class that its window gives itself.
 ///
-/// The two often differ, and a policy may use either. One that the policy names comes first, spelled as it
-/// is there, then one that is a known browser. Otherwise the app goes by its process.
+/// They often differ, and a policy may use any. One that the policy names comes first, spelled as it is there, then
+/// the package or the process if its category is known. The class counts if it is a known browser, or if it is on the
+/// list of common apps and nothing is known about the other two. Otherwise the app goes by its package, or by its
+/// process if it has none.
 ///
 /// A process whose long name Linux cut goes by what is left, also if the policy has the whole name, because several names
 /// there can mean it. [`AppNames::LinuxProcesses`](crate::AppNames::LinuxProcesses) compares the two. The class of a window is never cut.
 #[must_use]
-pub fn identify_app(process: &AppId, window_class: Option<&AppId>, apps: &AppsConfig) -> AppId {
+pub fn identify_app(
+    process: &AppId,
+    package: Option<&AppId>,
+    window_class: Option<&AppId>,
+    apps: &AppsConfig,
+) -> AppId {
     let named = |app: &AppId| {
         apps.targets()
             .find(|target| target.eq_ignore_ascii_case(app.as_str()))
@@ -85,16 +96,23 @@ pub fn identify_app(process: &AppId, window_class: Option<&AppId>, apps: &AppsCo
             .find(|kept| kept.eq_ignore_ascii_case(process.as_str()))
             .and_then(|kept| AppId::try_from(kept).ok())
     };
-    let browser = |app: &AppId| categorize_app(app).0 == AppCategory::Browsers;
-    named(process)
+    let is_known = |app: &AppId| categorize_app(app).0 != AppCategory::Uncategorized;
+    let own = package
+        .filter(|package| is_known(package) || !is_known(process))
+        .unwrap_or(process);
+    let own_category = categorize_app(own).0;
+    let class_says_more = |class: &&AppId| match categorize_app(class).0 {
+        AppCategory::Browsers => own_category != AppCategory::Browsers,
+        AppCategory::Social | AppCategory::Video => own_category == AppCategory::Uncategorized,
+        _ => false,
+    };
+    package
+        .and_then(named)
+        .or_else(|| named(process))
         .or_else(|| named_and_cut(process))
         .or_else(|| window_class.and_then(named))
-        .or_else(|| {
-            window_class
-                .filter(|class| browser(class) && !browser(process))
-                .cloned()
-        })
-        .unwrap_or_else(|| process.clone())
+        .or_else(|| window_class.filter(class_says_more).cloned())
+        .unwrap_or_else(|| own.clone())
 }
 
 /// What may be reported about time in `app`: its ID and category, or for a sensitive app the category
@@ -446,7 +464,7 @@ mod tests {
         };
         let found = |process, class: Option<&str>, apps: &AppsConfig| {
             let class = class.map(app);
-            identify_app(&app(process), class.as_ref(), apps)
+            identify_app(&app(process), None, class.as_ref(), apps)
                 .as_str()
                 .to_owned()
         };
@@ -495,6 +513,50 @@ mod tests {
             timezone: "UTC".to_owned(),
         }];
         assert_eq!(found("python3", Some("chat"), &apps), "chat");
+    }
+
+    #[test]
+    fn a_window_class_on_the_list_counts_only_if_nothing_else_is_known_about_the_app() {
+        let nothing_named = AppsConfig::default();
+        for (process, class, expected) in [
+            ("electron", "FreeTube", (AppCategory::Video, false)),
+            ("python3", "dev.geopjr.Tuba", (AppCategory::Social, false)),
+            ("electron", "Notes", (AppCategory::Uncategorized, false)),
+            ("firefox", "vlc", (AppCategory::Browsers, false)),
+            ("vlc", "tuba", (AppCategory::Video, false)),
+            ("keepassxc", "vlc", (AppCategory::System, true)),
+        ] {
+            let found = identify_app(&app(process), None, Some(&app(class)), &nothing_named);
+            assert_eq!(categorize_app(&found), expected, "{process} {class}");
+        }
+    }
+
+    #[test]
+    fn a_flatpak_app_goes_by_its_id_unless_the_policy_or_vigil_knows_its_process() {
+        let found = |process, package, named: &[&str]| {
+            let apps = AppsConfig {
+                deny: named.iter().map(|name| (*name).to_owned()).collect(),
+                ..AppsConfig::default()
+            };
+            String::from(identify_app(
+                &app(process),
+                Some(&app(package)),
+                None,
+                &apps,
+            ))
+        };
+        let vlc = "org.videolan.VLC";
+        assert_eq!(found("vlc", vlc, &[]), vlc);
+        assert_eq!(found("vlc", vlc, &["vlc"]), "vlc");
+        assert_eq!(
+            found("vlc", vlc, &["vlc", "org.videolan.vlc"]),
+            "org.videolan.vlc"
+        );
+        assert_eq!(
+            found("python3", "org.example.Feed", &[]),
+            "org.example.Feed"
+        );
+        assert_eq!(found("keepassxc", "org.example.Vault", &[]), "keepassxc");
     }
 
     fn seconds_of(report: &UsageReport, app_id: &str, domain: Option<&str>) -> Vec<(u64, u32)> {

@@ -216,8 +216,9 @@ test("limits that this page cannot read are never replaced by none", () => {
 test("a limit on kinds of apps that Linux does not know says so", () => {
   assert.equal(notMeasured(GAMES), null);
   assert.equal(notMeasured({ ...GAMES, apps: ["category:browsers", "category:finance"] }), null);
-  assert.match(notMeasured({ ...GAMES, apps: ["category:video", "category:browsers"] }), /of these kinds: video\./);
-  assert.match(notMeasured(EVENING), /social\..*It counts websites/);
+  assert.equal(notMeasured({ ...GAMES, apps: ["category:social", "category:video"] }), null);
+  assert.match(notMeasured({ ...GAMES, apps: ["category:games", "category:video"] }), /of these kinds: games\./);
+  assert.match(notMeasured({ ...EVENING, apps: ["category:messaging"] }), /messaging\..*It counts websites/);
 });
 
 test("there is no file to sign for rules that are not the latest or reach no device", () => {

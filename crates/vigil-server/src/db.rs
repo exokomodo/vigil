@@ -89,8 +89,8 @@ pub use unlisted_sites::{
 };
 
 pub use usage::{
-    DueWeeklyDigest, TimeUseDay, UsageDevice, UsageQuery, UsageSummary, WEEKLY_DIGEST_GIVE_UP_SECS,
-    WEEKLY_DIGEST_RETRY_SECS, WeeklyTimeUse,
+    DueWeeklyDigest, MAX_UNCATEGORIZED_APPS, TimeUseDay, UncategorizedApp, UsageDevice, UsageQuery,
+    UsageSummary, WEEKLY_DIGEST_GIVE_UP_SECS, WEEKLY_DIGEST_RETRY_SECS, WeeklyTimeUse,
 };
 pub use weekly_reviews::{
     ModeratorReview, OwnReview, ReviewState, WEEKS_OF_REVIEWS, WeeklyReview, WeeklyReviews,
