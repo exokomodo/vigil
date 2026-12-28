@@ -13,7 +13,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use vigil_core::interrupts::Interrupts;
-use vigil_core::{PolicyBundle, PolicyChange, policy_changes};
+use vigil_core::{PolicyBundle, PolicyChange, SignedEnvelope, policy_changes};
 
 use crate::AppState;
 use crate::api::{
@@ -37,6 +37,10 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             "/api/v1/mod/users/{user_id}/policy-changes",
             get(mod_policy_changes),
         )
+        .route(
+            "/api/v1/mod/users/{user_id}/policies/{policy_id}/signed",
+            get(mod_signed_policy),
+        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,6 +60,7 @@ struct PolicyHistoryPage {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct PublishedVersion {
+    policy_id: String,
     version: u64,
     /// The only device that it is for. `None` for all devices.
     device_id: Option<String>,
@@ -148,6 +153,24 @@ async fn mod_policy_changes(
     let page = history_page(&state, &user_id, query.before).await?;
     record_view(&state, &moderator.id, Some(&user_id), RecordKind::Policy)?;
     Ok(Json(page))
+}
+
+/// A policy as it was signed and published, so that its signature can still be checked.
+async fn mod_signed_policy(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((user_id, policy_id)): Path<(String, String)>,
+) -> Result<Json<SignedEnvelope>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
+    // A policy of somebody else is answered like one that does not exist.
+    let published = state
+        .db
+        .published_policy(&policy_id)?
+        .filter(|published| published.record.user_id == user_id)
+        .ok_or_else(|| ApiError::NotFound(format!("policy {policy_id} not found")))?;
+    record_view(&state, &moderator.id, Some(&user_id), RecordKind::Policy)?;
+    Ok(Json(published.record.to_envelope()))
 }
 
 async fn history_page(
@@ -277,6 +300,7 @@ impl ToCompare {
             outcome: compare(before.policy.as_ref(), record.version, new.as_ref()),
         });
         PublishedVersion {
+            policy_id: record.id.clone(),
             version: record.version,
             device_id: record.device_id.clone(),
             published_at: record.created_at,

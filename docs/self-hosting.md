@@ -734,7 +734,7 @@ month. The console says under **Rules to Renew** when it is time.
 
 **Without a terminal**, if only the dates and the list of sites should be new: in the console, under **Publish Signed Rules**,
 follow the link **Renew rules that you signed**. Choose the last signed file, read what is different, enter the key, and
-publish the new file. The list is renewed only on a server with `--fetch-lists true`.
+publish the new file. If you lost that file, save the copy under **What Changed in the Rules** in the console. The list is renewed only on a server with `--fetch-lists true`.
 
 **With `vigilctl`**, also to change something:
 

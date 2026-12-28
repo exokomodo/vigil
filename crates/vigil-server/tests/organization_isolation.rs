@@ -262,7 +262,7 @@ impl Harness {
 }
 
 /// Routes that read something by an ID.
-const READS: [&str; 18] = [
+const READS: [&str; 19] = [
     "mod/users/{user}/digest",
     "mod/users/{user}/gaps",
     "mod/users/{user}/usage",
@@ -270,6 +270,7 @@ const READS: [&str; 18] = [
     "mod/users/{user}/weekly-reviews",
     "mod/users/{user}/check-ins",
     "mod/users/{user}/policy-changes",
+    "mod/users/{user}/policies/{pol}/signed",
     "mod/users/{user}/block-suggestions",
     "mod/users/{user}/excluded-sites",
     "mod/users/{user}/held-passcodes",
@@ -375,7 +376,7 @@ fn routes_with_ids() -> Vec<(Method, &'static str, Value)> {
     routes
 }
 
-const KINDS: [&str; 7] = ["user", "dev", "req", "qrm", "udid", "sug", "chn"];
+const KINDS: [&str; 8] = ["user", "pol", "dev", "req", "qrm", "udid", "sug", "chn"];
 
 fn fill_in(text: &str, id: impl Fn(&str) -> String) -> String {
     KINDS.iter().fold(text.to_owned(), |text, kind| {

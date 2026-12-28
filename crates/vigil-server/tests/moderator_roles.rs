@@ -17,7 +17,7 @@ use vigil_core::{
     sign_grant, sign_policy,
 };
 use vigil_server::clock::ManualServerClock;
-use vigil_server::db::{AccessRequestRecord, Database, NewDevice};
+use vigil_server::db::{AccessRequestRecord, Database, NewDevice, PolicyRecord};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
 
@@ -42,6 +42,8 @@ const REQUEST: &str = "req_sam";
 const QUORUM: &str = "qrm_rel_sam";
 const SUGGESTION: &str = "bsg_sam";
 const RELEASE: &str = "rel_sam";
+/// The policy of [`signed_policy`], which only some tests store.
+const POLICY: &str = "pol_sam";
 
 /// Moderators assigned to Sam with a role that may act.
 const ACTING: [(&str, &str); 3] = [
@@ -228,7 +230,7 @@ fn signed_grant(key: &ModeratorKeypair, id: &str, scope: GrantScope) -> Value {
 
 fn signed_policy(key: &ModeratorKeypair) -> Value {
     let policy: PolicyBundle = serde_json::from_value(json!({
-        "policy_id": "pol_sam",
+        "policy_id": POLICY,
         "policy_version": 1,
         "user_id": SAM,
         "issued_at": T0,
@@ -630,7 +632,29 @@ fn call(method: Method, path: impl std::fmt::Display, body: Value) -> Call {
     }
 }
 
-/// One call to every route that reads data of one user.
+/// Store the policy that [`reading_calls`] asks for.
+fn store_policy(h: &Harness) {
+    h.state
+        .db
+        .insert_policy(&PolicyRecord {
+            id: POLICY.to_owned(),
+            user_id: SAM.to_owned(),
+            device_id: None,
+            version: 1,
+            payload_jcs: "{}".to_owned(),
+            payload_sha256: String::new(),
+            moderator_key_id: h.moderators[OPENER]
+                .keypair
+                .public_key()
+                .key_id()
+                .to_owned(),
+            signature_b64: String::new(),
+            created_at: T0,
+        })
+        .expect("policy");
+}
+
+/// One call to every route that reads data of one user. One of them needs [`store_policy`].
 fn reading_calls() -> Vec<Call> {
     [
         format!("mod/users/{SAM}/digest"),
@@ -643,6 +667,7 @@ fn reading_calls() -> Vec<Call> {
         format!("mod/users/{SAM}/key-checks"),
         format!("mod/users/{SAM}/block-suggestions"),
         format!("mod/users/{SAM}/policy-changes"),
+        format!("mod/users/{SAM}/policies/{POLICY}/signed"),
         format!("mod/users/{SAM}/moderators"),
         format!("mod/users/{SAM}/excluded-sites"),
         format!("mod/devices/{DEVICE}"),
@@ -816,6 +841,7 @@ async fn every_moderator_route_refuses_anonymous_callers_and_operators() {
 #[tokio::test]
 async fn reading_a_user_requires_an_assignment_of_any_role() {
     let h = harness().await;
+    store_policy(&h);
     for call in reading_calls() {
         for (id, _) in ACTING.into_iter().chain([(VIEWER, "viewer")]) {
             let status = send(&h, Some(id), &call).await;
@@ -879,6 +905,7 @@ async fn every_route_that_shows_a_record_records_the_view() {
     let reads = reading_calls().into_iter().chain(remaining_calls());
     for call in reads.filter(|c| c.method == Method::GET) {
         let h = harness().await;
+        store_policy(&h);
         assert_eq!(send(&h, Some(OTHER), &call).await.is_success(), {
             let of_sam = [SAM, DEVICE, UDID, REQUEST];
             !of_sam.iter().any(|id| call.path.contains(id))

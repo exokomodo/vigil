@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { changeBadges, comparisonSections, versionNotes, versionTitle } from "../dist/rule-changes.js";
+import { changeBadges, comparisonSections, newestVersions, versionNotes, versionTitle } from "../dist/rule-changes.js";
 
 const label = (id) => ({ dev_laptop: "Laptop", dev_phone: "Phone" })[id] ?? id;
 const LOOSER = { effect: "loosens", text: "No longer blocks a" };
@@ -18,6 +18,7 @@ function outcome(name, previous_version = 1) {
 
 function version(...comparisons) {
   return {
+    policy_id: "pol_2",
     version: 2,
     device_id: null,
     published_at: 1_797_600_000,
@@ -83,4 +84,15 @@ test("the title and the notes name the ally, the devices and what is unknown", (
     versionNotes(partly, label).join(" "),
     "Only for Phone. When it begins and ends is unknown. It does not reach these devices, which take rules from another ally: Laptop."
   );
+});
+
+test("only the newest version for the same devices and signer is offered as a file", () => {
+  const isNewest = newestVersions();
+  const offered = (device_id, published_by) => isNewest({ ...version(), device_id, published_by });
+  assert.equal(offered(null, "Pat"), true);
+  assert.equal(offered(null, "Pat"), false);
+  assert.equal(offered("dev_phone", "Pat"), true);
+  assert.equal(offered(null, "Robin"), true);
+  assert.equal(offered(null, null), true);
+  assert.equal(offered("dev_phone", "Pat"), false);
 });

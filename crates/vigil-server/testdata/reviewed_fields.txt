@@ -1036,6 +1036,7 @@ field PrepareJournalEntriesResponse.messages_b64: Vec<String>
 field PublicHalf.public_key_b64: String
 field PublishedVersion.device_id: Option<String>
 field PublishedVersion.other_key_device_ids: Vec<String>
+field PublishedVersion.policy_id: String
 field PublishedVersion.published_by: Option<String>
 field QuicInspectResult::InitialWithSni.sni: String
 field QuicInspectResult::InitialWithoutSni.reason: String
