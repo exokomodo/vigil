@@ -69,6 +69,7 @@ import {
 } from "./readable.js";
 import { setupReleaseDevice } from "./release-device.js";
 import { type ReleaseKeys, releaseKeysHtml } from "./release-keys.js";
+import { type RunningPauses, runningPausesHtml } from "./running-pauses.js";
 import { serverRequest } from "./server-request.js";
 import { showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
@@ -233,6 +234,8 @@ interface DashboardResponse {
   // Missing from a server that does not know it.
   rules_to_renew?: RulesToRenew[];
   running_approvals: RunningApproval[];
+  // Missing from a server that does not know it.
+  running_pauses?: RunningPauses;
   recent_events: EventSummary[];
   events_not_shown: number;
   severe_events_not_shown: number;
@@ -262,6 +265,7 @@ interface UserPortalSummary {
   window?: WindowSummary;
   silence?: SilenceSummary;
   pauses?: PauseSummary;
+  running_pauses?: RunningPauses;
   gaps?: GapPage;
   triage?: TriageItem[];
   recent_check_ins?: CheckInItem[];
@@ -526,7 +530,8 @@ async function loadDashboard(notice?: string): Promise<void> {
       data.limit_enforcement ?? [],
       data.device_enrollers ?? [],
       data.app_blocks ?? [],
-      data.unlisted_sites ?? []
+      data.unlisted_sites ?? [],
+      data.running_pauses
     );
     renderRequests(data.pending_requests, distinct, users, data.moderator_id);
     byId<HTMLDivElement>("approvals-list").innerHTML = runningApprovalsHtml(
@@ -637,7 +642,7 @@ function renderModeratorUnavailable(): void {
   renderTimeUse("mod", undefined, "The week of time use is unknown, because the console could not load.");
   byId<HTMLTableSectionElement>("devices-tbody").innerHTML = mutedRow(
     6,
-    "Could not load devices."
+    "Could not load devices, so it is unknown whether one is paused."
   );
   byId<HTMLDivElement>("requests-list").innerHTML = mutedText("Could not load access requests.");
   byId<HTMLDivElement>("approvals-list").innerHTML = mutedText(
@@ -948,7 +953,8 @@ function renderDevices(
   limits: LimitEnforcement[],
   enrollers: DeviceEnroller[],
   appBlocks: AppBlockStatus[],
-  unlisted: UnlistedSitesStatus[]
+  unlisted: UnlistedSitesStatus[],
+  runningPauses: RunningPauses | undefined
 ): void {
   const tbody = byId<HTMLTableSectionElement>("devices-tbody");
   if (devices.length === 0) {
@@ -959,7 +965,7 @@ function renderDevices(
     .map(
       (d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${unlistedOf(d, unlisted)}${picturesOf(d, unlisted, coverage)}${limitsOf(d, limits)}${appBlocksOf(d, appBlocks)}${setUpHtml(d, devices, Date.now() / 1000)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${runningPausesHtml(d, runningPauses)}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${unlistedOf(d, unlisted)}${picturesOf(d, unlisted, coverage)}${limitsOf(d, limits)}${appBlocksOf(d, appBlocks)}${setUpHtml(d, devices, Date.now() / 1000)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
         <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}${setUpAgainHtml(d, devices)}${setUpAgainFormHtml(d, devices, roles.get(d.user_id))}</td>
@@ -1371,6 +1377,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
           <div>
             <strong>${escapeHtml(label(d.id))}</strong> (${escapeHtml(d.platform)})
             <div class="muted">Last check-in: ${timeHtml(d.last_heartbeat_at)}</div>
+            ${runningPausesHtml(d, summary.running_pauses, "user")}
             ${setUpAgainHtml(d, summary.devices)}
             ${browsersOf(d, summary.browser_coverage ?? [], true)}
             ${categoriesOf(d, summary.category_coverage ?? [])}
@@ -1416,7 +1423,7 @@ function renderUserUnavailable(): void {
   renderKeyHolders("user", undefined, KEY_HOLDERS_UNKNOWN);
   renderGapsUnknown("user");
   renderTimeUse("user", undefined, "Your week of time use is unknown, because it could not be loaded.");
-  byId<HTMLDivElement>("user-devices-list").innerHTML = mutedText("Could not load devices.");
+  byId<HTMLDivElement>("user-devices-list").innerHTML = mutedText("Could not load devices, so it is unknown whether one is paused.");
   byId<HTMLParagraphElement>("user-log-checkpoint").textContent = "Could not load a checkpoint.";
   byId<HTMLPreElement>("user-portal-output").textContent = "Could not load the summary.";
 }

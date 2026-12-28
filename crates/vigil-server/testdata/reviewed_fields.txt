@@ -735,6 +735,7 @@ field GatewayWitnessRecord.device_id: String
 field Given.id: String
 field Given.limit_id: String
 field Given.process: Option<FrontProcess>
+field GivenPause.by_name: String
 field GrantRequest.device_id: String
 field GrantRequest.envelope: serde_json::Value
 field GrantRequest.moderator_pk_b64: String
@@ -1091,6 +1092,8 @@ field RestoreReport.release_id: String
 field RestrictedApp.app: String
 field RulesToRenew.device_id: Option<String>
 field RulesToRenew.user_id: String
+field RunningPause.device_id: String
+field RunningPauses.unreadable_device_ids: Vec<String>
 field SafeSearchConfig.known_sites_sha256: Option<String>
 field SafeSearchProvider.description: String
 field SafeSearchProvider.domains: Vec<String>

@@ -1,4 +1,5 @@
-//! Whether a device has the grant that approved a request, and how soon the server asks it to report again.
+//! Whether a device has the grant that approved a request, which pauses run on it, and how soon the server asks it to
+//! report again.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -153,6 +154,47 @@ impl Harness {
         self.answer(json!({ "approve": true, "grant_envelope": envelope }))
             .await;
         envelope
+    }
+
+    /// The ally gives a device a grant that nobody asked for.
+    async fn give(
+        &self,
+        grant_id: &str,
+        device_id: &str,
+        scope: GrantScope,
+        (from, to): (u64, u64),
+    ) {
+        let grant = UnlockGrant {
+            grant_id: grant_id.to_owned(),
+            device_id: device_id.to_owned(),
+            issued_by_moderator_id: ALLY.to_owned(),
+            scope,
+            reason: String::new(),
+            not_before: from,
+            expires_at: to,
+            single_use: false,
+        };
+        let envelope = sign_grant(&grant, &self.ally).expect("sign");
+        let request = Request::post(format!("/api/v1/mod/devices/{device_id}/grants"))
+            .header(header::AUTHORIZATION, format!("Bearer {ALLY}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&envelope).expect("json")))
+            .expect("request");
+        assert!(self.send(request).await.0.is_success());
+    }
+
+    /// What the dashboard of the ally says is running.
+    async fn running(&self) -> Value {
+        self.read("dashboard", ALLY).await["running_pauses"].clone()
+    }
+
+    async fn user_reads(&self, user: &str, token: Option<&str>) -> (StatusCode, Value) {
+        let mut request = Request::get(format!("/api/v1/user/{user}/summary"));
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        self.send(request.body(Body::empty()).expect("request"))
+            .await
     }
 
     async fn read(&self, path: &str, moderator: &str) -> Value {
@@ -455,6 +497,190 @@ async fn the_user_sees_their_own_pickups_and_nobody_elses() {
         assert_eq!(status, expected, "{path} {token:?}");
         assert!(!body.to_string().contains("fetched_at"));
     }
+}
+
+#[tokio::test]
+async fn a_given_pause_runs_from_its_start_to_its_end_and_says_what_the_device_did() {
+    let h = harness();
+    let nothing = json!({ "pauses": [], "unreadable_device_ids": [] });
+    assert_eq!(h.running().await, nothing);
+    let (start, end) = (T0 + 60, T0 + 1_860);
+    h.give("grt_p", LAPTOP, GrantScope::PauseFiltering, (start, end))
+        .await;
+    // A grant for a site is not a pause.
+    let site = GrantScope::AllowDomain("example.com".to_owned());
+    h.give("grt_s", LAPTOP, site, (T0, end)).await;
+    assert_eq!(h.running().await, nothing);
+
+    h.clock.advance(60);
+    let mut expected = json!({
+        "pauses": [{
+            "device_id": LAPTOP,
+            "kind": "pause",
+            "until": end,
+            "given": {
+                "by_name": ALLY,
+                "issuer_may_act": true,
+                "answered_request": false,
+                "fetched_at": null,
+                "refused_at": null,
+            },
+        }],
+        "unreadable_device_ids": [],
+    });
+    assert_eq!(h.running().await, expected);
+    h.device_sends("GET", FETCH, Vec::new(), h.laptop()).await;
+    expected["pauses"][0]["given"]["fetched_at"] = json!(start);
+    assert_eq!(h.running().await, expected);
+    let refused = h.clock.advance(60);
+    let report = json!({ "reason": "grant_not_applied", "grant_id": "grt_p" });
+    h.heartbeat(1, h.laptop(), vec![refusal(report)]).await;
+    expected["pauses"][0]["given"]["refused_at"] = json!(refused);
+    assert_eq!(h.running().await, expected);
+
+    h.clock.advance(end - refused - 1);
+    assert_eq!(h.running().await, expected);
+    h.clock.advance(1);
+    assert_eq!(h.running().await, nothing);
+}
+
+#[tokio::test]
+async fn two_pauses_and_a_travel_window_are_told_apart() {
+    let h = harness();
+    h.ask();
+    let now = T0;
+    let grant = UnlockGrant {
+        grant_id: GRANT.to_owned(),
+        device_id: LAPTOP.to_owned(),
+        issued_by_moderator_id: ALLY.to_owned(),
+        scope: GrantScope::PauseFiltering,
+        reason: String::new(),
+        not_before: now,
+        expires_at: now + 900,
+        single_use: false,
+    };
+    let envelope = sign_grant(&grant, &h.ally).expect("sign");
+    h.answer(json!({ "approve": true, "grant_envelope": envelope }))
+        .await;
+    let sign_in = GrantScope::CaptivePortalBypass;
+    h.give("grt_2", LAPTOP, sign_in, (now, now + 1_800)).await;
+    let travel = GrantScope::TravelWindow;
+    h.give("grt_3", LAPTOP, travel, (now, now + 86_400)).await;
+
+    let running = h.running().await;
+    let mut seen: Vec<_> = running["pauses"]
+        .as_array()
+        .expect("pauses")
+        .iter()
+        .map(|p| {
+            let answered = p["given"]["answered_request"].as_bool();
+            (p["until"].as_u64(), p["kind"].as_str(), answered)
+        })
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(
+        seen,
+        [
+            (Some(now + 900), Some("pause"), Some(true)),
+            (Some(now + 1_800), Some("pause"), Some(false)),
+            (Some(now + 86_400), Some("travel_window"), Some(false)),
+        ]
+    );
+
+    // Whoever signed them may no longer act, so the server does not hand them out any more.
+    h.state
+        .db
+        .assign_moderator(ALLY, SAM, "viewer", now)
+        .expect("assign");
+    let running = h.running().await;
+    let pauses = running["pauses"].as_array().expect("pauses");
+    assert_eq!(pauses.len(), 3);
+    assert!(pauses.iter().all(|p| p["given"]["issuer_may_act"] == false));
+}
+
+#[tokio::test]
+async fn an_offline_code_pauses_for_its_length_and_an_unreadable_one_is_unknown() {
+    let h = harness();
+    let used = |action: &str| {
+        let kind = TamperEventKind::OfflineUnlockUsed;
+        vec![event(kind, json!({ "action": action }))]
+    };
+    h.heartbeat(1, h.laptop(), used("captive_15m")).await;
+    h.heartbeat(1, h.phone(), used("pause_1y")).await;
+    let pause = json!({ "device_id": LAPTOP, "kind": "pause", "until": T0 + 900, "given": null });
+    h.clock.advance(899);
+    assert_eq!(
+        h.running().await,
+        json!({ "pauses": [pause], "unreadable_device_ids": [PHONE] })
+    );
+    h.clock.advance(1);
+    assert_eq!(
+        h.running().await,
+        json!({ "pauses": [], "unreadable_device_ids": [PHONE] })
+    );
+    // No code pauses for longer than a day.
+    h.clock.advance(86_400 - 901);
+    assert_eq!(h.running().await["unreadable_device_ids"], json!([PHONE]));
+    h.clock.advance(1);
+    assert_eq!(h.running().await["unreadable_device_ids"], json!([]));
+}
+
+#[tokio::test]
+async fn only_the_user_and_their_allies_see_a_running_pause() {
+    let h = harness();
+    h.state
+        .db
+        .create_user(ALEX, "Alex", None, T0)
+        .expect("user");
+    h.state
+        .db
+        .assign_moderator(STRANGER, ALEX, "primary", T0)
+        .expect("assign");
+    for id in [SAM, ALEX] {
+        h.state
+            .db
+            .create_user_session(id, id, T0, T0 + 3_600)
+            .expect("session");
+    }
+    let end = T0 + 7_200;
+    h.give("grt_p", LAPTOP, GrantScope::PauseFiltering, (T0, end))
+        .await;
+
+    let expected = h.running().await;
+    assert_eq!(expected["pauses"][0]["until"], end);
+    let as_viewer = h.read("dashboard", VIEWER).await;
+    assert_eq!(as_viewer["running_pauses"], expected);
+    let (status, own) = h.user_reads(SAM, Some(SAM)).await;
+    assert_eq!(
+        (status, &own["running_pauses"]),
+        (StatusCode::OK, &expected)
+    );
+
+    let none = json!({ "pauses": [], "unreadable_device_ids": [] });
+    let as_stranger = h.read("dashboard", STRANGER).await;
+    assert_eq!(as_stranger["running_pauses"], none);
+    let (status, other) = h.user_reads(ALEX, Some(ALEX)).await;
+    assert_eq!((status, &other["running_pauses"]), (StatusCode::OK, &none));
+
+    let refused = async |token: Option<&str>, expected: StatusCode| {
+        let (status, body) = h.user_reads(SAM, token).await;
+        assert_eq!(status, expected);
+        assert!(body.get("running_pauses").is_none());
+    };
+    refused(Some(ALEX), StatusCode::FORBIDDEN).await;
+    refused(Some(ALLY), StatusCode::UNAUTHORIZED).await;
+    refused(None, StatusCode::UNAUTHORIZED).await;
+    for token in [None, Some(SAM)] {
+        let mut request = Request::get("/api/v1/mod/dashboard");
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let (status, body) = h.send(request.body(Body::empty()).expect("request")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(body.get("running_pauses").is_none());
+    }
+    h.clock.advance(3_601);
+    refused(Some(SAM), StatusCode::UNAUTHORIZED).await;
 }
 
 #[tokio::test]

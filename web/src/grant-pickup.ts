@@ -114,9 +114,12 @@ const WORDS: Record<PickupReader, Record<PickupState, [string, (when: string, se
   },
 };
 
+/** What `pickup` goes by. */
+export type PickupTimes = Pick<GrantedAccess, "fetched_at" | "refused_at" | "expires_at">;
+
 /** `lastSeen` is when the device last reported: null if it never did, and undefined if that is not known. */
 export function pickup(
-  granted: GrantedAccess,
+  granted: PickupTimes,
   lastSeen: number | null | undefined,
   nowSecs: number,
   reader: PickupReader = "ally"

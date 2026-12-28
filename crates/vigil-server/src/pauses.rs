@@ -20,6 +20,45 @@ pub struct PauseSummary {
     pub unreadable_count: u64,
 }
 
+/// The pauses and travel windows that run on a user's devices, for the console.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RunningPauses {
+    /// Those that this server can read, also ones that the device refused or did not fetch.
+    pub pauses: Vec<RunningPause>,
+    /// Devices for which a grant or an offline code may run that this server cannot read.
+    pub unreadable_device_ids: Vec<String>,
+}
+
+/// A pause or travel window that has begun and is not over. Whether the device is paused also depends on what
+/// the device did with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunningPause {
+    /// The device.
+    pub device_id: String,
+    /// What it relaxes.
+    pub kind: GapCover,
+    /// When it ends.
+    pub until: u64,
+    /// The grant behind it. `None` for an offline code, which the device reported as used.
+    pub given: Option<GivenPause>,
+}
+
+/// Where a running pause came from, and what the device did with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GivenPause {
+    /// Name of the moderator who signed it.
+    pub by_name: String,
+    /// Whether they have a role that may act for the user now. Without one, the server neither hands the grant
+    /// out nor counts it as a travel window.
+    pub issuer_may_act: bool,
+    /// Whether it answered an access request.
+    pub answered_request: bool,
+    /// When the device first fetched it, if this server saw it.
+    pub fetched_at: Option<u64>,
+    /// When the device reported that it does not apply it.
+    pub refused_at: Option<u64>,
+}
+
 /// The time in which one grant or offline code applied to a device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Relaxation {
