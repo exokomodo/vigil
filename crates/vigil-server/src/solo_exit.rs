@@ -42,8 +42,8 @@ const COUNTED_SECS: u64 = 30 * DAY_SECS;
 /// What a `CLEAN_UNENROLL` has as its `mechanism` after a person left alone.
 const MECHANISM: &str = "solo_exit";
 
-const AFTER_THE_WAIT: &str = "after_the_wait";
-const WITHOUT_SERVER: &str = "without_server";
+pub(crate) const AFTER_THE_WAIT: &str = "after_the_wait";
+pub(crate) const WITHOUT_SERVER: &str = "without_server";
 
 /// The routes of this module.
 pub(crate) fn routes() -> Router<Arc<AppState>> {
@@ -255,12 +255,12 @@ fn decide(notice: &ExitNotice, sha256: &str, known: &Known, now: u64) -> Result<
 }
 
 /// When the device should announce the last day.
-fn last_day_due(exit: &ExitRecord) -> u64 {
+pub(crate) fn last_day_due(exit: &ExitRecord) -> u64 {
     ends_at_the_earliest(exit).saturating_sub(LAST_DAY_SECS)
 }
 
 /// When protection can end. The last day is always a whole one.
-fn ends_at_the_earliest(exit: &ExitRecord) -> u64 {
+pub(crate) fn ends_at_the_earliest(exit: &ExitRecord) -> u64 {
     let wait_over = exit.declared_at.saturating_add(exit.wait_secs);
     exit.notices
         .iter()

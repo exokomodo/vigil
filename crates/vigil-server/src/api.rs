@@ -306,6 +306,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/server-request.js", get(web::server_request_js))
         .route("/assets/grant-pickup.js", get(web::grant_pickup_js))
         .route("/assets/running-pauses.js", get(web::running_pauses_js))
+        .route("/assets/solo-exits.js", get(web::solo_exits_js))
         .route("/assets/elements.js", get(web::elements_js))
         // Health & starter profiles catalog
         .route("/api/v1/health", get(health))
@@ -477,6 +478,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::record_copy::routes())
         .merge(release::routes())
         .merge(crate::solo_exit::routes())
+        .merge(crate::solo_exit_view::routes())
         .merge(crate::readiness::routes())
         .merge(crate::request_page::routes())
         .merge(crate::user_moderators::routes())

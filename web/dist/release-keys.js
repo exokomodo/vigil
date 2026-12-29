@@ -4,8 +4,10 @@ import { escapeHtml, timeHtml } from "./readable.js";
 export function oneLostKeyLocks(holders, threshold) {
     return holders <= threshold;
 }
-/** `known` is `undefined` if the device has not reported its key holders. */
-export function releaseKeysHtml(known, isReleased) {
+/** `known` is `undefined` if the device has not reported its key holders. Whoever left alone was not released by them. */
+export function releaseKeysHtml(known, isReleased, hasLeftAlone = false) {
+    if (isReleased && hasLeftAlone)
+        return `<span class="badge badge-warn">Not released by key holders</span>`;
     if (isReleased)
         return `<span class="badge badge-info">Released</span>`;
     if (!known || known.holders.length === 0) {

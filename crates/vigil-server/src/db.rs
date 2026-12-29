@@ -100,8 +100,10 @@ pub use unlisted_sites::{
     HiddenPicturesRules, UnlistedSitesRules, UnlistedSitesStatus, version_enforces_unlisted_sites,
 };
 
+pub use solo_exits::LeftAlone;
 pub(crate) use solo_exits::{
-    ExitRecord, PolicyForWait, ReportRecord, ReportedPolicy, StoredNotice, ToldOnce,
+    ExitRecord, PolicyForWait, RefusedNotice, ReportRecord, ReportedPolicy, SeenBy, StoredNotice,
+    ToldOnce,
 };
 pub use usage::{
     DueWeeklyDigest, MAX_UNCATEGORIZED_APPS, TimeUseDay, UncategorizedApp, UsageDevice, UsageQuery,
@@ -370,6 +372,10 @@ pub struct DeviceRecord {
     /// Which of its heartbeats were deleted on schedule. `None` if the server does not know.
     #[serde(default)]
     pub heartbeats_deleted: Option<DeletedHeartbeats>,
+    /// How the person left alone, or that the device said so and the server did not accept it. `None` for a device that
+    /// key holders released, and for one where nobody ever finished leaving.
+    #[serde(default)]
+    pub left_alone: Option<LeftAlone>,
 }
 
 impl DeviceRecord {
@@ -649,7 +655,7 @@ pub struct TriageItem {
     pub device_name: String,
     /// Device platform (`macos | linux | windows | ios | android`).
     pub platform: String,
-    /// Category (`deadman | tamper | tier | unenrolled`).
+    /// Category (`deadman | tamper | tier | unenrolled | left_alone`).
     pub category: String,
     /// Severity level (`info | warn | high | critical`).
     pub severity: String,
@@ -2597,6 +2603,7 @@ impl Database {
             setup_closed: None,
             set_up_again: None,
             heartbeats_deleted: Some(DeletedHeartbeats { before: None }),
+            left_alone: None,
         })
     }
 
@@ -4692,13 +4699,56 @@ fn tier_item(dev: &DeviceRecord, people_lack_root: Option<&Option<bool>>) -> Tri
     }
 }
 
+/// A person who left alone was not released by the key holders. `is_released` is whether the device confirmed that its
+/// protection ended.
+fn left_alone_item(dev: &DeviceRecord, way: &str, is_released: bool) -> TriageItem {
+    let (severity, headline) = match way {
+        "after_the_wait" => (
+            "warn",
+            format!("Somebody left Vigil alone on {}, after the wait", dev.name),
+        ),
+        "without_server" => (
+            "high",
+            format!("Somebody left Vigil on {} without the server", dev.name),
+        ),
+        _ => (
+            "high",
+            format!(
+                "Somebody left Vigil alone on {}, and it is not known how",
+                dev.name
+            ),
+        ),
+    };
+    let next_step = if is_released {
+        "Protection there has ended. No key holder released it. Talk to the person. To protect the device again, set it up with a new enrollment token."
+    } else {
+        "Protection there may have ended already. The device has not confirmed it, so it still counts as enrolled. Talk to the person."
+    };
+    TriageItem {
+        device_id: dev.id.clone(),
+        device_name: dev.name.clone(),
+        platform: dev.platform.clone(),
+        category: "left_alone".to_owned(),
+        severity: severity.to_owned(),
+        headline,
+        next_step: next_step.to_owned(),
+    }
+}
+
 fn build_triage_items(
     devices: &[DeviceRecord],
     root_rights: &BTreeMap<&str, Option<bool>>,
 ) -> Vec<TriageItem> {
     let mut items = Vec::new();
     for dev in devices {
-        if dev.unenrolled_at.is_some() || dev.deadman_state == "unenrolled" {
+        let is_released = dev.unenrolled_at.is_some() || dev.deadman_state == "unenrolled";
+        if let Some(way) = dev.left_alone.as_ref().and_then(|left| left.way.as_deref()) {
+            items.push(left_alone_item(dev, way, is_released));
+            if is_released {
+                continue;
+            }
+        }
+        if is_released {
             items.push(TriageItem {
                 device_id: dev.id.clone(),
                 device_name: dev.name.clone(),
@@ -4996,6 +5046,11 @@ fn map_device(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRecord> {
             .map(|json| serde_json::from_str(&json))
             .transpose()
             .map_err(|e| rusqlite::Error::FromSqlConversionFailure(18, Type::Text, Box::new(e)))?,
+        left_alone: r
+            .get::<_, Option<String>>(19)?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(19, Type::Text, Box::new(e)))?,
     })
 }
 
@@ -5008,10 +5063,12 @@ fn setup_columns() -> String {
                              'closed_by_name', m.display_name, 'reopened_at', c.reopened_at)
           FROM closed_setups c JOIN moderators m ON m.id = c.closed_by WHERE c.device_id = d.id),
          {},
+         {},
          {}",
         setup_closable(),
         set_up_again::LATEST_MARK,
-        end_dates::DELETED_HEARTBEATS
+        end_dates::DELETED_HEARTBEATS,
+        solo_exits::LEFT_ALONE
     )
 }
 

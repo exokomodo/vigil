@@ -17,8 +17,9 @@ export function oneLostKeyLocks(holders: number, threshold: number): boolean {
   return holders <= threshold;
 }
 
-/** `known` is `undefined` if the device has not reported its key holders. */
-export function releaseKeysHtml(known: ReleaseKeys | undefined, isReleased: boolean): string {
+/** `known` is `undefined` if the device has not reported its key holders. Whoever left alone was not released by them. */
+export function releaseKeysHtml(known: ReleaseKeys | undefined, isReleased: boolean, hasLeftAlone = false): string {
+  if (isReleased && hasLeftAlone) return `<span class="badge badge-warn">Not released by key holders</span>`;
   if (isReleased) return `<span class="badge badge-info">Released</span>`;
   if (!known || known.holders.length === 0) {
     return `<span class="badge badge-warn">Release keys not reported</span>`;

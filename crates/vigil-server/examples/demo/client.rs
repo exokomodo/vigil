@@ -7,13 +7,15 @@ use reqwest::{Client, Method, RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 use vigil_core::{
-    CosignedEnvelope, CosignedKind, DeviceKeypair, GrantScope, HealthFlags, HeartbeatPayload,
-    HeartbeatResponse, KeyCheckChallenge, KeyHolderChange, MIN_RELEASE_THRESHOLD, ModeratorKeypair,
-    ModeratorPublicKey, PolicyBundle, ProtectionTier, ReleaseGrant, ReleaseKeyHolders,
-    SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity,
-    UnlockGrant, UsageReport, sign_device_request, sign_grant, sign_heartbeat, sign_policy,
-    verify_policy, verify_release,
+    CosignedEnvelope, CosignedKind, DeviceKeypair, ExitNotice, ExitReport, ExitStep, GrantScope,
+    HealthFlags, HeartbeatPayload, HeartbeatResponse, KeyCheckChallenge, KeyHolderChange,
+    MIN_RELEASE_THRESHOLD, ModeratorKeypair, ModeratorPublicKey, PolicyBundle, ProtectionTier,
+    ReleaseGrant, ReleaseKeyHolders, SignedEnvelope, TamperEventKind, TelemetryCounters,
+    TelemetryEvent, TelemetrySeverity, UnlockGrant, UsageReport, exit_wait_secs,
+    sign_device_request, sign_exit_notice, sign_grant, sign_heartbeat, sign_policy, verify_policy,
+    verify_release,
 };
 use vigil_server::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use vigil_server::db::{AccessRequestRecord, UserRecord};
@@ -470,6 +472,7 @@ impl Moderator {
             policy_sha256: String::new(),
             started_at: unix_now(),
             usage: None,
+            exit: None,
         })
     }
 
@@ -498,6 +501,7 @@ impl Moderator {
             policy_sha256: String::new(),
             started_at: unix_now(),
             usage: None,
+            exit: None,
         }))
     }
 }
@@ -519,6 +523,8 @@ pub struct Device {
     started_at: u64,
     /// Time in apps that goes with every heartbeat. The server stores it once.
     pub usage: Option<UsageReport>,
+    /// The latest exit of a person who leaves alone. It goes with every heartbeat.
+    exit: Option<ExitReport>,
 }
 
 impl Device {
@@ -573,7 +579,7 @@ impl Device {
             events,
             usage: self.usage.clone(),
             one_use_grants: None,
-            solo_exit: None,
+            solo_exit: self.exit.clone(),
         };
         let body = serde_json::to_vec(&sign_heartbeat(payload, &self.keypair)?)?;
         Ok(self.signed(Method::POST, HEARTBEAT_PATH, body))
@@ -629,6 +635,28 @@ impl Device {
             json!({ "mechanism": "cosigned_release", "release_id": release.release_id }),
         )])
         .await
+    }
+
+    /// The person starts to leave alone, and the next heartbeats say so.
+    pub async fn start_leaving(&mut self) -> Result<()> {
+        let notice = ExitNotice {
+            exit_id: format!("exit_{}", Uuid::new_v4().simple()),
+            device_id: self.id.clone(),
+            step: ExitStep::Declared,
+            wait_secs: exit_wait_secs(None),
+            device_unix_ts: unix_now(),
+            previous_sha256: None,
+        };
+        let body = serde_json::to_vec(&sign_exit_notice(&notice, &self.keypair)?)?;
+        let _: Value = send(self.signed(Method::POST, "/api/v1/solo-exit", body)).await?;
+        self.exit = Some(ExitReport {
+            exit_id: notice.exit_id,
+            last_step: notice.step,
+            receipt_missing: false,
+        });
+        self.heartbeat(HealthFlags::healthy(), Vec::new())
+            .await
+            .map(drop)
     }
 
     pub async fn request_access(

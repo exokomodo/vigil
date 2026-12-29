@@ -7,6 +7,7 @@ use vigil_core::{
     ReleaseError, ReleaseGrant, ReleaseKeyHolders, verify_key_holder_change, verify_release,
 };
 
+use super::solo_exits::HAS_LEFT_ALONE;
 use super::{
     Database, DbError, ModeratorRecord, QuorumApprovalRecord, QuorumRequestRecord,
     WriteTransaction, from_i64, is_acting_role, list_assignments, map_moderator,
@@ -73,14 +74,25 @@ pub struct KeyRequest {
     pub state: KeyRequestState,
 }
 
+/// Whether and how the protection of a device ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeviceEnd {
+    Enrolled,
+    Released,
+    /// The person [left alone](crate::solo_exit).
+    LeftAlone,
+}
+
 fn key_request_state(
     conn: &Connection,
     request: &QuorumRequestRecord,
-    is_released: bool,
+    end: DeviceEnd,
     now_ts: u64,
 ) -> Result<KeyRequestState, DbError> {
     if request.status != "approved" {
-        let is_open = request.status == "pending" && now_ts <= request.expires_at && !is_released;
+        let is_open = request.status == "pending"
+            && now_ts <= request.expires_at
+            && end == DeviceEnd::Enrolled;
         return Ok(if is_open {
             KeyRequestState::Waiting
         } else {
@@ -90,8 +102,11 @@ fn key_request_state(
     if request.action != RELEASE_ACTION {
         return Ok(KeyRequestState::Signed);
     }
-    if is_released {
-        return Ok(KeyRequestState::Released);
+    match end {
+        DeviceEnd::Released => return Ok(KeyRequestState::Released),
+        // These signatures are not why its protection ended.
+        DeviceEnd::LeftAlone => return Ok(KeyRequestState::Lapsed),
+        DeviceEnd::Enrolled => {}
     }
     let is_valid = match (
         key_holders(conn, &request.device_id)?,
@@ -517,27 +532,34 @@ impl Database {
         now_ts: u64,
     ) -> Result<Vec<KeyRequest>, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT q.id, q.device_id, q.user_id, q.action, q.reason, q.requested_by,
                     q.required_approvals, q.status, q.grant_id, q.created_at, q.expires_at, q.resolved_at,
-                    m.display_name, d.unenrolled_at IS NOT NULL
+                    m.display_name, d.unenrolled_at IS NOT NULL, {HAS_LEFT_ALONE}
              FROM quorum_requests q
              JOIN moderators m ON m.id = q.requested_by
              JOIN devices d ON d.id = q.device_id
              WHERE q.user_id = ?1 AND q.action IN (?2, ?3) AND q.created_at >= ?4
-             ORDER BY q.created_at DESC, q.id",
-        )?;
+             ORDER BY q.created_at DESC, q.id"
+        ))?;
         let found = stmt
             .query_map(
                 params![user_id, RELEASE_ACTION, KEY_HOLDERS_ACTION, to_i64(since)],
-                |r| Ok((map_quorum_request(r)?, r.get(12)?, r.get(13)?)),
+                |r| {
+                    let end = match (r.get(13)?, r.get(14)?) {
+                        (false, _) => DeviceEnd::Enrolled,
+                        (true, false) => DeviceEnd::Released,
+                        (true, true) => DeviceEnd::LeftAlone,
+                    };
+                    Ok((map_quorum_request(r)?, r.get(12)?, end))
+                },
             )?
-            .collect::<Result<Vec<(_, String, bool)>, _>>()?;
+            .collect::<Result<Vec<(_, String, DeviceEnd)>, _>>()?;
         found
             .into_iter()
-            .map(|(request, asked_by, is_released)| {
+            .map(|(request, asked_by, end)| {
                 Ok(KeyRequest {
-                    state: key_request_state(&conn, &request, is_released, now_ts)?,
+                    state: key_request_state(&conn, &request, end, now_ts)?,
                     device_id: request.device_id,
                     action: request.action,
                     asked_by,

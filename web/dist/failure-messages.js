@@ -568,6 +568,16 @@ const WORDINGS = {
             409: "Your signature was not added. The release has expired, was already completed or signed by you, or the people who can release the device changed. Press Refresh Dashboard to see how it stands.",
         },
     },
+    load_solo_exits: {
+        failed: "It is not known whether somebody is leaving Vigil alone, because it could not be loaded.",
+        view: "mod",
+    },
+    see_solo_exit: {
+        failed: "It was not recorded that you have seen this.",
+        view: "mod",
+        unsure: "it was recorded",
+        byStatus: { 404: "It was not recorded that you have seen this. Press Refresh Dashboard to see how it stands." },
+    },
     load_held_passcodes: { failed: "Could not load who holds passcodes.", view: "mod" },
     change_held_passcode: {
         failed: "The record was not changed.",

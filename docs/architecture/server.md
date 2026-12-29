@@ -71,7 +71,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `cross_check.rs`, `db/cross_check.rs` | [Cross-checks](#cross-checks) of a device's signals, and the findings they store |
 | `pauses.rs`, `db/pauses.rs` | [How long](#pauses-and-travel-windows) grants and offline codes applied, for the digest and the gaps, and [which run now](#what-runs-on-a-device) |
 | `notify.rs` | Alert channels and delivery |
-| `solo_exit.rs`, `solo_exit_alerts.rs`, `db/solo_exits.rs` | [Leaving alone](#leaving-alone): notices, receipts, and what the allies are told |
+| `solo_exit.rs`, `solo_exit_alerts.rs`, `solo_exit_view.rs`, `db/solo_exits.rs` | [Leaving alone](#leaving-alone): notices, receipts, what the allies are told, and [what they see](#what-the-allies-see) |
 | `alert_retries.rs`, `db/alert_retries.rs` | [Alerts that are sent again](#alerts-that-are-sent-again) |
 | `alert_groups.rs`, `db/alert_groups.rs` | [Counts of repeated alerts](#repeated-alerts), and the messages that say how many there were |
 | `backups.rs`, `db/backup_watch.rs` | [Age of the last backup](#age-of-the-last-backup), and the messages [when backups stop](#when-backups-stop) |
@@ -893,7 +893,7 @@ enrollment. It leaves out released devices and [closed setups](#closing-a-setup-
 | `policy` | `active` if the last heartbeat named the latest version of the rules, which the device does only after it checked their signature. Otherwise `outdated`, `not_in_force` if those rules have ended or not begun, `none` if there are no rules that the device takes, or `unknown` |
 | `dns_answering` | What the last heartbeat said about the DNS filter. `null` if that is not known |
 | `deadman_state` | The [state](#device-states) of the device |
-| `ready` | `true` only if all four are good. Unknown is not good |
+| `ready` | `true` only if all four are good, and nobody [left the device alone](#what-the-allies-see). Unknown is not good |
 
 All of this is what the device reports. It does not show which sites are blocked. The console asks again every 15 seconds
 while a device is not ready, the page is visible and it was loaded less than about 30 minutes ago. Each answer counts as a
@@ -983,7 +983,7 @@ session in a header.
 
 The list also has `requests`, those of the last 30 days to release a device (`unenroll`) or to change who can
 (`change_key_holders`). The `state` of each is `waiting`, `signed` or `not_signed`. For a release it can also be `released`,
-or `lapsed` if enough people signed it and the device would not accept it any more. The reason that somebody typed is left out.
+or `lapsed` if enough people signed it and the device would not accept it any more, or somebody [left alone](#what-the-allies-see) on it. The reason that somebody typed is left out.
 
 The user gets the same list as `key_checks` in their summary. A key's `state` is `never_checked`, `overdue` or `proven`.
 `unknown_device_ids` names the devices that did not report their key holders.
@@ -1581,7 +1581,7 @@ What is not covered: the kept rows have no page, a backup made before a hold doe
 ## Leaving alone
 
 `solo_exit.rs` takes the [notices](./protocol.md#leaving-alone) of a device whose person leaves alone. **No client sends them
-yet, and no page shows them** ([#29](https://github.com/exokomodo/vigil/issues/29)). The device counts the wait. The server
+yet** ([#29](https://github.com/exokomodo/vigil/issues/29)), so nobody can leave alone. The device counts the wait. The server
 cannot start, confirm or cancel an exit, and neither can an ally. It decides what its own record calls a proper exit.
 
 For a new notice, the server stores the notice, an audit entry (`SOLO_EXIT_NOTICE_STORED`) and a row for each alert in one
@@ -1674,6 +1674,41 @@ These alerts go to every ally in any role, on every channel that is switched on,
 
 `POST /api/v1/mod/devices/{id}/solo-exit/seen` with an `exit_id` records that an ally has seen the exit (`SOLO_EXIT_SEEN`). Every
 role may do it, because every role gets the alerts. It changes nothing about the wait.
+
+### What the allies see
+
+`GET /api/v1/mod/users/{user_id}/solo-exits` is for any assigned moderator, in any role, and counts as a view of the person's
+devices. It has the person's `allies`, and an entry for each device with something to show:
+
+- **`exits`:** the latest 20, newest first, each with its `state`, the earliest end, every step with its time, and who has seen it.
+- **`comparison`:** whether the last heartbeat `agrees` with the notices or `differs`, with [the difference](#comparison-with-the-heartbeats).
+  It is `unknown` if no heartbeat has said anything about the latest notice.
+- **`refused_notices`:** the latest 20 with [the reason](#which-notices-are-refused), from the audit log.
+
+| `state` | Meaning |
+| --- | --- |
+| `waiting`, `last_day` | The exit runs |
+| `last_day_not_reported` | The last day is overdue by more than the device's grace, and the device has not said so |
+| `end_not_reported` | The time to confirm is over by more than that grace, and the device has not said what happened |
+| `cancelled`, `lapsed` | It ended, and protection goes on |
+| `left_after_the_wait`, `left_without_server` | `finished` was accepted |
+| `refused` | `finished` was not accepted |
+| `released` | The key holders released the device while the exit ran |
+| `unknown` | The record does not say |
+
+The answer has fixed words, IDs, times and the names of allies, and no text from a device. The card **Leaving Vigil Alone** in the
+console (`web/src/solo-exits.ts`) shows it, and is hidden while there is nothing to show. If it cannot be loaded, the card says so.
+A word that the console does not know is shown as unknown. A device that somebody left stays at the top for 30 days, and is
+under **Earlier exits** after that.
+
+**Such a device never looks like an ordinary release.** Every device that a moderator reads has `left_alone`, with the `way` that was
+accepted, or `refused_at` if the server only refused one. From it:
+
+- The state, the event and the release keys have words of their own in the console, and so has a silence that ended with the exit.
+- The triage list has an item in the category `left_alone`: `warn` for `after_the_wait`, `high` for anything else.
+- [`ready`](#whether-protection-works) is `false` as soon as `finished` was accepted, even if heartbeats still come.
+- A release that the key holders had signed is `lapsed` and not `released`.
+- The [copy of the record](#a-copy-of-the-record) has `left_alone` for each device.
 
 ## Deleting a record
 

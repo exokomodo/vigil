@@ -109,7 +109,7 @@ const LABELS: Record<string, string> = {
 };
 
 /** Fields with a name from a fixed list, such as `USER_LOGIN`. */
-const NAMES = new Set(["action", "cause", "kind", "role", "state", "status", "what"]);
+const NAMES = new Set(["action", "cause", "difference", "kind", "left_alone", "role", "state", "status", "step", "way", "what"]);
 
 export function partTitle(name: string): string {
   return Object.hasOwn(PARTS, name) ? PARTS[name][0] : words(name);
@@ -160,7 +160,7 @@ function cellHtml(part: string, row: Row, field: string, device: DeviceName, for
   }
   if (typeof value === "string") {
     if (field.endsWith("device_id")) return escapeHtml(device(value));
-    if (part === "events" && field === "kind") return eventKindHtml(value);
+    if (part === "events" && field === "kind") return eventKindHtml(value, row.details);
     if (NAMES.has(field)) return escapeHtml(words(value.toLowerCase()));
     if (field === "asked_for") return escapeHtml(scopeText(value) ?? value);
   }

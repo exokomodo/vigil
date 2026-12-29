@@ -185,6 +185,10 @@ const PARTS: &[Part] = &[
             plain("protection_tier", "d.protection_tier"),
             plain("enrolled_at", "d.enrolled_at"),
             plain("released_at", "d.unenrolled_at"),
+            plain(
+                "left_alone",
+                "(SELECT way FROM solo_exits WHERE device_id = d.id AND way IS NOT NULL)",
+            ),
             plain("first_contact_at", "dc.first_at"),
             plain("last_heartbeat_at", "d.last_heartbeat_at"),
             plain("last_heartbeat_number", "d.last_heartbeat_seq"),

@@ -36,11 +36,12 @@ import { deletedHeartbeatsHtml } from "./end-dates.js";
 import { setupExcludedSites, setupSiteForm } from "./excluded-sites.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
-import { browserCoverageHtml, canModeratorAct, checkInTimeHtml, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, lateReleaseHtml, eventKindHtml, formatDuration, isSetupClosed, appBlocksHtml, unlistedSitesHtml, hiddenPicturesHtml, limitEnforcementHtml, unnamedConnectionsHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
+import { browserCoverageHtml, canModeratorAct, checkInTimeHtml, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, lateReleaseHtml, eventKindHtml, formatDuration, hasLeftAlone, isSetupClosed, parsedDetails, appBlocksHtml, unlistedSitesHtml, hiddenPicturesHtml, limitEnforcementHtml, unnamedConnectionsHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
 import { setupReleaseDevice } from "./release-device.js";
 import { releaseKeysHtml } from "./release-keys.js";
 import { runningPausesHtml } from "./running-pauses.js";
 import { serverRequest } from "./server-request.js";
+import { setupSoloExits } from "./solo-exits.js";
 import { showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
 import { markSetUpAgain, setUpAgainFormHtml, setUpAgainHtml, } from "./set-up-again.js";
@@ -96,7 +97,7 @@ function summarizeKnownHtml(values, summarize) {
 }
 function releaseBadge(device, keys) {
     const known = keys.find((k) => k.device_id === device.id);
-    return releaseKeysHtml(known, device.deadman_state === "unenrolled");
+    return releaseKeysHtml(known, device.deadman_state === "unenrolled", hasLeftAlone(device));
 }
 function triageBadgeClass(severity) {
     if (severity === "critical" || severity === "high")
@@ -156,6 +157,7 @@ const firstAccount = setupFirstAccount({ request: (path, init) => apiFetch(path,
     loginPassword.focus();
 });
 const readiness = setupReadiness({ request: apiFetch });
+const soloExits = setupSoloExits({ request: apiFetch, setStatus });
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
 const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
     void loadModeratorKeyHolders(byId("mod-checkin-user").value);
@@ -284,6 +286,7 @@ async function loadDashboard(notice) {
         void keyChecks.show().then(pauseDevice.setKeyId);
         void suggestionAnswers.show(users);
         void heldPasscodes.load(data.moderator_id, users, distinct);
+        void soloExits.show(data.moderator_id, users, distinct);
         renderGaps("mod", data.digests ?? [], distinct, userRoles(users));
         setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
     }
@@ -306,6 +309,7 @@ async function loadDashboard(notice) {
         organization.clear();
         keyChecks.showUnavailable();
         heldPasscodes.showUnavailable();
+        soloExits.showUnavailable();
         suggestionAnswers.showUnavailable();
         if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
             sessionToken = null;
@@ -320,6 +324,7 @@ async function loadDashboard(notice) {
             moderators.clear();
             alertChannels.clear();
             keyChecks.clear();
+            soloExits.clear();
             showSessionControls();
         }
         const failure = reportFailure("load_dashboard", err);
@@ -765,7 +770,7 @@ function renderEvents(data) {
       <tr>
         <td>${timeHtml(ev.received_at)}</td>
         <td>${severityBadgeHtml(ev.severity)}</td>
-        <td class="cell-wrap">${eventKindHtml(ev.kind)}</td>
+        <td class="cell-wrap">${eventKindHtml(ev.kind, parsedDetails(ev.metadata_json))}</td>
         <td class="cell-wrap">${namedHtml(names.get(ev.device_id), ev.device_id)}</td>
         <td class="cell-wrap">${lateReleaseHtml(ev)}${eventFieldsHtml(ev.metadata_json)}</td>
       </tr>`)
@@ -801,9 +806,12 @@ function gapBadge(gap) {
         ? `<span class="badge badge-bad">UNEXPLAINED</span>`
         : `<span class="badge badge-warn">ENDED</span>`;
 }
-function gapCauseText(gap) {
+function gapCauseText(gap, hasLeft) {
     if (gap.ended_at === null)
         return "The cause can be judged once the device reports again";
+    if (gap.ended_by_release && hasLeft) {
+        return "Somebody left Vigil alone on the device before it reported again. Cause unknown";
+    }
     if (gap.ended_by_release)
         return "The device was released before it reported again. Cause unknown";
     return GAP_CAUSES[gap.cause] ?? "Cause unknown";
@@ -826,7 +834,7 @@ function gapNotes(gap) {
     }
     return notes;
 }
-function gapCard(gap, deviceName) {
+function gapCard(gap, deviceName, hasLeft) {
     const headline = gap.kind === "sequence"
         ? `${deviceName}: heartbeats missing within ${formatDuration(gap.duration_sec)}`
         : `${deviceName}: silent for ${formatDuration(gap.duration_sec)}`;
@@ -837,7 +845,7 @@ function gapCard(gap, deviceName) {
         <strong>${escapeHtml(headline)}</strong>
         ${gapBadge(gap)}
       </div>
-      <p>${escapeHtml(gapCauseText(gap))}.</p>
+      <p>${escapeHtml(gapCauseText(gap, hasLeft))}.</p>
       <p class="muted">${timeHtml(gap.started_at)} until ${until}</p>
       <p class="muted">${escapeHtml(gapNotes(gap).join(" "))}</p>
       ${findingList(gap.findings)}
@@ -902,6 +910,7 @@ function renderGaps(view, users, devices, roles = new Map()) {
         return;
     }
     const names = deviceNames(devices);
+    const left = new Set(devices.filter(hasLeftAlone).map((d) => d.id));
     const label = view === "user" ? deviceLabels(devices) : (id) => names.get(id) ?? id;
     container.innerHTML = users
         .map((user, index) => {
@@ -914,7 +923,7 @@ function renderGaps(view, users, devices, roles = new Map()) {
       ${unattachedFindings(user.gaps.findings, label)}
       ${user.gaps.gaps.length === 0
             ? `<p class="muted">No silent periods have been recorded.</p>`
-            : user.gaps.gaps.map((gap) => gapCard(gap, label(gap.device_id))).join("")}
+            : user.gaps.gaps.map((gap) => gapCard(gap, label(gap.device_id), left.has(gap.device_id))).join("")}
       ${user.gaps.older > 0
             ? `<button type="button" class="btn" data-older-gaps="${index}" aria-label="Show older silent periods for ${escapeHtml(user.display_name)} (${user.gaps.older})">Show Older (${user.gaps.older})</button>`
             : ""}`;

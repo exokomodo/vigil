@@ -4,7 +4,7 @@
 import { button, textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { createPasscode } from "./passcode.js";
-import { isoTime, localDay, timeTitle } from "./readable.js";
+import { hasLeftAlone, isoTime, localDay, timeTitle } from "./readable.js";
 const ADMINISTRATOR_STRENGTH = "This password is long enough that nobody can guess it. It can still be read over your shoulder.";
 const GUIDES = {
     ios: {
@@ -193,7 +193,8 @@ export function setupHeldPasscodes({ request, setStatus }) {
         about.append(textEl("strong", `${KIND_LABELS[held.kind] ?? held.kind} on ${deviceName}`), summary);
         const notes = [];
         if (device?.deadman_state === "unenrolled") {
-            notes.push("This device was released. Remove the passcode from it, then remove this record.");
+            const ended = hasLeftAlone(device) ? "Somebody left Vigil alone on this device." : "This device was released.";
+            notes.push(`${ended} Remove the passcode from it, then remove this record.`);
         }
         if (!held.holder_may_act) {
             notes.push(`${held.holder_name} can no longer act for ${userName(userId)}. A primary moderator should hand this over.`);

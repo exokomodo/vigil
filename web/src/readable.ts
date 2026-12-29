@@ -366,8 +366,56 @@ export interface SetupClosure {
   reopened_at: number | null;
 }
 
-export interface DeviceState {
+/** How somebody left alone, which is no release by the key holders. */
+export interface LeftAlone {
+  // Null if the server accepted no finished exit.
+  way: string | null;
+  // When the device said that an exit was finished, and the server did not accept that.
+  refused_at: number | null;
+}
+
+export interface ExitDevice {
   deadman_state: string;
+  left_alone?: LeftAlone | null;
+}
+
+/** Only a way that this page knows has its own words. Any other looks worse and not better. */
+const WAYS_OUT: Record<string, [badge: string, tone: string, text: string]> = {
+  after_the_wait: ["Left alone", "badge-warn", "Somebody left here alone, after the wait. The key holders did not release this device."],
+  without_server: [
+    "Left without the server",
+    "badge-bad",
+    "Somebody left here alone, after at least 30 days in which the device did not get the answers that it needed from this server. The key holders did not release this device, and the allies may not have been told in time.",
+  ],
+};
+const WAY_UNKNOWN: [string, string, string] = [
+  "Left alone, unknown how",
+  "badge-bad",
+  "Somebody left here alone. This page does not know how. The key holders did not release this device.",
+];
+
+function wayOut(way: string): [badge: string, tone: string, text: string] {
+  return Object.hasOwn(WAYS_OUT, way) ? WAYS_OUT[way] : WAY_UNKNOWN;
+}
+
+export function hasLeftAlone(device: ExitDevice): boolean {
+  return typeof device.left_alone?.way === "string";
+}
+
+/** That somebody left a device alone, or that the device said so and the server did not accept it. Otherwise empty. */
+export function leftAloneHtml(device: ExitDevice, format: TimeFormat = {}): string {
+  const left = device.left_alone;
+  if (typeof left?.way === "string") {
+    const [badge, tone, text] = wayOut(left.way);
+    const isConfirmed = device.deadman_state === "unenrolled";
+    const open = isConfirmed ? "" : " The device has not confirmed that its protection ended, so it still counts as enrolled.";
+    return `<span class="badge ${tone}">${badge}</span><div class="muted">${text}${open}</div>`;
+  }
+  if (typeof left?.refused_at !== "number") return "";
+  return `<span class="badge badge-bad">Leaving not accepted</span><div class="muted">On ${timeHtml(left.refused_at, format)} the device said that somebody finished leaving. What this server knows does not support that.</div>`;
+}
+
+export interface DeviceState extends ExitDevice {
   setup_unfinished: boolean;
   setup_closed: SetupClosure | null;
 }
@@ -397,6 +445,9 @@ export function deviceStateHtml(device: DeviceState): string {
 
 function openStateHtml(device: DeviceState): string {
   const state = device.deadman_state;
+  const left = leftAloneHtml(device);
+  if (state === "unenrolled" && hasLeftAlone(device)) return left;
+  if (left !== "") return `${stateBadgeHtml(state)} ${left}`;
   return device.setup_unfinished && (state === "unknown" || state === "missing")
     ? `<span class="badge badge-bad" title="${state}">Setup did not finish</span>`
     : stateBadgeHtml(state);
@@ -410,7 +461,12 @@ export function moodBadgeHtml(mood: string): string {
   return badgeHtml(mood, MOOD_LABELS, "badge-info", false);
 }
 
-export function eventKindHtml(kind: string): string {
+/** `metadata` tells somebody who left alone from a device that key holders released. */
+export function eventKindHtml(kind: string, metadata?: unknown): string {
+  if (kind === "CLEAN_UNENROLL" && typeof metadata === "object" && metadata !== null) {
+    const { mechanism, way } = metadata as Record<string, unknown>;
+    if (mechanism === "solo_exit") return namedHtml(wayOut(String(way))[0], kind);
+  }
   const label = Object.hasOwn(EVENT_KIND_LABELS, kind) ? EVENT_KIND_LABELS[kind] : undefined;
   return namedHtml(label, kind);
 }
@@ -761,18 +817,22 @@ export function appBlocksHtml(
   return line("badge-ok", "Blocked", `Installed and blocked: ${names(blocked)}. ${limit} ${when}`);
 }
 
+/** The details of an event, or `undefined` if they cannot be read. */
+export function parsedDetails(json: string): unknown {
+  try {
+    return JSON.parse(json);
+  } catch {
+    return undefined;
+  }
+}
+
 /** When a device accepted a release that it reported late, by its own clock, and when the server heard of it. Empty for any other event. */
 export function lateReleaseHtml(
   event: { kind: string; event_ts: number; received_at: number; metadata_json: string },
   format: TimeFormat = {}
 ): string {
   if (event.kind !== "CLEAN_UNENROLL") return "";
-  let details: unknown;
-  try {
-    details = JSON.parse(event.metadata_json);
-  } catch {
-    return "";
-  }
+  const details = parsedDetails(event.metadata_json);
   const isLate =
     typeof details === "object" && details !== null && "reported_late" in details && details.reported_late === true;
   if (!isLate) return "";

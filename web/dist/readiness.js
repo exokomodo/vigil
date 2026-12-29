@@ -1,6 +1,6 @@
 // Shows whether each device is protected, and looks again while one is not. The server repeats what the device reported.
 import { reportFailure } from "./failure-messages.js";
-import { escapeHtml, stateBadgeHtml, timeHtml } from "./readable.js";
+import { escapeHtml, hasLeftAlone, leftAloneHtml, stateBadgeHtml, timeHtml } from "./readable.js";
 import { pausedUntil, runningPausesHtml } from "./running-pauses.js";
 const POLICY = {
     active: { passed: true, text: "The device checked the signature of the latest rules and uses them." },
@@ -58,16 +58,17 @@ export function readinessHtml(devices, label, { devices: known, running }) {
         .map((device) => {
         const paused = known.find(({ id }) => id === device.device_id);
         const until = paused && pausedUntil(paused, running);
+        const hasLeft = paused !== undefined && hasLeftAlone(paused);
         const pauses = paused
             ? runningPausesHtml(paused, running)
             : "<div>It is unknown whether blocking is paused here, because the dashboard does not have this device yet.</div>";
         return `
       <div class="triage-card">
         <div class="triage-head">
-          <strong>${escapeHtml(label(device.device_id))}: ${answerHtml(isReady(device), until)}</strong>
+          <strong>${escapeHtml(label(device.device_id))}: ${hasLeft ? "somebody left alone, so protection may be off" : answerHtml(isReady(device), until)}</strong>
           ${stateBadgeHtml(device.deadman_state)}
         </div>
-        ${pauses}
+        ${hasLeft ? `<div>${leftAloneHtml(paused)}</div>` : ""}${pauses}
         <ul>${checksOf(device)
             .map(({ passed, text }) => `<li>${badge(passed)} ${text}</li>`)
             .join("")}</ul>
