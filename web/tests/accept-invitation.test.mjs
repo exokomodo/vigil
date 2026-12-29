@@ -84,7 +84,7 @@ test("a refusal is explained without the server's text, and the page hears of it
   for (const [failure, words] of [
     [new HttpError(401, "secret detail"), /works once and for 7 days/],
     [new HttpError(409, "secret detail"), /cannot be used/],
-    [new HttpError(429, "secret detail"), /Wait a few minutes/],
+    [new HttpError(429, "secret detail"), /in a few minutes.*tomorrow/],
     [new NoAnswerError(), /may exist already/],
   ]) {
     const p = page(failure);

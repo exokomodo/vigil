@@ -539,7 +539,7 @@ const WORDINGS = {
             400: "Your account was not created. Check your name, the public key and the email address, and use a password of at least 15 characters.",
             401: "This invitation does not work. A link works once and for 7 days, and it can be taken back. If you have created your account already, sign in to the console. Otherwise ask whoever sent it to you for a new one.",
             409: "Your account was not created, because this email address or this public key cannot be used. If you have an account here, sign in with it. Otherwise use another address, or create a new key.",
-            429: "Your account was not created. There were too many attempts with this link. Wait a few minutes, then try again.",
+            429: "Your account was not created. There were too many attempts with this link, or with others from the same person. Try again in a few minutes. If that does not help, try again tomorrow.",
         },
     },
     invite_ally: {

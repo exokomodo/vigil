@@ -1249,7 +1249,7 @@ planned in #39.
 ### Inviting a moderator
 
 An operator adds moderators, apart from the first of a server or an organization. A primary ally can also [invite somebody for one person](#an-ally-invites-another-one), and so can [that person](#a-person-invites-somebody-themselves).
-The operator does it at `/operator`, under **Invite a moderator**, and send the link to the person. The invited person opens it, and chooses their own password
+The operator does it at `/operator`, under **Invite a moderator**, and sends the link to the person. The invited person opens it, and chooses their own password
 and [signing key](./trust-and-keys.md#moderator-signing-key). Nobody else ever knows them. The new moderator sees nobody's record until
 somebody [gives them a role](./trust-and-keys.md#assignment-rules).
 
