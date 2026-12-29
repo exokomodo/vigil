@@ -629,7 +629,7 @@ signed twice: once as a heartbeat payload and once as a device request.
 | `events` | Tamper and audit events since the last heartbeat |
 | `usage` | Optional: [time spent in apps](#usage), and limit events. The Linux daemon and the Android app send it |
 | `one_use_grants` | Optional: [whether grants for one use were used](#uses-of-grants). The Linux daemon and the Android app send it |
-| `solo_exit` | Optional: [how far the latest exit of a person who leaves alone is](#what-a-heartbeat-says-about-an-exit). No client sends it yet |
+| `solo_exit` | Optional: [how far the latest exit of a person who leaves alone is](#what-a-heartbeat-says-about-an-exit). The Linux daemon would send it, but nobody can start an exit yet |
 
 ### Events
 
@@ -1161,9 +1161,9 @@ release. Devices never see it. The server and `vigilctl` both need a version tha
 
 ## Leaving alone
 
-**A person cannot leave alone today.** No client can start an exit. What is here is the part in `vigil-core` and what
-[the server does with the notices](./server.md#leaving-alone), which reads [the wait](#wait-before-leaving-alone) in the
-policy. Later steps of [#29](https://github.com/exokomodo/vigil/issues/29) build on it.
+**A person cannot leave alone today.** No client can start an exit. What is here is the part in `vigil-core`, what
+[the server does with the notices](./server.md#leaving-alone), and [the count in the Linux daemon](./platforms.md#leaving-alone-on-linux),
+which nothing can start. Later steps of [#29](https://github.com/exokomodo/vigil/issues/29) build on it.
 
 A person starts the wait on the device and confirms at the end on the device. The device counts. The server cannot start,
 confirm or cancel an exit. It only confirms that it has a notice and has put it out to the allies.
@@ -1220,7 +1220,7 @@ all of this:
 
 - **Time is the time in the server's signed answers.** The wall clock is never used. While the device runs, no more counts
   than passed on its running clock, which goes on during sleep. Across a restart, the server's time counts in full.
-- **After a restart, a confirmation needs an answer from the server first.** Otherwise nobody could tell whether the 7 days
+- **After a restart of the device, a confirmation needs an answer from the server first.** Otherwise nobody could tell whether the 7 days
   are over.
 - **A second declaration is refused for 24 hours,** however the first one ended, and it starts from zero.
 

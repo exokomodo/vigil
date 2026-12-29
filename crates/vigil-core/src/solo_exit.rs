@@ -101,6 +101,10 @@ pub enum SoloExitError {
     #[error("no exit is running")]
     NotRunning,
 
+    /// The parts of a saved exit contradict each other.
+    #[error("the saved exit does not fit together")]
+    Damaged,
+
     /// The exit cannot be confirmed yet.
     #[error("the exit cannot be confirmed yet")]
     TooEarly,

@@ -8,6 +8,7 @@ mod find_server;
 mod findings;
 mod list_delivery;
 mod release;
+mod solo_exit;
 
 use self::connections::Connections;
 use self::list_delivery::ListDelivery;
@@ -32,12 +33,13 @@ use vigil_core::{
     GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse, JournalRecord, LimitKind,
     LimitProblemReason, ModeratorPublicKey, OfflineAction, OfflineError, OfflineSecret,
     OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget, PolicyVersionGuard,
-    ReleaseKeyHolders, ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters,
-    TelemetryEvent, TelemetrySeverity, UnlockGrant, UsageAggregator, UsageReport, UseReports,
-    VerifiedHeartbeatAnswer, VerifiedPolicy, check_device_grant, check_release_holders,
-    closes_denied_app, denied_name_to_close, device_short_id, heartbeat_may_be_recorded,
-    name_in_rules, records_use, sign_device_request, sign_heartbeat, verify_heartbeat_answer,
-    verify_policy, verify_policy_with_unlisted_sites,
+    ReleaseKeyHolders, ServerPublicKey, SignedEnvelope, SoloExitError, TamperEventKind,
+    TelemetryCounters, TelemetryEvent, TelemetrySeverity, UnlockGrant, UsageAggregator,
+    UsageReport, UseReports, VerifiedHeartbeatAnswer, VerifiedPolicy, check_device_grant,
+    check_release_holders, closes_denied_app, denied_name_to_close, device_short_id,
+    heartbeat_may_be_recorded, heartbeat_may_be_unreadable, name_in_rules, records_use,
+    sign_device_request, sign_heartbeat, verify_heartbeat_answer, verify_policy,
+    verify_policy_with_unlisted_sites,
 };
 
 use crate::ally_requests::AllyRequests;
@@ -63,6 +65,7 @@ use crate::learning_week::Gap;
 use crate::limit_watch::{ForegroundRead, LimitWatch, has_strict_rules, limit_that_denied};
 use crate::notices::NoticeFor;
 use crate::outbox::{Batch, Outbox};
+use crate::solo_exit::{RunningClock, SoloExits};
 use crate::state::{DaemonState, PauseState, StateError, StateStore};
 use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
 use crate::usage_today::{BudgetToday, MAX_UNSAVED_SECS, UsageDay, UsageToday};
@@ -155,6 +158,10 @@ pub enum DaemonError {
     /// The state directory cannot be used.
     #[error("state error: {0}")]
     State(#[from] StateError),
+
+    /// The exit of a person who leaves alone does not allow this. Protection goes on.
+    #[error("leaving alone: {0}")]
+    SoloExit(#[from] SoloExitError),
 
     /// JSON serialization/deserialization error.
     #[error("serialization error: {0}")]
@@ -289,6 +296,8 @@ struct SendFailure {
     /// Whether the server may have recorded the heartbeat all the same, because only its answer is
     /// missing. Sending that sequence number again would look like a replay.
     maybe_recorded: bool,
+    /// Whether the server may be too old to read the heartbeat.
+    maybe_unreadable: bool,
 }
 
 impl From<DaemonError> for SendFailure {
@@ -296,6 +305,7 @@ impl From<DaemonError> for SendFailure {
         Self {
             error,
             maybe_recorded: true,
+            maybe_unreadable: false,
         }
     }
 }
@@ -370,6 +380,9 @@ pub struct DaemonAgent {
     offline_counter: u32,
     pending_events: Outbox,
     store: Option<Arc<StateStore>>,
+    /// The person who leaves alone.
+    solo_exits: Box<SoloExits>,
+    running_clock: RunningClock,
     released: bool,
     /// The server answered that the report of the release does not count.
     release_not_counted: bool,
@@ -457,12 +470,6 @@ pub struct DaemonAgent {
     /// What happened that the server has not acknowledged, signed and chained. `None` without a state
     /// directory, or if the journal there could not be opened.
     journal: Option<Journal>,
-}
-
-/// The host in `url`, if it has one.
-fn host_of(url: &str) -> Option<String> {
-    let url = reqwest::Url::parse(url).ok()?;
-    url.host_str().map(str::to_owned)
 }
 
 impl DaemonAgent {
@@ -599,7 +606,7 @@ impl DaemonAgent {
         agent.closing = AppClosing::with_notices(state.notices);
         agent.ally_requests = state.ally_requests;
         agent.warnings = Warnings::new(state.warned);
-        agent.released = released;
+        agent.resume_exits(state.solo_exits, released)?;
         agent.release_not_counted = state.release_not_counted;
         if released {
             return Ok(agent);
@@ -800,14 +807,12 @@ impl DaemonAgent {
         let trusted_now = clock.high_water_unix_ts();
         let mut limit_watch = LimitWatch::default();
         limit_watch.start(monotonic_now_secs);
-        let mut dns_proxy = DnsProxy::new(
+        let dns_proxy = DnsProxy::new(
             default_placeholder_policy(&identity.device_id),
             ClockHealth::Verified { trusted_now },
             upstream_resolver,
         );
-        if let Some(host) = host_of(&opts.server_url) {
-            dns_proxy = dns_proxy.with_server_host(&host);
-        }
+        let dns_proxy = with_host_of_server(dns_proxy, &opts.server_url);
         let connections = Connections::new(
             &*firewall_backend,
             &opts.nft_config.daemon_user,
@@ -851,6 +856,8 @@ impl DaemonAgent {
             offline_counter: 0,
             pending_events: Outbox::default(),
             store: None,
+            solo_exits: Box::default(),
+            running_clock: RunningClock::default(),
             released: false,
             release_not_counted: false,
             unenrolled: false,
@@ -1136,7 +1143,11 @@ impl DaemonAgent {
         let Some(store) = &self.store else {
             return Ok(());
         };
-        if self.unenrolled && self.pending_events.is_empty() && !self.release_not_counted {
+        if self.unenrolled
+            && self.pending_events.is_empty()
+            && !self.release_not_counted
+            && !self.has_unreported_exit()
+        {
             // Nothing is left to remember. `forget_reported_release` removes the file.
             return Ok(());
         }
@@ -1184,6 +1195,7 @@ impl DaemonAgent {
         state.notices.clone_from(self.closing.notices());
         state.ally_requests.clone_from(&self.ally_requests);
         state.warned.clone_from(self.warnings.given());
+        state.solo_exits.clone_from(&self.solo_exits);
         state.released = self.released;
         state.release_not_counted = self.release_not_counted;
         state.stopped_cleanly = stopped_cleanly;
@@ -2263,6 +2275,7 @@ impl DaemonAgent {
         if self.unread_before_start.is_none() {
             self.usage_day.note_stop();
         }
+        self.look_at_exit(self.clock.high_water_unix_ts());
         self.save(true);
         self.save_learning_week(self.clock.high_water_unix_ts(), true);
     }
@@ -2575,6 +2588,20 @@ impl DaemonAgent {
         self.server_reads_grant_uses = false;
     }
 
+    /// The heartbeat with the number `seq` got no answer that counts.
+    fn note_send_failure(&mut self, failure: &SendFailure, seq: u64) {
+        self.forget_what_the_server_reads();
+        if failure.maybe_unreadable {
+            // After any other failure, it is still what the last answer said. Otherwise every outage would look to the
+            // allies as if the device kept a running exit from them.
+            self.solo_exits.note_server_reads(false);
+        }
+        if !failure.maybe_recorded {
+            self.heartbeat_seq = seq - 1;
+            self.save(false);
+        }
+    }
+
     /// Execute one full signed heartbeat cycle:
     /// 1. Check monotonic clock integrity & reconcile `nftables` drift.
     /// 2. Queue DNS telemetry behind the events that wait already, and save.
@@ -2608,6 +2635,7 @@ impl DaemonAgent {
         let firewall_tamper_remediated = self.check_firewall(trusted_now, monotonic_secs);
         let health_flags = self.measure_health().await;
         let clock_was_unknown = !self.clock.is_confirmed();
+        self.follow_exit(wall_unix_ts).await;
 
         self.collect_telemetry();
         let batch = self.pending_events.next_batch();
@@ -2636,23 +2664,20 @@ impl DaemonAgent {
             events: batch.events.clone(),
             usage: usage.clone(),
             one_use_grants: one_use_grants.clone(),
-            solo_exit: None,
+            solo_exit: self.solo_exits.report(),
         };
 
         let answer = match self.post_heartbeat(payload, wall_unix_ts).await {
             Ok(response) => response,
             Err(failure) => {
-                self.forget_what_the_server_reads();
-                if !failure.maybe_recorded {
-                    self.heartbeat_seq = seq - 1;
-                    self.save(false);
-                }
+                self.note_send_failure(&failure, seq);
                 return Err(failure.error);
             }
         };
         // First, because only an answer to this heartbeat acknowledges what it carried.
         let taken = self.take_answer(&answer, monotonic_secs, began.elapsed(), wall_unix_ts);
         let acknowledged = taken.acknowledged;
+        self.count_exit(&answer, wall_unix_ts);
         let hb_resp = answer.answer;
         if acknowledged {
             self.acknowledge_events(&batch, wall_unix_ts);
@@ -2713,6 +2738,8 @@ impl DaemonAgent {
     /// Send what has a route of its own, now that the server answers.
     async fn send_what_waits(&mut self, answer: &HeartbeatResponse, wall_unix_ts: u64) {
         let now = self.clock.high_water_unix_ts();
+        // The answer may have begun the last day.
+        self.try_to_send_exit_notices(wall_unix_ts).await;
         self.follow_ally_requests(answer.reads_ally_requests, now)
             .await;
         if let Err(err) = self.upload_journal(wall_unix_ts).await {
@@ -2963,6 +2990,7 @@ impl DaemonAgent {
         let not_sent = |error| SendFailure {
             error,
             maybe_recorded: false,
+            maybe_unreadable: false,
         };
         let signed_hb =
             sign_heartbeat(payload, &self.device_keypair).map_err(|e| not_sent(e.into()))?;
@@ -2972,6 +3000,7 @@ impl DaemonAgent {
             .await
             .map_err(|e| SendFailure {
                 maybe_recorded: !e.is_connect(),
+                maybe_unreadable: false,
                 error: http_error(&e),
             })?;
         let status = resp.status();
@@ -2982,6 +3011,7 @@ impl DaemonAgent {
                     "POST /api/v1/heartbeat failed ({status}): {text}"
                 )),
                 maybe_recorded: heartbeat_may_be_recorded(status.as_u16()),
+                maybe_unreadable: heartbeat_may_be_unreadable(status.as_u16()),
             });
         }
 
@@ -3259,12 +3289,16 @@ impl DaemonAgent {
         });
         self.released = true;
         self.save(false);
+        self.report_and_end(now_secs).await
+    }
 
+    /// End enforcement after a release or an exit that is saved, and try to report it before.
+    async fn report_and_end(&mut self, now_secs: u64) -> Result<(), DaemonError> {
         // The report goes out first. Once enforcement has ended, a device whose release the server never
         // heard of looks like one that went silent.
         for attempt in 1..=FINAL_REPORT_ATTEMPTS {
-            match self.flush_events(now_secs).await {
-                Ok(_) => break,
+            match self.report_end(now_secs).await {
+                Ok(()) => break,
                 Err(err) => tracing::warn!(error = %err, attempt, "could not report the release"),
             }
             if attempt < FINAL_REPORT_ATTEMPTS {
@@ -3275,7 +3309,15 @@ impl DaemonAgent {
         self.forget_reported_release()
     }
 
-    /// End enforcement after a restart that interrupted a release, and send the reports that are still
+    /// Send the notices of a finished exit, if there is one, and then the queued events. The events go out also if the
+    /// notices do not.
+    async fn report_end(&mut self, now_secs: u64) -> Result<(), DaemonError> {
+        let exit = self.report_finished_exit(now_secs).await;
+        self.flush_events(now_secs).await?;
+        exit
+    }
+
+    /// End enforcement after a restart that interrupted a release or an exit, and send the reports that are still
     /// queued.
     ///
     /// # Errors
@@ -3289,7 +3331,7 @@ impl DaemonAgent {
             ));
         }
         self.end_enforcement()?;
-        self.flush_events(wall_unix_ts).await?;
+        self.report_end(wall_unix_ts).await?;
         self.forget_reported_release()
     }
 
@@ -3307,9 +3349,11 @@ impl DaemonAgent {
     /// Delete the saved identity once the server knows about the release. If the server did not count it, the identity
     /// is only set aside, and the log says so.
     fn forget_reported_release(&mut self) -> Result<(), DaemonError> {
-        let Some(store) = self.store.clone().filter(|_| !self.has_unsent_events()) else {
+        let is_reported = !self.has_unsent_events() && !self.has_unreported_exit();
+        let Some(store) = self.store.clone().filter(|_| is_reported) else {
             return Ok(());
         };
+        self.keep_exit_proof(&store);
         if self.release_not_counted {
             let kept = store.set_aside()?;
             // Nothing may write the state again, or the directory would seem to hold a device.
@@ -3433,6 +3477,15 @@ fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .fold(String::new(), |hex, byte| hex + &format!("{byte:02x}"))
+}
+
+/// The way to the server at `server_url` always stays open.
+fn with_host_of_server(dns_proxy: DnsProxy, server_url: &str) -> DnsProxy {
+    let url = reqwest::Url::parse(server_url).ok();
+    match url.as_ref().and_then(reqwest::Url::host_str) {
+        Some(host) => dns_proxy.with_server_host(host),
+        None => dns_proxy,
+    }
 }
 
 fn default_placeholder_policy(device_id: &str) -> PolicyBundle {

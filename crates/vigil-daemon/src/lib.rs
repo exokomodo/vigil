@@ -26,6 +26,7 @@
 //! - The socket over which a Wayland session says what is in front (`session_link`), and how it finds out (`wayland`,
 //!   `desktop_front`, `session_bus`);
 //! - Setting up a Linux computer with the file from the console (`set_up`);
+//! - The exit of a person who leaves alone, and the clock that counts it (`solo_exit`). Nobody can start one yet;
 //! - Putting back the settings of a released Linux system (`system_restore`);
 //! - What `vigil-daemon status` reports about the running daemon (`status`, `linux_status`);
 //! - Samples of the foreground app and idle state, for usage reports (`usage`);
@@ -33,6 +34,10 @@
 //! - Today's time by category, for the user's own desktop (`usage_today`);
 //! - What a policy will block after its learning week, for the user to go through with their ally (`learning_week`);
 //! - Hardened `systemd`, Polkit, and managed browser policy templates (`templates`).
+
+// The unit tests that need a server share the helpers of the integration tests, which name the crate.
+#[cfg(test)]
+extern crate self as vigil_daemon;
 
 pub mod agent;
 pub mod ally_requests;
@@ -81,6 +86,7 @@ pub mod session_bus;
 pub mod session_link;
 #[cfg(target_os = "linux")]
 pub mod set_up;
+pub mod solo_exit;
 pub mod state;
 pub mod status;
 #[cfg(target_os = "linux")]
