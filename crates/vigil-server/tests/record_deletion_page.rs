@@ -506,13 +506,16 @@ async fn an_ally_and_the_page_cannot_tell_a_hidden_hold_from_a_cancelled_deletio
         assert!(waiting["deletion_id"].take().is_string());
         let ally_waiting = h.seen_by_ally().await;
         assert_eq!(h.told(STARTED), [PRIMARY, VIEWER]);
-        h.run_until(T0 + HOUR).await;
+        // A hold from before can end the deletion at any sweep, the first one too. So none runs before the check below.
+        if matches!(end, End::Cancelled | End::OrderMeanwhile) {
+            h.run_until(T0 + HOUR).await;
+        }
         match end {
             End::Cancelled => assert_eq!(h.cancel().await, StatusCode::OK),
             End::OrderMeanwhile => {
                 order(h.now());
             }
-            _ => {}
+            End::OrderBefore | End::OwnHoldBefore => {}
         }
         // Whoever cancels is not told sooner than the sweep, which is what a hold is too.
         assert_eq!(h.to.texts().len(), 0);
