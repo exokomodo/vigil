@@ -107,7 +107,7 @@ Fill this in before you start. Nobody can reset the things marked with a star.
 | Administrator password of the user's computer | The ally, and a copy in a sealed envelope with somebody you can both reach | Without it nobody can do section 1 |
 | Password for the disk, if it is encrypted, and for the computer's own settings (BIOS) | The user knows the first one. The ally keeps the second | The computer does not start without the first |
 | Ally's signing key ★ | The ally only, in a password manager or on paper, in two places | It signs rules, approvals and releases. A lost key cannot be replaced yet ([#71](https://github.com/exokomodo/vigil/issues/71)) |
-| Ally's password for the console ★ | The ally's password manager | It cannot be changed or reset yet ([#283](https://github.com/exokomodo/vigil/issues/283)) |
+| Ally's password for the console | The ally's password manager | It opens the console. The ally can change it there, and [set a new one with the signing key](./self-hosting.md#a-moderator-forgot-their-password) if it is lost |
 | The three public keys, one for each signing key | Each owner saves their own. The ally has all three at hand for the setup | The page that makes a key shows the public key at the end. The setup of the computer asks you to compare all three |
 | Two more signing keys ★ | Two other people you trust, each with an account on the server | See below |
 | Administrator password of the server | The operator, never the user | Whoever has it can stop the alerts and read most records |
@@ -316,11 +316,12 @@ what happens to the server's records and backups.
   emulator, and there is no way to install it for daily use
   ([#576](https://github.com/exokomodo/vigil/issues/576)).
 - **The user has no way out alone** ([#29](https://github.com/exokomodo/vigil/issues/29)).
-- **No password can be changed, and no lost key replaced** ([#283](https://github.com/exokomodo/vigil/issues/283),
-  [#71](https://github.com/exokomodo/vigil/issues/71)).
+- **A lost signing key cannot be replaced** ([#71](https://github.com/exokomodo/vigil/issues/71)).
 - **There is no place on the computer** for the offline codes that the console can make.
-- **Time limits for social media and video** count no Linux app
-  ([#291](https://github.com/exokomodo/vigil/issues/291)). Limits for an app that you name do work.
+- **Time limits for social media and video** count only the [common Linux apps](./architecture/platforms.md#apps-the-daemon-recognises)
+  that Vigil knows, such as VLC and FreeTube, and no chat apps such as Discord
+  ([#291](https://github.com/exokomodo/vigil/issues/291)). They count websites only if the browser extension is connected. Limits
+  for an app that you name do work.
 - **The browser extension is in no store**, and has to be installed by hand
   ([#202](https://github.com/exokomodo/vigil/issues/202)).
 - **A computer that is set up a second time** gets a second entry. The old one stays in the console as missing. The ally
