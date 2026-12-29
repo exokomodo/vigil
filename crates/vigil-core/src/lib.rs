@@ -67,6 +67,7 @@ pub mod site_request;
 pub mod sni;
 pub mod solo_exit;
 pub mod solo_exit_count;
+pub mod solo_exit_proof;
 pub mod starter_sites;
 pub mod tcp_relay;
 pub mod unlisted_sites;
@@ -283,6 +284,7 @@ pub use solo_exit_count::{
     CONFIRM_WITHIN_SECS, DECLARE_AGAIN_SECS, ExitMoment, ExitWay, LAST_DAY_SECS, SoloExit,
     WITHOUT_SERVER_SECS,
 };
+pub use solo_exit_proof::{EnrolledDevice, ExitEvidence, FinishedExit, SoloExitProof};
 pub use starter_sites::is_starter_site;
 pub use tcp_relay::{
     FirstStep, Greeting, MAX_GREETING_BYTES, first_step, is_public, read_first_bytes,

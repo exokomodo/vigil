@@ -765,6 +765,10 @@ field EnrollResp.server_pk_b64: String
 field EnrollResp.server_time_sig_ed25519: String
 field EnrollResp.user_id: String
 field Enroller.display_name: String
+field EndedBy::Exit.exit_id: String
+field EndedBy::Release.release_id: String
+field EnrolledDevice.device_id: String
+field EnrolledDevice.server_pk_b64: String
 field EnrollmentAnswer.device_id: String
 field EnrollmentAnswer.moderator_pk_b64: String
 field EnrollmentAnswer.offline_secret_b64: String
@@ -894,6 +898,8 @@ field HoldsResp.operator_note: &'static str
 field HostAnswer.host: &'a str
 field HyprlandWindow.address: Option<String>
 field HyprlandWindow.class: Option<String>
+field Identity.device_id: String
+field Identity.server_pk_b64: String
 field InterruptStep::Known.0: InterruptPrompt
 field InterruptStep::Unknown.0: String
 field IssueOfflineChallengeRequest.device_id: String
@@ -1255,7 +1261,6 @@ field ResolveRequestResp.grant_id: Option<String>
 field ResolveRequestResp.request_id: String
 field ResolveRequestResp.status: String
 field RestoreReport.device_id: String
-field RestoreReport.release_id: String
 field RestrictedApp.app: String
 field RulesToRenew.device_id: Option<String>
 field RulesToRenew.user_id: String

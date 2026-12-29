@@ -16,7 +16,8 @@ use vigil_core::{
 };
 
 use crate::state::{
-    DaemonState, PauseState, StateError, read_release_proof, read_saved, uncounted_release,
+    DaemonState, PauseState, StateError, read_exit_proof, read_release_proof, read_saved,
+    uncounted_release,
 };
 use crate::status::saved_policy;
 use crate::usage_today::duration;
@@ -170,13 +171,18 @@ impl Device {
         if let Some(kept) = uncounted_release(state_dir) {
             return Self::NotCounted(Some(kept));
         }
-        match read_release_proof(state_dir) {
-            Ok(None) => Self::NotSetUp,
-            Ok(Some(proof)) if proof.verify().is_ok() => Self::Released,
-            Err(err) if Unreadable::from(&err) == Unreadable::NotAllowed => {
+        let release = read_release_proof(state_dir);
+        let release = release.map(|proof| proof.map(|proof| proof.verify().is_ok()));
+        // Root's record of the device is not for everybody to read. `restore-system` compares the proof with it.
+        let exit = read_exit_proof(state_dir);
+        let exit = exit.map(|proof| proof.map(|proof| proof.verify(None).is_ok()));
+        match (release, exit) {
+            (Err(err), _) | (_, Err(err)) if Unreadable::from(&err) == Unreadable::NotAllowed => {
                 Self::Unreadable(Unreadable::NotAllowed)
             }
-            Ok(Some(_)) | Err(_) => Self::InvalidRelease,
+            (Ok(None), Ok(None)) => Self::NotSetUp,
+            (Ok(Some(true)), Ok(None | Some(true))) | (Ok(None), Ok(Some(true))) => Self::Released,
+            _ => Self::InvalidRelease,
         }
     }
 }
@@ -257,7 +263,7 @@ pub enum Verdict {
     Unknown,
     /// This computer has not joined Vigil.
     NotSetUp,
-    /// The key holders released this computer.
+    /// The key holders released this computer, or its person left alone.
     Released,
 }
 

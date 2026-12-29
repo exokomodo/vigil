@@ -8,13 +8,13 @@
 use reqwest::StatusCode;
 use serde::Deserialize;
 use vigil_core::{
-    ExitMoment, ExitNotice, ExitStep, SignedExitMessage, SoloExitError, TamperEventKind,
-    TelemetryEvent, TelemetrySeverity, VerifiedHeartbeatAnswer, sign_exit_notice,
+    ExitMoment, ExitNotice, ExitStep, SignedExitMessage, SoloExitError, SoloExitProof,
+    TamperEventKind, TelemetryEvent, TelemetrySeverity, VerifiedHeartbeatAnswer, sign_exit_notice,
     verify_exit_receipt,
 };
 
 use super::{DaemonAgent, DaemonError, RELEASED_DEVICE_ANSWER, http_error};
-use crate::solo_exit::{SoloExitProof, SoloExits};
+use crate::solo_exit::SoloExits;
 use crate::state::StateStore;
 
 const NOTICE_PATH: &str = "/api/v1/solo-exit";

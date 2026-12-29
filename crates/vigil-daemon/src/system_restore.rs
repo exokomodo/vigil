@@ -1,8 +1,8 @@
-//! Puts back the settings of a Linux system after its device was released.
+//! Puts back the settings of a Linux system after its device was released, or after its person left alone.
 //!
 //! The daemon has too few rights for this, so root runs it: the systemd unit after the daemon ended, or a person
-//! with `vigil-daemon restore-system`. It does nothing without a release that the device verified, and checks that
-//! release again itself. The files it may change are fixed. One that somebody edited is left alone and reported.
+//! with `vigil-daemon restore-system`. It does nothing without a release or a finished exit that the device verified, and
+//! checks that again itself. The files it may change are fixed. One that somebody edited is left alone and reported.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
@@ -12,17 +12,18 @@ use std::process::{Command, Stdio};
 
 use serde::Serialize;
 use serde_json::Value;
-use vigil_core::{ReleaseError, ReleaseGrant};
+use vigil_core::{ExitEvidence, ReleaseError, SoloExitError};
 
+use crate::enrolled_device::{self, DEVICE_RECORD};
 use crate::extension_setup::EXTENSION_FILES;
 use crate::firewall::FirewallBackend;
-use crate::state::{StateError, holds_device, read_release_proof};
+use crate::state::{StateError, holds_device, read_exit_proof, read_release_proof};
 use crate::templates::{
     CHROMIUM_BROWSERS, EARLIER_POLKIT_RULES, FIREFOX_BROWSERS, FLATPAK_BROWSERS,
     POLKIT_RULE_TEMPLATE, SearchEngine, earlier_firefox_policies, firefox_policy,
 };
 
-/// Where every release is recorded, one JSON object in a line. Purging the package keeps it.
+/// Where every release and every exit is recorded, one JSON object in a line. Purging the package keeps it.
 pub const RELEASE_LOG: &str = "/var/log/vigil-releases.jsonl";
 
 pub(crate) const RESOLV_CONF: &str = "/etc/resolv.conf";
@@ -42,7 +43,7 @@ const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/50-vigil-lockdown.rules";
 const ENABLED_LINK: &str = "/etc/systemd/system/multi-user.target.wants/vigil-daemon.service";
 
 /// What stays without filtering anything, and how to remove it.
-const LEFTOVERS: [(&str, &str); 8] = [
+const LEFTOVERS: [(&str, &str); 9] = [
     (
         "/etc/systemd/system/vigil-daemon.service",
         "from an installation by hand; delete this file",
@@ -72,6 +73,10 @@ const LEFTOVERS: [(&str, &str); 8] = [
         "the settings of the daemon; delete them, or purge the package",
     ),
     (
+        DEVICE_RECORD,
+        "which device this computer was; delete it, or purge the package",
+    ),
+    (
         "/etc/vigil/lists.blk",
         "a category list that was copied here; delete it",
     ),
@@ -80,45 +85,175 @@ const LEFTOVERS: [(&str, &str); 8] = [
 /// Why nothing was restored.
 #[derive(Debug, thiserror::Error)]
 pub enum RestoreRefused {
-    /// The device is enrolled, or its release has not been reported.
-    #[error("{0} still holds a device. Only a release that its key holders signed ends that")]
+    /// The device is enrolled, or its end has not been reported.
+    #[error(
+        "{0} still holds a device. Only a release that its key holders signed, or an exit that was finished and reported, \
+         ends that"
+    )]
     StillEnrolled(PathBuf),
 
-    /// No release was accepted on this computer.
-    #[error("{0} has no release that the device accepted")]
+    /// Neither a release nor an exit was accepted on this computer.
+    #[error("{0} has no release that the device accepted, and no finished exit")]
     NoRelease(PathBuf),
 
-    /// What the daemon kept cannot be read.
+    /// What the daemon or root kept cannot be read.
     #[error(transparent)]
     State(#[from] StateError),
 
     /// The release does not pass the check that the daemon made.
     #[error("the release that was kept is not valid: {0}")]
     Invalid(#[from] ReleaseError),
+
+    /// The exit does not pass the check.
+    #[error("the exit that was kept is not valid: {0}")]
+    InvalidExit(SoloExitError),
+
+    /// The exit is not that of the device in root's record.
+    #[error(
+        "the exit that was kept does not belong to the device in {DEVICE_RECORD}: {0}. Only if it is certain that this \
+         record is from an earlier device, an administrator can delete it and run: vigil-daemon restore-system"
+    )]
+    NotThisDevice(SoloExitError),
+
+    /// There is a release of one device and an exit of another.
+    #[error("the release and the exit that were kept are from different devices")]
+    MixedUp,
 }
 
-/// A release that was checked here, on a computer that holds no device any more.
+/// What ended Vigil on this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum EndedBy {
+    /// Its key holders signed a release.
+    Release {
+        /// The release.
+        release_id: String,
+    },
+    /// Its person left alone.
+    Exit {
+        /// The exit.
+        exit_id: String,
+        /// What stands behind it.
+        evidence: ExitEvidence,
+        /// Whether the server signed that it has the notice of the end.
+        end_has_receipt: bool,
+    },
+}
+
+impl EndedBy {
+    /// The name and the value of the ID in [`RELEASE_LOG`].
+    fn id(&self) -> (&'static str, &str) {
+        match self {
+            Self::Release { release_id } => ("release_id", release_id),
+            Self::Exit { exit_id, .. } => ("exit_id", exit_id),
+        }
+    }
+}
+
+/// A release or a finished exit that was checked here, on a computer that holds no device any more.
 #[derive(Debug)]
-pub struct CheckedRelease {
-    grant: ReleaseGrant,
-    accepted_at: u64,
+pub struct CheckedEnd {
+    device_id: String,
+    ended_by: EndedBy,
+    ended_at: u64,
 }
 
-impl CheckedRelease {
-    /// Check the release that the daemon left in `state_dir`.
+impl CheckedEnd {
+    /// Check the release or the exit that the daemon left in `state_dir`. An exit is compared with the record of the
+    /// device below `root`. If there are both, both have to be good and for the same device, and the release counts,
+    /// because others signed it.
     ///
     /// # Errors
     ///
-    /// Returns [`RestoreRefused`] if there is a device or no valid release.
-    pub fn read(state_dir: &Path) -> Result<Self, RestoreRefused> {
+    /// Returns [`RestoreRefused`] if there is a device, or neither a valid release nor a valid exit.
+    pub fn read(state_dir: &Path, root: &Path) -> Result<Self, RestoreRefused> {
         if holds_device(state_dir) {
             return Err(RestoreRefused::StillEnrolled(state_dir.to_owned()));
         }
-        let proof = read_release_proof(state_dir)?
-            .ok_or_else(|| RestoreRefused::NoRelease(state_dir.to_owned()))?;
-        Ok(Self {
-            grant: proof.verify()?,
-            accepted_at: proof.accepted_at,
+        let release = Self::read_release(state_dir)?;
+        let exit = Self::read_exit(state_dir, root)?;
+        if let (Some(release), Some(exit)) = (&release, &exit)
+            && release.device_id != exit.device_id
+        {
+            return Err(RestoreRefused::MixedUp);
+        }
+        release
+            .or(exit)
+            .ok_or_else(|| RestoreRefused::NoRelease(state_dir.to_owned()))
+    }
+
+    fn read_release(state_dir: &Path) -> Result<Option<Self>, RestoreRefused> {
+        let Some(proof) = read_release_proof(state_dir)? else {
+            return Ok(None);
+        };
+        let grant = proof.verify()?;
+        Ok(Some(Self {
+            device_id: grant.device_id,
+            ended_by: EndedBy::Release {
+                release_id: grant.release_id,
+            },
+            ended_at: proof.accepted_at,
+        }))
+    }
+
+    fn read_exit(state_dir: &Path, root: &Path) -> Result<Option<Self>, RestoreRefused> {
+        let Some(proof) = read_exit_proof(state_dir)? else {
+            return Ok(None);
+        };
+        let known = enrolled_device::read(root)?;
+        let exit = proof.verify(None).map_err(RestoreRefused::InvalidExit)?;
+        let exit = match known {
+            None => exit,
+            Some(known) => proof
+                .verify(Some(&known))
+                .map_err(RestoreRefused::NotThisDevice)?,
+        };
+        Ok(Some(Self {
+            device_id: exit.device_id,
+            ended_by: EndedBy::Exit {
+                exit_id: exit.exit_id,
+                evidence: exit.evidence,
+                end_has_receipt: exit.end_has_receipt,
+            },
+            ended_at: exit.finished_at,
+        }))
+    }
+
+    /// What ended Vigil.
+    #[must_use]
+    pub const fn ended_by(&self) -> &EndedBy {
+        &self.ended_by
+    }
+
+    /// What is known about an exit and what is not, for whoever reads the log. `None` after a release.
+    #[must_use]
+    pub fn explanation(&self) -> Option<String> {
+        let EndedBy::Exit {
+            evidence,
+            end_has_receipt,
+            ..
+        } = &self.ended_by
+        else {
+            return None;
+        };
+        let end = if *end_has_receipt {
+            "It signed that for the end too."
+        } else {
+            "Nothing shows that it was told of the end."
+        };
+        Some(match evidence {
+            ExitEvidence::ServerConfirmed => format!(
+                "The person left alone after the wait. The server of this computer signed that it had the notices of the \
+                 start and of the last day. {end}"
+            ),
+            ExitEvidence::ServerKeyUnconfirmed => format!(
+                "Vigil's service says that the person left alone after the wait. A server signed that it had the notices of \
+                 the start and of the last day, but {DEVICE_RECORD} is missing, so only the service says that it was the \
+                 server of this computer. {end}"
+            ),
+            ExitEvidence::DeviceOnly => "Vigil's service says that the person left after 30 days without the server. \
+                 Nothing else confirms that these days had passed. The allies may not have heard of it."
+                .to_owned(),
         })
     }
 }
@@ -162,14 +297,15 @@ impl Step {
     }
 }
 
-/// What is kept about a release on this computer.
+/// What is kept about a release or an exit on this computer.
 #[derive(Debug, Serialize)]
 pub struct RestoreReport {
-    /// The device that was released.
+    /// The device that was released or left.
     pub device_id: String,
-    /// The release that its key holders signed.
-    pub release_id: String,
-    /// When the device accepted it.
+    /// What ended Vigil on it.
+    #[serde(flatten)]
+    pub ended_by: EndedBy,
+    /// When the device accepted the release, or when the person finished the exit, by the clock of the device.
     pub released_at: u64,
     /// When the settings were restored.
     pub restored_at: u64,
@@ -204,18 +340,16 @@ impl<'a> SystemRestore<'a> {
         self.root.join(path.trim_start_matches('/'))
     }
 
-    /// Whether [`RELEASE_LOG`] has `release` already. A log that cannot be read counts as one that does not.
+    /// Whether [`RELEASE_LOG`] has `end` already. A log that cannot be read counts as one that does not.
     #[must_use]
-    pub fn is_recorded(&self, release: &CheckedRelease) -> bool {
-        let log = fs::read_to_string(self.at(RELEASE_LOG)).unwrap_or_default();
-        log.lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .any(|entry| entry["release_id"] == release.grant.release_id)
+    pub fn is_recorded(&self, end: &CheckedEnd) -> bool {
+        let (name, id) = end.ended_by.id();
+        log_has(self.root, name, id)
     }
 
     /// Restore what Vigil changed. A step that fails does not hold back the others.
     #[must_use]
-    pub fn run(&self, release: &CheckedRelease, now: u64) -> RestoreReport {
+    pub fn run(&self, end: &CheckedEnd, now: u64) -> RestoreReport {
         let mut steps = vec![self.remove_firewall_table(), self.restore_resolver()];
         steps.extend(self.resolved_settings());
         steps.extend(self.remove_browser_policies());
@@ -228,9 +362,9 @@ impl<'a> SystemRestore<'a> {
                 .map(|(path, detail)| Step::new(*path, Outcome::Remains, *detail)),
         );
         RestoreReport {
-            device_id: release.grant.device_id.clone(),
-            release_id: release.grant.release_id.clone(),
-            released_at: release.accepted_at,
+            device_id: end.device_id.clone(),
+            ended_by: end.ended_by.clone(),
+            released_at: end.ended_at,
             restored_at: now,
             steps,
         }
@@ -464,6 +598,15 @@ impl<'a> SystemRestore<'a> {
         let link = self.at(ENABLED_LINK);
         exists(&link).then(|| removed(ENABLED_LINK, fs::remove_file(&link)))
     }
+}
+
+/// Whether an entry of [`RELEASE_LOG`] below `root` has `value` under `name`.
+pub(crate) fn log_has(root: &Path, name: &str, value: &str) -> bool {
+    let path = root.join(RELEASE_LOG.trim_start_matches('/'));
+    let log = fs::read_to_string(path).unwrap_or_default();
+    log.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|entry| entry[name] == value)
 }
 
 fn removed(path: &str, result: io::Result<()>) -> Step {

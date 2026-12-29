@@ -39,9 +39,9 @@ if [ ! -e "$settings" ]; then
     install -m 0600 "$share/daemon.env" "$settings"
 fi
 
-# After a release the policies were taken away, and an upgrade must not bring them back.
+# After a release or a finished exit the policies were taken away, and an upgrade must not bring them back.
 released=
-if [ -e "$state/release.json" ] && [ ! -e "$state/state.json" ]; then
+if { [ -e "$state/release.json" ] || [ -e "$state/solo-exit.json" ]; } && [ ! -e "$state/state.json" ]; then
     released=yes
 fi
 

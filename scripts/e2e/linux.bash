@@ -464,6 +464,12 @@ echo 'nameserver 192.0.2.1' >"${system}/etc/vigil/resolv.conf.before"
 printf 'nameserver 127.0.0.1\noptions edns0\n' >"${system}/etc/resolv.conf"
 vigil-daemon print-templates --kind chromium >"${system}/etc/chromium/policies/managed/vigil.json"
 vigil-daemon print-templates --kind polkit >"${system}/etc/polkit-1/rules.d/50-vigil-lockdown.rules"
+after_stop || fail "the step fails after an ordinary stop"
+device_record="${system}/etc/vigil/enrolled-device.json"
+jq --exit-status --slurpfile state state/state.json \
+  '. == ($state[0] | {device_id, server_pk_b64})' "${device_record}" >/dev/null || fail "root did not note which device this is"
+[[ $(stat -c '%a %u' "${device_record}") == "600 0" ]] || fail "others can read or change the record of the device"
+ok "root noted which device this is"
 before=$(find "${system}" -type f -exec sha256sum {} + | sort)
 unchanged() { [[ $(find "${system}" -type f -exec sha256sum {} + | sort) == "${before}" ]]; }
 after_stop || fail "the step fails after an ordinary stop"
@@ -473,11 +479,16 @@ mv state/state.json state.json
 after_stop || fail "the step fails without a device"
 ! vigil-daemon restore-system --state-dir "${work}/state" --root "${system}" 2>>restore.log ||
   fail "a lost state was taken for a release"
+echo '{}' >state/solo-exit.json
+! after_stop || fail "a damaged proof of an exit was passed over"
+! vigil-daemon restore-system --state-dir "${work}/state" --root "${system}" 2>>restore.log ||
+  fail "a damaged proof of an exit restored something"
+rm state/solo-exit.json
 mv state.json state/state.json
 unchanged || fail "the settings of the system changed without a release"
 [[ -L ${enabled} ]] || fail "the service would not start at the next boot, without a release"
 direct_dns_is_blocked unreleased || fail "the rules were removed without a release"
-ok "neither a stop nor a lost state restores anything"
+ok "neither a stop, nor a lost state, nor a damaged proof of an exit restores anything"
 
 step "Release the device and restore the system"
 start_daemon

@@ -105,6 +105,18 @@ pub enum SoloExitError {
     #[error("the saved exit does not fit together")]
     Damaged,
 
+    /// The proof of a finished exit names another server key than the one that is known for the device.
+    #[error("the receipts are from another server than the one of this device")]
+    AnotherServer,
+
+    /// The notices are not those of an exit that was finished.
+    #[error("the exit was not finished")]
+    NotFinished,
+
+    /// The receipts do not show what the proof says about how the person left.
+    #[error("the receipts do not fit how the person left")]
+    WayNotProven,
+
     /// The exit cannot be confirmed yet.
     #[error("the exit cannot be confirmed yet")]
     TooEarly,
@@ -361,6 +373,40 @@ pub(crate) fn check_receipt_covers(
         return Err(SoloExitError::AnotherNotice);
     }
     Ok(())
+}
+
+/// Check that `notices`, oldest first, are the steps of one exit of one device, each naming the one before it. Returns the
+/// last one.
+///
+/// # Errors
+///
+/// Returns [`SoloExitError::InvalidMessage`] if the content of a notice is not allowed, and [`SoloExitError::Damaged`] if
+/// the notices do not follow each other or there is none.
+pub(crate) fn check_chain<'a>(
+    notices: impl IntoIterator<Item = &'a ExitNotice>,
+) -> Result<&'a ExitNotice, SoloExitError> {
+    let mut notices = notices.into_iter();
+    let mut previous = notices.next().ok_or(SoloExitError::Damaged)?;
+    previous.check()?;
+    if previous.step != ExitStep::Declared {
+        return Err(SoloExitError::Damaged);
+    }
+    for notice in notices {
+        notice.check()?;
+        let expected = ExitNotice {
+            step: notice.step,
+            device_unix_ts: notice.device_unix_ts,
+            previous_sha256: Some(previous.sha256()?),
+            ..previous.clone()
+        };
+        let may_follow = previous.step.is_running()
+            && (notice.step != ExitStep::LastDay || previous.step == ExitStep::Declared);
+        if *notice != expected || !may_follow {
+            return Err(SoloExitError::Damaged);
+        }
+        previous = notice;
+    }
+    Ok(previous)
 }
 
 /// A new random [`ExitNotice::exit_id`].

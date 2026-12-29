@@ -23,10 +23,10 @@ _after_removal() (
 @POSTRM@
 )
 
-# After a release the daemon took the policies away. The upgrade has just brought them back.
+# After a release or a finished exit the daemon took the policies away. The upgrade has just brought them back.
 _take_released_policies_away() {
   local policy sum
-  [[ -e ${_state}/release.json && ! -e ${_state}/state.json ]] || return 0
+  [[ -e ${_state}/release.json || -e ${_state}/solo-exit.json ]] && [[ ! -e ${_state}/state.json ]] || return 0
   for policy in ${_chromium_policies}; do
     [[ -f ${policy} && ! -L ${policy} ]] || continue
     sum=$(sha256sum <"${policy}")
@@ -60,8 +60,8 @@ post_remove() {
   done
   # There is no purge. What Debian's does would only repeat here that the device stays.
   [[ ! -e ${_state}/state.json ]] || return 0
-  # Somebody filled the settings in for a device that is still to come. After a release they are of no more use.
-  if [[ -f ${_settings} && ! -e ${_state}/release.json ]] && ! echo "@SETTINGS_SHA256@  ${_settings}" | sha256sum --check --status; then
+  # Somebody filled the settings in for a device that is still to come. After a release or an exit they are of no more use.
+  if [[ -f ${_settings} && ! -e ${_state}/release.json && ! -e ${_state}/solo-exit.json ]] && ! echo "@SETTINGS_SHA256@  ${_settings}" | sha256sum --check --status; then
     mv -f "${_settings}" "${_settings}@KEPT@"
     echo "vigil-daemon: ${_settings} was changed and is now ${_settings}@KEPT@" >&2
   fi
