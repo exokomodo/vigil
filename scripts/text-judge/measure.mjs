@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 
-import { fileOf, loadSamples } from "./samples.mjs";
+import { fileOf, loadSamples, wordCount } from "./samples.mjs";
 import { loadWebsites } from "./websites.mjs";
 
 /** `confidence_threshold` of a policy that says nothing else, in percent. */
@@ -64,7 +64,6 @@ const verdicts = everything.map((sample) => {
 });
 fs.writeFileSync(path.join(folder, "verdicts.json"), JSON.stringify(Object.fromEntries(verdicts)));
 // Pages that only point to another one, and others that are too short to be judged, would make the numbers look better.
-const wordCount = ({ title, headings, text }) => `${title} ${headings} ${text}`.match(/[\p{Alphabetic}\p{N}]+/gu)?.length ?? 0;
 const samples = everything.filter(({ use, page }) => use === set && wordCount(page) >= RULES.min_words);
 table(`Encyclopedia and news, the pages to ${set}`, samples, ({ wiki, revision }) => `https://${wiki}/?oldid=${revision}`);
 

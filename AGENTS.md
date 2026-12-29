@@ -144,7 +144,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | --- | --- |
 | Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests, `test/unit/desktop`, `test/unit/licenses` and `test/e2e/linux` |
 | Rust Tests (macOS), Rust Tests (Windows) | The same unit, documentation and integration tests |
-| Browser WebExtension Tests | `test/unit/browser-ext` and `test/e2e/browser-ext` |
+| Browser WebExtension Tests | `test/unit/browser-ext`, `test/e2e/browser-ext` and `test/e2e/text-judge` |
 | Browser With Daemon And Server | `test/e2e/browser-daemon` |
 | TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `test/unit/web` and `check/browser-ext/package` |
 | Spelling & Markdown | `check/spelling` and `check/markdown` |

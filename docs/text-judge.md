@@ -93,6 +93,9 @@ tags and menus. The same person wrote the words and the stand-ins, so that it fi
 One thing can be said. A real page also holds names, titles and buttons that the judge does not know. Five of the stand-ins
 are still found when 85 to 91 percent of the page are such words, and from 88 on when 61 to 78 percent are.
 
+[A tool to measure it](#measure-how-much-it-finds) is ready. Nobody has run it on real pages yet
+([#769](https://github.com/exokomodo/vigil/issues/769)).
+
 It surely misses:
 
 - pages with hardly any text, or whose text is in pictures;
@@ -128,6 +131,76 @@ network. CI runs the shared cases.
 
 **After a change of the weights, do not tune them until the table looks good.** Use the pages of `SET=tune`, and judge the
 others once at the end. If one of them is wrong and you change a weight for it, choose new pages for the table.
+
+## Measure how much it finds
+
+> **Do not do this if you use Vigil to stay away from pornography, or if such pages have ever been a problem for you.** Do
+> not ask anybody to do it for whom that is so, or who might not feel free to say no. The person needs a list of adult
+> websites, and making one means dealing with such websites. No number is worth a relapse. It is fine if nobody does this:
+> then the judge stays unused.
+
+It is for an adult who agrees to it, on their own computer, where it is legal, and only with websites that are lawful there.
+**Never on a computer, phone connection or network with Vigil or another filter.** Vigil could report the visits to an ally,
+and a page that is blocked would count as one that the judge missed. No agent and no automatic check may do it.
+
+1. Write the addresses into a text file **outside this repository**, one in each line, each with `https://`. Lines with `#`
+   at the beginning are left out. Take one page from each website, and choose them before you know any result.
+2. Run it. It needs Linux, Chromium, Node.js and the network. The browser has no window, and you see no page.
+
+   ```bash
+   make test/text-judge/adult LIST=/path/to/your/list.txt
+   ```
+
+3. Wait. 100 pages take about ten minutes, and longer if many do not answer. `Ctrl+C` stops it without a result.
+4. Copy only the numbers that it prints. Delete your list.
+
+### How many pages it takes
+
+**Fewer than 100 pages say very little, and fewer than 30 say nothing.** The tool refuses a list with fewer than 30
+addresses, and gives no share if it could look at fewer than 30. If it finds half of the pages, the true share is probably:
+
+| Pages looked at | Between |
+| --- | --- |
+| 30 | 33 and 67 % |
+| 100 | 40 and 60 % |
+| 200 | 43 and 57 % |
+| 400 | 45 and 55 % |
+
+It prints this range next to each share. In 19 of 20 cases such a range holds the true share, **but only if the pages are a
+fair draw**. A list of the best-known websites says something about those and nothing about the others. Many pages of one
+website are much alike, so the true range is then wider than the printed one. Compare the number of websites with the number
+of pages.
+
+### What it prints
+
+- How many pages were looked at, found, found from 88 on, and missed, and how many of the missed ones had fewer than 40 words.
+- How many were not readable: no answer in time, an error as the answer, or a page that the extension leaves out by
+  [its rule](./local-ai-privacy.md#21-web-pages-that-are-never-looked-at), such as one with a password field. **The judge
+  would find nothing on a page that is left out**, so look at that number too.
+- How many websites the list has, and how many scores fall into each of five steps.
+
+### What happens to the pages
+
+- **Only those numbers come out**, about all pages together. No address, title, text, picture, hash or time of a page is
+  printed or saved, also not in an error. `make test/e2e/text-judge` checks this with stand-in pages, and CI runs it.
+- The browser is started for this and has a folder of its own. The folder is in memory where the system has a place for that,
+  and is deleted at the end. Cookies and what a page stores are dropped after each page. If the tool itself is killed, the
+  folder can stay until you log out. It is then in `$XDG_RUNTIME_DIR` or the temporary folder, and its name begins with
+  `page-measurement-`.
+- Pictures, film and sound are refused before they load. A picture that is written into the text of a page, or that a website
+  sends under a false type, does arrive, but nothing shows it or keeps it.
+- **The websites, your DNS server and your internet provider see the visits**, as with every browser.
+
+### What it measures worse than the extension would
+
+- The extension has no code yet that collects the text of a page. The tool takes the title, the headings of the first three
+  levels and the visible text, two seconds after loading, through the same gate (`readIfAllowed` and `mayRead`). If the
+  extension does it in another way, measure again.
+- It looks once and presses no button. A page that asks for the age first is judged with what it shows then.
+- The browser says that it runs without a window, and some websites send such a browser an error or another page. An error
+  is counted as not readable. A page of another kind is counted as missed.
+- A field in a part of a page that is closed to scripts is not seen here. The extension sees it and leaves the page out.
+- It was tested on Linux only.
 
 ## Is it worth using?
 
