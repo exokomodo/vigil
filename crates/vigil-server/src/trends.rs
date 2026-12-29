@@ -19,6 +19,7 @@ use vigil_core::usage::{USAGE_BUCKET_SECS, local_day};
 use crate::AppState;
 use crate::api::{ApiError, authenticate_this_user, enforce_user_rate_limit};
 use crate::block_suggestions::{BODY_LIMIT, read};
+use crate::db::KeptData;
 use crate::rate_limit::RateLimit;
 use crate::time_use::DayTotals;
 
@@ -350,7 +351,12 @@ async fn user_trends(
     authenticate_this_user(&state, &headers, &user_id)?;
     enforce_user_rate_limit(&state, "trends", &user_id, TRENDS_LIMIT)?;
     let now = state.clock.now_unix_ts();
-    let oldest_kept = local_day(now, 0) - i64::from(state.usage_retention_days);
+    let days = state
+        .days_kept(KeptData::TimeInApps)?
+        .unwrap_or(state.usage_retention_days);
+    let oldest_kept = state
+        .db
+        .oldest_usage_day(&user_id, local_day(now, 0) - i64::from(days))?;
     let trends = state.db.trends(&user_id, oldest_kept, now)?;
     let dates = serde_json::json!({
         "from": trends.weeks.last().map(|week| &week.from),

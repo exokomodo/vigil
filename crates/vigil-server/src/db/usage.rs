@@ -12,8 +12,10 @@ use vigil_core::{
 };
 
 use super::holds::EndedRows;
+use super::kept_times::EntryKind;
 use super::{Database, DbError, WriteTransaction, from_i64, to_i64};
 use crate::cross_check::CrossCheckFinding;
+use crate::end_dates::SECS_PER_DAY;
 use crate::gaps::SilenceSummary;
 use crate::pauses::PauseSummary;
 use crate::time_use::{BASELINE_DAYS, last_full_week_end, outlier_lines, usual_seconds};
@@ -698,6 +700,8 @@ impl Database {
     pub fn delete_usage_before(&self, oldest_day: i64, now: u64) -> Result<usize, DbError> {
         const ENDED: &str = "day < ?1";
         self.in_transaction(|tx| {
+            // An earlier version did not note for whom it deleted time. Now nothing older is left of anybody.
+            let mut people = tx.people_without_date(EntryKind::TimeInApps)?;
             let mut ended = 0;
             for (table, person) in [
                 (
@@ -713,12 +717,18 @@ impl Database {
                     "(SELECT d.user_id FROM devices d WHERE d.id = usage_events.device_id)",
                 ),
             ] {
-                tx.keep_held_rows(&EndedRows::of(table, person, ENDED), oldest_day, now)?;
+                people.extend(tx.keep_held_rows(
+                    &EndedRows::of(table, person, ENDED),
+                    oldest_day,
+                    now,
+                )?);
                 ended += tx.0.execute(
                     &format!("DELETE FROM {table} WHERE {ENDED}"),
                     params![oldest_day],
                 )?;
             }
+            let before = u64::try_from(oldest_day).unwrap_or(0) * SECS_PER_DAY;
+            tx.note_deleted(&people, EntryKind::TimeInApps, before)?;
             Ok(ended)
         })
     }

@@ -18,7 +18,7 @@ pub(super) const HEARTBEAT_BEFORE_EVENT: &str = "WHERE h.device_id = e.device_id
     ORDER BY h.seq DESC LIMIT 1";
 
 /// Longest pause that an offline code gives.
-const LONGEST_OFFLINE_PAUSE_SECS: u64 = 86_400;
+pub(super) const LONGEST_OFFLINE_PAUSE_SECS: u64 = 86_400;
 
 /// What applied to the devices of a user, and which grants and codes could not be read.
 #[derive(Default)]

@@ -3,6 +3,7 @@
 
 import { type BlockChoice, askFirstHtml, choiceWithId, knownChoices } from "./block-choices.js";
 import { button, textEl } from "./elements.js";
+import { deletedEntriesHtml, emptyListText, type EntriesDeleted } from "./end-dates.js";
 import { reportFailure } from "./failure-messages.js";
 import { canModeratorAct, escapeHtml, timeHtml } from "./readable.js";
 
@@ -82,10 +83,11 @@ function rowHtml(suggestion: BlockSuggestion): string {
     </div>`;
 }
 
-export function ownSuggestionsHtml(suggestions: BlockSuggestion[]): string {
-  return suggestions.length === 0
-    ? `<p class="muted">You have not suggested anything yet.</p>`
-    : suggestions.map(rowHtml).join("");
+export function ownSuggestionsHtml(suggestions: BlockSuggestion[], deleted?: EntriesDeleted): string {
+  const ended = deletedEntriesHtml("suggestions", deleted);
+  if (suggestions.length > 0) return suggestions.map(rowHtml).join("") + ended;
+  const text = emptyListText("You have not suggested anything yet.", [deleted?.suggestions]);
+  return `<p class="muted">${escapeHtml(text)}</p>${ended}`;
 }
 
 export function choiceOptionsHtml(choices: BlockChoice[]): string {
@@ -263,6 +265,7 @@ export function setupOwnSuggestions(page: SuggestConsole) {
   const result = find<HTMLParagraphElement>("user-suggest-result");
   const list = find<HTMLDivElement>("user-suggestions-list");
   let userId: string | null = null;
+  let entriesDeleted: EntriesDeleted | undefined;
   let latestLoad = 0;
   choice.addEventListener("change", showAskFirst);
 
@@ -271,8 +274,9 @@ export function setupOwnSuggestions(page: SuggestConsole) {
     askFirst.innerHTML = chosen ? askFirstHtml(chosen) : "";
   }
 
-  async function show(shownUser: string): Promise<void> {
+  async function show(shownUser: string, deleted?: EntriesDeleted): Promise<void> {
     const thisLoad = ++latestLoad;
+    entriesDeleted = deleted;
     userId = shownUser;
     const previous = choice.value;
     const choices = knownChoices();
@@ -283,7 +287,7 @@ export function setupOwnSuggestions(page: SuggestConsole) {
     list.innerHTML = `<p class="muted">Loading your suggestions…</p>`;
     try {
       const suggestions = await page.request<BlockSuggestion[]>(userPath(shownUser));
-      if (thisLoad === latestLoad) list.innerHTML = ownSuggestionsHtml(suggestions);
+      if (thisLoad === latestLoad) list.innerHTML = ownSuggestionsHtml(suggestions, deleted);
     } catch (err) {
       if (thisLoad !== latestLoad) return;
       list.innerHTML = `<p class="muted">${escapeHtml(reportFailure("load_own_suggestions", err))}</p>`;
@@ -314,7 +318,7 @@ export function setupOwnSuggestions(page: SuggestConsole) {
     result.hidden = false;
     if (!answer.sent) return;
     form.reset();
-    await show(sender);
+    await show(sender, entriesDeleted);
   }
 
   return { form, show, showUnavailable, clear, submit };
@@ -325,7 +329,7 @@ export function setupSuggestionAnswers(page: SuggestConsole) {
   const list = find<HTMLDivElement>("suggestions-list");
   let latestLoad = 0;
 
-  async function show(people: Person[]): Promise<void> {
+  async function show(people: Person[], deleted?: EntriesDeleted[]): Promise<void> {
     const thisLoad = ++latestLoad;
     if (people.length === 0) {
       list.innerHTML = `<p class="muted">No assigned protected users yet.</p>`;
@@ -348,7 +352,7 @@ export function setupSuggestionAnswers(page: SuggestConsole) {
       const open = suggestions.filter(({ status }) => status === "open");
       const answered = suggestions.filter(({ status }) => status !== "open");
       const parts: HTMLElement[] = open.map((suggestion) =>
-        openRow(suggestion, person, () => void show(people))
+        openRow(suggestion, person, () => void show(people, deleted))
       );
       if (open.length === 0) parts.push(textEl("p", "No suggestion waits for an answer.", "muted"));
       if (answered.length > 0) {
@@ -356,6 +360,9 @@ export function setupSuggestionAnswers(page: SuggestConsole) {
         earlier.innerHTML = `<summary>Answered earlier (${answered.length})</summary>${answered.map(rowHtml).join("")}`;
         parts.push(earlier);
       }
+      const ended = document.createElement("div");
+      ended.innerHTML = deletedEntriesHtml("suggestions", deleted?.find(({ user_id }) => user_id === person.id));
+      parts.push(ended);
       return personSection(person, parts);
     }
   }

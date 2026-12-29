@@ -898,3 +898,36 @@ fn deleting_the_account_of_an_ally_removes_no_entry() {
     let summary = server.accepted(&held);
     assert_eq!(summary["removed_entries"], 0);
 }
+
+#[test]
+fn entries_whose_time_was_over_are_accepted_and_hide_no_other_removal() {
+    let server = Server::with_entries();
+    let early = server.checkpoint(T0);
+    let year_later = LATER + 365 * 86_400;
+    server
+        .db
+        .append_audit_log("user", SAM, "USER_LOGOUT", None, &json!({}), year_later)
+        .expect("entry of today");
+    assert!(
+        server
+            .db
+            .delete_entries_before(LATER, &server.keypair, year_later)
+            .expect("end")
+    );
+    let late = server
+        .db
+        .latest_log_checkpoint()
+        .expect("read")
+        .expect("signed with the list");
+    for (held, covered) in [(&early, false), (&late, true)] {
+        let summary = server.accepted(held);
+        // The last event stays: the device never sent a heartbeat, and it shows that something arrived from it.
+        assert_eq!(summary["removed_entries"], 5);
+        assert_eq!(summary["deletions"][0]["started_by"], "schedule");
+        assert_eq!(summary["deletions"][0]["covered_by_checkpoint"], covered);
+    }
+    server.take_out(&[7]);
+    for held in [&early, &late] {
+        server.refused(held, "entry 7 was removed, and no deletion lists it");
+    }
+}

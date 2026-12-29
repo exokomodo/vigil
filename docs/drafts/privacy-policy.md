@@ -42,23 +42,27 @@ nothing of it. It is not built, and it will not cover everything. This page has 
 | Your devices: a name, the system, when each was set up and last heard from, how well it is protected | No end date |
 | A report about every 15 minutes, or as often as the rules say: how the protection is doing, and how many lookups were made and blocked. It does not have the names that were looked up | [90] days. The latest one of each device stays, and the one before each use of an offline code |
 | Silent periods, with start and end | No end date. Vigil refuses to change or delete them |
-| Events, such as a changed setting or a lookup of a blocked VPN or DNS service, with the name of that service. With some rules also which blocked app was open, how often and when | No end date |
+| Events, such as a changed setting or a lookup of a blocked VPN or DNS service, with the name of that service. With some rules also which blocked app was open, how often and when | [One year]. The latest report about how each thing on a device stands stays, and so do uses of an offline code during a silent period |
 | Browsers from a fixed list that are installed without Vigil's settings | No end date |
 | Time in each app by the hour, by the name of the app. Known banking and health apps and password managers only by their kind | [90] days |
 | Reached time limits, with the app or kind | [90] days |
 | Goals that you set for your time in apps. No page shows them to your allies, but one who signs in as you, or who runs the server, can see them | Until you change or remove them |
-| Your check-ins, with mood and note | No end date |
-| What you asked for, such as a website or an app, with your reason and the answer | No end date |
-| Your suggestions of what to block, with notes and answers | No end date |
+| Your check-ins, with mood and note | [One year] |
+| What you asked for, such as a website or an app, with your reason and the answer | [One year] after the answer |
+| Your suggestions of what to block, with notes and answers | [One year] after the answer |
 | All versions of your rules. They say what is blocked for you, and that can say something about your health or your sex life | No end date |
 | Weekly reviews by your allies, with their private notes. You are not told of these notes | No end date |
 | Your sign-ins, the codes for them, and the codes that set up a device | 30 days after they ended or were used |
-| A log of who did what, such as signing in or opening your record. The entry for a check-in says that there was one, and not your mood. [Only if this server ran an earlier version: older entries can still have the mood that you chose, and stay as they are.] | No end date |
+| A log of who did what, such as signing in or opening your record. The entry for a check-in says that there was one, and not your mood. [Only if this server ran an earlier version: older entries can still have the mood that you chose, and stay as they are.] | [One year]. Entries about releasing a device, who your allies are, end dates, holds and deletions have no end date |
 
 [If Apple devices are managed through this server: commands to the device and its answers, which can hold the list of installed
 apps. No end date.]
 
 "No end date" means that Vigil never deletes it by itself.
+
+Whoever runs the server can change these times for everybody. A shorter time applies after 14 days at the earliest, and your page and your allies' page say so. Your allies
+also get a message if they switched alerts on, and you get an email if [the server can send any and has your address]. Your page says for each list
+before which day older entries were deleted.
 
 **A hold stops every deletion.** An ally can set one for 90 days and renew it twice, and you and all your allies see that. You can set one yourself, and
 your allies are not told. Whoever runs the server can set one because of a court case. Until 30 days after the last hold ended, data

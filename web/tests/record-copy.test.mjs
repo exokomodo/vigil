@@ -123,7 +123,10 @@ test("deleted times have their dates, and an unknown one is unknown", () => {
     { what: "heartbeats", device_id: "dev_1", is_known: true, before_at: T0 },
     { what: "heartbeats", device_id: "dev_2", is_known: false, before_at: null },
     { what: "heartbeats", device_id: "dev_3", is_known: true, before_at: null },
-    { what: "time_in_apps", before_day: "2026-09-21" },
+    { what: "time_in_apps", is_known: true, before_day: "2026-09-21" },
+    { what: "events", is_known: true, before_at: T0 },
+    { what: "check_ins", is_known: false, before_at: null },
+    { what: "log_entries", is_known: true, before_at: null },
     { what: "sign_ins", before_at: T0 },
     { what: "use_times", before_at: T0 },
   ]);
@@ -132,6 +135,11 @@ test("deleted times have their dates, and an unknown one is unknown", () => {
   assert.match(page, /Heartbeats of Device 2: it is unknown whether/);
   assert.match(page, /Heartbeats of Device 3: none were deleted/);
   assert.match(page, /days before 2026-09-21/);
+  assert.match(page, /Events from before 20 Dec 2026, 08:00:00 are not in this copy/);
+  assert.match(page, /Check-ins: it is unknown whether/);
+  assert.match(page, /Entries of the log: none were deleted/);
+  const unknown = part("deleted_on_schedule", [{ what: "time_in_apps", is_known: false, before_day: null }]);
+  assert.match(copyPage(copyOf([unknown]), FORMAT), /Time in apps: it is unknown whether/);
   assert.match(page, /exact times.*before 20 Dec 2026, 08:00:00, were deleted.*The day is still in this copy/);
   assert.doesNotMatch(page, /Something else was deleted/);
 });

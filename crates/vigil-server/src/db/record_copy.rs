@@ -812,6 +812,7 @@ pub const LEFT_OUT: &[LeftOut] = &[
             "fetched_list_texts.*",
             "fetched_lists.*",
             "heartbeats.id",
+            "kept_times.*",
             "list_source_failures.*",
             "list_sources.*",
             "list_texts.*",
@@ -989,8 +990,8 @@ impl Database {
         Ok(Some(page))
     }
 
-    /// What of the record was deleted because of its age: the heartbeats of each device, time in apps from days before
-    /// `oldest_usage_day`, sign-ins that ended before `credentials_cutoff`, and the times of uses that ended before
+    /// What of the record was deleted because of its age: the heartbeats of each device, entries of each kind,
+    /// time in apps, sign-ins that ended before `credentials_cutoff`, and the times of uses that ended before
     /// `use_times_cutoff`.
     ///
     /// It says the same whether or not a hold keeps the rows.
@@ -1002,10 +1003,10 @@ impl Database {
     pub fn deleted_from_record(
         &self,
         user_id: &str,
-        oldest_usage_day: i64,
         credentials_cutoff: u64,
         use_times_cutoff: u64,
     ) -> Result<CopyPage, DbError> {
+        let deleted = self.entries_deleted(user_id)?;
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
             "SELECT d.id, x.device_id IS NOT NULL, x.deleted_before
@@ -1023,8 +1024,29 @@ impl Database {
                 }))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        let day = format_day(&conn, oldest_usage_day)?;
-        rows.push(json!({ "what": "time_in_apps", "before_day": day }));
+        for (what, deleted) in [
+            ("events", deleted.events),
+            ("check_ins", deleted.check_ins),
+            ("access_requests", deleted.access_requests),
+            ("suggestions", deleted.suggestions),
+            ("log_entries", deleted.log_entries),
+        ] {
+            rows.push(json!({
+                "what": what,
+                "is_known": deleted.is_some(),
+                "before_at": deleted.and_then(|deleted| deleted.before),
+            }));
+        }
+        let usage = deleted.time_in_apps;
+        let day = usage
+            .and_then(|deleted| deleted.before)
+            .map(|before| format_day(&conn, to_i64(before / 86_400)))
+            .transpose()?;
+        rows.push(json!({
+            "what": "time_in_apps",
+            "is_known": usage.is_some(),
+            "before_day": day,
+        }));
         rows.push(json!({ "what": "sign_ins", "before_at": credentials_cutoff }));
         rows.push(json!({ "what": "use_times", "before_at": use_times_cutoff }));
         let fields = |row| match row {
@@ -1145,6 +1167,8 @@ mod tests {
                 "solo_exits.exit_id",
                 "solo_exit_notices.id",
                 "heartbeat_deletions.deleted_before",
+                "entry_deletions.kind",
+                "entry_deletions.deleted_before",
             ]
             .contains(&column)
     }

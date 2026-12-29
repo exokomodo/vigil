@@ -5,6 +5,8 @@
 //! `kept_rows`. So it is gone from every list, view and calculation at the same moment as without a hold, and nobody
 //! can tell from them that there is one.
 
+use std::collections::BTreeSet;
+
 use rusqlite::{OptionalExtension as _, Row, Transaction, params};
 
 use super::usage::format_day;
@@ -148,8 +150,21 @@ impl WriteTransaction<'_> {
         Ok(!is_held)
     }
 
+    /// The columns of a table with their names, for `json_object`.
+    pub(super) fn columns_as_json(&self, table: &str) -> Result<String, DbError> {
+        Ok(self
+            .0
+            .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?
+            .query_map([table], |r| {
+                let name: String = r.get(0)?;
+                Ok(format!("'{name}', {table}.{name}"))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+            .join(", "))
+    }
+
     /// Copy those of `rows` that a hold keeps to `kept_rows`. The caller then takes all of `rows` out of their table, in
-    /// the same transaction.
+    /// the same transaction. Returns everybody whom `rows` are about, with and without a hold.
     ///
     /// # Errors
     ///
@@ -160,7 +175,7 @@ impl WriteTransaction<'_> {
         rows: &EndedRows<'_>,
         cutoff: i64,
         now: u64,
-    ) -> Result<(), DbError> {
+    ) -> Result<BTreeSet<String>, DbError> {
         let EndedRows {
             from,
             table,
@@ -173,20 +188,12 @@ impl WriteTransaction<'_> {
                 "SELECT DISTINCT {person} FROM {from} WHERE {condition}"
             ))?
             .query_map([cutoff], |r| r.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
-        for user_id in people {
-            if self.may_delete_data_of(&user_id, now)? {
+            .collect::<Result<BTreeSet<String>, _>>()?;
+        for user_id in &people {
+            if self.may_delete_data_of(user_id, now)? {
                 continue;
             }
-            let columns = self
-                .0
-                .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?
-                .query_map([table], |r| {
-                    let name: String = r.get(0)?;
-                    Ok(format!("'{name}', {table}.{name}"))
-                })?
-                .collect::<Result<Vec<_>, _>>()?
-                .join(", ");
+            let columns = self.columns_as_json(table)?;
             self.0.execute(
                 &format!(
                     "INSERT INTO kept_rows (user_id, source, row_json, kept_at)
@@ -196,7 +203,7 @@ impl WriteTransaction<'_> {
                 params![cutoff, user_id, to_i64(now)],
             )?;
         }
-        Ok(())
+        Ok(people)
     }
 
     /// Store a new hold. `code` opens a hold of the person.

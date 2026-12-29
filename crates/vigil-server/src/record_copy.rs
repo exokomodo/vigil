@@ -11,7 +11,6 @@ use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use vigil_core::usage::local_day;
 
 use crate::AppState;
 use crate::api::{ApiError, authenticate_this_user, enforce_user_rate_limit};
@@ -107,11 +106,9 @@ async fn copy_page(
         ));
     }
     let page = if part == DELETED {
-        let oldest_usage_day = local_day(now, 0) - i64::from(state.usage_retention_days);
         let kept_secs = u64::from(ENDED_CREDENTIAL_DAYS) * SECS_PER_DAY;
         state.db.deleted_from_record(
             &user_id,
-            oldest_usage_day,
             now.saturating_sub(kept_secs),
             now.saturating_sub(SECS_PER_DAY),
         )?

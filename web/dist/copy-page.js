@@ -195,6 +195,14 @@ function partHtml(part, device, format) {
 ${about === undefined ? "" : `<p class="small">${escapeHtml(about)}</p>`}
 ${incompleteHtml(part)}${body}</section>`;
 }
+/** The kinds of entries that end, and which of them stay. */
+const ENTRIES = {
+    events: ["Events", ", except for a few that still matter"],
+    check_ins: ["Check-ins", ""],
+    access_requests: ["Requests for access", ", except for those that were still open"],
+    suggestions: ["Suggestions of what to block", ", except for those that were still open"],
+    log_entries: ["Entries of the log", ", except for those about releases, allies, end dates, holds and deletions"],
+};
 const UNLESS_KEPT = "They were deleted on schedule, unless a hold or a law keeps them.";
 function deletedLine(row, device, format) {
     const before = typeof row.before_at === "number" ? localTime(row.before_at, format) : undefined;
@@ -206,8 +214,20 @@ function deletedLine(row, device, format) {
             return `Heartbeats of ${name}: none were deleted because of their age.`;
         return `Heartbeats of ${name} from before ${before} are not in this copy, except for a few that are still needed. ${UNLESS_KEPT}`;
     }
-    if (row.what === "time_in_apps" && typeof row.before_day === "string") {
-        return `Time in apps from days before ${row.before_day} is not in this copy, if there was any. It was deleted on schedule, unless a hold or a law keeps it. Whether later days were deleted under an earlier setting of the server is not known.`;
+    if (row.what === "time_in_apps") {
+        if (row.is_known !== true)
+            return "Time in apps: it is unknown whether older days were deleted.";
+        if (typeof row.before_day !== "string")
+            return "Time in apps: none was deleted because of its age.";
+        return `Time in apps from days before ${row.before_day} is not in this copy, if there was any. It was deleted on schedule, unless a hold or a law keeps it.`;
+    }
+    if (typeof row.what === "string" && Object.hasOwn(ENTRIES, row.what)) {
+        const [name, some] = ENTRIES[row.what];
+        if (row.is_known !== true)
+            return `${name}: it is unknown whether older ones were deleted.`;
+        if (before === undefined)
+            return `${name}: none were deleted because of their age.`;
+        return `${name} from before ${before} are not in this copy${some}. ${UNLESS_KEPT}`;
     }
     if (row.what === "sign_ins" && before !== undefined) {
         return `Sign-ins and codes that ended before ${before} were deleted on schedule, unless a hold or a law keeps them. The log still says when you signed in.`;

@@ -35,7 +35,17 @@ import { type DeviceEnroller, enrollerHtml, setUpHtml } from "./device-enroller.
 import { setupLimitsEditor } from "./limits-editor.js";
 import { setupExitWaitEditor } from "./exit-wait-editor.js";
 import { setupPromptsEditor } from "./prompts-editor.js";
-import { deletedHeartbeatsHtml, type DeletedHeartbeats } from "./end-dates.js";
+import {
+  deletedEntriesHtml,
+  deletedHeartbeatsHtml,
+  type DeletedHeartbeats,
+  deletedOfAllHtml,
+  emptyListText,
+  type EntriesDeleted,
+  type KeptTime,
+  keptTimesHtml,
+  shorterTimesHtml,
+} from "./end-dates.js";
 import { setupExcludedSites, setupSiteForm } from "./excluded-sites.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
@@ -257,6 +267,9 @@ interface DashboardResponse {
   recent_events: EventSummary[];
   events_not_shown: number;
   severe_events_not_shown: number;
+  // Both are missing from a server that does not know them.
+  kept_times?: KeptTime[];
+  entries_deleted?: EntriesDeleted[];
   triage?: TriageItem[];
   digests?: AccountabilityDigest[];
   sign_in_changes?: ModeratorSignInChange[];
@@ -280,6 +293,9 @@ interface UserPortalSummary {
   active_policy_version: number | null;
   active_policy_summary: unknown;
   recent_requests: AnsweredRequest[];
+  // Both are missing from a server that does not know them.
+  kept_times?: KeptTime[];
+  entries_deleted?: EntriesDeleted;
   clean_streak_days?: number | null;
   protection_score?: number | null;
   window?: WindowSummary;
@@ -312,6 +328,7 @@ let signedInUserId: string | null = null;
 let latestUserLoad = 0;
 let moderatorUsers: UserSummaryItem[] = [];
 let moderatorDevices: DeviceSummary[] = [];
+let moderatorEntriesDeleted: EntriesDeleted[] | undefined;
 
 type View = "mod" | "user";
 const VIEWS: readonly View[] = ["mod", "user"];
@@ -552,6 +569,8 @@ async function loadDashboard(notice?: string): Promise<void> {
     const users = data.users ?? [];
     moderatorUsers = users;
     moderatorDevices = data.devices;
+    moderatorEntriesDeleted = data.entries_deleted;
+    renderKeptTimes("mod", data.kept_times);
     // Everywhere but in the table of devices, which shows the whole ID.
     const distinct = withDistinctNames(data.devices);
     renderModeratorKpis(data);
@@ -602,7 +621,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     void loadLastBackup();
     void organization.show();
     void keyChecks.show().then(pauseDevice.setKeyId);
-    void suggestionAnswers.show(users);
+    void suggestionAnswers.show(users, data.entries_deleted);
     void heldPasscodes.load(data.moderator_id, users, distinct);
     void soloExits.show(data.moderator_id, users, distinct);
     renderGaps("mod", data.digests ?? [], distinct, userRoles(users));
@@ -610,6 +629,7 @@ async function loadDashboard(notice?: string): Promise<void> {
   } catch (err) {
     moderatorUsers = [];
     moderatorDevices = [];
+    moderatorEntriesDeleted = undefined;
     renderModeratorUnavailable();
     syncOfflineRoleControls([]);
     syncSelectedUserRole(undefined);
@@ -682,6 +702,7 @@ function renderModeratorUnavailable(): void {
   for (const id of ["streak", "score", "devices", "requests"]) {
     byId<HTMLElement>(`mod-kpi-${id}`).textContent = UNKNOWN;
   }
+  renderKeptTimes("mod", undefined);
   renderTriage(byId<HTMLDivElement>("triage-list"), undefined, []);
   byId<HTMLDivElement>("rules-to-renew").innerHTML = renewalsHtml(undefined, String, String);
   latestBackupLoad++;
@@ -771,7 +792,7 @@ function populateModeratorUsers(
   if (users.length === 0) {
     select.innerHTML = `<option value="">No assigned protected users yet</option>`;
     syncSelectedUserRole(undefined);
-    renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), []);
+    byId<HTMLDivElement>("mod-checkins-list").innerHTML = mutedText("No check-ins, because nobody is assigned to you yet.");
     void loadModeratorTimeUse("");
     void loadModeratorKeyHolders("");
     modRuleChanges.showUnavailable(SELECT_FOR_RULES);
@@ -796,7 +817,8 @@ function populateModeratorUsers(
   const selectedDigest = digests.find((d) => d.user_id === selectedId);
   renderCheckIns(
     byId<HTMLDivElement>("mod-checkins-list"),
-    selectedDigest?.recent_check_ins
+    selectedDigest?.recent_check_ins,
+    entriesDeletedOf(selectedId)
   );
   void loadModeratorTimeUse(selectedId);
   void loadModeratorKeyHolders(selectedId);
@@ -871,7 +893,7 @@ async function loadModeratorCheckIns(userId: string): Promise<void> {
     const checkIns = await apiFetch<CheckInItem[]>(
       `/api/v1/mod/users/${encodeURIComponent(userId)}/check-ins`
     );
-    renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), checkIns);
+    renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), checkIns, entriesDeletedOf(userId));
   } catch (err) {
     renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), undefined);
     setStatus(reportFailure("load_check_ins", err), true);
@@ -918,13 +940,29 @@ function renderTriage(
     .join("");
 }
 
-function renderCheckIns(container: HTMLDivElement, items: CheckInItem[] | undefined): void {
+function renderKeptTimes(view: View, kept: KeptTime[] | undefined): void {
+  byId<HTMLDivElement>(`${view}-kept-times`).innerHTML = keptTimesHtml(kept);
+  const shorter = byId<HTMLDivElement>(`${view}-shorter-times`);
+  shorter.innerHTML = shorterTimesHtml(kept);
+  shorter.hidden = shorter.innerHTML === "";
+}
+
+function entriesDeletedOf(userId: string): EntriesDeleted | undefined {
+  return moderatorEntriesDeleted?.find(({ user_id }) => user_id === userId);
+}
+
+function renderCheckIns(
+  container: HTMLDivElement,
+  items: CheckInItem[] | undefined,
+  deleted?: EntriesDeleted
+): void {
   if (!items) {
     container.innerHTML = mutedText("Could not load check-ins.");
     return;
   }
   if (items.length === 0) {
-    container.innerHTML = `<p class="muted">No check-ins recorded yet. Start the conversation cleanly.</p>`;
+    const text = emptyListText("No check-ins recorded yet. Start the conversation cleanly.", [deleted?.check_ins]);
+    container.innerHTML = mutedText(text) + deletedEntriesHtml("check_ins", deleted);
     return;
   }
   container.innerHTML = items
@@ -942,6 +980,7 @@ function renderCheckIns(container: HTMLDivElement, items: CheckInItem[] | undefi
       </div>`
     )
     .join("");
+  container.innerHTML += deletedEntriesHtml("check_ins", deleted);
 }
 
 function renderLogCheckpoint(id: string, checkpoint?: SignedLogCheckpoint | null): void {
@@ -1166,8 +1205,11 @@ function renderEvents(data: DashboardResponse): void {
   const events = data.recent_events;
   const names = deviceNames(data.devices);
   const tbody = byId<HTMLTableSectionElement>("events-tbody");
+  const users = data.users ?? [];
+  byId<HTMLDivElement>("events-deleted").innerHTML = deletedOfAllHtml("events", users, data.entries_deleted);
   if (events.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" class="muted">No tamper events reported.</td></tr>`;
+    const deleted = users.map(({ id }) => entriesDeletedOf(id)?.events);
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">${escapeHtml(emptyListText("No tamper events reported.", deleted))}</td></tr>`;
     return;
   }
   tbody.innerHTML = events
@@ -1460,7 +1502,8 @@ function renderUserSummary(summary: UserPortalSummary): void {
     summary.devices,
     (item) => escapeHtml(`${label(item.device_id)} (${item.platform})`)
   );
-  renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), summary.recent_check_ins);
+  renderKeptTimes("user", summary.kept_times);
+  renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), summary.recent_check_ins, summary.entries_deleted);
   askAccess.show(summary);
   askAppTime.show(summary);
   void ruleChanges.show(summary.user_id, label);
@@ -1471,7 +1514,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
   void deleteRecord.show(summary.user_id);
   void userLeavingAllies.show(`/api/v1/user/${encodeURIComponent(summary.user_id)}/leaving-allies`);
   void ownTrends.show(summary.user_id, label);
-  void ownSuggestions.show(summary.user_id);
+  void ownSuggestions.show(summary.user_id, summary.entries_deleted);
   renderModeratorViews(summary.moderator_views);
   renderKeyHolders("user", summary.key_checks, KEY_HOLDERS_UNKNOWN, summary.devices);
   renderSignInChanges("user", summary.moderator_sign_in_changes);
@@ -1525,6 +1568,7 @@ function renderUserUnavailable(): void {
     byId<HTMLElement>(`user-${id}`).textContent = UNKNOWN;
   }
   renderTriage(byId<HTMLDivElement>("user-triage-list"), undefined, []);
+  renderKeptTimes("user", undefined);
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), undefined);
   askAccess.showUnavailable();
   askAppTime.showUnavailable();

@@ -1,5 +1,6 @@
 // The part of the user view in which someone asks their ally for access to a site and sees what became of
 // earlier requests. The server decides who is asking from the session.
+import { deletedEntriesHtml, emptyListText } from "./end-dates.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { oneUseText, pickup, scopeCode } from "./grant-pickup.js";
 import { compareWithAsked } from "./grant-text.js";
@@ -71,11 +72,14 @@ function approvalHtml(request, devices, nowSecs) {
     const until = expires_at <= nowSecs ? "This approval ended" : "Approved until";
     return `${differenceHtml(request, request.granted)}<p><span class="badge ${tone}">${label}</span> ${until} ${timeHtml(expires_at)}. ${escapeHtml([oneUseText(request.granted, nowSecs, { endsAt: request.use_ends_at }), text].filter(Boolean).join(" "))}</p>`;
 }
-export function requestsHtml(requests, devices, nowSecs) {
-    if (requests.length === 0)
-        return `<p class="muted">You have not asked for anything yet.</p>`;
+export function requestsHtml(requests, devices, nowSecs, deleted) {
+    const ended = deletedEntriesHtml("access_requests", deleted);
+    if (requests.length === 0) {
+        const text = emptyListText("You have not asked for anything yet.", [deleted?.access_requests]);
+        return `<p class="muted">${escapeHtml(text)}</p>${ended}`;
+    }
     const label = deviceLabels(devices);
-    return requests
+    const rows = requests
         .map((request) => {
         const answered = request.resolved_at === null ? "" : ` · Answered ${timeHtml(request.resolved_at)}`;
         return `
@@ -93,6 +97,7 @@ export function requestsHtml(requests, devices, nowSecs) {
       </div>`;
     })
         .join("");
+    return rows + ended;
 }
 function wrongReason(reason) {
     if (!reason)
@@ -157,7 +162,7 @@ export function setupAskAccess(page) {
     function show(summary) {
         userId = summary.user_id;
         setDevices(usableDevices(summary.devices), "No device to ask for");
-        list.innerHTML = requestsHtml(summary.recent_requests, summary.devices, Date.now() / 1000);
+        list.innerHTML = requestsHtml(summary.recent_requests, summary.devices, Date.now() / 1000, summary.entries_deleted);
     }
     function showUnavailable() {
         userId = null;

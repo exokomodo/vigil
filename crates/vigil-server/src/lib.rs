@@ -25,6 +25,7 @@ pub mod destination;
 pub mod device_names;
 pub mod dns_gateway;
 pub mod email_alerts;
+mod end_date_alerts;
 pub mod end_dates;
 mod excluded_sites;
 pub mod gaps;
@@ -86,7 +87,10 @@ use crate::clock::{ServerClock, SystemServerClock};
 use crate::db::Database;
 use crate::dns_gateway::{DEFAULT_QUERIES_PER_MINUTE, DnsGateway, query_limiter};
 use crate::email_alerts::EmailCodes;
-use crate::end_dates::{DEFAULT_HEARTBEAT_RETENTION_DAYS, MIN_HEARTBEAT_RETENTION_DAYS};
+use crate::end_dates::{
+    DEFAULT_ENTRY_RETENTION_DAYS, DEFAULT_HEARTBEAT_RETENTION_DAYS, MIN_ENTRY_RETENTION_DAYS,
+    MIN_HEARTBEAT_RETENTION_DAYS,
+};
 use crate::list_fetch::ListFetcher;
 use crate::login::PasswordChecker;
 use crate::metrics::{MetricsToken, ServerMetrics};
@@ -132,6 +136,9 @@ pub struct AppState {
     pub usage_retention_days: u32,
     /// Days that heartbeats are kept.
     pub heartbeat_retention_days: u32,
+    /// Days that events, check-ins, answered requests and log entries are kept. Of this and the two before, only what
+    /// [`AppState::days_kept`] says applies.
+    pub entry_retention_days: u32,
     /// Rules that compare the signals of a device.
     pub cross_check_rules: Arc<CrossCheckRules>,
     /// Operational counters since the server started.
@@ -186,6 +193,7 @@ impl AppState {
             bootstrap_token: None,
             usage_retention_days: DEFAULT_USAGE_RETENTION_DAYS,
             heartbeat_retention_days: DEFAULT_HEARTBEAT_RETENTION_DAYS,
+            entry_retention_days: DEFAULT_ENTRY_RETENTION_DAYS,
             cross_check_rules: Arc::new(CrossCheckRules::bundled()),
             metrics,
             metrics_token: None,
@@ -228,6 +236,14 @@ impl AppState {
     #[must_use]
     pub fn with_heartbeat_retention_days(mut self, days: u32) -> Self {
         self.heartbeat_retention_days = days.max(MIN_HEARTBEAT_RETENTION_DAYS);
+        self
+    }
+
+    /// Keep events, check-ins, answered requests and log entries for `days`, and never for fewer than
+    /// [`MIN_ENTRY_RETENTION_DAYS`].
+    #[must_use]
+    pub fn with_entry_retention_days(mut self, days: u32) -> Self {
+        self.entry_retention_days = days.max(MIN_ENTRY_RETENTION_DAYS);
         self
     }
 

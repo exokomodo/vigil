@@ -527,16 +527,21 @@ async fn the_server_deletes_both_by_itself() {
 }
 
 #[test]
-fn the_server_does_not_start_with_a_retention_below_30_days() {
+fn the_server_does_not_start_with_a_time_that_is_too_short() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("vigil.db");
-    let output = Command::new(env!("CARGO_BIN_EXE_vigil-server"))
-        .args(["--heartbeat-retention-days", "29", "--db"])
-        .arg(&db)
-        .output()
-        .expect("run vigil-server");
-    assert!(!output.status.success());
-    let said = String::from_utf8_lossy(&output.stderr);
-    assert!(said.contains("--heartbeat-retention-days") && said.contains("30..=3650"));
-    assert!(!db.exists());
+    for (option, days, range) in [
+        ("--heartbeat-retention-days", "29", "30..=3650"),
+        ("--entry-retention-days", "179", "180..=3650"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_vigil-server"))
+            .args([option, days, "--db"])
+            .arg(&db)
+            .output()
+            .expect("run vigil-server");
+        assert!(!output.status.success());
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains(option) && said.contains(range));
+        assert!(!db.exists());
+    }
 }

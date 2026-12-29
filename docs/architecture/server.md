@@ -15,8 +15,9 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 | `--public-address` | None | Where moderators open this server, such as `https://vigil.example.org`. The alert for an access request then [links to its page](#the-page-for-one-request). `https` only, or `http` for a loopback address, and nothing after the host and port. The server does not start with another value |
 | `--dns-queries-per-minute` | `3000` | DNS queries answered per minute for [one source address](#query-limit). 0 answers none |
 | `--fetch-lists` | `true` | Whether the server [fetches the lists of sites](#lists-that-the-server-fetches) itself. `false` turns that off |
-| `--usage-retention-days` | `90` | Days that [usage](#usage) is kept, from 1 to 3650 |
+| `--usage-retention-days` | `90` | Days that [usage](#usage) is kept, from 1 to 3650. For this and the next two, a shorter time than before [applies after 14 days](#a-shorter-time) |
 | `--heartbeat-retention-days` | `90` | Days that [heartbeats are kept](#what-is-deleted-on-schedule), from 30 to 3650. The server does not start with another value |
+| `--entry-retention-days` | `365` | Days that [events, check-ins, answered requests and suggestions, and most log entries are kept](#what-is-deleted-on-schedule), from 180 to 3650. The server does not start with another value |
 
 The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file,
 `VIGIL_SERVER_KEYS` the contents of the key file, and `VIGIL_MAIL_ACCOUNT` those of the mail account file.
@@ -119,6 +120,8 @@ Step 8 is `upgrade` in `db/record_deletion.rs`, which replaces the triggers that
 Step 9 is `upgrade` in `db/alert_groups.rs`, which adds the category, the action and the times of content findings to `alert_groups`.
 Counts that are running go on.
 Step 10 is `upgrade` in `db/ally_deletion.rs`, which replaces the trigger on `weekly_reviews`, so that a private note can go with [the account of its writer](#deleting-an-allys-account).
+Step 11 is `upgrade` in `db/kept_times.rs`, which creates the two tables of [end dates](#what-is-deleted-on-schedule). They are not in the `CREATE`
+statements either, so a lost one stops deletions. What was kept without an end until then [gets one after 14 days](#a-shorter-time).
 The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
@@ -144,6 +147,8 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `grant_uses` | What a device last said about [the use of an approval for one use](#approvals-for-one-use). No row means unknown |
 | `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON. [Old ones are deleted](#what-is-deleted-on-schedule) |
 | `heartbeat_deletions` | Before which time the heartbeats of each device were deleted, empty if none were. No row means unknown |
+| `kept_times` | How many days each kind of data is kept, empty for no end, and a [shorter time](#a-shorter-time) that waits |
+| `entry_deletions` | Before which time the events, check-ins, requests, suggestions, log entries and time in apps of each person were deleted, empty if none were. No row means unknown |
 | `record_holds` | [Holds](#holds): the person, the kind, who set it, when it ends or ended, and the hash of the code of a hold that the person set. A trigger refuses to delete one, except [with the whole record](#deleting-a-record) |
 | `kept_rows` | Rows whose end date has come and that a [hold](#holds) keeps, each as JSON with the table it was in. No route reads them |
 | `tamper_events` | Events reported by devices or created by the server |
@@ -1499,20 +1504,25 @@ daemon reports any: hourly time, and limit events
 - **No row means that nothing was reported**, not that no time was spent. `devices` says for each device when it last
   reported usage, or null if it never did, and how many items were refused. An item sent again is counted again.
 - **Retention.** After each sweep the server deletes usage from days more than `--usage-retention-days` before the
-  current day in UTC. A shorter value takes effect at the next start and cannot be undone.
-  [Heartbeats and ended credentials](#what-is-deleted-on-schedule) have end dates of their own. Deleted usage can remain in backups, and in unused parts of the
+  current day in UTC. A shorter value applies [after 14 days](#a-shorter-time).
+  [Other data](#what-is-deleted-on-schedule) has end dates of its own. Deleted usage can remain in backups, and in unused parts of the
   database file until they are overwritten.
 - **The rows are not encrypted**, like events and check-ins, so whoever can read the database file can read them (#38).
 
 ## What is deleted on schedule
 
-After each sweep the server deletes old rows of these kinds, by its own clock. [Usage](#usage) is the third kind. Everything
-else stays: events, the audit log, silent periods, outages, findings, journals, check-ins, requests, policies and grants.
+After each sweep the server deletes old rows of these kinds, by its own clock. Everything else stays while the record exists:
+silent periods, outages, findings, journals, policies, grants, requests to release a device, and weekly reviews with their notes.
 A [hold](#holds) keeps all of it for the person it is about.
 
 | Data | Deleted |
 | --- | --- |
+| [Usage](#usage) | `--usage-retention-days` after its day |
 | Heartbeats | `--heartbeat-retention-days` after they arrived |
+| Events | `--entry-retention-days` after they arrived |
+| Check-ins | `--entry-retention-days` after they were written |
+| Requests for access, and suggestions of what to block | `--entry-retention-days` after the answer. One that is open stays, and so does a request whose approval still runs |
+| Entries of the audit log | `--entry-retention-days` after they were written, except those [that stay](#entries-that-leave-the-log) |
 | Sessions of moderators, users and operators | 30 days after they expired. Signing out deletes one at once |
 | Sign-in codes and enrollment tokens | 30 days after they were used, or expired unused |
 | Setup tokens of organizations | At their use. An expired one when the next is made, or after 30 days |
@@ -1525,6 +1535,15 @@ Some heartbeats stay longer, so that nothing that is worked out from them change
 - **The one before each use of an offline code.** The time of the use is [never taken to be earlier](#pauses-and-travel-windows).
 - **Those that the [cross-checks](#cross-checks) still look at**, if their rules look back further than the limit.
 
+Some events stay longer as well:
+
+- **The latest report about each state of an enrolled device**, such as which browsers are covered. The console shows it as the state of now.
+- **One event of an enrolled device that never sent a heartbeat.** Without it, the device would look as if nothing had ever arrived from it.
+- **A use of an offline code whose pause can lie in a silent period.** The period stays and names the pause.
+
+**The clean streak does not count further back than the events.** If events of a person ended, it starts at that date at the earliest, and it is
+unknown if the date is.
+
 An enrollment token also stays while nobody recorded which moderator's key its device was given, because the server works
 that out from the tokens.
 
@@ -1533,7 +1552,40 @@ that out from the tokens.
 keeps a copy where no route reads it. A `before` of null means that none was
 deleted. If `heartbeats_deleted` itself is null, the page says "unknown".
 
-A shorter time takes effect at the next start, cannot be undone, and nobody is told (#654). Deleted rows can remain in backups, and, if an
+**It says the same for every other list**, for each person and kind. `entries_deleted` of the dashboard and of the person's summary has
+`events`, `check_ins`, `access_requests`, `suggestions`, `log_entries` and `time_in_apps`, each like `heartbeats_deleted`. `/mod/events`, `/mod/audit`, the check-ins of a
+person and both lists of suggestions have the header `X-Deleted-Before`: a time in seconds, `none` or `unknown`. For a list about several people it is
+the latest date of any of them. The date of a person moves only if something of theirs ended, except that of the log: its
+entries are not only about one person, so all get the same date. For time in apps, the date is unknown until the first deletion after the upgrade to schema version 11, because earlier
+versions did not note it.
+
+### Entries that leave the log
+
+Events and entries of the audit log are links of the [log chain](#log-chain). Once a day, the server takes out those whose time is over, writes one
+`LOG_ENTRIES_EXPIRED` with [the list of their numbers](./protocol.md#lists-of-removed-entries) and signs a checkpoint, in one transaction
+(`db/old_entries.rs`). `vigilctl verify-log` accepts exactly these, says that the log is not complete, and still accepts a checkpoint from before.
+The entry has numbers and no names, kinds or people.
+
+These stay as long as the server has the record: entries about releases and who may give them, leaving alone, becoming an ally, operator accounts,
+new server keys, end dates, holds, deletions, and the lists themselves. `STAY_IN_LOG` has the actions.
+
+### A shorter time
+
+- **A shorter time applies 14 days after the server first saw it.** Until then the old one counts. A longer time applies at once.
+- **Everybody is told.** Every ally in any role gets `END_DATES_SHORTER` on each channel that is switched on, also one that is set to serious alerts only, and it is
+  [sent again](#alerts-that-are-sent-again) if a channel does not take it. A person gets an email if the server has a mail account and
+  their address. Both pages show the time that applies and the one that waits, from `kept_times` in the dashboard and the summary.
+- **The database has the time that applies**, and not the option. So a restart changes nothing.
+- **Another shorter time during the 14 days** starts them anew, with a new message. If the option is set back or to a longer time, nothing gets
+  shorter, and everybody gets `END_DATES_STAY`.
+- **Time in which the server was off does not count**, and if it cannot be recorded how long that was, nothing changes.
+- **The first start after an update is a shorter time as well**, for all three options, because the database does not have an earlier value. So nothing at all
+  is deleted by these three in the first 14 days, and heartbeats and usage stay that much longer once.
+- **The log says it:** `END_DATE_CHANGE_ANNOUNCED`, `END_DATE_CHANGE_DROPPED` and `END_DATE_CHANGED`, with the kind of data and the days. They are about
+  nobody, so no list for moderators has them.
+- An email is not repeated if the mail account does not take it or the server stops before it is sent. The page says it all the same.
+
+What was deleted cannot be brought back. Deleted rows can remain in backups, and, if an
 earlier version deleted them, in unused parts of the database file until they are overwritten.
 
 ## Holds
@@ -2262,11 +2314,11 @@ exception. Its body holds the whole summary: hours by category, unusual days, li
 findings with their evidence. A moderator asks for it by setting a channel to `INFO`. The other is a
 [count of content findings](#repeated-alerts), which names their category from a fixed list. That count and the alert about a finding that
 arrived late say when it was made. The body of an alert about new rules, a new
-device, devices to check, a device marked as set up again, leaving alone, or the deletion of a record or an account also has what its `metadata` says.
+device, devices to check, a device marked as set up again, leaving alone, the deletion of a record or an account, or a shorter time also has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `ASKED_TO_GET_IN_TOUCH`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `MODERATOR_SIGN_IN_CHANGED`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, `RECORD_DELETION_STARTED`, `RECORD_DELETION_CALLED_OFF`, `RECORD_DELETED`, the four about [the account of an ally](#who-is-told-that-an-ally-leaves), the ten that begin with [`SOLO_EXIT_`](#what-the-allies-are-told), `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `MODERATOR_SIGN_IN_CHANGED`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, `RECORD_DELETION_STARTED`, `RECORD_DELETION_CALLED_OFF`, `RECORD_DELETED`, the four about [the account of an ally](#who-is-told-that-an-ally-leaves), `END_DATES_SHORTER`, `END_DATES_STAY`, the ten that begin with [`SOLO_EXIT_`](#what-the-allies-are-told), `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console. The same goes for
 `KEY_CHECK_DUE`, which only the holder of the key gets, for `WEEKLY_REVIEW_MISSED`, which only the moderator who missed the week gets, and for the two [about backups](#when-backups-stop).
