@@ -1163,8 +1163,13 @@ fn sign_in_text(moderator_id: &str, change: SignInChange) -> String {
             "can sign in again, because whoever runs the server turned that on"
         }
     };
+    let codes = if change.ends_unused_codes() {
+        " Sign-in codes for a person and codes to set up a device that they made and nobody used no longer work."
+    } else {
+        ""
+    };
     format!(
-        "Moderator {moderator_id} {what}. If you did not expect this, ask them in person or by phone."
+        "Moderator {moderator_id} {what}.{codes} If you did not expect this, ask them in person or by phone."
     )
 }
 

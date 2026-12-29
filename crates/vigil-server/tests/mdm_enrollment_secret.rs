@@ -794,6 +794,27 @@ async fn an_unused_profile_needs_its_moderator_to_have_an_acting_role() {
 }
 
 #[tokio::test]
+async fn an_unused_profile_ends_with_a_change_of_the_sign_in_and_an_enrolled_device_stays() {
+    let h = harness();
+    let current = h.enroll(SAM_PHONE, SAM_UDID).await;
+    let unused = h.download_profile(SAM_PHONE).await;
+    let ended = h
+        .state
+        .db
+        .in_transaction(|tx| tx.end_unused_codes("mod_ally", T0));
+    assert_eq!(ended.expect("ended"), 1);
+
+    let status = h
+        .checkin(&unused.checkin_url, "Authenticate", SAM_UDID)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let reasons = h.refusal_reasons();
+    assert!(reasons.len() == 1 && reasons[0].contains("secret_revoked"));
+    let (status, _) = h.connect(&current.connect_url, SAM_UDID).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn an_enrolled_device_stays_managed_when_the_role_of_its_moderator_changes() {
     let h = harness();
     let sam = h.enroll(SAM_PHONE, SAM_UDID).await;

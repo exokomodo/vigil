@@ -100,8 +100,8 @@ impl WriteTransaction<'_> {
         insert_session(&self.0, raw_token, moderator_id, created_at, expires_at)
     }
 
-    /// Turn the sign-in of a moderator on or off, as the operator `operator_id`. Off also ends every session and cancels
-    /// the recovery code. Assignments, keys, alert channels and devices stay as they are.
+    /// Turn the sign-in of a moderator on or off, as the operator `operator_id`. Off also ends every session, cancels
+    /// the recovery code and [ends what they handed out](Self::end_unused_codes) and nobody has used. Assignments, keys, alert channels and devices stay as they are.
     ///
     /// The entry in the log, the change that people see in the console and a message to every channel of those concerned
     /// are stored here too, so there is never a change that nobody is told of. Returns who can get an email, or `None` if
@@ -162,9 +162,10 @@ impl WriteTransaction<'_> {
                 [moderator_id],
             )?;
             let ended = self.end_moderator_sessions(moderator_id, None)?;
+            let unused = self.end_unused_codes(moderator_id, now)?;
             (
                 "MODERATOR_SIGN_IN_TURNED_OFF",
-                serde_json::json!({ "sessions_ended": ended }),
+                serde_json::json!({ "sessions_ended": ended, "unused_codes_ended": unused }),
             )
         };
         self.append_audit_log(

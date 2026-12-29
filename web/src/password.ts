@@ -16,6 +16,10 @@ export type Proof = { kind: "signature" | "code"; text: string } | { kind: "neit
 
 const FEWEST_CHARACTERS = 15;
 
+// The server ends them in the same step as it stores the password.
+const UNUSED_CODES =
+  "Sign-in codes and codes to set up a device that you made and nobody used no longer work, so make new ones";
+
 // Only a signature or a recovery code is ever sent. Anything else could be the signing key itself.
 export function readProof(typed: string): Proof {
   const text = typed.trim();
@@ -98,7 +102,7 @@ export function setupPasswords(page: PasswordConsole) {
       );
       clear();
       const others = ended === 0 ? "" : ". You were signed out everywhere else";
-      await page.reload(`Your password was changed${others}`);
+      await page.reload(`Your password was changed${others}. ${UNUSED_CODES}`);
     } catch (err) {
       fail("change_password", err);
     }
@@ -180,7 +184,9 @@ export function setupPasswords(page: PasswordConsole) {
         body: JSON.stringify(body),
       });
       clear();
-      page.setStatus("Your new password is set, and every earlier session has ended. Sign in with it");
+      page.setStatus(
+        `Your new password is set, and every earlier session has ended. ${UNUSED_CODES}. Sign in with your new password`
+      );
     } catch (err) {
       fail(proof.kind === "code" ? "recover_with_code" : "recover_with_key", err);
     }

@@ -60,6 +60,11 @@ test("every change has words, and an unknown one stands out", () => {
     assert.notDeepEqual(describeSignInChange(kind), unknown, kind);
   }
   assert.equal(describeSignInChange("recovered_with_code").badge, "badge-bad");
+  const ending = ["password_changed", "recovered_with_key", "recovered_with_code", "turned_off"];
+  for (const kind of ending) assert.match(describeSignInChange(kind).text, /nobody used no longer work/);
+  for (const kind of ["recovery_code_created", "turned_on"]) {
+    assert.doesNotMatch(describeSignInChange(kind).text, /nobody used/);
+  }
 });
 
 /** The forms with stand-in inputs, and a server that takes everything. */
@@ -95,12 +100,19 @@ function page(t) {
     sent.push([path, JSON.parse(init.body)]);
     return { sessions_ended: 0 };
   };
-  const forms = dist.setupPasswords({ request, publicRequest: request, setStatus() {}, reload: async () => {} });
-  return { byId, sent, forms };
+  const said = [];
+  const say = (message) => void said.push(message);
+  const forms = dist.setupPasswords({
+    request,
+    publicRequest: request,
+    setStatus: say,
+    reload: async (notice) => say(notice),
+  });
+  return { byId, sent, said, forms };
 }
 
 test("the form for a change names the account, never sends it, and forgets it at sign-out", async (t) => {
-  const { byId, sent, forms } = page(t);
+  const { byId, sent, said, forms } = page(t);
   const account = byId("password-account");
   forms.showFor(true);
   assert.equal(account.value, "");
@@ -109,6 +121,7 @@ test("the form for a change names the account, never sends it, and forgets it at
   byId("password-new").value = byId("password-repeat").value = random(16);
   await forms.change();
   assert.deepEqual(Object.keys(sent[0][1]).sort(), ["current_password", "new_password"]);
+  assert.match(said.at(-1), /was changed\..*nobody used no longer work/);
   assert.equal(byId("password-new").value, "");
   assert.equal(account.value, "ally@example.org");
   forms.showFor(false);
@@ -116,12 +129,13 @@ test("the form for a change names the account, never sends it, and forgets it at
 });
 
 test("the form for a forgotten password names the account that was typed above it", async (t) => {
-  const { byId, sent, forms } = page(t);
+  const { byId, sent, said, forms } = page(t);
   byId("recover-email").type(" ally@example.org ");
   assert.equal(byId("recover-account").value, "ally@example.org");
   byId("recover-proof").value = `mrc_${random(32)}`;
   byId("recover-new").value = byId("recover-repeat").value = random(16);
   await forms.recover();
   assert.deepEqual(Object.keys(sent[0][1]).sort(), ["code", "email", "new_password"]);
+  assert.match(said.at(-1), /is set.*nobody used no longer work/);
   assert.equal(byId("recover-account").value, "");
 });

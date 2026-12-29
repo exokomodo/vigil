@@ -1296,7 +1296,11 @@ user's other moderators that you created the code, and again when it is used. Te
 can [fail to arrive](./architecture/trust-and-keys.md#recovering-a-moderators-sign-in). If you are the person being
 protected, do not create one: ask somebody else to run the server.
 
-A new password does not bring back a lost key. See the next section.
+**With the new password**, codes that the moderator made and nobody used [stop working](./architecture/server.md#unused-codes-end-with-a-change-of-the-sign-in):
+sign-in codes, enrollment tokens and Apple MDM profiles. They make new ones. The same happens when they change their
+password while they are signed in.
+
+A new password does not bring back a lost key. That has [a section of its own](#a-moderator-lost-their-signing-key).
 
 ### Turn off a moderator's sign-in
 
@@ -1305,6 +1309,8 @@ the [operator page](#watch-it), find them under **Moderators** and choose **Turn
 everywhere, and neither their password nor their key lets them in. **Turn On** undoes it, and the old password works again.
 
 - **Devices do not change.** They keep their rules, and the moderator still gets alerts.
+- **Codes that nobody used stop working**, such as a sign-in code for a person or an enrollment token. Another moderator can
+  make a new one. People who are signed in stay signed in.
 - **Nobody takes over.** If no other moderator can act for a person, their requests wait. Ask the moderators first who else can.
 - **It is not quiet.** The moderator, the people they help and those people's other moderators
   [are told](./architecture/server.md#turning-off-a-moderators-sign-in). Tell them why yourself, because the message cannot.

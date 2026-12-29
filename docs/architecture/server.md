@@ -562,11 +562,11 @@ or through the API.
 `POST /api/v1/mod/password` takes `current_password` and `new_password` from a signed-in moderator. A wrong current
 password is a 403, because a 401 means that the session has ended. It counts as a
 [failed sign-in](#sign-in-attempts), so a stolen session gives no further guesses. The change cancels an open recovery
-code and every challenge that was issued before it.
+code and every challenge that was issued before it, and [ends unused codes](#unused-codes-end-with-a-change-of-the-sign-in).
 
 ##### A forgotten password
 
-A recovery sets a new password, ends every session of the account and gives no session. It cannot sign anything and
+A recovery sets a new password, ends every session of the account and [every unused code](#unused-codes-end-with-a-change-of-the-sign-in), and gives no session. It cannot sign anything and
 does not touch the signing key or what devices pinned. There are two proofs:
 
 | Proof | How | Lasts |
@@ -586,6 +586,29 @@ does not touch the signing key or what devices pinned. There are two proofs:
   `MODERATOR_PASSWORD_CHANGE_FAILED` and `MODERATOR_PASSWORD_CHANGE_LIMITED`, and those of [the deletion of an account](#deleting-an-allys-account)
   `ALLY_DELETION_PASSWORD_FAILED` and `ALLY_DELETION_PASSWORD_LIMITED`. An address without an account gets
   the same answers.
+
+##### Unused codes end with a change of the sign-in
+
+When a moderator changes their password, recovers their account or has their sign-in [turned off](#turning-off-a-moderators-sign-in), what they
+handed out and nobody has used ends in the same transaction. `end_unused_codes` in `src/db/unused_codes.rs` does it for all of them.
+
+| Handed out by the moderator | What happens |
+| --- | --- |
+| Unused login code | Deleted. It gets a 401 |
+| Unused enrollment token | Deleted. It gets a 404 that says so |
+| Apple MDM profile that no device enrolled with | [Refused with 403](#apple-mdm) |
+| Used code, token or profile, and what it opened: the session of a person, an enrolled device | Stays |
+| Codes, tokens and profiles from other moderators | Stay |
+| Code to confirm an email address for alerts | Stays, because only a session of the same moderator can use it |
+| Offline code | Cannot be ended. The device checks it [without the server](./protocol.md#offline-codes) |
+| Grant, policy, release or review | Stays. It is signed with the key and not with the session |
+| Alert channel, assignment, new account, MDM command that waits | Stays, because it is a change that was made and not something to use later. The log has it |
+
+Setup tokens for an [organization](#organizations) and for the [first moderator](./trust-and-keys.md#first-moderator) come from whoever runs the
+server, and codes for a hidden hold from the person, so they are not among these.
+
+The entry in the log has the number of them in `unused_codes_ended`, without saying which. Turning the sign-in on again does not bring them back. The routes that hand
+one out ask for the session again in the transaction that stores it, so none is left over from the same moment.
 
 ##### Who is told
 
@@ -1224,7 +1247,7 @@ For an account that somebody else may use, or a moderator who left. The operator
 
 While it is off:
 
-- every session of the moderator has ended, and so has an open [recovery code](#a-forgotten-password),
+- every session of the moderator has ended, and so has an open [recovery code](#a-forgotten-password) and [every unused code](#unused-codes-end-with-a-change-of-the-sign-in) from them,
 - the right password gets a 403 and a wrong one the usual 401, so only somebody with the password learns of it. A recovery with the signing key gets a
   403 too, and `create-recovery-code` refuses. The log has `MODERATOR_LOGIN_WHILE_OFF` and `MODERATOR_RECOVERY_WHILE_OFF`,
 - a sign-in, a recovery or a change of the password that runs at the same moment stores nothing. A trigger refuses a session on its own,
@@ -1239,7 +1262,7 @@ not say whether it is so, because that would tell the operator something about t
 - **A deletion that waits goes on**, of a record or of this moderator's own account. They cannot cancel that one now, and the operator can.
 - **`assign-primary` does not help**, because the person still has a moderator who may act.
 
-**Turned on again**, the old password works. Sessions, codes and challenges from before do not.
+**Turned on again**, the old password works. Sessions, codes, tokens and challenges from before do not.
 
 **Everybody concerned is told in the same transaction**, so if that fails, the sign-in stays as it was:
 
@@ -2711,7 +2734,7 @@ The server keeps only a hash. Check-in and connect requests need both values, an
 - A UDID enrolled for one device cannot be enrolled for another. To enroll the hardware again, generate
   the profile for the original device record.
 - A secret stops working at `CheckOut`, when the same UDID authenticates with a newer one, or, if it was
-  never used, when another profile is generated for the device. Unused secrets do not expire otherwise.
+  never used, when another profile is generated for the device or [the sign-in of its moderator changes](#unused-codes-end-with-a-change-of-the-sign-in). Unused secrets do not expire otherwise.
 - Refusals are `403`, never `401`, because an Apple device removes its MDM profile when it receives a
   `401`. A refusal that involves a known secret is written to the audit log as `MDM_REQUEST_REFUSED`.
   Other refusals only produce a warning in the server log. Both are [bounded](#repeated-refusals).

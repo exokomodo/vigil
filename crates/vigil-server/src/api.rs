@@ -1014,22 +1014,23 @@ async fn mod_create_enrollment_token(
     let expected_tier = tier_to_str(req.expected_tier).to_owned();
     let raw_token = format!("enr_{}", generate_random_token());
 
-    state.db.create_enrollment_token(
-        &raw_token,
-        &req.user_id,
-        &moderator.id,
-        &expected_tier,
-        expires_at,
-    )?;
-
-    state.db.append_audit_log(
-        "moderator",
-        &moderator.id,
-        "ENROLLMENT_TOKEN_CREATED",
-        Some(&req.user_id),
-        &serde_json::json!({ "expected_tier": expected_tier, "expires_at": expires_at }),
-        now,
-    )?;
+    hand_out(&state, &headers, now, |tx| {
+        tx.insert_enrollment_token(
+            &raw_token,
+            &req.user_id,
+            &moderator.id,
+            &expected_tier,
+            expires_at,
+        )?;
+        tx.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "ENROLLMENT_TOKEN_CREATED",
+            Some(&req.user_id),
+            &serde_json::json!({ "expected_tier": expected_tier, "expires_at": expires_at }),
+            now,
+        )
+    })?;
 
     Ok((
         StatusCode::CREATED,
@@ -2143,17 +2144,17 @@ async fn mod_create_user_login_code(
     let now = state.clock.now_unix_ts();
     let expires_at = now.saturating_add(USER_LOGIN_CODE_TTL_SECS);
     let login_code = format!("ulc_{}", generate_random_token());
-    state
-        .db
-        .create_user_login_code(&login_code, &user_id, &moderator.id, now, expires_at)?;
-    state.db.append_audit_log(
-        "moderator",
-        &moderator.id,
-        "USER_LOGIN_CODE_CREATED",
-        Some(&user_id),
-        &serde_json::json!({ "expires_at": expires_at }),
-        now,
-    )?;
+    hand_out(&state, &headers, now, |tx| {
+        tx.insert_user_login_code(&login_code, &user_id, &moderator.id, now, expires_at)?;
+        tx.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "USER_LOGIN_CODE_CREATED",
+            Some(&user_id),
+            &serde_json::json!({ "expires_at": expires_at }),
+            now,
+        )
+    })?;
 
     Ok((
         StatusCode::CREATED,
@@ -3733,6 +3734,25 @@ pub(crate) fn authenticate_moderator(
     moderator_of_session(state, &token)
 }
 
+/// Store something that a moderator hands out and that works later without their session. The session is asked for again
+/// in the same transaction, because a change of the sign-in ends only what is stored by then.
+pub(crate) fn hand_out(
+    state: &AppState,
+    headers: &HeaderMap,
+    now: u64,
+    store: impl FnOnce(&WriteTransaction<'_>) -> Result<(), DbError>,
+) -> Result<(), ApiError> {
+    let token = extract_header_token(headers).unwrap_or_default();
+    state.db.in_transaction(|tx| {
+        if !tx.is_moderator_session_open(&token, now)? {
+            return Err(ApiError::Unauthorized(
+                "invalid or expired moderator session".to_owned(),
+            ));
+        }
+        Ok(store(tx)?)
+    })
+}
+
 /// Require a moderator session, sent in a header or in the cookie. Only for routes that change nothing
 /// and create no credential: another page can cause such a request, but not read the response.
 pub(crate) fn authenticate_moderator_to_read(
@@ -3962,5 +3982,54 @@ const fn tier_to_str(tier: ProtectionTier) -> &'static str {
         ProtectionTier::Tier0NetworkOnly => "TIER_0_NETWORK_ONLY",
         ProtectionTier::Tier1Standard => "TIER_1_STANDARD",
         ProtectionTier::Tier2Hardened => "TIER_2_HARDENED",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+
+    /// The session was good when the request came in, and ended before the code was stored.
+    #[test]
+    fn a_session_that_just_ended_hands_out_nothing() {
+        const T0: u64 = 1_797_753_600;
+        let db = Database::open_in_memory([7; 32]).expect("db");
+        // No password has this hash, so nobody can sign in with one.
+        let no_hash = Uuid::new_v4().to_string();
+        db.create_moderator("mod_ally", "ally", "ally", &no_hash, "pk", "key", T0)
+            .expect("moderator");
+        db.create_moderator_session("session", "mod_ally", T0, T0 + 900)
+            .expect("session");
+        let state = AppState::with_components(
+            db,
+            vigil_core::ServerKeypair::generate(),
+            Arc::new(crate::clock::ManualServerClock::new(T0)),
+            AlertDispatcher::new(),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer session"),
+        );
+        let mut handed_out = 0;
+        let mut try_it = |headers: &HeaderMap, now| {
+            hand_out(&state, headers, now, |_| {
+                handed_out += 1;
+                Ok(())
+            })
+        };
+        assert!(try_it(&headers, T0).is_ok());
+        let refused = [try_it(&HeaderMap::new(), T0), try_it(&headers, T0 + 901), {
+            state
+                .db
+                .in_transaction(|tx| tx.end_moderator_sessions("mod_ally", None))
+                .expect("ended");
+            try_it(&headers, T0)
+        }];
+        for answer in refused {
+            assert!(matches!(answer, Err(ApiError::Unauthorized(_))));
+        }
+        assert_eq!(handed_out, 1);
     }
 }

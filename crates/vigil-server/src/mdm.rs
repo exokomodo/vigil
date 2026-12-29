@@ -26,7 +26,7 @@ use vigil_core::{
 use crate::AppState;
 use crate::api::{
     ApiError, authenticate_moderator, ensure_moderator_assigned, ensure_moderator_signing_role,
-    find_device, generate_random_token, is_own_user, moderator_may_act, record_view,
+    find_device, generate_random_token, hand_out, is_own_user, moderator_may_act, record_view,
     refuse_binary_data,
 };
 use crate::closed_setups::note_contact;
@@ -765,18 +765,18 @@ pub async fn mod_mdm_enroll_profile(
 
     let xml = render_mdm_enrollment_mobileconfig(&opts);
     let now = state.clock.now_unix_ts();
-    state
-        .db
-        .create_mdm_enrollment_secret(&enrollment_secret, &device.id, &moderator.id, now)?;
-    // The URLs in `opts` contain the secret, and the moderator typed the base URL and the topic.
-    state.db.append_audit_log(
-        "moderator",
-        &moderator.id,
-        "MDM_ENROLL_PROFILE_GENERATED",
-        Some(&device.id),
-        &serde_json::json!({ "access_rights": opts.access_rights }),
-        now,
-    )?;
+    hand_out(&state, &headers, now, |tx| {
+        tx.insert_mdm_enrollment_secret(&enrollment_secret, &device.id, &moderator.id, now)?;
+        // The URLs in `opts` contain the secret, and the moderator typed the base URL and the topic.
+        tx.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "MDM_ENROLL_PROFILE_GENERATED",
+            Some(&device.id),
+            &serde_json::json!({ "access_rights": opts.access_rights }),
+            now,
+        )
+    })?;
 
     let safe_filename: String = device
         .id

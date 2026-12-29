@@ -162,7 +162,7 @@ const WORDINGS = {
     secret: true,
     byStatus: {
       400: "That is not a sign-in code. Ask your ally for one. It starts with ulc_.",
-      401: "That sign-in code is not right, has expired or was already used. Ask your ally for a new one.",
+      401: "That sign-in code is not right, has expired or was already used, or it ended because the sign-in of your ally changed. Ask your ally for a new one.",
     },
   },
   create_sign_in_code: {

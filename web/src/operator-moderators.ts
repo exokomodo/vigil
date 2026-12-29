@@ -24,7 +24,7 @@ export interface AccountsPage {
 export function switchQuestion({ display_name, email, sign_in_on }: ModeratorAccount): string {
   const who = `${display_name} (${email})`;
   return sign_in_on
-    ? `Turn off the sign-in of ${who}?\n\nThey are signed out, and can neither sign in nor set a new password until you turn it on again. If nobody else helps a person, nobody can approve anything for that person until then. Nothing changes on a device, and they still get alerts.\n\nThey, the people they help and the other moderators of these people are told now. It is in the log.`
+    ? `Turn off the sign-in of ${who}?\n\nThey are signed out, and can neither sign in nor set a new password until you turn it on again. If nobody else helps a person, nobody can approve anything for that person until then. Codes that they made and nobody used stop working. Nothing changes on a device, and they still get alerts.\n\nThey, the people they help and the other moderators of these people are told now. It is in the log.`
     : `Turn on the sign-in of ${who} again?\n\nTheir old password works again. If somebody else may know it, ask them to change it at once.\n\nThey, the people they help and the other moderators of these people are told now. It is in the log.`;
 }
 
