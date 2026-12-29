@@ -227,8 +227,8 @@ enum Commands {
     /// `interrupts` may set the prompts on a blocked page: `steps`, `window_minutes` and `delay_seconds`. Only
     /// the browser extension follows it, for searches on the explicit, gambling and alcohol lists.
     ///
-    /// `exit_wait_days` may set how many days a person waits before they can leave Vigil alone, from 14 to 30. Nobody
-    /// can leave alone yet, so it has no effect so far.
+    /// `exit_wait_days` may set how many days a person waits before they can leave Vigil alone, from 14 to 30. Only
+    /// Linux computers follow it, because nobody can leave alone on other devices yet.
     SignPolicy {
         /// Path to the input policy file (`.toml` or `.json`).
         #[arg(long)]
@@ -1035,7 +1035,7 @@ fn cmd_sign_policy(
     }
     if policy.exit_wait_days.is_some() {
         eprintln!(
-            "warning: exit_wait_days has no effect yet, because nobody can leave Vigil alone so far"
+            "warning: only Linux computers follow exit_wait_days, because nobody can leave Vigil alone on other devices so far"
         );
     }
     let engines = allowed_engines_without_safesearch(policy);

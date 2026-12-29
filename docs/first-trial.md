@@ -138,8 +138,8 @@ and leave out `sudo`.
 ### Agree on this, in writing
 
 - [ ] **The user can end the trial at any time, without giving a reason.** The ally and a second key holder then sign the
-      release the same day. The user cannot leave alone yet
-      ([#29](https://github.com/exokomodo/vigil/issues/29)), so this promise has to come from people.
+      release the same day. The user can also [leave alone](./linux-hardening.md#leave-vigil-alone), but that takes at
+      least 14 days, so this promise has to come from people.
 - [ ] What gets blocked, and which app may be closed in the test.
 - [ ] What the ally does after an alert: ask first, and assume nothing. Many alerts in a trial are the software's fault.
 - [ ] When you talk each week, for example on Sunday evening.
@@ -315,7 +315,8 @@ what happens to the server's records and backups.
 - **Only Linux.** On a Mac, on Windows and on an iPhone, Vigil filters nothing. The Android app has only run in an
   emulator, and there is no way to install it for daily use
   ([#576](https://github.com/exokomodo/vigil/issues/576)).
-- **The user has no way out alone** ([#29](https://github.com/exokomodo/vigil/issues/29)).
+- **The way out alone is slow and never secret.** It takes [at least 14 days](./linux-hardening.md#leave-vigil-alone), and
+  every ally is told at once. The user's account has to be named for it first.
 - **No password can be changed, and no lost key replaced** ([#283](https://github.com/exokomodo/vigil/issues/283),
   [#71](https://github.com/exokomodo/vigil/issues/71)).
 - **There is no place on the computer** for the offline codes that the console can make.

@@ -3,21 +3,7 @@
 //! `vigil_core::SoloExit` makes every decision. The agent saves the exit, sends its notices and asks the core
 //! (`agent/solo_exit.rs`).
 //!
-//! **Nobody can start, confirm or cancel an exit with this program yet.** The functions for that exist only while the unit
-//! tests of this crate are compiled. This test is compiled against the crate as programs use it, where they are missing:
-//!
-//! ```
-//! let _ = vigil_daemon::DaemonAgent::is_released;
-//! ```
-//! ```compile_fail
-//! let _ = vigil_daemon::DaemonAgent::declare_solo_exit;
-//! ```
-//! ```compile_fail
-//! let _ = vigil_daemon::DaemonAgent::confirm_solo_exit;
-//! ```
-//! ```compile_fail
-//! let _ = vigil_daemon::DaemonAgent::cancel_solo_exit;
-//! ```
+//! The person starts, cancels and confirms with `vigil-daemon leave` (`leave.rs`), on Linux.
 
 use serde::{Deserialize, Serialize};
 use vigil_core::{
@@ -43,6 +29,9 @@ pub struct SoloExits {
     /// Whether the server said that it has recorded the end of this device, so that it takes no more notices.
     #[serde(skip)]
     server_has_released: bool,
+    /// The exits of which the server did not accept a notice when they were last sent.
+    #[serde(skip)]
+    refused: Vec<String>,
     #[serde(skip)]
     reported: Reported,
 }
@@ -109,6 +98,10 @@ impl SoloExits {
         self.server_reads = reads;
     }
 
+    pub(crate) const fn server_reads(&self) -> bool {
+        self.server_reads
+    }
+
     pub(crate) const fn note_server_has_released(&mut self) {
         self.server_has_released = true;
     }
@@ -130,6 +123,21 @@ impl SoloExits {
     ) -> Result<(), SoloExitError> {
         let latest = self.latest.as_mut();
         latest.map_or(Ok(()), |exit| exit.take_answer(answer, at))
+    }
+
+    pub(crate) fn note_refused(&mut self, refused: Vec<String>) {
+        self.refused = refused;
+    }
+
+    /// Whether the server did not accept the last notice of the latest exit that it was sent.
+    pub(crate) fn server_refused_latest(&self) -> bool {
+        let latest = self.latest.as_ref();
+        latest.is_some_and(|exit| self.refused.contains(&exit.report().exit_id))
+    }
+
+    /// Whether a notice waits for the server that it has not refused.
+    pub(crate) fn has_notice_to_send(&self) -> bool {
+        self.next_to_send(&self.refused).is_some()
     }
 
     /// The next notice for the server: the oldest without a receipt, of the oldest exit that is not in `refused`.
@@ -176,8 +184,7 @@ impl SoloExits {
     }
 }
 
-/// What only the person at the device may do. The commands for it are to come, and until then only tests can.
-#[cfg(test)]
+/// What only the person at the device may do, with the commands of `leave.rs`.
 impl SoloExits {
     pub(crate) fn declare(
         &mut self,

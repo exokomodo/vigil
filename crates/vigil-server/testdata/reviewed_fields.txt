@@ -1354,6 +1354,7 @@ field SmtpConfig.username: Option<String>
 field SoloExitProof.device_id: String
 field SoloExitProof.device_pk_b64: String
 field SoloExitProof.server_pk_b64: String
+field SoloExits.refused: Vec<String>
 field SoloExits.reported: Reported
 field SourceFacts.categories: Vec<String>
 field SourceFacts.homepage: String

@@ -1,6 +1,6 @@
 //! A real server and a daemon whose person leaves alone, restarted at every step.
 //!
-//! They are not in `tests/`, because only the unit tests can start an exit.
+//! They are not in `tests/`, because only the unit tests can set the running clock.
 
 #[expect(dead_code, reason = "the integration tests use the rest")]
 #[path = "../../../tests/common/mod.rs"]
@@ -13,15 +13,19 @@ use axum::http::StatusCode;
 use axum::routing::post;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::sync::oneshot;
 use vigil_core::{
-    DevicePublicKey, ExitNotice, ExitReceipt, ExitStep, ExitWay, GrantScope, PolicyBundle,
-    ServerKeypair, SignedExitMessage, SinceBoot, SoloExitError, SoloExitProof, StarterProfileKind,
-    TYPE_A, build_query, build_starter_policy, sign_exit_notice, sign_exit_receipt,
-    verify_exit_notice, verify_exit_receipt,
+    DevicePublicKey, ExitNotice, ExitReceipt, ExitStage, ExitStep, ExitWay, GrantScope,
+    PolicyBundle, ServerKeypair, SignedExitMessage, SinceBoot, SoloExitError, SoloExitProof,
+    StarterProfileKind, TYPE_A, build_query, build_starter_policy, sign_exit_notice,
+    sign_exit_receipt, verify_exit_notice, verify_exit_receipt,
 };
 
 use self::common::{Link, T0, UPTIME, USER, World};
 use crate::agent::{DaemonAgent, DaemonError};
+use crate::leave::{
+    EndReport, LeaveAnswer, LeaveCall, LeaveProblem, LeaveRequest, LeaveView, leave_calls,
+};
 use crate::solo_exit::RunningClock;
 use crate::state::{StateError, uncounted_release};
 #[cfg(target_os = "linux")]
@@ -1349,4 +1353,210 @@ async fn a_server_that_lies_or_refuses_starts_ends_and_cancels_nothing() {
         Err(DaemonError::SoloExit(SoloExitError::NotRunning))
     ));
     assert!(Path::new(&other.path("state.json")).exists());
+}
+
+/// What `vigil-daemon leave` gets.
+impl Laptop {
+    async fn ask(&mut self, request: LeaveRequest) -> LeaveAnswer {
+        self.agent.answer_leave_request(request, self.wall).await
+    }
+
+    async fn look(&mut self) -> LeaveView {
+        match self.ask(LeaveRequest::Look).await {
+            LeaveAnswer::Done(view) => view,
+            other => panic!("no view: {other:?}"),
+        }
+    }
+
+    async fn stage(&mut self) -> Option<ExitStage> {
+        self.look().await.progress.map(|progress| progress.stage)
+    }
+
+    #[track_caller]
+    fn assert_problem(answer: LeaveAnswer, expected: LeaveProblem) -> LeaveView {
+        match answer {
+            LeaveAnswer::NotDone { problem, view } if problem == expected => view,
+            other => panic!("not {expected:?}: {other:?}"),
+        }
+    }
+}
+
+const START: LeaveRequest = LeaveRequest::Start { wait_days: 14 };
+
+#[tokio::test]
+async fn the_commands_lead_from_the_start_to_the_end() {
+    let mut laptop = Laptop::new(None).await;
+    for request in [LeaveRequest::Cancel, LeaveRequest::Confirm] {
+        let answer = laptop.ask(request).await;
+        Laptop::assert_problem(answer, LeaveProblem::NotRunning);
+    }
+    let before = laptop.look().await;
+    assert_eq!((before.wait_days, before.start_in_secs), (14, 0));
+    assert!(before.progress.is_none() && before.server_takes_notices);
+
+    let LeaveAnswer::Done(view) = laptop.ask(START).await else {
+        panic!("not started");
+    };
+    let progress = view.progress.expect("an exit");
+    assert_eq!(
+        progress.stage,
+        ExitStage::Waiting {
+            left_secs: 14 * DAY
+        }
+    );
+    assert_eq!(progress.ends_at, Some(laptop.wall + 14 * DAY));
+    assert!(!progress.receipt_missing);
+    let answer = laptop.ask(START).await;
+    Laptop::assert_problem(answer, LeaveProblem::AlreadyRunning);
+    let answer = laptop.ask(LeaveRequest::Confirm).await;
+    Laptop::assert_problem(answer, LeaveProblem::TooEarly);
+
+    laptop.beat_daily(13).await;
+    assert_eq!(
+        laptop.stage().await,
+        Some(ExitStage::LastDay { left_secs: DAY })
+    );
+    laptop.beat_daily(1).await;
+    assert!(matches!(
+        laptop.stage().await,
+        Some(ExitStage::Possible { .. })
+    ));
+    laptop.assert_state(true);
+    assert!(laptop.filters().await);
+    let answer = laptop.ask(LeaveRequest::Confirm).await;
+    assert_eq!(answer, LeaveAnswer::Ended(EndReport::Reported));
+    laptop.assert_state(false);
+    assert!(laptop.is_released_on_server());
+}
+
+#[tokio::test]
+async fn looking_changes_and_saves_nothing() {
+    let mut laptop = Laptop::ready().await;
+    let (saved, exits) = (laptop.saved(), laptop.agent.solo_exits.clone());
+    // By now it has lapsed. The next heartbeat finds that, and not whoever looks.
+    laptop.pass(8 * DAY);
+    assert_eq!(laptop.stage().await, Some(ExitStage::Lapsed));
+    assert_eq!(laptop.saved(), saved);
+    assert_eq!(laptop.agent.solo_exits, exits);
+    let answer = laptop.ask(LeaveRequest::Confirm).await;
+    Laptop::assert_problem(answer, LeaveProblem::NotRunning);
+    laptop.assert_state(true);
+}
+
+#[tokio::test]
+async fn a_cancelled_exit_cannot_be_confirmed_or_started_again_within_a_day() {
+    let mut laptop = Laptop::new(None).await;
+    assert!(matches!(laptop.ask(START).await, LeaveAnswer::Done(_)));
+    laptop.pass(HOUR);
+    let LeaveAnswer::Done(view) = laptop.ask(LeaveRequest::Cancel).await else {
+        panic!("not cancelled");
+    };
+    assert_eq!(view.start_in_secs, 23 * HOUR);
+    assert_eq!(laptop.stored(), ["declared", "cancelled"]);
+    for request in [LeaveRequest::Cancel, LeaveRequest::Confirm] {
+        let answer = laptop.ask(request).await;
+        Laptop::assert_problem(answer, LeaveProblem::NotRunning);
+    }
+    let answer = laptop.ask(START).await;
+    Laptop::assert_problem(answer, LeaveProblem::StartedRecently);
+    laptop.pass(23 * HOUR);
+    assert!(matches!(laptop.ask(START).await, LeaveAnswer::Done(_)));
+}
+
+#[tokio::test]
+async fn nothing_starts_with_another_wait_than_the_one_that_was_shown() {
+    let mut laptop = Laptop::new(Some(20)).await;
+    let answer = laptop.ask(START).await;
+    let view = Laptop::assert_problem(answer, LeaveProblem::WaitChanged);
+    assert_eq!(view.wait_days, 20);
+    assert!(laptop.agent.solo_exits.is_empty());
+    assert_eq!(laptop.stored(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_full_disk_and_an_unreadable_clock_are_said_for_every_step() {
+    let mut laptop = Laptop::new(None).await;
+    laptop.break_disk();
+    let answer = laptop.ask(START).await;
+    let view = Laptop::assert_problem(answer, LeaveProblem::NotSaved);
+    assert!(view.progress.is_none());
+    laptop.repair_disk();
+    let clock = std::mem::take(&mut laptop.running.boot);
+    laptop.set_clock();
+    let answer = laptop.ask(START).await;
+    let view = Laptop::assert_problem(answer, LeaveProblem::ClockUnreadable);
+    assert!(view.clock_is_unreadable);
+    laptop.running.boot = clock;
+    laptop.set_clock();
+
+    let mut laptop = Laptop::declared(None).await;
+    laptop.break_disk();
+    let answer = laptop.ask(LeaveRequest::Cancel).await;
+    let view = Laptop::assert_problem(answer, LeaveProblem::NotSaved);
+    assert!(!view.is_running(), "it holds");
+
+    let mut laptop = Laptop::ready().await;
+    laptop.break_disk();
+    let answer = laptop.ask(LeaveRequest::Confirm).await;
+    let view = Laptop::assert_problem(answer, LeaveProblem::NotSaved);
+    assert!(view.cannot_confirm().is_none(), "it can be tried again");
+    laptop.assert_state(true);
+}
+
+#[tokio::test]
+async fn an_offline_start_says_that_nobody_has_it_and_waits_to_be_sent() {
+    let mut laptop = Laptop::new(None).await;
+    assert!(!laptop.agent.has_waiting_exit_notice());
+    laptop.world.set_link(Link::Down).await;
+    let LeaveAnswer::Done(view) = laptop.ask(START).await else {
+        panic!("not started");
+    };
+    let progress = view.progress.expect("an exit");
+    assert_eq!(progress.stage, ExitStage::NotCounting);
+    assert!(progress.receipt_missing && progress.allies_told.is_none());
+    assert!(laptop.agent.has_waiting_exit_notice());
+    laptop.world.set_link(Link::Up).await;
+    laptop.beat().await;
+    assert!(!laptop.agent.has_waiting_exit_notice());
+    assert!(matches!(
+        laptop.stage().await,
+        Some(ExitStage::Waiting { .. })
+    ));
+}
+
+#[tokio::test]
+async fn an_end_without_the_server_is_handed_over_and_says_that_nobody_was_told() {
+    let mut laptop = Laptop::new(None).await;
+    laptop.world.set_link(Link::Down).await;
+    laptop.declare().await.expect("saved");
+    for _ in 0..30 {
+        laptop.day_without_server().await;
+    }
+    let (calls, mut asked) = leave_calls();
+    let (answer, answered) = oneshot::channel();
+    let (is_delivered, delivered) = oneshot::channel();
+    let request = LeaveRequest::Confirm;
+    let call = LeaveCall {
+        request,
+        answer,
+        delivered,
+    };
+    calls.try_send(call).expect("room");
+    let call = asked.recv().await.expect("a call");
+    let client = async {
+        let answer = answered.await.expect("an answer");
+        is_delivered.send(()).expect("the agent waits for it");
+        answer
+    };
+    let ((), answer) = tokio::join!(laptop.agent.take_leave_call(call, laptop.wall), client);
+    assert_eq!(answer, LeaveAnswer::Ended(EndReport::Waiting));
+    assert!(laptop.agent.is_released());
+    assert!(!laptop.filters().await);
+
+    // Whatever else was asked for meanwhile changes nothing any more.
+    for request in [START, LeaveRequest::Cancel, LeaveRequest::Confirm] {
+        let answer = laptop.ask(request).await;
+        assert!(matches!(answer, LeaveAnswer::Ended(_)), "{request:?}");
+        assert_eq!(laptop.last_step(), Some(ExitStep::Finished));
+    }
 }

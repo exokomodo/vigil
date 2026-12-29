@@ -5,17 +5,25 @@
 //!
 //! A step is saved before anybody hears of it. Until the end is saved, everything goes on as without an exit.
 
+use std::time::Duration;
+
 use reqwest::StatusCode;
 use serde::Deserialize;
 use vigil_core::{
     ExitMoment, ExitNotice, ExitStep, SignedExitMessage, SoloExitError, SoloExitProof,
-    TamperEventKind, TelemetryEvent, TelemetrySeverity, VerifiedHeartbeatAnswer, sign_exit_notice,
-    verify_exit_receipt,
+    TamperEventKind, TelemetryEvent, TelemetrySeverity, VerifiedHeartbeatAnswer, exit_wait_secs,
+    sign_exit_notice, verify_exit_receipt,
 };
 
 use super::{DaemonAgent, DaemonError, RELEASED_DEVICE_ANSWER, http_error};
+use crate::leave::{EndReport, LeaveAnswer, LeaveCall, LeaveProblem, LeaveRequest, LeaveView};
 use crate::solo_exit::SoloExits;
 use crate::state::StateStore;
+
+const DAY_SECS: u64 = 86_400;
+
+/// How long an end waits until whoever confirmed it has the answer.
+const HAND_OVER_PATIENCE: Duration = Duration::from_secs(2);
 
 const NOTICE_PATH: &str = "/api/v1/solo-exit";
 
@@ -107,6 +115,7 @@ impl DaemonAgent {
     /// exit is sent. Those of the next exit are, because the server may have nothing against them.
     async fn send_exit_notices(&mut self, wall_unix_ts: u64) -> Result<(), DaemonError> {
         let mut refused = Vec::new();
+        self.solo_exits.note_refused(Vec::new());
         while let Some(notice) = self.solo_exits.next_to_send(&refused).cloned() {
             // This also keeps the receipt for the notice before. The server signs no second one after a later notice.
             self.try_save(false)?;
@@ -124,6 +133,7 @@ impl DaemonAgent {
                     // The server never takes this one later.
                     self.release_not_counted |= notice.step == ExitStep::Finished;
                     refused.push(notice.exit_id);
+                    self.solo_exits.note_refused(refused.clone());
                 }
                 NoticeAnswer::HasReleased => {
                     self.solo_exits.note_server_has_released();
@@ -287,10 +297,113 @@ fn log_failure(result: Result<(), SoloExitError>) {
     }
 }
 
-/// What the person at the device does. The commands that call this are to come (#29). Until then it is compiled for the
-/// tests alone, so that no program can start, cancel or confirm an exit.
-#[cfg(test)]
+const fn problem_of(err: &DaemonError) -> LeaveProblem {
+    match err {
+        DaemonError::SoloExit(SoloExitError::AlreadyStarted) => LeaveProblem::AlreadyRunning,
+        DaemonError::SoloExit(SoloExitError::DeclaredRecently) => LeaveProblem::StartedRecently,
+        DaemonError::SoloExit(SoloExitError::NotRunning) => LeaveProblem::NotRunning,
+        DaemonError::SoloExit(SoloExitError::TooEarly) => LeaveProblem::TooEarly,
+        DaemonError::SoloExit(SoloExitError::ClockUnknown) => LeaveProblem::ClockUnreadable,
+        DaemonError::State(_) => LeaveProblem::NotSaved,
+        _ => LeaveProblem::Other,
+    }
+}
+
+/// What the person at the device does, with `vigil-daemon leave`.
 impl DaemonAgent {
+    /// Do what the person asked for, and answer. After an end this waits a moment until the answer was handed over, because
+    /// the caller closes the socket then.
+    pub async fn take_leave_call(&mut self, call: LeaveCall, wall_unix_ts: u64) {
+        let LeaveCall {
+            request,
+            answer,
+            delivered,
+        } = call;
+        let answered = Box::pin(self.answer_leave_request(request, wall_unix_ts)).await;
+        // Whoever asked may be gone. What was asked for stays.
+        let is_sent = answer.send(answered).is_ok();
+        if is_sent && self.released {
+            let _ = tokio::time::timeout(HAND_OVER_PATIENCE, delivered).await;
+        }
+    }
+
+    pub(crate) async fn answer_leave_request(
+        &mut self,
+        request: LeaveRequest,
+        wall_unix_ts: u64,
+    ) -> LeaveAnswer {
+        let done = match request {
+            LeaveRequest::Look => Ok(()),
+            LeaveRequest::Start { wait_days } if wait_days != self.exit_wait_days() => {
+                let view = self.leave_view(wall_unix_ts);
+                let problem = view.cannot_start().unwrap_or(LeaveProblem::WaitChanged);
+                return LeaveAnswer::NotDone { problem, view };
+            }
+            LeaveRequest::Start { .. } => self.declare_solo_exit(wall_unix_ts).await,
+            LeaveRequest::Cancel => self.cancel_solo_exit(wall_unix_ts).await,
+            LeaveRequest::Confirm => self.confirm_solo_exit(wall_unix_ts).await.map(drop),
+        };
+        if let Err(err) = &done {
+            tracing::warn!(error = %err, "a request about leaving alone was not done in full");
+        }
+        if self.released {
+            return LeaveAnswer::Ended(self.end_report());
+        }
+        let view = self.leave_view(wall_unix_ts);
+        match done {
+            Ok(()) => LeaveAnswer::Done(view),
+            Err(err) => LeaveAnswer::NotDone {
+                problem: problem_of(&err),
+                view,
+            },
+        }
+    }
+
+    /// Whether a message about an exit waits for the server, which has not refused it.
+    #[must_use]
+    pub fn has_waiting_exit_notice(&self) -> bool {
+        self.solo_exits.has_notice_to_send()
+    }
+
+    /// The wait of an exit that is started now.
+    fn exit_wait_days(&self) -> u64 {
+        let policy = self.active_policy.as_ref();
+        exit_wait_secs(policy.and_then(|policy| policy.exit_wait_days)) / DAY_SECS
+    }
+
+    /// How it stands. Looking changes nothing: the time is counted in a copy.
+    fn leave_view(&self, wall_unix_ts: u64) -> LeaveView {
+        let running = self.running_clock.read();
+        let at = ExitMoment {
+            running: &running,
+            wall_unix_ts,
+        };
+        let mut exits = self.solo_exits.clone();
+        log_failure(exits.look(at));
+        let latest = exits.latest();
+        LeaveView {
+            wait_days: self.exit_wait_days(),
+            start_in_secs: latest.map_or(0, |exit| exit.declare_again_in(at)),
+            progress: latest.map(|exit| exit.progress(&self.server_pk)),
+            server_answered_at: self.last_heartbeat_ack_at,
+            server_takes_notices: self.solo_exits.server_reads(),
+            server_refused: self.solo_exits.server_refused_latest(),
+            clock_is_unreadable: running.boot.is_empty(),
+        }
+    }
+
+    fn end_report(&self) -> EndReport {
+        if !self.unenrolled {
+            EndReport::StillEnding
+        } else if self.release_not_counted {
+            EndReport::NotAccepted
+        } else if self.has_unreported_exit() || self.has_unsent_events() {
+            EndReport::Waiting
+        } else {
+            EndReport::Reported
+        }
+    }
+
     fn may_change_exit(&self) -> Result<(), DaemonError> {
         if self.released || self.unenrolled {
             return Err(DaemonError::InvalidState(

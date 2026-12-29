@@ -55,8 +55,9 @@ Do not use Vigil where a life or somebody's safety depends on it.
 
 ## How it ends
 
-- **You can stop at any time.** But today a device is let go only when two of the people whose keys it knows sign. We
-  cannot do that for them.
+- **You can stop at any time.** A device is let go when two of the people whose keys it knows sign. We cannot do that for
+  them. On a Linux computer you can also leave alone, after a wait of 14 to 30 days, and all your allies are told. Other
+  devices cannot do that yet.
 - **An ally has to sign** when the person they help wants to stop, within [number] days.
 - We may end your use if you break these terms. [How we tell you, how many days before, and what happens to devices that still
   have Vigil on them. They keep blocking when the server is gone.]

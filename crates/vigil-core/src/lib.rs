@@ -281,8 +281,8 @@ pub use solo_exit::{
     verify_exit_notice, verify_exit_receipt,
 };
 pub use solo_exit_count::{
-    CONFIRM_WITHIN_SECS, DECLARE_AGAIN_SECS, ExitMoment, ExitWay, LAST_DAY_SECS, SoloExit,
-    WITHOUT_SERVER_SECS,
+    CONFIRM_WITHIN_SECS, DECLARE_AGAIN_SECS, ExitMoment, ExitProgress, ExitStage, ExitWay,
+    LAST_DAY_SECS, SoloExit, WITHOUT_SERVER_SECS,
 };
 pub use solo_exit_proof::{EnrolledDevice, ExitEvidence, FinishedExit, SoloExitProof};
 pub use starter_sites::is_starter_site;

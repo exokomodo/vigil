@@ -1274,7 +1274,7 @@ its own, and none has a route of its own. `rules-file.ts` does what they share:
   are rules with limits, prompts or a wait that it cannot read. A prompt that it does not know is shown with its name, and the form
   stays closed. It never starts from empty rules.
 - **"As usual" takes `interrupts` out.** The form cannot choose a prompt that is gentler than the one before.
-- **The usual 14 days take `exit_wait_days` out.** The form takes 14 to 30 days, and says that nobody can leave alone yet.
+- **The usual 14 days take `exit_wait_days` out.** The form takes 14 to 30 days, and says that only Linux computers follow it.
 - **It offers no file to sign before the server has compared the new rules**, and none if a newer policy is in force on every
   device or if no device takes policies from this moderator's key.
 - **The key stays out of it.** The moderator signs with `vigilctl sign-policy --replaces`, which compares again on their
@@ -1652,8 +1652,8 @@ What is not covered: the kept rows have no page, a backup made before a hold doe
 ## Leaving alone
 
 `solo_exit.rs` takes the [notices](./protocol.md#leaving-alone) of a device whose person leaves alone. The Linux daemon
-[can already send them](./platforms.md#leaving-alone-on-linux), but **no client can start an exit yet**
-([#29](https://github.com/exokomodo/vigil/issues/29)), so nobody can leave alone. The device counts the wait. The server
+[sends them](./platforms.md#leaving-alone-on-linux). No other client can start an exit yet
+([#29](https://github.com/exokomodo/vigil/issues/29)). The device counts the wait. The server
 cannot start, confirm or cancel an exit, and neither can an ally. It decides what its own record calls a proper exit.
 
 For a new notice, the server stores the notice, an audit entry (`SOLO_EXIT_NOTICE_STORED`) and a row for each alert in one

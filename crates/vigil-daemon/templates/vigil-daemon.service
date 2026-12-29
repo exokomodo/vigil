@@ -52,7 +52,7 @@ StateDirectory=vigil
 StateDirectoryMode=0700
 ReadWritePaths=/var/lib/vigil
 # For the sockets of VIGIL_BROWSER_SOCKET, VIGIL_FOREGROUND_SOCKET, VIGIL_NOTICE_SOCKET, VIGIL_USAGE_ACCOUNT and
-# VIGIL_LEARNING_ACCOUNT, which other accounts have to reach
+# VIGIL_LEARNING_ACCOUNT, and for that of vigil-daemon leave, which other accounts have to reach
 RuntimeDirectory=vigil
 RuntimeDirectoryMode=0755
 

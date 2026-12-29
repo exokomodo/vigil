@@ -26,7 +26,8 @@
 //! - The socket over which a Wayland session says what is in front (`session_link`), and how it finds out (`wayland`,
 //!   `desktop_front`, `session_bus`);
 //! - Setting up a Linux computer with the file from the console (`set_up`);
-//! - The exit of a person who leaves alone, and the clock that counts it (`solo_exit`). Nobody can start one yet;
+//! - The exit of a person who leaves alone, and the clock that counts it (`solo_exit`), and the commands for it with their
+//!   texts and their socket (`leave`, `leave_link`);
 //! - Root's record of which device a Linux computer is (`enrolled_device`);
 //! - Putting back the settings of a Linux system after a release or an exit (`system_restore`);
 //! - What `vigil-daemon status` reports about the running daemon (`status`, `linux_status`);
@@ -74,6 +75,9 @@ pub mod held_process;
 pub mod helper_socket;
 pub mod journal;
 pub mod learning_week;
+pub mod leave;
+#[cfg(target_os = "linux")]
+pub mod leave_link;
 pub mod limit_watch;
 pub mod linux_status;
 pub mod macos;

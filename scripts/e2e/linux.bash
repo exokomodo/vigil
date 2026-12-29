@@ -132,8 +132,12 @@ cd "${work}"
 bootstrap=$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')
 printf '%s\n' "${bootstrap}" >bootstrap
 chmod 600 bootstrap
-vigil-server --listen 0.0.0.0:8080 --db vigil.db --bootstrap-token-file bootstrap --sweep-interval-sec 1 --fetch-lists false >server.log 2>&1 &
-wait_for "the server is healthy" 20 curl -fsS "${server}/api/v1/health"
+start_server() {
+  vigil-server --listen 0.0.0.0:8080 --db vigil.db --bootstrap-token-file bootstrap --sweep-interval-sec 1 --fetch-lists false >>server.log 2>&1 &
+  server_process=$!
+  wait_for "the server is healthy" 20 curl -fsS "${server}/api/v1/health"
+}
+start_server
 
 vigilctl keygen --out moderator.key --pub-out moderator.pub >/dev/null
 password=$(node -e 'console.log(require("crypto").randomBytes(16).toString("hex"))')
@@ -173,6 +177,7 @@ start_daemon() {
     vigil-daemon run --server-url "http://vigil.home.test:${server_port:-8080}" --moderator-pk "$(cat moderator.pub)" --heartbeat-secs 2 \
     --release-holders "$(cat second.pub)" --dns-bind "${proxy}" --upstream-dns "${upstream}:53" --state-dir "${work}/state" \
     --usage-account nobody --usage-socket "${work}/run/usage.sock" --learning-socket "${work}/run/learning.sock" --closer-socket "${work}/run/closer.sock" \
+    --leave-socket "${work}/run/leave.sock" \
     --foreground-socket "${work}/run/foreground.sock" --notice-socket "${work}/run/notices.sock" >>daemon.log 2>&1 &
   daemon=$!
 }
@@ -432,6 +437,56 @@ wait_for "the device still says that it enforces the limits" 5 enforced
 ok "the log names no app"
 rm "${work}/bin/loginctl"
 
+step "Start to leave alone, look and cancel"
+# As the account in $1, with what it types in $2. The output is in ${said}, without its line breaks.
+leave() {
+  local result=0
+  said=$(setpriv --reuid "$1" --regid 65534 --clear-groups vigil-daemon leave "$3" --socket "${work}/run/leave.sock" <<<"$2" 2>&1) || result=$?
+  said=$(tr -s ' \n' ' ' <<<"${said}")
+  return "${result}"
+}
+says() { [[ ${said} == *"$1"* ]] || fail "it does not say \"$1\": ${said}"; }
+notices() { api "mod/users/${user}/solo-exits" | jq -c --arg d "${device_id}" '[.devices[] | select(.device_id == $d) | .exits[].steps[].step]'; }
+for command in start status cancel confirm; do
+  ! leave 65533 leave "${command}" || fail "another account can use leave ${command}"
+  says "This account cannot do that"
+done
+[[ $(notices) == "[]" ]] || fail "the refused account started something"
+ok "another account can neither start nor look, cancel or confirm"
+leave 65534 "" start || fail "the first screen fails: ${said}"
+says "Nothing has started"
+says "All your allies are told"
+says "You went back. Nothing has changed."
+leave 65534 yes start || fail "going back fails: ${said}"
+says "You went back"
+[[ $(notices) == "[]" ]] || fail "reading the first screen started something"
+leave 65534 "" status || fail "nobody can look: ${said}"
+says "Nobody is leaving Vigil on this computer"
+ok "the named account can read what happens, and reading it starts nothing"
+! leave 65534 end confirm || fail "it ended without a start"
+says "There is nothing to confirm"
+leave 65534 leave start || fail "it was not started: ${said}"
+says "The server has confirmed the start. The wait is 14 days."
+[[ $(notices) == '["declared"]' ]] || fail "the server does not have the notice: $(notices)"
+says "in about 14 days"
+leave 65534 "" status || fail "nobody can look: ${said}"
+says "in about 14 days"
+leave 0 "" status || fail "root cannot look: ${said}"
+ok "it starts, the server has the notice, and the end is in 14 days"
+! leave 65534 leave start || fail "it was started twice"
+says "It was started already"
+! leave 65534 end confirm || fail "it ended before the wait was over"
+says "You cannot confirm it yet"
+! resolves "${proxy}" www.denied.test || fail "filtering stopped with the start"
+seq=$(device last_heartbeat_seq)
+wait_for "the device goes on filtering and reporting" 30 heartbeat_after "$((seq + 1))"
+leave 65534 cancel cancel || fail "it was not cancelled: ${said}"
+says "You have cancelled it. Protection goes on. The server has it, and tells your allies."
+[[ $(notices) == '["declared","cancelled"]' ]] || fail "the server does not know of the cancellation: $(notices)"
+! leave 65534 leave start || fail "it was started again within a day"
+says "Leaving can be started once in 24 hours"
+ok "it can be cancelled, and not be started again on the same day"
+
 step "Survive a killed daemon"
 kill -KILL "${daemon}"
 wait "${daemon}" 2>/dev/null || true
@@ -598,5 +653,78 @@ reported >/dev/null || fail "the server has no CLEAN_UNENROLL event of the secon
 after_stop && [[ ! -L ${enabled} && ! -e state/state.json ]] || fail "the service was not disabled"
 last_record '.report_is_pending == null' || fail "the record does not say that the report was sent"
 ok "the server knows, and the service is disabled"
+
+step "Leave alone without the server"
+# Another device, on a system of its own.
+unset server_port
+mv state released-state
+install -d -m 700 -o _vigil -g _vigil state
+system="${work}/another-system"
+mkdir -p "${system}"/etc/{vigil,chromium/policies/managed} "${system}/var/log"
+echo 'nameserver 192.0.2.1' >"${system}/etc/vigil/resolv.conf.before"
+printf 'nameserver 127.0.0.1\noptions edns0\n' >"${system}/etc/resolv.conf"
+vigil-daemon print-templates --kind chromium >"${system}/etc/chromium/policies/managed/vigil.json"
+VIGIL_ENROLLMENT_TOKEN=$(api mod/enrollment-tokens -d "$(jq -n --arg u "${user}" '{user_id: $u}')" | jq -r .enrollment_token)
+export VIGIL_ENROLLMENT_TOKEN
+start_daemon
+unset VIGIL_ENROLLMENT_TOKEN
+next_reports() {
+  device_id=$(jq -r .device_id state/state.json) &&
+    api mod/devices | jq -e --arg d "${device_id}" 'any(.[]; .id == $d and .last_heartbeat_seq > 1)'
+}
+wait_for "another device reports" 30 next_reports
+device_id=$(jq -r .device_id state/state.json)
+kill -TERM "${server_process}"
+wait "${server_process}" 2>/dev/null || true
+leave 65534 leave start || fail "it needs the server to start: ${said}"
+says "has not confirmed it yet, so the wait has not begun"
+says "for about 30 days more"
+! leave 65534 end confirm || fail "it ended at once without the server"
+says "You cannot confirm it yet"
+ok "it starts without the server, and says that nobody has confirmed it"
+stop_daemon() {
+  kill -TERM "${daemon}"
+  status=0
+  wait "${daemon}" || status=$?
+  ((status == 143)) || fail "it ended with ${status}"
+}
+stop_daemon
+after_stop || fail "the step fails after an ordinary stop"
+# The program has no way to shorten the 30 days, so this changes the time that this device has counted.
+jq -c '.solo_exits.latest.in_phase.total_secs = 30 * 86400' state/state.json >later.json
+cat later.json >state/state.json
+start_daemon
+can_leave() { leave 65534 "" status && [[ ${said} == *"You can leave Vigil on this computer now, without the server"* ]]; }
+wait_for "after 30 days it can be confirmed" 30 can_leave
+leave 65534 "" confirm || fail "going back fails: ${said}"
+says "You went back. Nothing has changed."
+nft list table inet vigil >/dev/null || fail "going back ended the protection"
+leave 65534 end confirm || fail "it could not be confirmed: ${said}"
+says "Its protection has ended."
+says "your allies may not know"
+wait_for "the daemon ends" 30 ended
+status=0
+wait "${daemon}" || status=$?
+((status == 143)) || fail "it ended with ${status}, so root would restore nothing or the report would be lost"
+! nft list table inet vigil >/dev/null 2>&1 || fail "the firewall rules are still there"
+: >restore.log
+after_stop || fail "the system was not restored"
+[[ $(cat "${system}/etc/resolv.conf") == "nameserver 192.0.2.1" ]] || fail "the resolver was not restored"
+[[ ! -e ${system}/etc/chromium/policies/managed/vigil.json ]] || fail "the browser policy was not removed"
+grep -q "NOT SENT" restore.log || fail "it does not say that the report was not sent"
+ok "the person leaves, the daemon ends with 143, and root restores the system"
+start_daemon
+sleep 3
+! ended || fail "it gave up the report"
+start_server
+wait_for "the daemon ends once the server is back" 90 ended
+status=0
+wait "${daemon}" || status=$?
+((status == 0)) || fail "it ended with ${status}, so systemd would start it again"
+# For the server the last answer was a moment ago, and not 30 days. So it must not take this for a proper exit.
+refused() { api mod/events | jq -e --arg d "${device_id}" 'any(.[]; .device_id == $d and .kind == "UNINSTALL_ATTEMPT")'; }
+wait_for "the server tells the allies that this was no proper exit" 15 refused
+after_stop || fail "the step fails after the report"
+ok "the report goes out when the server is back, and the server does not accept the changed time"
 
 printf '\nAll end-to-end checks passed.\n'

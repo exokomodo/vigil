@@ -511,6 +511,23 @@ For scripts: the command ends with 0 if it says that Vigil works, also during a 
 
 If you changed the address of the unit's `--dns-bind`, pass the same one with `--dns-addr`.
 
+### Leave Vigil Alone
+
+The user can leave without a signature of the moderators. It takes a wait of 14 days, or up to 30 if the signed rules say so. **All allies are told, at once and again later.** Nobody can leave unnoticed. If you are afraid of one of them, get advice first, from a device that Vigil is not on and that this person cannot open.
+
+An administrator names the account that may do this: write the line `VIGIL_USAGE_ACCOUNT=` with its name into `/etc/vigil/daemon.env`, without a `#` before it, and run `sudo systemctl restart vigil-daemon`. The same account can see [today's screen time](#todays-screen-time). If no account is named, only an administrator can use the commands, with `sudo`. So name it at the setup, while everybody agrees. All other accounts are refused.
+
+| Command | What it does |
+| --- | --- |
+| `vigil-daemon leave start` | Shows what happens and who is told. Only if you type `leave` then, the wait starts. Reading it and going back is not recorded |
+| `vigil-daemon leave status` | Says how far it is, what the server has confirmed, what comes next and what is unknown |
+| `vigil-daemon leave cancel` | Stops the wait, at any time. The allies are told |
+| `vigil-daemon leave confirm` | Ends protection once the wait is over. You have 7 days for this. After that nothing has changed, and you can start again |
+
+Blocking and reports go on until you confirm. No ally, no rule and no server can stop it, and nobody can shorten the wait. Without an answer from the server it takes 30 days in which the computer runs or sleeps. After the end the unit puts the settings of the computer back [as after a release](#7-after-a-release).
+
+This works on Linux only. Phones, Macs, Windows and Apple devices still need the people who hold the keys.
+
 ### Today's Screen Time
 
 The user can see how today's screen time is split up without waiting for the weekly report. It is off until an administrator says which account may read it:
@@ -684,6 +701,8 @@ Execute every check below from the **non-`sudo` daily user** account. `dig` and 
 | Clock edit denied | `timedatectl set-time "+7 days"` | Refused because the time is set automatically, or Polkit auth required; if changed offline, `CLOCK_TAMPER` fails closed |
 | Clean unenroll | Two key holders sign a release | `inet vigil` cleanly flushed, `CLEAN_UNENROLL` recorded, daemon exits, [the system is restored](#7-after-a-release) |
 | Restore without a release | `sudo vigil-daemon restore-system` as the Moderator | Refused, and nothing changes |
+| Leave alone | `vigil-daemon leave start` as the user, and type `leave` | The allies are told, and `leave status` shows the end. `vigil-daemon leave cancel` stops it |
+| Leave from another account | `vigil-daemon leave status` as somebody else | Refused |
 | Release with one signature | Moderator signs alone | Refused by the server and the daemon |
 
 ---

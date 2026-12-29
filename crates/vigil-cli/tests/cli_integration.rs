@@ -1532,13 +1532,13 @@ fn cli_signs_only_a_wait_of_14_to_30_days_and_says_that_it_has_no_effect_yet() {
         let field = format!(r#""exit_wait_days":{days},"#);
         assert!(envelope.payload_jcs.contains(&field), "{signed}");
         assert!(
-            shown.contains("exit_wait_days has no effect yet"),
+            shown.contains("only Linux computers follow exit_wait_days"),
             "{shown}"
         );
     }
     let changes = run_ok(&["compare-policies", "--old", &plain, "--new", &adding]);
     assert!(
-        changes.contains("no effect so far): 30 days, was 14 days"),
+        changes.contains("only Linux computers follow this so far): 30 days, was 14 days"),
         "{changes}"
     );
 

@@ -54,6 +54,59 @@ pub enum ExitWay {
     WithoutServer,
 }
 
+/// How far an exit is, for the person at the device. All times are as of the last look and the last answer of the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitProgress {
+    /// Where it stands, and how much time is left.
+    pub stage: ExitStage,
+    /// The wait, fixed when it was started.
+    pub wait_secs: u64,
+    /// The earliest end, by the server's clock (Unix seconds). `None` while nobody can say.
+    pub ends_at: Option<u64>,
+    /// To how many allies the server put out the start, by its receipt. `None` without one.
+    pub allies_told: Option<u32>,
+    /// Whether the server has not confirmed the latest step.
+    pub receipt_missing: bool,
+    /// How long the device still has to run until the person can leave without the server, if nothing changes before.
+    /// `None` if the exit has ended.
+    pub without_server_in_secs: Option<u64>,
+}
+
+/// Where an exit stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitStage {
+    /// The server has not confirmed the start, so the wait does not run.
+    NotCounting,
+    /// The wait runs.
+    Waiting {
+        /// Seconds until its end.
+        left_secs: u64,
+    },
+    /// The server has not confirmed that the last day began, so that day does not run.
+    LastDayNotCounting,
+    /// The last day runs.
+    LastDay {
+        /// Seconds until the person can confirm.
+        left_secs: u64,
+    },
+    /// The wait is over, but the device was restarted. The server has to say first whether it is too late.
+    NeedsServer,
+    /// The person can confirm now.
+    Possible {
+        /// The way out.
+        way: ExitWay,
+        /// Seconds until the exit lapses.
+        lapses_in_secs: u64,
+    },
+    /// The person confirmed.
+    Finished,
+    /// The person cancelled.
+    Cancelled,
+    /// Nobody confirmed in time.
+    Lapsed,
+}
+
 /// Time that passed on the running clock while the device was on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -209,11 +262,7 @@ impl SoloExit {
             if latest.is_running() || latest.last_step() == ExitStep::Finished {
                 return Err(SoloExitError::AlreadyStarted);
             }
-            let mut running = latest.since_declared.clone();
-            running.observe(at.running);
-            let by_server = latest.since_declared_by_server.as_ref();
-            let passed = by_server.map_or(0, ServerTime::passed);
-            if running.total_secs.max(passed) < DECLARE_AGAIN_SECS {
+            if latest.declare_again_in(at) > 0 {
                 return Err(SoloExitError::DeclaredRecently);
             }
         }
@@ -238,6 +287,81 @@ impl SoloExit {
             since_declared: RunningTime::begin(at.running),
             since_declared_by_server: None,
         })
+    }
+
+    /// Seconds until another exit can be declared after this one has ended, as [`DECLARE_AGAIN_SECS`] asks.
+    #[must_use]
+    pub fn declare_again_in(&self, at: ExitMoment<'_>) -> u64 {
+        let mut running = self.since_declared.clone();
+        running.observe(at.running);
+        let by_server = self.since_declared_by_server.as_ref();
+        let passed = by_server.map_or(0, ServerTime::passed);
+        DECLARE_AGAIN_SECS.saturating_sub(running.total_secs.max(passed))
+    }
+
+    /// How far the exit was at the last look. `server_key` is the pinned key, with which the receipts were taken.
+    #[must_use]
+    pub fn progress(&self, server_key: &ServerPublicKey) -> ExitProgress {
+        let wait_secs = self.declared.wait_secs;
+        let ends_at = match &self.phase {
+            Phase::Waiting { wait } => Some(wait.start.saturating_add(wait_secs)),
+            Phase::LastDay { wait, last_day } => {
+                let end = wait.start.saturating_add(wait_secs);
+                Some(end.max(last_day.start.saturating_add(LAST_DAY_SECS)))
+            }
+            Phase::Declared | Phase::LastDayAnnounced { .. } | Phase::Ended => None,
+        };
+        let running = self.in_phase.total_secs;
+        let since_heard = running.saturating_sub(self.server_heard_at);
+        let without_server = WITHOUT_SERVER_SECS.saturating_sub(since_heard);
+        let at_the_latest =
+            (self.left_when_phase_began() + WITHOUT_SERVER_SECS).saturating_sub(running);
+        let mut receipts = self.receipts.iter().zip(&self.receipt_steps);
+        let of_start = receipts.find(|(_, step)| **step == ExitStep::Declared);
+        ExitProgress {
+            stage: self.stage(),
+            wait_secs,
+            ends_at,
+            allies_told: of_start
+                .and_then(|(message, _)| read_exit_receipt(message, server_key).ok())
+                .map(|receipt| receipt.allies_told),
+            receipt_missing: !self.has_receipt(self.last_step()),
+            without_server_in_secs: self.is_running().then(|| without_server.min(at_the_latest)),
+        }
+    }
+
+    fn stage(&self) -> ExitStage {
+        if let Some(way) = self.possible_way() {
+            let running = self.in_phase.total_secs;
+            let since = self.possible_since.unwrap_or(running);
+            let by_server = self.secs_past_the_end().unwrap_or(0);
+            let passed = by_server.max(running.saturating_sub(since));
+            return ExitStage::Possible {
+                way,
+                lapses_in_secs: CONFIRM_WITHIN_SECS.saturating_sub(passed),
+            };
+        }
+        let left = |time: &ServerTime, whole: u64| whole.saturating_sub(time.passed());
+        match &self.phase {
+            Phase::Declared => ExitStage::NotCounting,
+            Phase::Waiting { wait } => ExitStage::Waiting {
+                left_secs: left(wait, self.declared.wait_secs),
+            },
+            Phase::LastDayAnnounced { .. } => ExitStage::LastDayNotCounting,
+            Phase::LastDay { wait, last_day } => {
+                match left(wait, self.declared.wait_secs).max(left(last_day, LAST_DAY_SECS)) {
+                    0 => ExitStage::NeedsServer,
+                    left_secs => ExitStage::LastDay { left_secs },
+                }
+            }
+            Phase::Ended => match self.last_step() {
+                ExitStep::Finished => ExitStage::Finished,
+                ExitStep::Lapsed => ExitStage::Lapsed,
+                ExitStep::Cancelled | ExitStep::Declared | ExitStep::LastDay => {
+                    ExitStage::Cancelled
+                }
+            },
+        }
     }
 
     /// Every notice of this exit so far, oldest first. The device signs them with
@@ -467,18 +591,24 @@ impl SoloExit {
         {
             return Some(ExitWay::AfterTheWait);
         }
+        if !self.is_running() {
+            return None;
+        }
         let running = self.in_phase.total_secs;
-        // How much of the wait is left when the phase begins. A server that answers and never lets its time go on, or
-        // never lets it reach the end, cannot hold anybody for longer than that and the time without a server.
-        let left_of_wait = match &self.phase {
-            Phase::Ended => return None,
-            Phase::Declared | Phase::LastDayAnnounced { .. } => 0,
+        // A server that answers and never lets its time go on, or never lets it reach the end, cannot hold anybody for
+        // longer than what was left of the wait and the time without a server.
+        (running.saturating_sub(self.server_heard_at) >= WITHOUT_SERVER_SECS
+            || running >= self.left_when_phase_began() + WITHOUT_SERVER_SECS)
+            .then_some(ExitWay::WithoutServer)
+    }
+
+    /// How much of the wait, or of the last day, was left when the phase began.
+    const fn left_when_phase_began(&self) -> u64 {
+        match &self.phase {
+            Phase::Declared | Phase::LastDayAnnounced { .. } | Phase::Ended => 0,
             Phase::Waiting { .. } => self.declared.wait_secs.saturating_sub(LAST_DAY_SECS),
             Phase::LastDay { .. } => LAST_DAY_SECS,
-        };
-        (running.saturating_sub(self.server_heard_at) >= WITHOUT_SERVER_SECS
-            || running >= left_of_wait + WITHOUT_SERVER_SECS)
-            .then_some(ExitWay::WithoutServer)
+        }
     }
 
     /// Finish the exit, because the person confirmed it on this device. Protection may end once this is saved.
@@ -1391,5 +1521,106 @@ mod tests {
         let mut saved = serde_json::to_value(&device.exit).expect("save");
         saved["added_later"] = serde_json::json!(1);
         assert!(serde_json::from_value::<SoloExit>(saved).is_err());
+    }
+
+    #[test]
+    fn progress_says_what_is_left_and_when_nobody_can_say() {
+        let mut device = Device::declared(Some(20));
+        let of = |device: &Device| device.exit.progress(device.server.public_key());
+        device.pass(DAY);
+        device.look();
+        let progress = of(&device);
+        assert_eq!(progress.stage, ExitStage::NotCounting);
+        assert_eq!((progress.ends_at, progress.allies_told), (None, None));
+        assert!(progress.receipt_missing);
+        assert_eq!(progress.without_server_in_secs, Some(29 * DAY));
+
+        device.receipt(ExitStep::Declared).expect("receipt");
+        let start = device.server_now;
+        let left = |left_secs| ExitStage::Waiting { left_secs };
+        assert_eq!(of(&device).stage, left(20 * DAY));
+        device.pass(18 * DAY);
+        device.look();
+        assert_eq!(of(&device).stage, left(20 * DAY), "only the server counts");
+        assert_eq!(of(&device).without_server_in_secs, Some(12 * DAY));
+        device.hear();
+        let progress = of(&device);
+        assert_eq!(progress.stage, left(2 * DAY));
+        assert_eq!(progress.ends_at, Some(start + 20 * DAY));
+        assert_eq!(progress.allies_told, Some(1));
+        assert!(!progress.receipt_missing);
+
+        device.pass(DAY + HOUR);
+        device.hear();
+        assert_eq!(of(&device).stage, ExitStage::LastDayNotCounting);
+        assert_eq!(of(&device).ends_at, None);
+        assert!(of(&device).receipt_missing);
+        device.receipt(ExitStep::LastDay).expect("receipt");
+        assert_eq!(of(&device).stage, ExitStage::LastDay { left_secs: DAY });
+        assert_eq!(of(&device).ends_at, Some(start + 20 * DAY + HOUR));
+        device.pass(DAY);
+        device.hear();
+        let possible = |way, lapses_in_secs| ExitStage::Possible {
+            way,
+            lapses_in_secs,
+        };
+        let after = ExitWay::AfterTheWait;
+        assert_eq!(of(&device).stage, possible(after, 7 * DAY));
+        device.pass(DAY);
+        device.look();
+        assert_eq!(of(&device).stage, possible(after, 6 * DAY));
+        device.off(HOUR);
+        device.look();
+        assert_eq!(of(&device).stage, ExitStage::NeedsServer);
+        device.hear();
+        assert!(matches!(of(&device).stage, ExitStage::Possible { .. }));
+        device.confirm().expect("confirm");
+        assert_eq!(of(&device).stage, ExitStage::Finished);
+        assert_eq!(of(&device).without_server_in_secs, None);
+    }
+
+    #[test]
+    fn progress_agrees_with_what_can_be_confirmed_without_the_server() {
+        let mut device = Device::declared(None);
+        device.pass(WITHOUT_SERVER_SECS - 1);
+        device.look();
+        let progress = device.exit.progress(device.server.public_key());
+        assert_eq!(progress.stage, ExitStage::NotCounting);
+        assert_eq!(progress.without_server_in_secs, Some(1));
+        device.assert_too_early();
+        device.pass(1);
+        device.look();
+        let progress = device.exit.progress(device.server.public_key());
+        assert_eq!(
+            progress.stage,
+            ExitStage::Possible {
+                way: ExitWay::WithoutServer,
+                lapses_in_secs: CONFIRM_WITHIN_SECS,
+            }
+        );
+        assert_eq!(progress.without_server_in_secs, Some(0));
+        device.cancel();
+        let progress = device.exit.progress(device.server.public_key());
+        assert_eq!(progress.stage, ExitStage::Cancelled);
+    }
+
+    #[test]
+    fn the_time_until_another_start_is_what_a_start_goes_by() {
+        let mut device = Device::declared(None);
+        device.pass(HOUR);
+        device.cancel();
+        let again = |device: &Device| {
+            device.exit.declare_again_in(ExitMoment {
+                running: &device.running,
+                wall_unix_ts: device.wall,
+            })
+        };
+        assert_eq!(again(&device), 23 * HOUR);
+        device.pass(23 * HOUR - 1);
+        assert_eq!(again(&device), 1);
+        device.declare_again().expect_err("too soon");
+        device.pass(1);
+        assert_eq!(again(&device), 0);
+        device.declare_again().expect("a day later");
     }
 }
