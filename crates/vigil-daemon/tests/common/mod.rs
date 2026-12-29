@@ -70,6 +70,12 @@ pub enum Link {
     LosesEvents,
     /// Only the answers from `/api/v1/events` are lost.
     LosesEventAnswers,
+    /// Only the notices of a person who leaves alone do not arrive.
+    LosesExitNotices,
+    /// Only the receipts for them are lost.
+    LosesExitReceipts,
+    /// The server is from before it read exits.
+    HidesSoloExits,
     /// The server is from before it read the versions of browsers.
     HidesBrowserVersions,
     /// The server is from before it read whether grants for one use were used.
@@ -128,6 +134,7 @@ async fn forward(
     // The daemon makes one connection for each request.
     let mut for_events = false;
     let mut for_heartbeat = false;
+    let mut for_exit = false;
     let (mut request, mut answer) = (vec![0; 65_536], vec![0; 65_536]);
     loop {
         tokio::select! {
@@ -136,9 +143,14 @@ async fn forward(
                 let Ok(n @ 1..) = read else { return };
                 for_events |= request[..n].starts_with(b"POST /api/v1/events");
                 for_heartbeat |= request[..n].starts_with(b"POST /api/v1/heartbeat");
-         let lost = for_events && *link.borrow() == Link::LosesEvents;
-         if lost || server.write_all(&request[..n]).await.is_err() {
-             return;
+                for_exit |= request[..n].starts_with(b"POST /api/v1/solo-exit");
+                let lost = match *link.borrow() {
+                    Link::LosesEvents => for_events,
+                    Link::LosesExitNotices => for_exit,
+                    _ => false,
+                };
+                if lost || server.write_all(&request[..n]).await.is_err() {
+                    return;
                 }
             }
             read = server.read(&mut answer) => {
@@ -149,6 +161,9 @@ async fn forward(
                 }
                 if now == Link::HidesGrantUses {
                     rename_field(&mut answer[..n], b"reads_grant_uses", b"unknown_of_later");
+                }
+                if now == Link::HidesSoloExits {
+                    rename_field(&mut answer[..n], b"reads_solo_exits", b"unknown_of_later");
                 }
                 if now == Link::HidesDeniedApps {
                     rename_field(&mut answer[..n], b"reads_denied_app_reports", b"unknown_field_of_a_later");
@@ -161,7 +176,8 @@ async fn forward(
                 }
                 if matches!(
                     now,
-                    Link::HidesBrowserVersions
+                    Link::HidesSoloExits
+                        | Link::HidesBrowserVersions
                         | Link::HidesGrantUses
                         | Link::HidesAllyRequests
                         | Link::HidesDeniedApps
@@ -184,10 +200,11 @@ async fn forward(
                     }
                 }
                 let lost = match *link.borrow() {
-             Link::LosesAnswers => true,
-             Link::LosesEventAnswers => for_events,
-             _ => false,
-         };
+                    Link::LosesAnswers => true,
+                    Link::LosesEventAnswers => for_events,
+                    Link::LosesExitReceipts => for_exit,
+                    _ => false,
+                };
                 if lost || client.write_all(&answer[..n]).await.is_err() {
                     return;
                 }
@@ -491,14 +508,15 @@ impl World {
         uptime: u64,
         now: u64,
     ) -> Result<DaemonAgent, DaemonError> {
-        DaemonAgent::start(
+        // Boxed, so that the futures of the tests stay small.
+        Box::pin(DaemonAgent::start(
             StateStore::open(dir)?,
             options,
             uptime,
             now,
             self.firewall.clone(),
             Arc::new(NoUpstream),
-        )
+        ))
         .await
     }
 

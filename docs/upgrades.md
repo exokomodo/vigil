@@ -13,7 +13,9 @@ What a release brings, in plain words, is in its release notes. Those of the nex
   releases, upgrade through each one in turn. Nothing tests a jump over several releases.
 - **No downgrades.** A server refuses a database written by a newer `vigil-server`, and the daemon refuses a
   `state.json` written by a newer daemon. Neither changes the file. Run the newer version again, and do not delete
-  the file: a daemon without its state enrolls again as a new device, and the old one is reported as missing.
+  the file: a daemon without its state enrolls again as a new device, and the old one is reported as missing. Until the
+  newer daemon runs again, the firewall rules stay in the kernel, and the allies are told that the device is silent. A
+  [running exit](./architecture/platforms.md#leaving-alone-on-linux) stays in the file and is neither lost nor finished.
   Releases before the schema version (0.2.0 and earlier) do not check, so they would open a database that a newer
   server upgraded. The same is true of two builds between releases that have the same schema version: the older one
   opens the database and ignores the tables that it does not know. Do not go back that way. Restore the backup.

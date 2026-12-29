@@ -22,12 +22,17 @@ use crate::learning_week::LearningWeek;
 use crate::limit_watch::LimitWatch;
 use crate::notices::Notices;
 use crate::outbox::Outbox;
+use crate::solo_exit::{SoloExitProof, SoloExits};
 use crate::usage_today::UsageDay;
 use crate::warnings::Warned;
 
 /// Version of the file layout. A daemon refuses a file with a number it does not know, and says so apart
 /// when the file is from a newer daemon.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
+
+/// Layout without [`DaemonState::solo_exits`]. A daemon that writes it would forget a running exit, so it must not read
+/// a later file. The file is replaced by one in the current layout with the next save.
+const FORMAT_WITHOUT_EXITS: u32 = 2;
 
 /// Layout without [`DaemonState::release_holders`]. The file is replaced by one in the current layout with
 /// the next save.
@@ -53,6 +58,10 @@ const TEMPORARY_LEARNING_FILE: &str = "learning-week.json.tmp";
 /// Holds the [`ReleaseProof`]. It outlives [`STATE_FILE`] and goes when a device is enrolled again.
 const PROOF_FILE: &str = "release.json";
 const TEMPORARY_PROOF_FILE: &str = "release.json.tmp";
+
+/// Holds the [`SoloExitProof`]. It outlives [`STATE_FILE`] and goes when a device is enrolled again.
+const EXIT_PROOF_FILE: &str = "solo-exit.json";
+const TEMPORARY_EXIT_PROOF_FILE: &str = "solo-exit.json.tmp";
 
 /// Far more than a release with every possible signature takes.
 const MAX_PROOF_BYTES: u64 = 256 * 1024;
@@ -132,7 +141,7 @@ pub enum PauseState {
 /// It holds the device's private key and offline secret, so it has no `Debug` output.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DaemonState {
-    /// [`FORMAT`], or [`FORMAT_WITH_ONE_KEY`] in a file of an earlier version.
+    /// [`FORMAT`], or [`FORMAT_WITHOUT_EXITS`] or [`FORMAT_WITH_ONE_KEY`] in a file of an earlier version.
     format: u32,
     /// Device ID that the server assigned.
     pub device_id: String,
@@ -234,7 +243,10 @@ pub struct DaemonState {
     /// The warnings of today that an app will be closed, so that none is repeated.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warned: Vec<Warned>,
-    /// Whether a verified release ended enforcement. Only the final report is still to be sent.
+    /// The person who leaves alone. A file of an earlier version has none.
+    #[serde(default, skip_serializing_if = "SoloExits::is_empty")]
+    pub solo_exits: Box<SoloExits>,
+    /// Whether a verified release or a finished exit ended enforcement. Only the final report is still to be sent.
     pub released: bool,
     /// Whether the server answered that the report of that release does not count.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -293,6 +305,7 @@ impl DaemonState {
             notices: Notices::default(),
             ally_requests: AllyRequests::default(),
             warned: Vec::new(),
+            solo_exits: Box::default(),
             released: false,
             release_not_counted: false,
             stopped_cleanly: false,
@@ -514,17 +527,40 @@ impl StateStore {
             .map_err(|e| io_error(&self.dir.join(PROOF_FILE), e))
     }
 
-    /// Remove the proof of an earlier release, which says nothing about a device that is enrolled now.
+    /// Keep the proof of an exit that was just finished.
     ///
     /// # Errors
     ///
-    /// Returns [`StateError::Io`] if the file exists and cannot be removed.
+    /// Returns [`StateError::Io`] if the file cannot be written.
+    pub fn save_exit_proof(&self, proof: &SoloExitProof) -> Result<(), StateError> {
+        let bytes = serde_json::to_vec(proof).map_err(io::Error::from);
+        let replace = |bytes: Vec<u8>| {
+            replace_file(
+                &self.dir,
+                EXIT_PROOF_FILE,
+                TEMPORARY_EXIT_PROOF_FILE,
+                &bytes,
+            )
+        };
+        bytes
+            .and_then(replace)
+            .map_err(|e| io_error(&self.dir.join(EXIT_PROOF_FILE), e))
+    }
+
+    /// Remove the proof of an earlier release or exit, which says nothing about a device that is enrolled now.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::Io`] if a file exists and cannot be removed.
     pub fn remove_release_proof(&self) -> Result<(), StateError> {
-        let path = self.dir.join(PROOF_FILE);
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_error(&path, e)),
-            _ => Ok(()),
+        for name in [PROOF_FILE, EXIT_PROOF_FILE] {
+            let path = self.dir.join(name);
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_error(&path, e)),
+                _ => {}
+            }
         }
+        Ok(())
     }
 
     /// Forget the device after its release was reported. The [`ReleaseProof`] stays.
@@ -654,9 +690,14 @@ pub fn read_saved(dir: &Path) -> Result<Option<DaemonState>, StateError> {
     state
         .grant_reports
         .get_or_insert_with(|| UseReports::after_upgrade(last_active));
+    if format < FORMAT && !state.solo_exits.is_empty() {
+        return Err(unreadable(format!(
+            "format {format} has no exits, and there is one"
+        )));
+    }
     match (format, &state.release_holders) {
-        (FORMAT, Some(_)) | (FORMAT_WITH_ONE_KEY, None) => Ok(Some(state)),
-        (FORMAT | FORMAT_WITH_ONE_KEY, _) => {
+        (FORMAT | FORMAT_WITHOUT_EXITS, Some(_)) | (FORMAT_WITH_ONE_KEY, None) => Ok(Some(state)),
+        (FORMAT | FORMAT_WITHOUT_EXITS | FORMAT_WITH_ONE_KEY, _) => {
             Err(unreadable("the release key holders do not fit".to_owned()))
         }
         _ => Err(unreadable(format!("unknown format {format}"))),
@@ -861,6 +902,19 @@ mod tests {
         store.save(&saved).expect("save");
         let loaded = store.load().expect("load").expect("state");
         assert!(loaded.release_holders.is_none());
+    }
+
+    #[test]
+    fn a_file_from_before_exits_is_read_and_has_none() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(tmp.path()).expect("open");
+        let mut saved = state("dev_1");
+        saved.format = FORMAT_WITHOUT_EXITS;
+        store.save(&saved).expect("save");
+        let raw = fs::read_to_string(tmp.path().join(STATE_FILE)).expect("read");
+        assert!(!raw.contains("solo_exits"));
+        let loaded = store.load().expect("load").expect("state");
+        assert!(loaded.solo_exits.is_empty());
     }
 
     #[test]

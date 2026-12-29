@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::offline_opening::SinceBoot;
 use crate::protocol::{ServerPublicKey, VerifiedHeartbeatAnswer};
 use crate::solo_exit::{
-    DAY_SECS, ExitNotice, ExitReceipt, ExitStep, SignedExitMessage, SoloExitError,
-    check_receipt_covers, exit_wait_secs, new_exit_id, read_exit_receipt,
+    DAY_SECS, ExitNotice, ExitReceipt, ExitReport, ExitStep, SignedExitMessage, SoloExitError,
+    check_receipt_covers, exit_wait_secs, new_exit_id, read_exit_receipt, verify_exit_receipt,
 };
 
 /// How long before its end the last day of a wait is announced, and how long it lasts from the receipt for that.
@@ -43,7 +43,8 @@ pub struct ExitMoment<'a> {
 }
 
 /// How an exit was finished.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ExitWay {
     /// The wait has passed, and the server confirmed both notices.
     AfterTheWait,
@@ -244,6 +245,100 @@ impl SoloExit {
         std::iter::once(&self.declared).chain(&self.later)
     }
 
+    /// The oldest notice without a receipt. The device sends it until it has one, and no later notice before that.
+    #[must_use]
+    pub fn next_to_send(&self) -> Option<&ExitNotice> {
+        self.notices().find(|notice| !self.has_receipt(notice.step))
+    }
+
+    /// What a heartbeat says about this exit.
+    #[must_use]
+    pub fn report(&self) -> ExitReport {
+        let last_step = self.last_step();
+        ExitReport {
+            exit_id: self.declared.exit_id.clone(),
+            last_step,
+            receipt_missing: !self.has_receipt(last_step),
+        }
+    }
+
+    fn has_receipt(&self, step: ExitStep) -> bool {
+        self.receipt_steps.contains(&step)
+    }
+
+    /// Check an exit that the device `device_id` has saved and read again, before anything goes by it.
+    ///
+    /// This finds a file that was damaged or mixed up.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SoloExitError`] if the exit is for another device, a receipt is not one that `server_key` signed for its
+    /// notice, or the notices, the receipts and the count do not fit together. The device must not go on with it.
+    pub fn check_saved(
+        &self,
+        device_id: &str,
+        server_key: &ServerPublicKey,
+    ) -> Result<(), SoloExitError> {
+        if self.declared.device_id != device_id {
+            return Err(SoloExitError::AnotherDevice);
+        }
+        self.declared.check()?;
+        let mut fits = self.declared.step == ExitStep::Declared;
+        let mut previous = &self.declared;
+        for notice in &self.later {
+            notice.check()?;
+            let expected = ExitNotice {
+                step: notice.step,
+                device_unix_ts: notice.device_unix_ts,
+                previous_sha256: Some(previous.sha256()?),
+                ..self.declared.clone()
+            };
+            fits &= *notice == expected
+                && previous.step.is_running()
+                && (notice.step != ExitStep::LastDay || previous.step == ExitStep::Declared);
+            previous = notice;
+        }
+
+        fits &= self.receipts.len() == self.receipt_steps.len();
+        let mut received = Vec::new();
+        for (message, step) in self.receipts.iter().zip(&self.receipt_steps) {
+            let notice = self.notices().find(|notice| notice.step == *step);
+            let notice = notice.ok_or(SoloExitError::Damaged)?;
+            let receipt = verify_exit_receipt(message, notice, server_key)?;
+            fits &= !received.iter().any(|(other, _)| other == step);
+            received.push((*step, receipt.received_at));
+        }
+        let received_at = |step| {
+            let mut of_step = received.iter().filter(|(other, _)| *other == step);
+            of_step.next().map(|(_, at)| *at)
+        };
+        let declared = received_at(ExitStep::Declared);
+        let announced = received_at(ExitStep::LastDay);
+        let last_step = self.last_step();
+        fits &= match &self.phase {
+            Phase::Declared => last_step == ExitStep::Declared && declared.is_none(),
+            Phase::Waiting { wait } => {
+                last_step == ExitStep::Declared && declared == Some(wait.start)
+            }
+            Phase::LastDayAnnounced { wait } => {
+                last_step == ExitStep::LastDay
+                    && declared == Some(wait.start)
+                    && announced.is_none()
+            }
+            Phase::LastDay { wait, last_day } => {
+                last_step == ExitStep::LastDay
+                    && declared == Some(wait.start)
+                    && announced.is_some_and(|at| at <= last_day.start)
+            }
+            Phase::Ended => !last_step.is_running(),
+        };
+        if fits {
+            Ok(())
+        } else {
+            Err(SoloExitError::Damaged)
+        }
+    }
+
     /// The receipts that were taken, at most one for each notice.
     #[must_use]
     pub fn receipts(&self) -> &[SignedExitMessage] {
@@ -356,7 +451,7 @@ impl SoloExit {
             return Err(SoloExitError::ClockUnknown);
         }
         self.look(at)?;
-        if self.receipt_steps.contains(&receipt.step) {
+        if self.has_receipt(receipt.step) {
             return Ok(receipt);
         }
         self.receipts.push(message.clone());
@@ -561,6 +656,8 @@ mod tests {
             let saved = serde_json::to_string(&self.exit).expect("save");
             let read: SoloExit = serde_json::from_str(&saved).expect("load");
             assert_eq!(read, self.exit);
+            read.check_saved(DEVICE, self.server.public_key())
+                .expect("whole");
             self.exit = read;
             let at = ExitMoment {
                 running: &self.running,
@@ -1207,6 +1304,99 @@ mod tests {
             device.declare_again(),
             Err(SoloExitError::AlreadyStarted)
         ));
+    }
+
+    #[test]
+    fn notices_are_sent_in_order_and_the_report_is_about_the_last_one() {
+        let mut device = Device::waiting();
+        assert_eq!(device.exit.next_to_send(), None);
+        assert!(!device.exit.report().receipt_missing);
+        device.pass(13 * DAY);
+        device.hear();
+        device.cancel();
+        let next = |device: &Device| device.exit.next_to_send().map(|notice| notice.step);
+        assert_eq!(next(&device), Some(ExitStep::LastDay));
+        let report = device.exit.report();
+        assert_eq!(report.exit_id, device.exit.declared.exit_id);
+        assert_eq!(report.last_step, ExitStep::Cancelled);
+        assert!(report.receipt_missing);
+        device.receipt(ExitStep::LastDay).expect("receipt");
+        assert_eq!(next(&device), Some(ExitStep::Cancelled));
+        assert!(device.exit.report().receipt_missing);
+        device.receipt(ExitStep::Cancelled).expect("receipt");
+        assert_eq!(next(&device), None);
+        assert!(!device.exit.report().receipt_missing);
+    }
+
+    #[test]
+    fn a_saved_exit_that_does_not_fit_together_is_refused() {
+        let device = Device::in_last_day();
+        let key = device.server.public_key();
+        let refused = |change: &dyn Fn(&mut SoloExit)| {
+            let mut exit = device.exit.clone();
+            change(&mut exit);
+            exit.check_saved(DEVICE, key).is_err()
+        };
+        assert!(!refused(&|_| {}));
+        assert!(matches!(
+            device.exit.check_saved("dev_other", key),
+            Err(SoloExitError::AnotherDevice)
+        ));
+        let other_key = ServerKeypair::generate();
+        assert!(matches!(
+            device.exit.check_saved(DEVICE, other_key.public_key()),
+            Err(SoloExitError::Crypto(_))
+        ));
+
+        assert!(refused(&|exit| exit.declared.wait_secs = 1));
+        assert!(refused(&|exit| exit.declared.wait_secs = 20 * DAY));
+        assert!(refused(&|exit| exit.declared.step = ExitStep::Lapsed));
+        assert!(refused(&|exit| exit.later.clear()));
+        assert!(refused(&|exit| exit.later[0].wait_secs = 20 * DAY));
+        assert!(refused(&|exit| exit.later[0].step = ExitStep::Finished));
+        assert!(refused(
+            &|exit| exit.later[0].previous_sha256 = Some("0".repeat(64))
+        ));
+        assert!(refused(&|exit| exit.receipts.truncate(1)));
+        assert!(refused(&|exit| exit.receipts.swap(0, 1)));
+        assert!(refused(&|exit| {
+            exit.receipts.truncate(1);
+            exit.receipt_steps.truncate(1);
+        }));
+        assert!(refused(&|exit| {
+            exit.receipts.push(exit.receipts[0].clone());
+            exit.receipt_steps.push(ExitStep::Declared);
+        }));
+        assert!(refused(&|exit| exit.phase = Phase::Ended));
+        assert!(refused(&|exit| exit.phase = Phase::Declared));
+        for days in [1, 14] {
+            assert!(refused(&|exit| {
+                if let Phase::LastDay { wait, .. } = &mut exit.phase {
+                    wait.start -= days * DAY;
+                }
+            }));
+            assert!(refused(&|exit| {
+                if let Phase::LastDay { last_day, .. } = &mut exit.phase {
+                    last_day.start -= days * DAY;
+                }
+            }));
+        }
+
+        let mut ended = Device::declared(None);
+        ended.cancel();
+        let key = ended.server.public_key();
+        let mut goes_on = ended.exit.clone();
+        goes_on.phase = Phase::Declared;
+        assert!(goes_on.check_saved(DEVICE, key).is_err());
+        let mut after_the_end = ended.exit.clone();
+        let at = ExitMoment {
+            running: &ended.running,
+            wall_unix_ts: T0,
+        };
+        after_the_end
+            .give_notice(ExitStep::Finished, at)
+            .expect("notice");
+        assert!(after_the_end.check_saved(DEVICE, key).is_err());
     }
 
     #[test]

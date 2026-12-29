@@ -1580,8 +1580,9 @@ What is not covered: the kept rows have no page, a backup made before a hold doe
 
 ## Leaving alone
 
-`solo_exit.rs` takes the [notices](./protocol.md#leaving-alone) of a device whose person leaves alone. **No client sends them
-yet** ([#29](https://github.com/exokomodo/vigil/issues/29)), so nobody can leave alone. The device counts the wait. The server
+`solo_exit.rs` takes the [notices](./protocol.md#leaving-alone) of a device whose person leaves alone. The Linux daemon
+[can already send them](./platforms.md#leaving-alone-on-linux), but **no client can start an exit yet**
+([#29](https://github.com/exokomodo/vigil/issues/29)), so nobody can leave alone. The device counts the wait. The server
 cannot start, confirm or cancel an exit, and neither can an ally. It decides what its own record calls a proper exit.
 
 For a new notice, the server stores the notice, an audit entry (`SOLO_EXIT_NOTICE_STORED`) and a row for each alert in one

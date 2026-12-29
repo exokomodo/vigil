@@ -1208,9 +1208,15 @@ A restart continues as the same device. It enforces the saved policy before it r
 `DAEMON_KILLED_RESTARTED` event that says whether the daemon was asked to stop. If the file cannot be read, the
 daemon does not start, because enrolling again would leave the old device looking as if it went silent. A file
 whose `format` is newer than the daemon's is refused with its own message, which says to run the newer daemon and
-not to remove the file. A file from this version is refused that way by a daemon from before devices pinned their
-release key holders, since that daemon would lose them. The firewall rules stay in the kernel while the daemon is
-stopped.
+not to remove the file. The firewall rules stay in the kernel while the daemon is stopped.
+
+| `format` | Written by | Why an older daemon refuses it |
+| --- | --- | --- |
+| 1 | Daemons from before devices pinned their release key holders | |
+| 2 | Daemons from before [exits](#leaving-alone-on-linux) | It would lose the key holders |
+| 3 | This version, also without an exit | It would lose a running exit, or not know that protection has ended |
+
+This version reads all three, and its next save writes format 3.
 
 **Release.** The daemon sends the report of a verified release before it removes the firewall table, and tries 4
 times over about 7 seconds. If that fails, enforcement ends all the same. The report stays in the state
@@ -1279,6 +1285,31 @@ The [Arch Linux package](../linux-hardening.md#with-the-arch-linux-package) has 
 contains those maintainer scripts, and the rest of it is in `crates/vigil-daemon/arch/`.
 The [Fedora package](../linux-hardening.md#with-the-fedora-package) has the same files and contains the same scripts.
 Its spec is in `crates/vigil-daemon/rpm/`.
+
+#### Leaving alone on Linux
+
+The daemon can count, save, report and finish [the exit of a person who leaves alone](./protocol.md#leaving-alone)
+(`crates/vigil-daemon/src/agent/solo_exit.rs` and `src/solo_exit.rs`). **Nothing can start one yet.** The functions that start,
+cancel and confirm an exit are compiled only for the unit tests, and a documentation test checks that the crate as programs
+use it does not have them. The commands for them, and restoring the system after an exit, are later steps of
+[#29](https://github.com/exokomodo/vigil/issues/29). `vigil-core` makes every decision.
+
+- **Filtering, heartbeats, events and gap detection go on** until the end is confirmed and saved, also in a pause.
+- **The running clock** is `CLOCK_BOOTTIME`, which goes on during sleep, with the kernel's `boot_id`. Time while the daemon is
+  stopped and the computer runs counts. If the clock cannot be read, the exit stands still, and that is reported once in each
+  run of the daemon as `CLOCK_TAMPER`.
+- **The exit is in `state.json`.** Each step is saved before the server hears of it. An exit whose start cannot be saved has not
+  begun. A cancellation holds at once, and the server hears of it once it is saved. If the end cannot be saved, protection goes
+  on, and that is reported once in each run as `UNINSTALL_ATTEMPT`.
+- **A saved exit that does not fit together** is a state that cannot be read. The daemon does not start, the firewall rules
+  stay, and the allies are told that the device is silent.
+- **Notices** go out in order, before each heartbeat and after its answer, each until its receipt is there. A refusal is
+  logged, and the exit goes on. After a refused `finished`, the state is set aside as after a release that does not count.
+- **A heartbeat has `solo_exit`** if the server's last answer had `reads_solo_exits`. That is saved, and an outage does not change
+  it. It is forgotten if a server refuses a heartbeat as one that it cannot read (400, 401 or 422).
+- **After the end,** the daemon sends the last notice and then the report that releases the device. It tries for as long as after a
+  release, also after a restart. Then it writes the notices, the receipts and the way out to `solo-exit.json` in the state
+  directory (`SoloExitProof`), and deletes the saved device. Nothing reads that file yet. Enrolling again removes it.
 
 #### SELinux
 

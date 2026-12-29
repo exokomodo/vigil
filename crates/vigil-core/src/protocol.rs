@@ -483,6 +483,14 @@ pub const fn heartbeat_may_be_recorded(status: u16) -> bool {
     !matches!(status, 400..=499) || matches!(status, 408 | 409)
 }
 
+/// Whether the HTTP status `status` can come from a server that cannot read the heartbeat, because it is older than a field
+/// in it. To such a server the signature looks wrong, or the message malformed. A device then leaves out what not every
+/// server reads. Any other failure says nothing about that.
+#[must_use]
+pub const fn heartbeat_may_be_unreadable(status: u16) -> bool {
+    matches!(status, 400 | 401 | 422)
+}
+
 /// Verify a [`SignedHeartbeat`] against the device's pinned [`DevicePublicKey`].
 ///
 /// # Errors
@@ -714,6 +722,16 @@ fn hex_encode(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::solo_exit::ExitStep;
+
+    #[test]
+    fn only_a_heartbeat_that_was_not_understood_says_that_the_server_is_older() {
+        for status in [400, 401, 422] {
+            assert!(heartbeat_may_be_unreadable(status));
+        }
+        for status in [200, 403, 404, 409, 429, 500, 502, 503] {
+            assert!(!heartbeat_may_be_unreadable(status));
+        }
+    }
 
     #[test]
     fn only_a_refused_heartbeat_frees_its_number() {
