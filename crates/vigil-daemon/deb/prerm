@@ -12,6 +12,7 @@ vigil-daemon: this device is enrolled, and removing the package does not release
   - The device's key and unsent reports stay in /var/lib/vigil, and the settings in /etc/vigil.
   - Installing the package again continues as the same device.
 To leave for good, ask the moderators to release the device while the daemon runs.
+If you have left Vigil already, the server was not told yet. "After a Release" in the guide says what to do.
 EOF
 fi
 

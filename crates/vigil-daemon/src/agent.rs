@@ -387,6 +387,8 @@ pub struct DaemonAgent {
     /// The server answered that the report of the release does not count.
     release_not_counted: bool,
     unenrolled: bool,
+    /// Whether this run of the daemon left the first proof of an exit, so that root has not seen it.
+    exit_proof_is_new: bool,
     firewall_unreadable: bool,
     /// When the server last acknowledged a heartbeat, by the device's wall clock.
     last_heartbeat_ack_at: Option<u64>,
@@ -812,7 +814,6 @@ impl DaemonAgent {
             ClockHealth::Verified { trusted_now },
             upstream_resolver,
         );
-        let dns_proxy = with_host_of_server(dns_proxy, &opts.server_url);
         let connections = Connections::new(
             &*firewall_backend,
             &opts.nft_config.daemon_user,
@@ -839,7 +840,7 @@ impl DaemonAgent {
             clock,
             nft_config: opts.nft_config,
             firewall: FirewallWatchdog::new(firewall_backend),
-            dns_proxy: Arc::new(dns_proxy),
+            dns_proxy: Arc::new(with_host_of_server(dns_proxy, &opts.server_url)),
             lists: ListFiles::new(opts.category_list),
             list_delivery: ListDelivery::default(),
             device_id: identity.device_id,
@@ -861,6 +862,7 @@ impl DaemonAgent {
             released: false,
             release_not_counted: false,
             unenrolled: false,
+            exit_proof_is_new: false,
             firewall_unreadable: false,
             last_heartbeat_ack_at: None,
             pause: PauseState::Unknown,
@@ -3343,6 +3345,7 @@ impl DaemonAgent {
         self.dns_proxy.learning().forget();
         self.save_learning_week(self.clock.high_water_unix_ts(), true);
         self.unenrolled = true;
+        self.keep_first_exit_proof();
         Ok(())
     }
 

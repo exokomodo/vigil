@@ -12,12 +12,14 @@ use std::process::{Command, Stdio};
 
 use serde::Serialize;
 use serde_json::Value;
-use vigil_core::{ExitEvidence, ReleaseError, SoloExitError};
+use vigil_core::{ExitEvidence, ReleaseError, SoloExitError, SoloExitProof};
 
 use crate::enrolled_device::{self, DEVICE_RECORD};
 use crate::extension_setup::EXTENSION_FILES;
 use crate::firewall::FirewallBackend;
-use crate::state::{StateError, holds_device, read_exit_proof, read_release_proof};
+use crate::state::{
+    StateError, holds_device, read_ended_exit, read_exit_proof, read_release_proof,
+};
 use crate::templates::{
     CHROMIUM_BROWSERS, EARLIER_POLKIT_RULES, FIREFOX_BROWSERS, FLATPAK_BROWSERS,
     POLKIT_RULE_TEMPLATE, SearchEngine, earlier_firefox_policies, firefox_policy,
@@ -82,12 +84,16 @@ const LEFTOVERS: [(&str, &str); 9] = [
     ),
 ];
 
+const UNSENT_REPORT: &str = "it was NOT SENT, so your allies may only see that this computer is silent. The service filters \
+     nothing any more. It stays, starts with the computer and sends the report once the server answers. The guide says what \
+     to do if the server is gone for good, under \"After a Release\"";
+
 /// Why nothing was restored.
 #[derive(Debug, thiserror::Error)]
 pub enum RestoreRefused {
-    /// The device is enrolled, or its end has not been reported.
+    /// The device is enrolled, or its release has not been reported.
     #[error(
-        "{0} still holds a device. Only a release that its key holders signed, or an exit that was finished and reported, \
+        "{0} still holds a device. Only a release that its key holders signed and that was reported, or a finished exit, \
          ends that"
     )]
     StillEnrolled(PathBuf),
@@ -115,8 +121,8 @@ pub enum RestoreRefused {
     )]
     NotThisDevice(SoloExitError),
 
-    /// There is a release of one device and an exit of another.
-    #[error("the release and the exit that were kept are from different devices")]
+    /// What was kept is about different devices or exits.
+    #[error("the state, the release and the exit that were kept do not belong together")]
     MixedUp,
 }
 
@@ -150,12 +156,13 @@ impl EndedBy {
     }
 }
 
-/// A release or a finished exit that was checked here, on a computer that holds no device any more.
+/// A release or a finished exit that was checked here. After an exit, the daemon may still have to report it.
 #[derive(Debug)]
 pub struct CheckedEnd {
     device_id: String,
     ended_by: EndedBy,
     ended_at: u64,
+    report_is_pending: bool,
 }
 
 impl CheckedEnd {
@@ -163,12 +170,15 @@ impl CheckedEnd {
     /// device below `root`. If there are both, both have to be good and for the same device, and the release counts,
     /// because others signed it.
     ///
+    /// A directory that still holds a device is accepted only if its state says that Vigil ended with the very exit of the
+    /// proof. The server may never take the report of that.
+    ///
     /// # Errors
     ///
-    /// Returns [`RestoreRefused`] if there is a device, or neither a valid release nor a valid exit.
+    /// Returns [`RestoreRefused`] if there is a device for which Vigil has not ended, or neither a valid release nor a valid exit.
     pub fn read(state_dir: &Path, root: &Path) -> Result<Self, RestoreRefused> {
         if holds_device(state_dir) {
-            return Err(RestoreRefused::StillEnrolled(state_dir.to_owned()));
+            return Self::read_unreported(state_dir, root);
         }
         let release = Self::read_release(state_dir)?;
         let exit = Self::read_exit(state_dir, root)?;
@@ -182,6 +192,24 @@ impl CheckedEnd {
             .ok_or_else(|| RestoreRefused::NoRelease(state_dir.to_owned()))
     }
 
+    fn read_unreported(state_dir: &Path, root: &Path) -> Result<Self, RestoreRefused> {
+        let still_enrolled = || RestoreRefused::StillEnrolled(state_dir.to_owned());
+        let ended = read_ended_exit(state_dir).ok_or_else(still_enrolled)?;
+        let proof = read_exit_proof(state_dir)?.ok_or_else(still_enrolled)?;
+        let is_same = proof
+            .verify(Some(&ended.device))
+            .is_ok_and(|exit| exit.exit_id == ended.exit_id);
+        // This says more precisely what is wrong with the proof, if it is not only another one.
+        let exit = Self::check_exit(&proof, root)?;
+        if !is_same {
+            return Err(RestoreRefused::MixedUp);
+        }
+        Ok(Self {
+            report_is_pending: true,
+            ..exit
+        })
+    }
+
     fn read_release(state_dir: &Path) -> Result<Option<Self>, RestoreRefused> {
         let Some(proof) = read_release_proof(state_dir)? else {
             return Ok(None);
@@ -193,13 +221,18 @@ impl CheckedEnd {
                 release_id: grant.release_id,
             },
             ended_at: proof.accepted_at,
+            report_is_pending: false,
         }))
     }
 
     fn read_exit(state_dir: &Path, root: &Path) -> Result<Option<Self>, RestoreRefused> {
-        let Some(proof) = read_exit_proof(state_dir)? else {
-            return Ok(None);
-        };
+        let proof = read_exit_proof(state_dir)?;
+        proof
+            .map(|proof| Self::check_exit(&proof, root))
+            .transpose()
+    }
+
+    fn check_exit(proof: &SoloExitProof, root: &Path) -> Result<Self, RestoreRefused> {
         let known = enrolled_device::read(root)?;
         let exit = proof.verify(None).map_err(RestoreRefused::InvalidExit)?;
         let exit = match known {
@@ -208,7 +241,7 @@ impl CheckedEnd {
                 .verify(Some(&known))
                 .map_err(RestoreRefused::NotThisDevice)?,
         };
-        Ok(Some(Self {
+        Ok(Self {
             device_id: exit.device_id,
             ended_by: EndedBy::Exit {
                 exit_id: exit.exit_id,
@@ -216,7 +249,14 @@ impl CheckedEnd {
                 end_has_receipt: exit.end_has_receipt,
             },
             ended_at: exit.finished_at,
-        }))
+            report_is_pending: false,
+        })
+    }
+
+    /// Whether the daemon still has to tell the server about the end.
+    #[must_use]
+    pub const fn report_is_pending(&self) -> bool {
+        self.report_is_pending
     }
 
     /// What ended Vigil.
@@ -309,6 +349,9 @@ pub struct RestoreReport {
     pub released_at: u64,
     /// When the settings were restored.
     pub restored_at: u64,
+    /// Whether the server had not been told of the end then. The daemon goes on trying.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub report_is_pending: bool,
     /// Every setting that was looked at.
     pub steps: Vec<Step>,
 }
@@ -320,6 +363,14 @@ impl RestoreReport {
         self.steps
             .iter()
             .all(|step| step.outcome != Outcome::NotRestored)
+    }
+
+    /// Whether everything was as before Vigil already.
+    #[must_use]
+    pub fn changed_nothing(&self) -> bool {
+        self.steps
+            .iter()
+            .all(|step| !matches!(step.outcome, Outcome::Restored | Outcome::NotRestored))
     }
 }
 
@@ -340,11 +391,15 @@ impl<'a> SystemRestore<'a> {
         self.root.join(path.trim_start_matches('/'))
     }
 
-    /// Whether [`RELEASE_LOG`] has `end` already. A log that cannot be read counts as one that does not.
+    /// Whether [`RELEASE_LOG`] has `end` already, with the report as it is now. A log that cannot be read counts as one that
+    /// does not.
     #[must_use]
     pub fn is_recorded(&self, end: &CheckedEnd) -> bool {
         let (name, id) = end.ended_by.id();
-        log_has(self.root, name, id)
+        log_entries(self.root).any(|entry| {
+            let was_pending = entry["report_is_pending"] == true;
+            entry[name] == id && was_pending == end.report_is_pending
+        })
     }
 
     /// Restore what Vigil changed. A step that fails does not hold back the others.
@@ -354,18 +409,28 @@ impl<'a> SystemRestore<'a> {
         steps.extend(self.resolved_settings());
         steps.extend(self.remove_browser_policies());
         steps.extend(self.remove_polkit_rule());
-        steps.extend(self.disable_service());
-        steps.extend(
-            LEFTOVERS
-                .iter()
-                .filter(|(path, _)| exists(&self.at(path)))
-                .map(|(path, detail)| Step::new(*path, Outcome::Remains, *detail)),
-        );
+        if end.report_is_pending {
+            // The daemon needs its unit, its settings and the start with the computer for that.
+            steps.push(Step::new(
+                "the report to the server",
+                Outcome::Remains,
+                UNSENT_REPORT,
+            ));
+        } else {
+            steps.extend(self.disable_service());
+            steps.extend(
+                LEFTOVERS
+                    .iter()
+                    .filter(|(path, _)| exists(&self.at(path)))
+                    .map(|(path, detail)| Step::new(*path, Outcome::Remains, *detail)),
+            );
+        }
         RestoreReport {
             device_id: end.device_id.clone(),
             ended_by: end.ended_by.clone(),
             released_at: end.ended_at,
             restored_at: now,
+            report_is_pending: end.report_is_pending,
             steps,
         }
     }
@@ -602,11 +667,17 @@ impl<'a> SystemRestore<'a> {
 
 /// Whether an entry of [`RELEASE_LOG`] below `root` has `value` under `name`.
 pub(crate) fn log_has(root: &Path, name: &str, value: &str) -> bool {
+    log_entries(root).any(|entry| entry[name] == value)
+}
+
+fn log_entries(root: &Path) -> impl Iterator<Item = Value> {
     let path = root.join(RELEASE_LOG.trim_start_matches('/'));
     let log = fs::read_to_string(path).unwrap_or_default();
-    log.lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .any(|entry| entry[name] == value)
+    let entries: Vec<_> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    entries.into_iter()
 }
 
 fn removed(path: &str, result: io::Result<()>) -> Step {

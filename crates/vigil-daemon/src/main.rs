@@ -1357,13 +1357,17 @@ fn restore_system(state_dir: &Path, after_stop: bool, root: &Path) -> Result<Exi
         end => end.map_err(|e| format!("nothing was changed: {e}"))?,
     };
     let system = SystemRestore::new(root, &NftablesBackend);
-    if after_stop && system.is_recorded(&end) {
+    if after_stop && system.is_recorded(&end) && !end.report_is_pending() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let report = system.run(&end, unix_now());
+    // Until the server has the report, this looks at every stop, because an upgrade can bring browser policies back.
+    if after_stop && system.is_recorded(&end) && report.changed_nothing() {
         return Ok(ExitCode::SUCCESS);
     }
     if let Some(explanation) = end.explanation() {
         println!("{explanation}");
     }
-    let report = system.run(&end, unix_now());
     for step in &report.steps {
         let outcome = match step.outcome {
             Outcome::Restored => "restored",
@@ -1677,6 +1681,13 @@ async fn report_release(
             retry_in_secs = delay.as_secs(),
             "the release is not reported yet; the report is kept"
         );
+        if agent.should_let_root_restore() {
+            // The unit starts the daemon again after any status but 0.
+            tracing::info!(
+                "ending, so that root can restore the system; the next start goes on with the report"
+            );
+            return Ok(Ended::Stopped);
+        }
         tokio::select! {
             () = &mut stop => {
                 tracing::warn!("stopped before the release was reported; the report is saved");

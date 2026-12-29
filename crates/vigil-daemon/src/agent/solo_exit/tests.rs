@@ -24,6 +24,10 @@ use self::common::{Link, T0, UPTIME, USER, World};
 use crate::agent::{DaemonAgent, DaemonError};
 use crate::solo_exit::RunningClock;
 use crate::state::{StateError, uncounted_release};
+#[cfg(target_os = "linux")]
+use crate::system_restore::{
+    CheckedEnd, EndedBy, RestoreRefused, RestoreReport, Step, SystemRestore,
+};
 
 const HOUR: u64 = 3_600;
 const DAY: u64 = 86_400;
@@ -317,7 +321,6 @@ async fn an_exit_survives_a_restart_at_every_step_and_protection_lasts_until_the
 #[tokio::test]
 async fn root_accepts_what_the_daemon_leaves_after_either_way_out_and_nothing_before() {
     use crate::enrolled_device;
-    use crate::system_restore::{CheckedEnd, EndedBy, RestoreRefused};
     use vigil_core::ExitEvidence;
 
     for way in [ExitWay::AfterTheWait, ExitWay::WithoutServer] {
@@ -333,16 +336,15 @@ async fn root_accepts_what_the_daemon_leaves_after_either_way_out_and_nothing_be
             for _ in 0..30 {
                 laptop.day_without_server().await;
             }
-            // Until the server knows, root waits, as after a release.
-            let result = laptop.confirm().await;
-            assert!(laptop.agent.is_released(), "{result:?}");
-            let refusal = read(&laptop).expect_err("not reported");
-            assert!(matches!(refusal, RestoreRefused::StillEnrolled(_)));
+            // Root does not wait for the server.
+            assert_eq!(laptop.confirm().await.expect("confirm"), way);
+            let end = read(&laptop).expect("finished");
+            assert!(end.report_is_pending());
             laptop.world.set_link(Link::Up).await;
         }
-        let refusal = read(&laptop).expect_err("a device");
-        assert!(matches!(refusal, RestoreRefused::StillEnrolled(_)));
         if way == ExitWay::AfterTheWait {
+            let refusal = read(&laptop).expect_err("a device");
+            assert!(matches!(refusal, RestoreRefused::StillEnrolled(_)));
             assert_eq!(laptop.confirm().await.expect("confirm"), way);
         } else {
             let reported = laptop.agent.finish_release(laptop.wall).await;
@@ -350,6 +352,7 @@ async fn root_accepts_what_the_daemon_leaves_after_either_way_out_and_nothing_be
         }
 
         let end = read(&laptop).expect("a finished exit");
+        assert!(!end.report_is_pending());
         let EndedBy::Exit {
             evidence,
             end_has_receipt,
@@ -372,6 +375,302 @@ async fn root_accepts_what_the_daemon_leaves_after_either_way_out_and_nothing_be
         let refusal = read(&laptop).expect_err("another device");
         assert!(matches!(refusal, RestoreRefused::NoRelease(_)));
     }
+}
+
+/// Files of a computer that root restores, below a directory of its own.
+#[cfg(target_os = "linux")]
+struct Computer {
+    root: TempDir,
+    firewall: crate::InMemoryFirewallBackend,
+}
+
+#[cfg(target_os = "linux")]
+impl Computer {
+    const RESOLVER: &str = "etc/resolv.conf";
+    const POLICY: &str = "etc/chromium/policies/managed/vigil.json";
+    const ENABLED: &str = "etc/systemd/system/multi-user.target.wants/vigil-daemon.service";
+
+    /// As the guide sets it up.
+    fn new() -> Self {
+        let computer = Self {
+            root: tempfile::tempdir().expect("tempdir"),
+            firewall: crate::InMemoryFirewallBackend::new(),
+        };
+        computer.write(Self::RESOLVER, "nameserver 127.0.0.1\noptions edns0\n");
+        computer.write("etc/vigil/resolv.conf.before", "nameserver 192.0.2.1\n");
+        computer.write("etc/vigil/daemon.env", "");
+        computer.write(Self::ENABLED, "");
+        computer.write("var/log/other", "");
+        computer.write_policy();
+        computer
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.root.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+        std::fs::write(path, text).expect("write");
+    }
+
+    fn write_policy(&self) {
+        let policy = crate::templates::CHROMIUM_BROWSERS[0].policy(None);
+        self.write(Self::POLICY, &policy.expect("policy"));
+    }
+
+    fn has(&self, path: &str) -> bool {
+        self.root.path().join(path).exists()
+    }
+
+    fn read(&self, laptop: &Laptop) -> Result<CheckedEnd, RestoreRefused> {
+        CheckedEnd::read(laptop.dir.path(), self.root.path())
+    }
+
+    /// What root does by hand. Returns what it wrote down.
+    fn restore(&self, laptop: &Laptop) -> RestoreReport {
+        let end = self.read(laptop).expect("a finished exit");
+        let system = SystemRestore::new(self.root.path(), &self.firewall);
+        let report = system.run(&end, laptop.wall);
+        assert!(report.is_complete());
+        system.record(&report).expect("record");
+        assert!(system.is_recorded(&end));
+        report
+    }
+
+    fn is_recorded(&self, laptop: &Laptop) -> bool {
+        let end = self.read(laptop).expect("a finished exit");
+        SystemRestore::new(self.root.path(), &self.firewall).is_recorded(&end)
+    }
+
+    /// Lookups and browsers work whether the daemon runs or not.
+    #[track_caller]
+    fn assert_restored(&self) {
+        let resolver = std::fs::read_to_string(self.root.path().join(Self::RESOLVER));
+        assert_eq!(resolver.expect("resolver"), "nameserver 192.0.2.1\n");
+        assert!(!self.has(Self::POLICY));
+    }
+
+    #[track_caller]
+    fn assert_refused(&self, laptop: &Laptop) {
+        let refusal = self.read(laptop).expect_err("it was accepted");
+        assert!(matches!(refusal, RestoreRefused::StillEnrolled(_)));
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Laptop {
+    /// Up to where the person can confirm without the server.
+    async fn ready_without_server() -> Self {
+        let mut laptop = Box::pin(Self::new(None)).await;
+        laptop.world.set_link(Link::Down).await;
+        laptop.declare().await.expect("saved");
+        for _ in 0..30 {
+            laptop.day_without_server().await;
+        }
+        laptop
+    }
+
+    /// Left without the server, which has not come back.
+    async fn left_without_server() -> Self {
+        let mut laptop = Box::pin(Self::ready_without_server()).await;
+        laptop.confirm().await.expect("30 days");
+        laptop.assert_unreported();
+        laptop
+    }
+
+    #[track_caller]
+    fn assert_unreported(&self) {
+        assert!(self.agent.is_released());
+        assert!(self.path("state.json").exists(), "the report is kept");
+    }
+
+    async fn report(&mut self) -> Result<(), DaemonError> {
+        self.agent.finish_release(self.wall).await
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_system_is_restored_without_the_server_and_the_report_goes_out_when_it_is_back() {
+    let mut laptop = Laptop::left_without_server().await;
+    let computer = Computer::new();
+    assert!(laptop.agent.should_let_root_restore(), "root has to look");
+    assert!(!computer.is_recorded(&laptop));
+    let report = computer.restore(&laptop);
+    computer.assert_restored();
+    assert!(report.report_is_pending);
+    let unsent = |step: &&Step| step.detail.contains("NOT SENT");
+    assert_eq!(report.steps.iter().filter(unsent).count(), 1);
+    // The daemon needs these, and nobody is told to delete them.
+    assert!(computer.has(Computer::ENABLED) && computer.has("etc/vigil/daemon.env"));
+    assert!(!report.steps.iter().any(|s| s.what.contains("daemon.env")));
+
+    // Again, with nothing to do, and after an upgrade that brought a policy back.
+    let system = SystemRestore::new(computer.root.path(), &computer.firewall);
+    let run = || system.run(&computer.read(&laptop).expect("an exit"), laptop.wall);
+    assert!(run().changed_nothing());
+    computer.write_policy();
+    assert!(!run().changed_nothing());
+    computer.assert_restored();
+
+    // The next runs go on with the report, and do not end for root again.
+    for _ in 0..2 {
+        laptop.restart().await;
+        laptop.report().await.expect_err("no server");
+        assert!(!laptop.agent.should_let_root_restore());
+        laptop.assert_unreported();
+        assert!(!laptop.filters().await);
+    }
+    laptop.world.set_link(Link::Up).await;
+    laptop.restart().await;
+    laptop.report().await.expect("reported");
+    assert_eq!(laptop.stored(), ["declared", "finished"]);
+    assert_eq!(laptop.count(CLEAN), 1);
+    assert!(laptop.is_released_on_server());
+    laptop.assert_state(false);
+
+    // Now the rest can go too.
+    assert!(!computer.is_recorded(&laptop));
+    let report = computer.restore(&laptop);
+    assert!(!report.report_is_pending);
+    assert!(!computer.has(Computer::ENABLED));
+    assert!(report.steps.iter().any(|s| s.what.contains("daemon.env")));
+    computer.assert_restored();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn whoever_deletes_the_unsent_report_can_take_the_rest_away() {
+    let laptop = Laptop::left_without_server().await;
+    let computer = Computer::new();
+    computer.restore(&laptop);
+    std::fs::remove_file(laptop.path("state.json")).expect("remove");
+    let report = computer.restore(&laptop);
+    assert!(!computer.has(Computer::ENABLED));
+    let EndedBy::Exit {
+        end_has_receipt, ..
+    } = report.ended_by
+    else {
+        panic!("not an exit");
+    };
+    assert!(
+        !end_has_receipt,
+        "the log says that the server never had it"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_server_that_is_back_before_the_restoration_gets_the_report_first() {
+    let mut laptop = Laptop::left_without_server().await;
+    laptop.world.set_link(Link::Up).await;
+    laptop.report().await.expect("reported");
+    assert!(laptop.is_released_on_server());
+    laptop.assert_state(false);
+    let computer = Computer::new();
+    assert!(!computer.restore(&laptop).report_is_pending);
+    computer.assert_restored();
+    assert!(!computer.has(Computer::ENABLED));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_interruption_before_the_proof_or_before_the_restoration_loses_neither() {
+    let mut laptop = Laptop::left_without_server().await;
+    let computer = Computer::new();
+    // It ended after the state was saved and before the proof.
+    std::fs::remove_file(laptop.path("solo-exit.json")).expect("remove");
+    computer.assert_refused(&laptop);
+    laptop.restart().await;
+    laptop.report().await.expect_err("no server");
+    assert!(
+        laptop.agent.should_let_root_restore(),
+        "root has not seen it"
+    );
+    // It ended before root did anything, and once more before root wrote it down.
+    laptop.restart().await;
+    let end = computer.read(&laptop).expect("a finished exit");
+    let system = SystemRestore::new(computer.root.path(), &computer.firewall);
+    assert!(system.run(&end, laptop.wall).is_complete());
+    assert!(!computer.is_recorded(&laptop));
+    computer.restore(&laptop);
+    computer.assert_restored();
+    laptop.assert_unreported();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn nothing_is_restored_while_protection_goes_on() {
+    let computer = Computer::new();
+    // An exit of this very device that is good in itself.
+    let mut laptop = Laptop::left_without_server().await;
+    let proof = std::fs::read(laptop.path("solo-exit.json")).expect("proof");
+    let ended = laptop.saved();
+
+    // The state says something else than the proof, or cannot be used.
+    let mut enrolled = ended.clone();
+    enrolled["released"] = json!(false);
+    enrolled["solo_exits"] = Value::Null;
+    enrolled
+        .as_object_mut()
+        .expect("state")
+        .remove("solo_exits");
+    let mut not_released = ended.clone();
+    not_released["released"] = json!(false);
+    let mut by_release = ended.clone();
+    by_release
+        .as_object_mut()
+        .expect("state")
+        .remove("solo_exits");
+    let mut without_way = ended.clone();
+    without_way["solo_exits"]["way"] = Value::Null;
+    let mut newer = ended.clone();
+    newer["format"] = json!(1_000);
+    for state in [enrolled, not_released, by_release, without_way, newer] {
+        laptop.write_saved(&state);
+        computer.assert_refused(&laptop);
+    }
+    std::fs::write(laptop.path("state.json"), "{").expect("write");
+    computer.assert_refused(&laptop);
+    laptop.write_saved(&ended);
+    computer.read(&laptop).expect("the state as it was");
+
+    // Damaged, or from somewhere else.
+    std::fs::write(laptop.path("solo-exit.json"), "{}").expect("write");
+    let refusal = computer.read(&laptop).expect_err("damaged");
+    assert!(matches!(refusal, RestoreRefused::State(_)));
+    let other = Laptop::left_without_server().await;
+    let foreign = std::fs::read(other.path("solo-exit.json")).expect("proof");
+    std::fs::write(laptop.path("solo-exit.json"), &foreign).expect("write");
+    let refusal = computer.read(&laptop).expect_err("foreign");
+    assert!(matches!(refusal, RestoreRefused::MixedUp));
+
+    // Running, cancelled, and enrolled as another device, beside that good proof.
+    laptop = Laptop::ready_without_server().await;
+    std::fs::write(laptop.path("solo-exit.json"), &proof).expect("write");
+    computer.assert_refused(&laptop);
+    laptop.cancel().await.expect("cancel");
+    computer.assert_refused(&laptop);
+
+    // Lapsed.
+    laptop = Laptop::ready_without_server().await;
+    std::fs::write(laptop.path("solo-exit.json"), &proof).expect("write");
+    for _ in 0..8 {
+        laptop.day_without_server().await;
+    }
+    assert_eq!(laptop.last_step(), Some(ExitStep::Lapsed));
+    computer.assert_refused(&laptop);
+    assert!(computer.has(Computer::POLICY) && computer.has(Computer::ENABLED));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_end_that_could_not_be_saved_leaves_no_proof() {
+    let mut laptop = Laptop::ready_without_server().await;
+    let computer = Computer::new();
+    laptop.break_disk();
+    laptop.confirm().await.expect_err("it cannot be saved");
+    laptop.assert_state(true);
+    assert!(!laptop.path("solo-exit.json").exists());
+    computer.assert_refused(&laptop);
 }
 
 #[tokio::test]

@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use crate::extension_watch::{ExtensionStates, PictureStates};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "linux")]
-use vigil_core::EnrolledDevice;
 use vigil_core::{
     AnswerRecord, BrowserProblem, CategoryReport, CosignedEnvelope, DeviceClock, DevicePublicKey,
     GrantUses, JournalError, OfflineTries, ReleaseError, ReleaseGrant, ReleaseKeyHolders,
     SignedEnvelope, SoloExitProof, UsageAggregator, UseReports, verify_release,
 };
+#[cfg(target_os = "linux")]
+use vigil_core::{EnrolledDevice, ServerPublicKey};
 
 use crate::ally_requests::AllyRequests;
 use crate::app_limits::AppLimitTracker;
@@ -554,6 +554,12 @@ impl StateStore {
             .map_err(|e| io_error(&self.dir.join(EXIT_PROOF_FILE), e))
     }
 
+    /// Whether there is a proof of an exit, readable or not.
+    #[must_use]
+    pub fn has_exit_proof(&self) -> bool {
+        fs::symlink_metadata(self.dir.join(EXIT_PROOF_FILE)).is_ok()
+    }
+
     /// Remove the proof of an earlier release or exit, which says nothing about a device that is enrolled now.
     ///
     /// # Errors
@@ -679,20 +685,25 @@ pub fn read_saved(dir: &Path) -> Result<Option<DaemonState>, StateError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(io_error(&path, e)),
     };
+    parse_saved(path, &raw).map(Some)
+}
+
+/// Read the text of the state file at `path`.
+fn parse_saved(path: PathBuf, raw: &[u8]) -> Result<DaemonState, StateError> {
     let unreadable = |reason| StateError::Unreadable {
         path: path.clone(),
         reason,
     };
     // The parser's message can quote the file, which holds the device key.
     let invalid = |e: serde_json::Error| unreadable(format!("invalid at line {}", e.line()));
-    let Format { format } = serde_json::from_slice(&raw).map_err(invalid)?;
+    let Format { format } = serde_json::from_slice(raw).map_err(invalid)?;
     if format > FORMAT {
         return Err(StateError::NewerFormat {
             path,
             found: format,
         });
     }
-    let mut state: DaemonState = serde_json::from_slice(&raw).map_err(invalid)?;
+    let mut state: DaemonState = serde_json::from_slice(raw).map_err(invalid)?;
     let last_active = state.clock_high_water;
     state
         .grant_reports
@@ -703,7 +714,7 @@ pub fn read_saved(dir: &Path) -> Result<Option<DaemonState>, StateError> {
         )));
     }
     match (format, &state.release_holders) {
-        (FORMAT | FORMAT_WITHOUT_EXITS, Some(_)) | (FORMAT_WITH_ONE_KEY, None) => Ok(Some(state)),
+        (FORMAT | FORMAT_WITHOUT_EXITS, Some(_)) | (FORMAT_WITH_ONE_KEY, None) => Ok(state),
         (FORMAT | FORMAT_WITHOUT_EXITS | FORMAT_WITH_ONE_KEY, _) => {
             Err(unreadable("the release key holders do not fit".to_owned()))
         }
@@ -755,28 +766,66 @@ pub(crate) fn read_enrolled_device(dir: &Path) -> Result<Option<EnrolledDevice>,
     }))
 }
 
-/// Read a JSON file of at most `max_bytes`. Root reads some from a directory that belongs to another account, so this
-/// follows no link, and an error quotes nothing from the file.
+/// The exit with which Vigil ended for the device in `dir`, if the state says so and fits together. `None` for every other
+/// state, one that cannot be used included.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_ended_exit(dir: &Path) -> Option<EndedExit> {
+    let path = dir.join(STATE_FILE);
+    let raw = read_regular(&path, MAX_STATE_BYTES).ok()??;
+    let state = parse_saved(path, &raw).ok()?;
+    let server_key = ServerPublicKey::from_base64url(&state.server_pk_b64).ok()?;
+    let exits = &state.solo_exits;
+    exits
+        .check_saved(&state.device_id, &server_key, state.released)
+        .ok()?;
+    let (_, exit) = exits.proof()?;
+    Some(EndedExit {
+        exit_id: exit.report().exit_id,
+        device: EnrolledDevice {
+            device_id: state.device_id,
+            server_pk_b64: state.server_pk_b64,
+        },
+    })
+}
+
+/// What [`read_ended_exit`] finds.
+#[cfg(target_os = "linux")]
+pub(crate) struct EndedExit {
+    pub(crate) exit_id: String,
+    pub(crate) device: EnrolledDevice,
+}
+
+/// Read a JSON file of at most `max_bytes`, as [`read_regular`] does. An error quotes nothing from the file.
 pub(crate) fn read_kept<T: DeserializeOwned>(
     path: &Path,
     max_bytes: u64,
 ) -> Result<Option<T>, StateError> {
-    let unreadable = |reason: &str| StateError::UnreadableProof {
-        path: path.to_owned(),
-        reason: reason.to_owned(),
+    let Some(raw) = read_regular(path, max_bytes)? else {
+        return Ok(None);
     };
+    serde_json::from_slice(&raw)
+        .map(Some)
+        .map_err(|e| StateError::UnreadableProof {
+            path: path.to_owned(),
+            reason: format!("invalid at line {}", e.line()),
+        })
+}
+
+/// Read a file of at most `max_bytes`. Root reads some from a directory that belongs to another account, so this follows
+/// no link.
+fn read_regular(path: &Path, max_bytes: u64) -> Result<Option<Vec<u8>>, StateError> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(io_error(path, e)),
     };
     if !metadata.is_file() || metadata.len() > max_bytes {
-        return Err(unreadable("not a file that Vigil wrote"));
+        return Err(StateError::UnreadableProof {
+            path: path.to_owned(),
+            reason: "not a file that Vigil wrote".to_owned(),
+        });
     }
-    let raw = fs::read(path).map_err(|e| io_error(path, e))?;
-    serde_json::from_slice(&raw)
-        .map(Some)
-        .map_err(|e| unreadable(&format!("invalid at line {}", e.line())))
+    fs::read(path).map(Some).map_err(|e| io_error(path, e))
 }
 
 /// Options for a file that only the current user can read.
