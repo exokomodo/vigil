@@ -14,6 +14,7 @@ use serde::Serialize;
 use serde_json::Value;
 use vigil_core::{ExitEvidence, ReleaseError, SoloExitError, SoloExitProof};
 
+use crate::dns_leftovers;
 use crate::enrolled_device::{self, DEVICE_RECORD};
 use crate::extension_setup::EXTENSION_FILES;
 use crate::firewall::FirewallBackend;
@@ -320,6 +321,15 @@ pub enum Outcome {
     Remains,
     /// It still has an effect, and somebody has to look at it.
     NotRestored,
+    /// It could not be read, so nobody knows whether it still has an effect.
+    NotChecked,
+}
+
+impl Outcome {
+    /// Whether somebody has to look at it.
+    const fn is_open(self) -> bool {
+        matches!(self, Self::NotRestored | Self::NotChecked)
+    }
 }
 
 /// One setting of the system.
@@ -331,14 +341,30 @@ pub struct Step {
     pub outcome: Outcome,
     /// The reason, or what is left to do.
     pub detail: String,
+    /// A name that can be private, such as that of a Wi-Fi network. It is for the terminal of root, and never for the log.
+    #[serde(skip)]
+    pub only_for_root: Option<String>,
 }
 
 impl Step {
-    fn new(what: impl Into<String>, outcome: Outcome, detail: impl Into<String>) -> Self {
+    pub(crate) fn new(
+        what: impl Into<String>,
+        outcome: Outcome,
+        detail: impl Into<String>,
+    ) -> Self {
         Self {
             what: what.into(),
             outcome,
             detail: detail.into(),
+            only_for_root: None,
+        }
+    }
+
+    /// With a name for the terminal of root. Whoever can name a connection cannot control the terminal with it.
+    pub(crate) fn only_for_root(self, name: &str) -> Self {
+        Self {
+            only_for_root: Some(name.replace(char::is_control, "?")),
+            ..self
         }
     }
 
@@ -370,9 +396,7 @@ impl RestoreReport {
     /// Whether nothing is left that still has an effect.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        self.steps
-            .iter()
-            .all(|step| step.outcome != Outcome::NotRestored)
+        self.steps.iter().all(|step| !step.outcome.is_open())
     }
 
     /// Whether everything was as before Vigil already.
@@ -380,7 +404,7 @@ impl RestoreReport {
     pub fn changed_nothing(&self) -> bool {
         self.steps
             .iter()
-            .all(|step| !matches!(step.outcome, Outcome::Restored | Outcome::NotRestored))
+            .all(|step| step.outcome != Outcome::Restored && !step.outcome.is_open())
     }
 }
 
@@ -416,7 +440,7 @@ impl<'a> SystemRestore<'a> {
     #[must_use]
     pub fn run(&self, end: &CheckedEnd, now: u64) -> RestoreReport {
         let mut steps = vec![self.remove_firewall_table(), self.restore_resolver()];
-        steps.extend(self.resolved_settings());
+        steps.extend(dns_leftovers::find(self.root));
         steps.extend(self.remove_browser_policies());
         steps.extend(self.remove_polkit_rule());
         if end.report_is_pending {
@@ -508,7 +532,8 @@ impl<'a> SystemRestore<'a> {
             return not_restored(format!(
                 "nothing answers lookups any more, and there is no earlier file in {RESOLV_CONF_BEFORE}; run: \
                  chattr -i {RESOLV_CONF}, then name a resolver that works, or with systemd-resolved run: \
-                 ln -sf ../run/systemd/resolve/stub-resolv.conf {RESOLV_CONF}"
+                 ln -sf ../run/systemd/resolve/stub-resolv.conf {RESOLV_CONF}. If a setting of NetworkManager is named here \
+                 too, change that one first, because it can write this file again"
             ));
         }
         // The guide makes the file immutable. Where that is not possible, neither is this, and the rename decides.
@@ -522,39 +547,6 @@ impl<'a> SystemRestore<'a> {
             Ok(()) => Step::new(RESOLV_CONF, Outcome::Restored, "the earlier file is back"),
             Err(err) => Step::failed(RESOLV_CONF, &err),
         }
-    }
-
-    /// The settings of `systemd-resolved` that name Vigil. The guide does not say how to write them, so nobody can
-    /// tell what was there before.
-    fn resolved_settings(&self) -> Vec<Step> {
-        const MAIN: &str = "/etc/systemd/resolved.conf";
-        const DIR: &str = "/etc/systemd/resolved.conf.d";
-        let mut files = vec![MAIN.to_owned()];
-        let mut steps = Vec::new();
-        match fs::read_dir(self.at(DIR)) {
-            Ok(entries) => files.extend(
-                entries
-                    .flatten()
-                    .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "conf"))
-                    .map(|entry| format!("{DIR}/{}", entry.file_name().to_string_lossy())),
-            ),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => steps.push(Step::failed(DIR, &err)),
-        }
-        for file in files {
-            match fs::read_to_string(self.at(&file)) {
-                Ok(text) if settings(&text).any(names_local_resolver) => steps.push(Step::new(
-                    file,
-                    Outcome::NotRestored,
-                    "it sends lookups to 127.0.0.1, where Vigil answered; unless another resolver runs there, \
-                     take that out and restart systemd-resolved",
-                )),
-                Ok(_) => {}
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                Err(err) => steps.push(Step::failed(&file, &err)),
-            }
-        }
-        steps
     }
 
     fn remove_browser_policies(&self) -> Vec<Step> {
@@ -713,16 +705,6 @@ fn settings(text: &str) -> impl Iterator<Item = &str> {
 
 pub(crate) fn is_vigil_resolv_conf(text: &str) -> bool {
     settings(text).eq(VIGIL_RESOLV_CONF) || settings(text).eq([VIGIL_RESOLV_CONF[0]])
-}
-
-/// Whether a line of `resolved.conf` names the address where Vigil's proxy listens.
-fn names_local_resolver(line: &str) -> bool {
-    line.split_once('=').is_some_and(|(key, servers)| {
-        key.trim() == "DNS"
-            && servers
-                .split_whitespace()
-                .any(|server| server == "127.0.0.1" || server == "127.0.0.1:53")
-    })
 }
 
 /// Whether a Firefox policy has the setting that keeps lookups in Vigil's proxy. Other settings of Vigil are common

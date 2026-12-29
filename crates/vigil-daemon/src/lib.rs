@@ -55,6 +55,8 @@ pub mod connection_watch;
 pub mod denied_apps;
 #[cfg(target_os = "linux")]
 pub mod desktop_front;
+#[cfg(target_os = "linux")]
+mod dns_leftovers;
 pub mod dns_proxy;
 #[cfg(target_os = "linux")]
 pub mod enrolled_device;

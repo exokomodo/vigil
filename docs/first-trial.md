@@ -77,6 +77,7 @@ Do the steps in this order. If you remove the firewall rules first, Vigil puts t
    ```
 
    If you set this in NetworkManager or `systemd-resolved` during the setup, change it back there.
+   Vigil never sets it there itself.
 
 4. Open a website. If it still fails, restart the computer and try once more. If it fails then too, the cause is
    probably not Vigil.

@@ -8,6 +8,7 @@ mod common;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use common::cosigned;
 use common::{Link, T0, UPTIME, World};
@@ -21,7 +22,7 @@ use vigil_daemon::enrolled_device::{self, DEVICE_RECORD, NoteError};
 use vigil_daemon::extension_setup::EXTENSION_FILES;
 use vigil_daemon::state::{ReleaseProof, read_release_proof};
 use vigil_daemon::system_restore::{
-    CheckedEnd, Outcome, RELEASE_LOG, RESOLV_CONF_BEFORE, RestoreRefused, RestoreReport,
+    CheckedEnd, Outcome, RELEASE_LOG, RESOLV_CONF_BEFORE, RestoreRefused, RestoreReport, Step,
     SystemRestore,
 };
 use vigil_daemon::templates::{
@@ -108,7 +109,10 @@ impl Computer {
 fn outcome(report: &RestoreReport, what: &str) -> Option<Outcome> {
     let mut steps = report.steps.iter().filter(|step| step.what == what);
     let found = steps.next().map(|step| step.outcome);
-    assert!(steps.next().is_none(), "{what} is reported twice");
+    assert!(
+        steps.next().is_none(),
+        "a step is reported twice: {report:?}"
+    );
     found
 }
 
@@ -397,19 +401,250 @@ fn a_resolver_that_cannot_be_restored_is_reported_and_left_alone() {
     }
 }
 
+const RESOLVED: &str = "/etc/systemd/resolved.conf";
+const CONNECTIONS: &str = "/etc/NetworkManager/system-connections";
+const UUID: &str = "6d0c8a0e-1111-4222-8333-444455556666";
+
+fn step<'a>(report: &'a RestoreReport, what: &str) -> &'a Step {
+    let step = report.steps.iter().find(|step| step.what == what);
+    step.expect("a step")
+}
+
+impl Computer {
+    fn connect(&self, dir: &str, file: &str, uuid: &str, ipv4: &str) {
+        let text = format!(
+            "[connection]\nid=Home of Sam\nuuid={uuid}\n[wifi]\nssid=Home of Sam\n[wifi-security]\npsk=a password\n\
+             [ipv4]\naddress1=192.0.2.7/24\n{ipv4}\n[ipv6]\nmethod=auto\n"
+        );
+        self.write(&format!("{dir}/{file}"), &text);
+    }
+
+    /// Run the command of `step` that edits a file, below the root of this computer and without what comes after.
+    fn follow(&self, step: &Step) {
+        let command = step.detail.split_once("run as root: ").expect("command").1;
+        let (edit, _) = command.split_once(" && ").expect("two commands");
+        let root = self.root.path().display();
+        let edit = edit.replace(" '/etc/", &format!(" '{root}/etc/"));
+        assert!(edit.starts_with("sed ") && edit.contains(&root.to_string()));
+        let status = Command::new("sh").args(["-c", &edit]).status();
+        assert!(status.expect("sh").success());
+    }
+}
+
 #[test]
-fn settings_of_systemd_resolved_that_name_vigil_are_reported() {
+fn settings_of_systemd_resolved_that_name_vigil_are_reported_with_a_command_that_works() {
     let computer = Computer::new();
-    computer.write(
-        "/etc/systemd/resolved.conf",
-        "[Resolve]\n#DNS=127.0.0.1\nDNS=192.0.2.1\n",
-    );
-    let drop_in = "/etc/systemd/resolved.conf.d/vigil.conf";
-    computer.write(drop_in, "[Resolve]\nDNS = 127.0.0.1\n");
+    let main =
+        "[Resolve]\n#DNS=127.0.0.1\nDNS=192.0.2.1 127.0.0.10\nDomains=~.\n[Other]\nDNS=127.0.0.1\n";
+    computer.write(RESOLVED, main);
+    let alone = "/etc/systemd/resolved.conf.d/it's vigil.conf";
+    let others = "/etc/systemd/resolved.conf.d/more.conf";
+    computer.write(alone, "[Resolve]\nCache=no\nDNS = 127.0.0.1\n");
+    let text = "[Resolve]\nDNS=192.0.2.2 127.0.0.1:53%lo#a.example 192.0.2.3\nFallbackDNS=127.0.0.1 192.0.2.4\n";
+    computer.write(others, text);
     let report = computer.restore();
+    assert!(!report.is_complete());
+    assert_eq!(outcome(&report, RESOLVED), None);
+    for path in [alone, others] {
+        assert_eq!(outcome(&report, path), Some(Outcome::NotRestored));
+        let detail = &step(&report, path).detail;
+        assert!(detail.ends_with(" && systemctl restart systemd-resolved"));
+        assert!(!detail.contains("192.0.2."), "another address");
+    }
+    assert_eq!(computer.read(others), text, "nothing was changed");
+
+    for path in [alone, others] {
+        computer.follow(step(&report, path));
+    }
+    assert_eq!(
+        computer.read(alone),
+        "[Resolve]\nCache=no\n#DNS = 127.0.0.1\n"
+    );
+    assert_eq!(
+        computer.read(others),
+        "[Resolve]\nDNS=192.0.2.2 192.0.2.3\nFallbackDNS=192.0.2.4\n"
+    );
+    assert_eq!(computer.read(RESOLVED), main);
+    assert!(computer.restore().is_complete());
+}
+
+#[test]
+fn only_the_settings_of_systemd_resolved_that_count_are_reported() {
+    let computer = Computer::new();
+    let ours = "[Resolve]\nDNS=127.0.0.1\n";
+    // A later file takes the servers back.
+    computer.write(RESOLVED, ours);
+    computer.write("/etc/systemd/resolved.conf.d/10.conf", "[Resolve]\nDNS=\n");
+    // A file of the same name in /etc takes the place of this one, and a link to nowhere switches the other off.
+    computer.write("/usr/lib/systemd/resolved.conf.d/20.conf", ours);
+    computer.write("/etc/systemd/resolved.conf.d/20.conf", "[Resolve]\n");
+    computer.write("/usr/lib/systemd/resolved.conf.d/30.conf", ours);
+    let off = computer.at("/etc/systemd/resolved.conf.d/30.conf");
+    symlink("/dev/null", off).expect("link");
+    computer.write("/etc/systemd/resolved.conf.d/readme", ours);
+    assert!(computer.restore().is_complete());
+
+    let counts = "/run/systemd/resolved.conf.d/40.conf";
+    computer.write(counts, ours);
+    let report = computer.restore();
+    assert_eq!(outcome(&report, counts), Some(Outcome::NotRestored));
+    assert_eq!(outcome(&report, RESOLVED), None);
+}
+
+#[test]
+fn connections_of_networkmanager_that_name_vigil_are_reported_without_their_names() {
+    let other = "0b0c8a0e-1111-4222-8333-444455556667";
+    let third = "1c0c8a0e-1111-4222-8333-444455556668";
+    let computer = Computer::new();
+    let secret = "Home of Sam.nmconnection";
+    let automatic = "method=auto\nignore-auto-dns=true\ndns=127.0.0.1;";
+    computer.connect(CONNECTIONS, secret, UUID, automatic);
+    computer.connect(
+        CONNECTIONS,
+        "office",
+        other,
+        "method=manual\ndns=192.0.2.53;127.0.0.1#a;dns+udp://127.0.0.1:53;",
+    );
+    computer.connect(
+        "/run/NetworkManager/system-connections",
+        "vpn.nmconnection",
+        third,
+        "method=manual\ndns=127.0.0.1;",
+    );
+    let unset = "2d0c8a0e-1111-4222-8333-444455556669";
+    computer.connect(CONNECTIONS, "cafe.nmconnection", unset, "dns=192.0.2.53;");
+    computer.connect(CONNECTIONS, "old.bak", unset, "dns=127.0.0.1;");
+    let before = computer.read(&format!("{CONNECTIONS}/{secret}"));
+    let report = computer.restore();
+    assert!(!report.is_complete());
+    assert_eq!(
+        report
+            .steps
+            .iter()
+            .filter(|s| s.what.contains("Network"))
+            .count(),
+        3
+    );
+
+    for (uuid, command) in [
+        (UUID, " -ipv4.dns 127.0.0.1 ipv4.ignore-auto-dns no; "),
+        (other, " -ipv4.dns 2 -ipv4.dns 1; "),
+        (third, " ipv4.dns ADDRESS, with the address"),
+    ] {
+        let what = format!("NetworkManager connection {uuid}");
+        assert_eq!(outcome(&report, &what), Some(Outcome::NotRestored));
+        let step = step(&report, &what);
+        let expected = format!("nmcli connection modify uuid {uuid}{command}");
+        assert!(step.detail.contains(&expected), "{}", step.detail);
+        assert_eq!(step.only_for_root.as_deref(), Some("Home of Sam"));
+    }
+    assert_eq!(computer.read(&format!("{CONNECTIONS}/{secret}")), before);
+
+    computer.system().record(&report).expect("record");
+    let log = computer.read(RELEASE_LOG);
+    assert!(log.contains(UUID));
+    for private in ["Sam", "password", "192.0.2.", "office", "cafe"] {
+        assert!(!log.contains(private), "the log has something private");
+    }
+}
+
+#[test]
+fn a_connection_counts_as_networkmanager_reads_it() {
+    let computer = Computer::new();
+    let lib = "/usr/lib/NetworkManager/system-connections";
+    // Changed since, so the packaged file does not count.
+    computer.connect(lib, "a.nmconnection", UUID, "method=auto\ndns=127.0.0.1;");
+    computer.connect(CONNECTIONS, "b.nmconnection", UUID, "method=auto");
+    assert!(computer.restore().is_complete());
+
+    // Without a UUID the file is found through its name, which root sees with control characters taken out.
+    computer.write(
+        &format!("{CONNECTIONS}/c\u{1b}[2J.nmconnection"),
+        "[ipv4]\nmethod=auto\ndns=127.0.0.1\n",
+    );
+    let report = computer.restore();
+    let what = format!("a NetworkManager connection without a UUID in its file in {CONNECTIONS}");
+    let step = step(&report, &what);
+    assert!(
+        step.detail
+            .contains("nmcli --fields UUID,FILENAME connection show")
+    );
+    assert_eq!(step.only_for_root.as_deref(), Some("c?[2J.nmconnection"));
+}
+
+#[test]
+fn global_servers_of_networkmanager_are_reported_with_a_command_that_works() {
+    let computer = Computer::new();
+    let main = "/etc/NetworkManager/NetworkManager.conf";
+    let drop_in = "/etc/NetworkManager/conf.d/dns.conf";
+    computer.write(main, "[main]\ndns=default\n");
+    computer.write(
+        drop_in,
+        "[global-dns-domain-*]\nservers=192.0.2.1,127.0.0.1\n[global-dns-domain-a.example]\nservers=127.0.0.1\n",
+    );
+    let report = computer.restore();
+    assert_eq!(outcome(&report, main), None);
     assert_eq!(outcome(&report, drop_in), Some(Outcome::NotRestored));
-    assert_eq!(outcome(&report, "/etc/systemd/resolved.conf"), None);
-    assert!(computer.at(drop_in).exists());
+    assert!(
+        step(&report, drop_in)
+            .detail
+            .ends_with(" && nmcli general reload")
+    );
+    computer.follow(step(&report, drop_in));
+    assert_eq!(
+        computer.read(drop_in),
+        "[global-dns-domain-*]\nservers=192.0.2.1,\n[global-dns-domain-a.example]\n#servers=127.0.0.1\n"
+    );
+    assert!(computer.restore().is_complete());
+}
+
+#[test]
+fn what_cannot_be_read_is_said_to_be_unchecked() {
+    let computer = Computer::new();
+    // Neither is a file, and root could read one without permissions.
+    let connection = format!("{CONNECTIONS}/Home of Sam.nmconnection");
+    fs::create_dir_all(computer.at(&connection)).expect("directory");
+    computer.connect(CONNECTIONS, "b.nmconnection", UUID, "dns=127.0.0.1;");
+    fs::create_dir_all(computer.at(RESOLVED)).expect("directory");
+    computer.write("/etc/systemd/resolved.conf.d", "in place of a directory");
+    computer.write("/etc/NetworkManager/conf.d", "in place of a directory");
+    let report = computer.restore();
+    assert!(!report.is_complete() && !report.changed_nothing());
+    let unread = format!("1 of the connections in {CONNECTIONS}");
+    for what in [
+        unread.as_str(),
+        RESOLVED,
+        "/etc/systemd/resolved.conf.d",
+        "/etc/NetworkManager/conf.d",
+    ] {
+        assert_eq!(outcome(&report, what), Some(Outcome::NotChecked), "{what}");
+        assert!(
+            step(&report, what)
+                .detail
+                .starts_with("could not be checked")
+        );
+    }
+    let name = step(&report, &unread).only_for_root.as_deref();
+    assert_eq!(name, Some("Home of Sam.nmconnection"));
+    // The one beside it is found all the same.
+    let found = outcome(&report, &format!("NetworkManager connection {UUID}"));
+    assert_eq!(found, Some(Outcome::NotRestored));
+    computer.system().record(&report).expect("record");
+    let log = computer.read(RELEASE_LOG);
+    assert!(log.contains("not_checked") && !log.contains("Sam"));
+}
+
+#[test]
+fn the_dns_settings_of_an_enrolled_device_are_not_even_looked_at() {
+    let computer = Computer::protected();
+    computer.enroll("dev_1", &Keys::new().server_key());
+    computer.connect(CONNECTIONS, "a.nmconnection", UUID, "dns=127.0.0.1;");
+    computer.write(RESOLVED, "[Resolve]\nDNS=127.0.0.1\n");
+    // There is nothing to run without an end.
+    assert!(matches!(
+        computer.refusal(),
+        RestoreRefused::StillEnrolled(_)
+    ));
 }
 
 #[test]

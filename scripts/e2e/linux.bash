@@ -468,6 +468,12 @@ set_up_system() {
   vigil-daemon print-templates --kind polkit >"${system}/etc/polkit-1/rules.d/50-vigil-lockdown.rules"
 }
 set_up_system
+# Somebody can have set the lookups there too. Its name and its password are private.
+connection="${system}/etc/NetworkManager/system-connections/Home of Sam.nmconnection"
+connection_uuid=6d0c8a0e-1111-4222-8333-444455556666
+mkdir -p "${connection%/*}"
+printf '%s\n' '[connection]' 'id=Home of Sam' "uuid=${connection_uuid}" '[wifi-security]' 'psk=a-private-password' \
+  '[ipv4]' 'method=auto' 'dns=127.0.0.1;' >"${connection}"
 after_stop || fail "the step fails after an ordinary stop"
 device_record="${system}/etc/vigil/enrolled-device.json"
 jq --exit-status --slurpfile state state/state.json \
@@ -491,6 +497,8 @@ rm state/solo-exit.json
 mv state.json state/state.json
 unchanged || fail "the settings of the system changed without a release"
 [[ -L ${enabled} ]] || fail "the service would not start at the next boot, without a release"
+! grep "${connection_uuid}" restore.log || fail "a connection was reported without a release"
+mv "${connection}" connection
 direct_dns_is_blocked unreleased || fail "the rules were removed without a release"
 ok "neither a stop, nor a lost state, nor a damaged proof of an exit restores anything"
 
@@ -535,6 +543,21 @@ printf 'nameserver 127.0.0.1\n' >"${system}/etc/resolv.conf"
 tail -n 1 "${record}" | jq --exit-status 'any(.steps[]; .what == "/etc/resolv.conf" and .outcome == "not_restored")' \
   >/dev/null || fail "the record does not say what was not restored"
 ok "what cannot be restored is reported and recorded"
+mv connection "${connection}"
+before=$(sha256sum "${connection}")
+echo 'nameserver 192.0.2.1' >"${system}/etc/resolv.conf"
+restore_by_hand=(vigil-daemon restore-system --state-dir "${work}/state" --root "${system}")
+! "${restore_by_hand[@]}" >>restore.log 2>&1 || fail "a connection that still names Vigil was called restored"
+tail -n 1 "${record}" | jq --exit-status --arg u "${connection_uuid}" \
+  'any(.steps[]; (.what | endswith($u)) and .outcome == "not_restored" and (.detail | contains("nmcli connection modify uuid " + $u)))' \
+  >/dev/null || fail "the record does not have the connection"
+[[ $(sha256sum "${connection}") == "${before}" ]] || fail "the connection was changed"
+! grep -E 'Home of Sam|a-private-password' "${record}" restore.log || fail "something private was written down"
+script --quiet --return --command "${restore_by_hand[*]@Q}" /dev/null </dev/null >terminal.log && fail "it says that all is restored"
+grep -q 'Home of Sam' terminal.log || fail "root does not see on the terminal which connection it is"
+! grep 'a-private-password' terminal.log || fail "it shows a password"
+rm "${connection}"
+ok "a connection of NetworkManager that names Vigil is reported, and only the terminal of root shows its name"
 
 step "Release a device whose server takes no report"
 rm "${system}/etc/resolv.conf"

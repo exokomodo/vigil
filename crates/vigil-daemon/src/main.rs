@@ -1368,21 +1368,27 @@ fn restore_system(state_dir: &Path, after_stop: bool, root: &Path) -> Result<Exi
     if let Some(explanation) = end.explanation() {
         println!("{explanation}");
     }
+    // What the unit and the package print is kept in logs that others can read.
+    let shows_names = !after_stop && std::io::IsTerminal::is_terminal(&std::io::stdout());
     for step in &report.steps {
         let outcome = match step.outcome {
             Outcome::Restored => "restored",
             Outcome::NothingToDo => "nothing to do",
             Outcome::Remains => "remains",
             Outcome::NotRestored => "NOT RESTORED",
+            Outcome::NotChecked => "COULD NOT BE CHECKED",
         };
         println!("{outcome}: {}: {}", step.what, step.detail);
+        if let Some(name) = step.only_for_root.as_ref().filter(|_| shows_names) {
+            println!("  its name, which is not written down: {name}");
+        }
     }
     system
         .record(&report)
         .map_err(|e| format!("could not write {RELEASE_LOG}: {e}"))?;
     if !report.is_complete() {
         return Err(
-            "some settings were not restored. After changing them, run: vigil-daemon restore-system"
+            "some settings were not restored or could not be checked. After changing them, run: vigil-daemon restore-system"
                 .to_owned(),
         );
     }
