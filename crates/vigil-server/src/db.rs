@@ -217,7 +217,7 @@ fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
 /// [`UPGRADES`].
-pub const SCHEMA_VERSION: u32 = 16;
+pub const SCHEMA_VERSION: u32 = 17;
 
 /// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
 /// also be safe on a new database, which starts at version 0 with the current tables.
@@ -241,6 +241,7 @@ const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [
     moderator_invitations::upgrade,
     moderator_invitations::upgrade_for_allies,
     moderator_invitations::upgrade_for_people,
+    operators::upgrade_setup_tokens,
 ];
 
 /// Why a change to a user's moderator assignments was refused.
@@ -1728,7 +1729,6 @@ impl Database {
         tx.execute_batch(held_passcodes::SCHEMA)?;
         tx.execute_batch(key_checks::SCHEMA)?;
         tx.execute_batch(operators::SCHEMA)?;
-        tx.execute_batch(organizations::SCHEMA)?;
         tx.execute_batch(category_lists::SCHEMA)?;
         tx.execute_batch(fetched_lists::SCHEMA)?;
         tx.execute_batch(closed_setups::SCHEMA)?;
@@ -1911,7 +1911,7 @@ impl Database {
         Ok(done)
     }
 
-    /// Count registered moderators (used to detect bootstrap state). An account that was deleted does not count.
+    /// Count registered moderators. An account that was deleted does not count.
     ///
     /// # Errors
     ///
@@ -2009,37 +2009,6 @@ impl Database {
             signing_pk_b64,
             signing_key_id,
             created_at,
-            false,
-        )
-    }
-
-    /// Insert a moderator in the default organization only if there is no moderator at all, so that concurrent requests holding the same
-    /// bootstrap token cannot both succeed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Conflict`] if a moderator exists, or [`DbError`] on `SQLite` error.
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_first_moderator(
-        &self,
-        id: &str,
-        email: &str,
-        display_name: &str,
-        password: &str,
-        signing_pk_b64: &str,
-        signing_key_id: &str,
-        created_at: u64,
-    ) -> Result<ModeratorRecord, DbError> {
-        self.insert_moderator(
-            DEFAULT_ORGANIZATION,
-            id,
-            email,
-            display_name,
-            password,
-            signing_pk_b64,
-            signing_key_id,
-            created_at,
-            true,
         )
     }
 
@@ -2054,7 +2023,6 @@ impl Database {
         signing_pk_b64: &str,
         signing_key_id: &str,
         created_at: u64,
-        only_if_first: bool,
     ) -> Result<ModeratorRecord, DbError> {
         let moderator = ModeratorRecord {
             id: id.to_owned(),
@@ -2067,7 +2035,7 @@ impl Database {
             organization_id: organization_id.to_owned(),
         };
         let conn = self.conn.lock().expect("db lock");
-        insert_moderator(&conn, &moderator, only_if_first)?;
+        insert_moderator(&conn, &moderator)?;
         Ok(moderator)
     }
 
@@ -4890,18 +4858,12 @@ fn master_key_check(master_key: &[u8; 32]) -> String {
     sha256_hex(&mac.finalize().into_bytes())
 }
 
-/// Store a moderator, whose email address is in lowercase already. With `only_if_first`, only if there is none.
-fn insert_moderator(
-    conn: &Connection,
-    moderator: &ModeratorRecord,
-    only_if_first: bool,
-) -> Result<(), DbError> {
-    let inserted = conn
+/// Store a moderator, whose email address is in lowercase already.
+fn insert_moderator(conn: &Connection, moderator: &ModeratorRecord) -> Result<(), DbError> {
+    conn
         .execute(
             "INSERT INTO moderators (id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at, organization_id)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9
-             WHERE NOT ?8 OR NOT EXISTS (
-                 SELECT 1 FROM moderators WHERE id NOT IN (SELECT moderator_id FROM deleted_ally_accounts))",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 moderator.id,
                 moderator.email,
@@ -4910,7 +4872,6 @@ fn insert_moderator(
                 moderator.signing_pk_b64,
                 moderator.signing_key_id,
                 to_i64(moderator.created_at),
-                only_if_first,
                 moderator.organization_id
             ],
         )
@@ -4929,11 +4890,6 @@ fn insert_moderator(
                 ],
             )
         })?;
-    if inserted == 0 {
-        return Err(DbError::Conflict(
-            "a moderator is already registered".to_owned(),
-        ));
-    }
     Ok(())
 }
 

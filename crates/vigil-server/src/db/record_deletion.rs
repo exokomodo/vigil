@@ -1182,12 +1182,12 @@ mod tests {
         ("moderators", "an ally, who may help others too"),
         ("operator_sessions", "belongs to an operator"),
         ("operators", "an operator"),
-        ("organization_setup_tokens", "about an organization"),
         ("organizations", "about an organization"),
         ("removed_log_entries", "numbers and hashes that name nobody"),
         ("server_key_identity", "about the server"),
         ("server_outages", "about the server"),
         ("server_presence", "about the server"),
+        ("used_setup_tokens", "about the server"),
     ];
 
     /// The tables of the log, whose rows [`remove_log_entries`] takes out.

@@ -29,22 +29,6 @@ fn attribute<'a>(tag: &'a str, name: &str) -> &'a str {
 const INPUTS: &[[&str; 4]] = &[
     ["login-email", "username", "email", "username"],
     ["login-password", "password", "password", "current-password"],
-    ["first-account-token", "setup_token", "text", "off"],
-    ["first-account-name", "own_name", "text", "name"],
-    ["first-account-key", "own_public_key", "text", "off"],
-    ["first-account-email", "new_username", "email", "username"],
-    [
-        "first-account-password",
-        "new_password",
-        "password",
-        "new-password",
-    ],
-    [
-        "first-account-repeated",
-        "repeated_password",
-        "password",
-        "new-password",
-    ],
     ["recover-email", "username", "email", "username"],
     ["recover-account", "username", "email", "username"],
     ["recover-proof", "recovery_proof", "text", "off"],
@@ -153,7 +137,11 @@ fn only_a_password_or_a_key_is_marked_as_one() {
     );
     assert_eq!(
         passwords(OPERATOR_PAGE),
-        [["operator-password", "current-password"]]
+        [
+            ["operator-password", "current-password"],
+            ["setup-password", "new-password"],
+            ["setup-repeated", "new-password"]
+        ]
     );
     assert_eq!(
         passwords(INVITATION_PAGE),
@@ -192,7 +180,7 @@ fn every_form_with_a_password_of_an_account_names_that_account() {
             read_only.push(attribute(username, "id"));
         }
     }
-    assert_eq!(accounts, 5);
+    assert_eq!(accounts, 4);
     assert_eq!(
         read_only,
         [
@@ -216,9 +204,9 @@ fn sign_in_accepts_passwords_from_before_the_length_rule() {
 #[test]
 fn no_form_can_put_its_values_in_the_url() {
     let forms = opening_tags("form");
-    assert_eq!(forms.len(), 37);
+    assert_eq!(forms.len(), 36);
     let operator_forms = opening_tags_in(OPERATOR_PAGE, "form");
-    assert_eq!(operator_forms.len(), 3);
+    assert_eq!(operator_forms.len(), 4);
     let invitation_forms = opening_tags_in(INVITATION_PAGE, "form");
     assert_eq!(invitation_forms.len(), 1);
     for form in forms

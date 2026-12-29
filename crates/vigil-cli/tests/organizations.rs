@@ -10,7 +10,6 @@ use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 use uuid::Uuid;
 use vigil_core::ModeratorKeypair;
-use vigil_server::bootstrap::BootstrapToken;
 use vigil_server::db::Database;
 use vigil_server::operators::create_operator;
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
@@ -19,7 +18,6 @@ struct Harness {
     dir: tempfile::TempDir,
     url: String,
     http: Client,
-    bootstrap_token: String,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -40,8 +38,7 @@ async fn harness() -> Harness {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = Database::open(&dir.path().join("vigil.db"), generate_master_key()).expect("db");
     create_operator(&db, "robin", &dir.path().join("operator"), 0).expect("operator");
-    let (token, bootstrap_token) = BootstrapToken::generate();
-    let state = Arc::new(AppState::new(db).with_bootstrap_token(token));
+    let state = Arc::new(AppState::new(db));
     let (address, server) = spawn_http_server(state, "127.0.0.1:0".parse().expect("address"))
         .await
         .expect("server");
@@ -49,7 +46,6 @@ async fn harness() -> Harness {
         dir,
         url: format!("http://{address}"),
         http: Client::new(),
-        bootstrap_token,
         server,
     }
 }
@@ -67,7 +63,7 @@ impl Harness {
             .expect("vigilctl")
     }
 
-    async fn create(&self, name: &str, token_file: &str) -> Output {
+    async fn create(&self, name: &str, link_file: &str) -> Output {
         let password = self.dir.path().join("operator");
         self.vigilctl(&[
             "create",
@@ -79,8 +75,8 @@ impl Harness {
             password.to_str().expect("path"),
             "--name",
             name,
-            "--setup-token-file",
-            self.dir.path().join(token_file).to_str().expect("path"),
+            "--invitation-file",
+            self.dir.path().join(link_file).to_str().expect("path"),
         ])
         .await
     }
@@ -117,14 +113,28 @@ impl Harness {
         (response.status(), response.json().await.expect("json"))
     }
 
-    async fn register(&self, name: &str, token: &str) -> Moderator {
+    /// The secret of an invitation for the first moderator of the server itself.
+    async fn invite(&self) -> String {
+        let password = fs::read_to_string(self.dir.path().join("operator")).expect("password");
+        let body = json!({ "name": "robin", "password": password.trim() });
+        let (status, login) = self.api(Method::POST, "operator/login", "", &body).await;
+        assert_eq!(status, StatusCode::OK);
+        let session = login["token"].as_str().expect("token");
+        let (status, made) = self
+            .api(Method::POST, "operator/invitations", session, &json!({}))
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        made["secret"].as_str().expect("secret").to_owned()
+    }
+
+    async fn accept(&self, name: &str, secret: &str) -> Moderator {
         let email = format!("{name}@vigil.example");
         let password = Uuid::new_v4().to_string();
         let response = self
             .http
-            .post(format!("{}/api/v1/mod/register", self.url))
-            .header("X-Bootstrap-Token", token)
+            .post(format!("{}/api/v1/invitations/accept", self.url))
             .json(&json!({
+                "secret": secret,
                 "email": email,
                 "display_name": name,
                 "password": password,
@@ -132,7 +142,7 @@ impl Harness {
             }))
             .send()
             .await
-            .expect("register");
+            .expect("accept");
         assert_eq!(response.status(), StatusCode::CREATED);
         let answer: Value = response.json().await.expect("json");
         let body = json!({ "email": email, "password": password });
@@ -141,7 +151,7 @@ impl Harness {
         let password_file = self.dir.path().join(name);
         fs::write(&password_file, format!("{password}\n")).expect("password");
         Moderator {
-            id: answer["moderator"]["id"].as_str().expect("id").to_owned(),
+            id: answer["moderator_id"].as_str().expect("id").to_owned(),
             email,
             password_file,
             session: login["token"].as_str().expect("token").to_owned(),
@@ -162,34 +172,36 @@ fn stderr_of_failure(output: &Output) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_organization_is_added_with_vigilctl_and_reaches_nothing_of_the_first() {
     let h = harness().await;
-    // The server's own organization comes first, and a refusal leaves no file.
-    assert!(stderr_of_failure(&h.create("Riverside", "token").await).contains("first moderator"));
-    assert!(!h.dir.path().join("token").exists());
+    // A refusal leaves no file.
+    assert!(stderr_of_failure(&h.create(" ", "link").await).contains("1 to 100 characters"));
+    assert!(!h.dir.path().join("link").exists());
 
-    let ours = h.register("ours", &h.bootstrap_token).await;
+    let ours = h.accept("ours", &h.invite().await).await;
     // With one organization there is none to speak of.
     let shown = stdout(&h.as_moderator("show", &ours, &[]).await);
     assert_eq!(shown, "(no name yet)\torg_default\n");
 
-    let created = h.create("Riverside", "token").await;
+    let created = h.create("Riverside", "link").await;
     let organization = stdout(&created).trim().to_owned();
-    let token_file = h.dir.path().join("token");
-    let token = fs::read_to_string(&token_file).expect("token");
-    assert!(!String::from_utf8_lossy(&created.stderr).contains(token.trim()));
+    let link_file = h.dir.path().join("link");
+    let link = fs::read_to_string(&link_file).expect("link");
+    let start = format!("{}/invitation#invitation=", h.url);
+    let secret = link.trim().strip_prefix(&start).expect("a link");
+    assert!(!String::from_utf8_lossy(&created.stderr).contains(secret));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        let mode = fs::metadata(&token_file)
+        let mode = fs::metadata(&link_file)
             .expect("metadata")
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
     }
     // A file that is there already is not replaced.
-    assert!(stderr_of_failure(&h.create("Again", "token").await).contains("cannot be created"));
-    assert_eq!(fs::read_to_string(&token_file).expect("token"), token);
+    assert!(stderr_of_failure(&h.create("Again", "link").await).contains("cannot be created"));
+    assert_eq!(fs::read_to_string(&link_file).expect("link"), link);
 
-    let theirs = h.register("theirs", token.trim()).await;
+    let theirs = h.accept("theirs", secret).await;
     let shown = stdout(&h.as_moderator("show", &theirs, &[]).await);
     assert_eq!(shown, format!("Riverside\t{organization}\n"));
     let renamed = h

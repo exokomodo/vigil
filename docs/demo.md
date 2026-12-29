@@ -19,7 +19,7 @@ make serve/server   # Terminal 1: new database in the system's temporary directo
 make demo/seed      # Terminal 2
 ```
 
-`make demo/seed` works once per server, because it registers the first moderator. That needs the server's [bootstrap token](./architecture/trust-and-keys.md#first-moderator), so `make serve/server` creates one in `target/bootstrap-token-<port>`, and the seed reads it from there. It also makes an [operator account](./architecture/server.md#operator-accounts), whose password is in a file beside the database, because the second moderator needs [an invitation](./architecture/server.md#inviting-a-moderator). `make serve/server` uses a new database and new keys each time, so seed again after each restart. Neither of the two fetches [lists of sites](./architecture/server.md#lists-that-the-server-fetches) from their publishers.
+`make demo/seed` works once per server, because it sets up the server. That needs the server's [bootstrap token](./architecture/trust-and-keys.md#setting-up-a-new-server), so `make serve/server` creates one in `target/bootstrap-token-<port>`, and the seed reads it from there. It creates an [operator account](./architecture/server.md#operator-accounts) with it, which [invites](./architecture/server.md#inviting-a-moderator) both moderators. `make serve/server` uses a new database and new keys each time, so seed again after each restart. Neither of the two fetches [lists of sites](./architecture/server.md#lists-that-the-server-fetches) from their publishers.
 
 ## What the seed creates
 

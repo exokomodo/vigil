@@ -830,17 +830,17 @@ impl Harness {
         }
     }
 
-    /// Register without a session, with `token` in place of the bootstrap token.
-    async fn register(&self, token: &str, email: &str) -> (StatusCode, Value) {
+    /// Create an account without a session, with the secret of an invitation.
+    async fn accept(&self, secret: &str, email: &str) -> (StatusCode, Value) {
         let body = json!({
+            "secret": secret,
             "email": email,
             "display_name": "First",
             "password": random(),
             "signing_pk_b64": ModeratorKeypair::generate().public_key().to_base64url(),
         });
-        let request = Request::post("/api/v1/mod/register")
+        let request = Request::post("/api/v1/invitations/accept")
             .header(header::CONTENT_TYPE, "application/json")
-            .header("X-Bootstrap-Token", token)
             .body(Body::from(body.to_string()))
             .expect("request");
         let response = self.app.clone().oneshot(request).await.expect("response");
@@ -860,37 +860,43 @@ impl Harness {
 }
 
 #[tokio::test]
-async fn an_operator_adds_an_organization_that_its_first_moderator_joins_with_a_token() {
+async fn an_operator_adds_an_organization_that_its_first_moderator_joins_with_a_link() {
     let h = harness();
     let operator = h.operator();
     let name = json!({ "display_name": " Riverside " });
     let (status, created) = h.post(&operator, ORGANIZATIONS, &name).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let id = created["id"].as_str().expect("id");
-    let token = created["setup_token"].as_str().expect("token");
-    assert_eq!(created["expires_at"], T0 + 7 * 86_400);
+    let secret = created["invitation"]["secret"].as_str().expect("secret");
+    assert_eq!(created["invitation"]["expires_at"], T0 + 7 * 86_400);
 
-    // The token is stored as a hash only, and the log has neither it nor the name.
-    assert!(!h.rows().iter().any(|row| row.contains(token)));
-    let entry = &h.state.db.list_audit_log(1).expect("audit")[0];
+    // The secret is stored as a hash only, and the log has neither it nor the name.
+    assert!(!h.rows().iter().any(|row| row.contains(secret)));
+    let entries = h.state.db.list_audit_log(2).expect("audit");
+    assert_eq!(entries[0].action, "MODERATOR_INVITED");
+    let entry = &entries[1];
     assert_eq!(
         (entry.action.as_str(), entry.details_json.as_str()),
         ("ORGANIZATION_CREATED", "{}")
     );
 
-    // A registration that fails does not use the token up.
-    let (status, _) = h.register(token, h.ours.moderator).await;
+    // An account that cannot be created does not use the invitation up.
+    let taken = "taken@vigil.example";
+    let db = &h.state.db;
+    db.create_moderator("mod_taken", taken, "Taken", &random(), "t", "t", T0)
+        .expect("moderator");
+    let (status, _) = h.accept(secret, taken).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let (status, answer) = h.register(token, "first@riverside.example").await;
+    let (status, answer) = h.accept(secret, "first@riverside.example").await;
     assert_eq!(status, StatusCode::CREATED, "{answer}");
-    let first = answer["moderator"]["id"].as_str().expect("id");
+    let first = answer["moderator_id"].as_str().expect("id");
     let stored = h.state.db.get_moderator_by_id(first).expect("db");
     assert_eq!(stored.expect("stored").organization_id, id);
 
     // It works once, and then gets the answer that an invented one gets.
-    let again = h.register(token, "second@riverside.example").await;
+    let again = h.accept(secret, "second@riverside.example").await;
     assert_eq!(again.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(again, h.register(&random(), "x@riverside.example").await);
+    assert_eq!(again, h.accept(&random(), "x@riverside.example").await);
 
     assert!(
         h.actions_seen_by(first)
@@ -899,35 +905,52 @@ async fn an_operator_adds_an_organization_that_its_first_moderator_joins_with_a_
     for side in [&h.ours, &h.theirs] {
         let seen = h.actions_seen_by(side.moderator);
         assert!(!seen.contains(&"ORGANIZATION_CREATED".to_owned()));
+        assert!(!seen.contains(&"MODERATOR_INVITED".to_owned()));
         assert!(!seen.contains(&"MODERATOR_REGISTERED".to_owned()));
     }
 }
 
 #[tokio::test]
-async fn a_setup_token_expires() {
+async fn the_invitation_to_an_organization_expires() {
     let h = harness();
     let operator = h.operator();
     let name = json!({ "display_name": "Riverside" });
     let (_, created) = h.post(&operator, ORGANIZATIONS, &name).await;
-    let token = created["setup_token"].as_str().expect("token");
+    let secret = created["invitation"]["secret"].as_str().expect("secret");
     h.clock.set(T0 + 7 * 86_400 + 1);
-    let (status, _) = h.register(token, "first@riverside.example").await;
+    let (status, _) = h.accept(secret, "first@riverside.example").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     h.clock.set(T0 + 7 * 86_400);
-    let (status, _) = h.register(token, "first@riverside.example").await;
+    let (status, _) = h.accept(secret, "first@riverside.example").await;
     assert_eq!(status, StatusCode::CREATED);
 }
 
 #[tokio::test]
-async fn a_server_without_a_moderator_gets_its_own_first() {
+async fn an_organization_can_come_before_the_first_moderator_of_the_server() {
     let h = harness();
     h.open_directly()
         .execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM moderators;")
         .expect("no moderators");
     let operator = h.operator();
     let name = json!({ "display_name": "Riverside" });
-    let (status, _) = h.post(&operator, ORGANIZATIONS, &name).await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, created) = h.post(&operator, ORGANIZATIONS, &name).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let theirs = created["invitation"]["secret"].as_str().expect("secret");
+    let (status, _) = h.accept(theirs, "first@riverside.example").await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // The server itself can still get its own.
+    let (status, invited) = h.post(&operator, INVITATIONS, &json!({})).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let ours = invited["secret"].as_str().expect("secret");
+    let (status, answer) = h.accept(ours, "first@vigil.example").await;
+    assert_eq!(status, StatusCode::CREATED);
+    let first = answer["moderator_id"].as_str().expect("id");
+    let stored = h.state.db.get_moderator_by_id(first).expect("db");
+    assert_eq!(
+        stored.expect("stored").organization_id,
+        DEFAULT_ORGANIZATION
+    );
 }
 
 #[tokio::test]

@@ -63,34 +63,7 @@
             <label>Password <input id="login-password" name="password" type="password" autocomplete="current-password" required /></label>
             <button type="submit" class="btn btn-primary">Sign In</button>
           </form>
-          <details id="first-account" class="details-box">
-            <summary>Create your account with a setup token</summary>
-            <p class="muted">This is for the first moderator of a server or an organization. The person who runs the server gives you the setup token. Everybody else needs an invitation: a link that the same person makes.</p>
-            <form id="first-account-form" method="post" class="form-stack">
-              <label>Setup token
-                <input id="first-account-token" name="setup_token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required>
-              </label>
-              <label>Your name
-                <input id="first-account-name" name="own_name" type="text" autocomplete="name" maxlength="100" required>
-              </label>
-              <p class="muted field-note">The people you support and the other moderators see it.</p>
-              <label>Your public key
-                <input id="first-account-key" name="own_public_key" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required>
-              </label>
-              <p class="muted field-note"><a href="/key-setup">Create a signing key</a> first, on your own device. Its last step shows the public key. Never enter the signing key here.</p>
-              <label>Your email address
-                <input id="first-account-email" name="new_username" type="email" autocomplete="username" maxlength="254" required>
-              </label>
-              <label>A new password, with at least 15 characters
-                <input id="first-account-password" name="new_password" type="password" autocomplete="new-password" minlength="15" required>
-              </label>
-              <label>The same password again
-                <input id="first-account-repeated" name="repeated_password" type="password" autocomplete="new-password" minlength="15" required>
-              </label>
-              <p class="muted field-note">Save the password in a password manager. If you forget it, you need your signing key to set a new one.</p>
-              <button type="submit" class="btn btn-primary">Create My Account</button>
-            </form>
-          </details>
+          <p id="no-account" class="muted">No account yet? You need an invitation. It is a link that somebody sends you: whoever runs this server, an ally of the person, or the person themselves. <a href="/operator">Set up a new server</a> if you run it.</p>
           <details id="recover-box" class="details-box user-id-box">
             <summary>Forgot your password?</summary>
             <p class="muted">Prove with your signing key that the account is yours. If you have lost the key as well, ask whoever runs the server for a recovery code. The people you support and their other moderators are told either way.</p>

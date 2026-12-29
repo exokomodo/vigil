@@ -86,7 +86,6 @@ const WORDINGS = {
         byStatus: {
             401: "No invitation was made, because your session has ended. Sign in again.",
             404: "No invitation was made, because no organization has this ID. Its moderators see the ID in the console.",
-            409: "No invitation was made. The first moderator of this server has to register before that, with the setup token.",
         },
     },
     take_back_invitation: {
@@ -100,11 +99,10 @@ const WORDINGS = {
     add_organization: {
         failed: "The organization was not added.",
         secret: true,
-        noAnswer: "The Vigil server did not answer, so the organization may exist without anybody who has its token. Nobody can join that one. Check your internet connection, then add it again.",
+        noAnswer: "The Vigil server did not answer, so the organization may exist with a link that nobody has. Check your internet connection, press Check Again and take that invitation back, then try again.",
         byStatus: {
             400: "The organization was not added. Give it a name of at most 100 characters.",
             401: "The organization was not added, because your session has ended. Sign in again.",
-            409: "The organization was not added. The first moderator of this server has to register before that.",
         },
     },
     load_organization: {
@@ -521,14 +519,13 @@ const WORDINGS = {
         failed: "It is not known who is there for this person, because it could not be loaded.",
         view: "mod",
     },
-    create_first_account: {
+    create_operator: {
         failed: "Your account was not created.",
         noAnswer: "The Vigil server did not answer, so your account may exist already. Check your internet connection, then try to sign in with the new password. If that does not work, create the account again.",
         secret: true,
         byStatus: {
-            400: "Your account was not created. Check the public key and the email address, and use a password of at least 15 characters.",
-            401: "Your account was not created. The setup token is not right, was used already, or is too old. Ask the person who runs the server for a new one.",
-            409: "Your account was not created. Somebody already has this email address or public key, or used the setup token a moment ago. If you have an account, sign in with it.",
+            400: "Your account was not created. Check the name, and use a password of at least 15 characters.",
+            401: "Your account was not created. The setup token is wrong, or was used already, or this server has an account. In that case, run vigil-server create-operator on the server.",
         },
     },
     accept_invitation: {

@@ -32,7 +32,6 @@ use vigil_daemon::{
     DaemonAgent, DnsProxyError, EnrollOptions, InMemoryFirewallBackend, NftablesConfig,
     UpstreamResolver,
 };
-use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
 use vigil_server::deadman::sweep_deadman_switch;
@@ -232,11 +231,12 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
         Arc::new(NtfyNotifier::new(&sink_url, "vigil-alerts", None, policy).expect("ntfy")),
     );
 
-    let (bootstrap, bootstrap_token) = BootstrapToken::generate();
-    let state = Arc::new(
-        AppState::with_components(db, ServerKeypair::generate(), clock.clone(), dispatcher)
-            .with_bootstrap_token(bootstrap),
-    );
+    let state = Arc::new(AppState::with_components(
+        db,
+        ServerKeypair::generate(),
+        clock.clone(),
+        dispatcher,
+    ));
     let (addr, server_handle) = spawn_http_server(
         Arc::clone(&state),
         "127.0.0.1:0".parse().expect("valid addr"),
@@ -269,30 +269,26 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
 
     // 2. Register Moderator, Login, Create User, Confirm Assignment, Publish Signed Policy v1.
     let mod_kp = ModeratorKeypair::generate();
-    let reg_resp = http
-        .post(format!("{base_url}/api/v1/mod/register"))
-        .header(BOOTSTRAP_TOKEN_HEADER, &bootstrap_token)
-        .json(&serde_json::json!({
-            "email": "mod@exokomodo.test",
-            "display_name": "Primary Moderator",
-            "password": "correct-horse-battery-staple",
-            "signing_pk_b64": mod_kp.public_key().to_base64url(),
-        }))
-        .send()
-        .await
-        .expect("register mod");
-    assert_eq!(reg_resp.status(), StatusCode::CREATED);
-    let reg_json: serde_json::Value = reg_resp.json().await.expect("reg json");
-    let moderator_id = reg_json["moderator"]["id"]
-        .as_str()
-        .expect("moderator id")
-        .to_owned();
+    let moderator_id = "mod_primary".to_owned();
+    let password = Uuid::new_v4().simple().to_string();
+    state
+        .db
+        .create_moderator(
+            "mod_primary",
+            "mod@exokomodo.test",
+            "Primary Moderator",
+            &password,
+            &mod_kp.public_key().to_base64url(),
+            mod_kp.public_key().key_id(),
+            t0,
+        )
+        .expect("Primary Moderator");
 
     let login_resp = http
         .post(format!("{base_url}/api/v1/mod/login"))
         .json(&serde_json::json!({
             "email": "mod@exokomodo.test",
-            "password": "correct-horse-battery-staple",
+            "password": password,
         }))
         .send()
         .await

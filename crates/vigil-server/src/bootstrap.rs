@@ -1,4 +1,4 @@
-//! The one-time token that authorizes registering the first moderator.
+//! The one-time token that creates the first operator of a new server.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -98,6 +98,12 @@ impl BootstrapToken {
             }
         };
         Self::parse(&token).map(Some)
+    }
+
+    /// Hash of the token, by which the database knows that it was used.
+    #[must_use]
+    pub fn digest(&self) -> &str {
+        &self.digest
     }
 
     /// Whether `candidate` is this token. Compares hashes in constant time.

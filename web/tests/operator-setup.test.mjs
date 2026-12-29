@@ -2,19 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { HttpError, NoAnswerError } from "../dist/failure-messages.js";
-import { createFirstAccount } from "../dist/first-account.js";
+import { createOperator } from "../dist/operator-setup.js";
 
 const TOKEN = "t".repeat(43);
-const KEY = "k".repeat(43);
 const PASSWORD = "a long enough password";
-const NEW = {
-  token: ` ${TOKEN}\n`,
-  name: " Kim ",
-  email: " kim@example.org ",
-  publicKey: ` ${KEY} `,
-  password: PASSWORD,
-  repeated: PASSWORD,
-};
+const NEW = { token: ` ${TOKEN}\n`, name: " robin ", password: PASSWORD, repeated: PASSWORD };
 
 function page(failure) {
   const calls = [];
@@ -25,34 +17,28 @@ function page(failure) {
     request: async (path, init) => {
       calls.push([path, init]);
       if (failure) throw failure;
-      return { moderator: { id: "mod_kim" } };
+      return { operator_id: "opr_1" };
     },
     setStatus: (message, isError = false) => said.push([message, isError]),
   };
 }
 
-test("the first account is created with the token in its header and nowhere else", async () => {
+test("the account is created with the token in its header and nowhere else", async () => {
   const p = page();
-  assert.equal(await createFirstAccount(NEW, p), true);
+  assert.equal(await createOperator(NEW, p), "robin");
   assert.equal(p.calls.length, 1);
   const [path, init] = p.calls[0];
-  assert.equal(path, "/api/v1/mod/register");
+  assert.equal(path, "/api/v1/operator/register");
   assert.equal(init.method, "POST");
   assert.deepEqual(init.headers, { "X-Bootstrap-Token": TOKEN });
-  assert.deepEqual(JSON.parse(init.body), {
-    email: "kim@example.org",
-    display_name: "Kim",
-    password: PASSWORD,
-    signing_pk_b64: KEY,
-  });
-  assert.match(p.said[0][0], /Sign in with your new password/);
-  assert.equal(p.said[0][1], false);
+  assert.deepEqual(JSON.parse(init.body), { name: "robin", password: PASSWORD });
+  assert.deepEqual(p.said, []);
 });
 
 test("a signing key is never sent, whichever field it is in", async () => {
   for (const field of Object.keys(NEW)) {
     const p = page();
-    assert.equal(await createFirstAccount({ ...NEW, [field]: `vigil_mod_v1_${"A".repeat(56)}` }, p), false);
+    assert.equal(await createOperator({ ...NEW, [field]: `vigil_mod_v1_${"A".repeat(56)}` }, p), null);
     assert.deepEqual(p.calls, [], field);
     assert.match(p.said[0][0], /signing key/);
     assert.ok(p.said[0][1]);
@@ -64,14 +50,15 @@ test("what cannot work is refused before anything is sent", async () => {
     [{ token: "t".repeat(31) }, /setup token/],
     [{ token: `${TOKEN} ${TOKEN}` }, /without spaces/],
     [{ token: `${TOKEN}é` }, /setup token/],
-    [{ name: " " }, /your name/],
-    [{ publicKey: "modkey_1234" }, /public key/],
+    [{ name: " " }, /The name has/],
+    [{ name: "robin@example.org" }, /The name has/],
+    [{ name: "n".repeat(65) }, /The name has/],
     [{ password: "a".repeat(14), repeated: "a".repeat(14) }, /at least 15/],
-    [{ password: "KIM@example.org", repeated: "KIM@example.org" }, /cannot be your email/],
+    [{ name: "robin-the-operator", password: "Robin-The-Operator", repeated: "Robin-The-Operator" }, /cannot be the name/],
     [{ repeated: `${PASSWORD} ` }, /not the same/],
   ]) {
     const p = page();
-    assert.equal(await createFirstAccount({ ...NEW, ...change }, p), false);
+    assert.equal(await createOperator({ ...NEW, ...change }, p), null);
     assert.deepEqual(p.calls, []);
     assert.match(p.said[0][0], words);
     assert.ok(p.said[0][1]);
@@ -81,12 +68,11 @@ test("what cannot work is refused before anything is sent", async () => {
 test("a refusal says what to do without the server's text", async (t) => {
   const logged = t.mock.method(console, "error", () => {});
   for (const [failure, words] of [
-    [new HttpError(401, "secret detail"), /Ask the person who runs the server/],
-    [new HttpError(409, "secret detail"), /already has this email address/],
+    [new HttpError(401, "secret detail"), /was used already.*create-operator/],
     [new NoAnswerError(), /may exist already.*try to sign in/],
   ]) {
     const p = page(failure);
-    assert.equal(await createFirstAccount(NEW, p), false);
+    assert.equal(await createOperator(NEW, p), null);
     assert.match(p.said[0][0], words);
     assert.ok(p.said[0][1]);
   }

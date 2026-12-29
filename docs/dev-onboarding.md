@@ -51,20 +51,33 @@ The console is at <http://127.0.0.1:8080/>.
 
 The first start also creates the server's
 [keys](./architecture/trust-and-keys.md#server-key-and-master-key) in `target/dev/vigil.db.keys`. Later starts
-need that file. To begin again, delete both files, and `operator-password` if you made it below.
+need that file. To begin again, delete both files.
 
 ## 3. Create a moderator, a user and a policy
 
-Create a signing key and register its public half. The first registration needs the
-[bootstrap token](./architecture/trust-and-keys.md#first-moderator), which the server printed to its log
-when it started.
+Create the operator account of the server with the
+[bootstrap token](./architecture/trust-and-keys.md#setting-up-a-new-server), which the server printed to its log
+when it started, and sign in with it:
 
 ```sh
-./target/debug/vigilctl keygen --out target/dev/moderator.key.json --pub-out target/dev/moderator.pub
 BOOTSTRAP=$(grep -A 2 'this bootstrap token:' target/dev/server.log | tail -n 1 | tr -d ' ')
-curl -fsS $VIGIL/api/v1/mod/register -H 'Content-Type: application/json' \
-  -H "X-Bootstrap-Token: $BOOTSTRAP" \
-  -d "{\"email\":\"mod@example.test\",\"display_name\":\"Dev Moderator\",
+curl -fsS $VIGIL/api/v1/operator/register -H 'Content-Type: application/json' \
+  -H "X-Bootstrap-Token: $BOOTSTRAP" -d '{"name":"operator","password":"dev-only-password"}'
+OPERATOR_TOKEN=$(curl -fsS $VIGIL/api/v1/operator/login -H 'Content-Type: application/json' \
+  -d '{"name":"operator","password":"dev-only-password"}' | jq -r .token)
+```
+
+A moderator needs an [invitation](./architecture/server.md#inviting-a-moderator) from the operator. Make one, create a
+signing key, and accept the invitation with its public half:
+
+```sh
+invite() {
+  curl -fsS $VIGIL/api/v1/operator/invitations -H "Authorization: Bearer $OPERATOR_TOKEN" \
+    -H 'Content-Type: application/json' -d '{}' | jq -r .secret
+}
+./target/debug/vigilctl keygen --out target/dev/moderator.key.json --pub-out target/dev/moderator.pub
+curl -fsS $VIGIL/api/v1/invitations/accept -H 'Content-Type: application/json' \
+  -d "{\"secret\":\"$(invite)\",\"email\":\"mod@example.test\",\"display_name\":\"Dev Moderator\",
        \"password\":\"dev-only-password\",\"signing_pk_b64\":\"$(cat target/dev/moderator.pub)\"}"
 ```
 
@@ -78,19 +91,12 @@ USER_ID=$(curl -fsS $VIGIL/api/v1/mod/users -H "Authorization: Bearer $TOKEN" \
 echo "$USER_ID"
 ```
 
-Releasing a device takes two people, so add a second moderator with a key of their own. An
-[operator](./architecture/server.md#inviting-a-moderator) has to invite them:
+Releasing a device takes two people, so add a second moderator with a key of their own:
 
 ```sh
 ./target/debug/vigilctl keygen --out target/dev/second.key.json --pub-out target/dev/second.pub
-./target/debug/vigil-server create-operator --db target/dev/vigil.db --name operator \
-  --password-file target/dev/operator-password
-OPERATOR_TOKEN=$(curl -fsS $VIGIL/api/v1/operator/login -H 'Content-Type: application/json' \
-  -d "{\"name\":\"operator\",\"password\":\"$(cat target/dev/operator-password)\"}" | jq -r .token)
-INVITATION=$(curl -fsS $VIGIL/api/v1/operator/invitations -H "Authorization: Bearer $OPERATOR_TOKEN" \
-  -H 'Content-Type: application/json' -d '{}' | jq -r .secret)
 SECOND_ID=$(curl -fsS $VIGIL/api/v1/invitations/accept -H 'Content-Type: application/json' \
-  -d "{\"secret\":\"$INVITATION\",\"email\":\"second@example.test\",\"display_name\":\"Second Moderator\",
+  -d "{\"secret\":\"$(invite)\",\"email\":\"second@example.test\",\"display_name\":\"Second Moderator\",
        \"password\":\"dev-only-password\",\"signing_pk_b64\":\"$(cat target/dev/second.pub)\"}" \
   | jq -r .moderator_id)
 curl -fsS $VIGIL/api/v1/mod/assignments -H "Authorization: Bearer $TOKEN" \

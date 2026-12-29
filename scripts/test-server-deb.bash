@@ -187,7 +187,7 @@ remove_without_purge() {
 }
 
 inside() {
-  local password pid token before kept count started
+  local password pid token before kept count started operator invitation
   finish() {
     local status=$?
     ((status == 0)) || journalctl --no-pager --lines 40 --unit "${unit}" --unit vigil-backup
@@ -218,7 +218,7 @@ inside() {
   grep -q 'disclaims copyright' "${licences}/THIRD-PARTY-LICENSES.txt" || fail "the licence texts are missing"
   ok "systemd accepts the units, and the files are as packaged"
 
-  step "Start and register the first moderator"
+  step "Start, set up the server and invite the first moderator"
   sed -i 's#https://vigil.example.org#https://vigil.example.test#' "${settings}/server.env"
   systemctl enable --now "${unit}"
   wait_for "the server is ready" 30 ready
@@ -234,10 +234,15 @@ inside() {
   running && ready || fail "it does not go on without the lists"
   password=$(head -c 16 /dev/urandom | sha256sum | cut -d ' ' -f 1)
   /test/vigilctl keygen --out /test/moderator.key --pub-out /test/moderator.pub >/dev/null
-  curl -fsS "${server}/api/v1/mod/register" -H 'Content-Type: application/json' \
-    -H "X-Bootstrap-Token: $(cat "${settings}/bootstrap-token")" \
-    -d "$(jq -n --arg pk "$(cat /test/moderator.pub)" --arg pw "${password}" \
-      '{email: "mod@example.test", display_name: "Moderator", password: $pw, signing_pk_b64: $pk}')" >/dev/null
+  jq -n --arg pw "${password}" '{name: "robin", password: $pw}' >/test/operator.json
+  curl -fsS "${server}/api/v1/operator/register" -H 'Content-Type: application/json' \
+    -H "X-Bootstrap-Token: $(cat "${settings}/bootstrap-token")" -d @/test/operator.json >/dev/null
+  operator=$(curl -fsS "${server}/api/v1/operator/login" -H 'Content-Type: application/json' -d @/test/operator.json | jq -r .token)
+  invitation=$(curl -fsS "${server}/api/v1/operator/invitations" -H "Authorization: Bearer ${operator}" \
+    -H 'Content-Type: application/json' -d '{}' | jq -r .secret)
+  jq -n --arg pk "$(cat /test/moderator.pub)" --arg pw "${password}" --arg secret "${invitation}" \
+    '{secret: $secret, email: "mod@example.test", display_name: "Moderator", password: $pw, signing_pk_b64: $pk}' |
+    curl -fsS "${server}/api/v1/invitations/accept" -H 'Content-Type: application/json' -d @- >/dev/null
   token=$(login)
   curl -fsS "${server}/api/v1/mod/users" -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' \
     -d '{"display_name": "Samantha Quill"}' >/dev/null

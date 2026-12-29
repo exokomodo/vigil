@@ -131,7 +131,7 @@ This runs the server, the posture check and the menu bar app. It does not filter
 # 1. Generate a key and an unsigned starter policy, then run server + portal
 vigilctl keygen --out moderator.json --pub-out moderator.pub
 vigilctl init-policy --profile standard --user-id usr_123 --out policy.toml
-cargo run -p vigil-server   # prints the token that registers the first moderator
+cargo run -p vigil-server   # prints the token that sets up the server, at /operator
 
 # 2. Generate macOS LaunchDaemon + browser DoH plists + .mobileconfig bundle
 cargo build -p vigil-daemon

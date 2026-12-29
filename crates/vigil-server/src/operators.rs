@@ -1,6 +1,9 @@
 //! Accounts for the people who run the server, and how the server is doing. They can also add an organization, in
 //! `organizations.rs`, but not look into one, and turn the sign-in of a moderator off and on, in `moderator_accounts.rs`.
 //!
+//! The first operator of a new server creates the account with its setup token, and invites the first moderator. Every other
+//! operator is made with a command on the machine.
+//!
 //! An operator is not a moderator (#39). Their accounts and sessions are in tables of their own, so a route for
 //! moderators, users or devices cannot accept an operator's session even if it forgets a check, and the other way
 //! round. No route for operators may show anything about a user or say whom a moderator helps, assign anybody or change
@@ -10,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -19,13 +22,15 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::api::{ApiError, extract_bearer_token, generate_random_token};
 use crate::backups::LastBackupResp;
+use crate::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use crate::db::{Database, DbError, OperatorAccount, hash_password};
 use crate::keys::create_private_file;
 use crate::list_fetch::{ListFetcher, ListProblem, next_try_at};
-use crate::login::{SIGN_IN_LIMIT, SignInOutcome};
+use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::metrics::{CheckState, Readiness, readiness};
 use crate::rate_limit::RateLimit;
 use crate::record_deletion::{DeletionListState, DeletionLists};
+use crate::refusals::Refusal;
 
 /// How long an operator stays signed in (12 hours).
 const SESSION_TTL_SECS: u64 = 12 * 3_600;
@@ -56,11 +61,20 @@ pub enum CreateOperatorError {
     Db(#[from] DbError),
 }
 
+fn is_usable_name(name: &str) -> bool {
+    let is_allowed = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+    !name.is_empty() && name.len() <= MAX_NAME_LEN && name.chars().all(is_allowed)
+}
+
+fn unusable_name() -> String {
+    format!("the name must be 1 to {MAX_NAME_LEN} letters, digits, dots, hyphens or underscores")
+}
+
 /// Create an operator who signs in with `name` and a random password, and return the ID of the account
 /// (`opr_...`). The password goes only into a new file that its owner alone can read. The database has its hash.
 ///
 /// Only the command on the machine itself calls this. Whoever can run it can read the database anyway, so the
-/// account gives them nothing that they did not have.
+/// account gives them nothing that they did not have. The first operator of a new server can use the setup token instead.
 ///
 /// # Errors
 ///
@@ -73,12 +87,8 @@ pub fn create_operator(
     password_file: &Path,
     now: u64,
 ) -> Result<String, CreateOperatorError> {
-    let is_allowed = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
-    if name.is_empty() || name.len() > MAX_NAME_LEN || !name.chars().all(is_allowed) {
-        return Err(DbError::Conflict(format!(
-            "the name must be 1 to {MAX_NAME_LEN} letters, digits, dots, hyphens or underscores"
-        ))
-        .into());
+    if !is_usable_name(name) {
+        return Err(DbError::Conflict(unusable_name()).into());
     }
     let id = format!("opr_{}", Uuid::new_v4().simple());
     let password = generate_random_token();
@@ -93,7 +103,7 @@ pub fn create_operator(
     let stored = db.in_transaction(|tx| {
         tx.insert_operator(&id, name, &password_hash, now)?;
         let details = serde_json::json!({ "operator_id": id });
-        record_account_change(tx, "OPERATOR_CREATED", &details, now)
+        record_account_change(tx, COMMAND, "OPERATOR_CREATED", &details, now)
     });
     if let Err(err) = stored {
         if let Err(left) = std::fs::remove_file(password_file) {
@@ -117,24 +127,29 @@ pub fn remove_operator(db: &Database, name: &str, now: u64) -> Result<String, Db
             .delete_operator(name)?
             .ok_or_else(|| DbError::NotFound("no operator has this name".to_owned()))?;
         let details = serde_json::json!({ "operator_id": id, "invitations_ended": ended });
-        record_account_change(tx, "OPERATOR_REMOVED", &details, now)?;
+        record_account_change(tx, COMMAND, "OPERATOR_REMOVED", &details, now)?;
         Ok(id)
     })
 }
 
+/// Who the log says made a change with a command on the machine.
+const COMMAND: &str = "vigil-server";
+
 /// The entry has no target, which makes it one about the server itself: every moderator can see it.
 fn record_account_change(
     tx: &crate::db::WriteTransaction<'_>,
+    actor_id: &str,
     action: &str,
     details: &serde_json::Value,
     now: u64,
 ) -> Result<(), DbError> {
-    tx.append_audit_log("operator", "vigil-server", action, None, details, now)?;
+    tx.append_audit_log("operator", actor_id, action, None, details, now)?;
     Ok(())
 }
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/api/v1/operator/register", post(register))
         .route("/api/v1/operator/login", post(login))
         .route("/api/v1/operator/logout", post(logout))
         .route("/api/v1/operator/status", get(status))
@@ -152,6 +167,89 @@ pub(crate) fn authenticate_operator(
         .db
         .authenticate_operator_session(&token, state.clock.now_unix_ts())?
         .ok_or_else(|| ApiError::Unauthorized("invalid or expired operator session".to_owned()))
+}
+
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Deserialize)]
+struct RegisterOperatorReq {
+    name: String,
+    password: String,
+}
+
+#[derive(Debug, Serialize)]
+struct RegisteredOperatorResp {
+    operator_id: String,
+}
+
+/// Whether the request has the setup token, and the token still works. Every other request gets the same answer.
+fn check_setup_token<'a>(
+    state: &'a AppState,
+    headers: &HeaderMap,
+) -> Result<&'a BootstrapToken, ApiError> {
+    let sent = headers
+        .get(BOOTSTRAP_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok());
+    let token = state
+        .bootstrap_token
+        .as_ref()
+        .filter(|token| sent.is_some_and(|sent| token.matches(sent)));
+    if let Some(token) = token
+        && state.db.is_unclaimed()?
+        && !state.db.is_setup_token_used(token.digest())?
+    {
+        return Ok(token);
+    }
+    refuse_setup(state)
+}
+
+fn refuse_setup<T>(state: &AppState) -> Result<T, ApiError> {
+    let now = state.clock.now_unix_ts();
+    state
+        .refusals
+        .record(&state.db, &Refusal::BootstrapToken, now)?;
+    Err(ApiError::Unauthorized(
+        "missing or invalid bootstrap token".to_owned(),
+    ))
+}
+
+/// Create the first operator of a new server (`POST /api/v1/operator/register`) with its setup token, while there is neither
+/// an operator nor a moderator. The operator then invites the first moderator.
+async fn register(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<RegisterOperatorReq>,
+) -> Result<(StatusCode, Json<RegisteredOperatorResp>), ApiError> {
+    let token = check_setup_token(&state, &headers)?;
+    if !is_usable_name(&req.name) {
+        return Err(ApiError::BadRequest(unusable_name()));
+    }
+    if req.password.trim().eq_ignore_ascii_case(&req.name) {
+        return Err(ApiError::BadRequest(
+            "the password must not be the name of the account".to_owned(),
+        ));
+    }
+    check_new_password(&req.password, &req.name)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let password_hash = state.password_checker.hash_new(req.password).await?;
+    let id = format!("opr_{}", Uuid::new_v4().simple());
+    let now = state.clock.now_unix_ts();
+    let is_created = state.db.in_transaction(|tx| {
+        // Asked again here, because hashing takes a moment, in which somebody else can be faster.
+        if !tx.use_setup_token(token.digest())? {
+            return Ok(false);
+        }
+        tx.insert_operator(&id, &req.name, &password_hash, now)?;
+        let details = serde_json::json!({ "operator_id": id });
+        record_account_change(tx, &id, "OPERATOR_CREATED", &details, now)?;
+        Ok::<_, DbError>(true)
+    })?;
+    if !is_created {
+        return refuse_setup(&state);
+    }
+    Ok((
+        StatusCode::CREATED,
+        Json(RegisteredOperatorResp { operator_id: id }),
+    ))
 }
 
 /// Not `Debug`, so that the secret it carries cannot be printed.

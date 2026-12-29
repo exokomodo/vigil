@@ -140,42 +140,75 @@ impl Api {
         }
     }
 
-    pub async fn register_moderator(&self, bootstrap_token: &str) -> Result<()> {
+    /// Set up the server as the person who runs it, with an account named [`OPERATOR_NAME`].
+    pub async fn register_operator(&self, bootstrap_token: &str, password: &str) -> Result<()> {
         let request = self
-            .request(Method::POST, "/api/v1/mod/register")
+            .request(Method::POST, "/api/v1/operator/register")
             .header(BOOTSTRAP_TOKEN_HEADER, bootstrap_token)
-            .json(&json!({
-                "email": MODERATOR_EMAIL,
-                "display_name": "Morgan (demo moderator)",
-                "password": MODERATOR_PASSWORD,
-                "signing_pk_b64": moderator_keypair().public_key().to_base64url(),
-            }));
+            .json(&json!({ "name": OPERATOR_NAME, "password": password }));
         let response = request.send().await?;
         if response.status() == StatusCode::UNAUTHORIZED {
-            let reason = if response.text().await?.contains("bootstrap token") {
-                "this server expects another bootstrap token; restart it with `make serve/server`"
-            } else {
-                "this server already has a moderator; the demo needs a fresh one, so restart it"
-            };
-            return Err(reason.into());
+            return Err(
+                "this server was set up already or expects another bootstrap token; the demo needs a new one, so \
+                 restart it with `make serve/server`"
+                    .into(),
+            );
         }
         decode::<Value>(response).await.map(drop)
     }
 
-    /// Sign in as the person who runs the server and invite a moderator. Returns the secret of the invitation.
-    pub async fn invite_moderator(&self, operator_password: &str) -> Result<String> {
+    /// Sign in as the person who runs the server, and invite as many moderators as there are items in the answer: the
+    /// secrets of the invitations.
+    pub async fn invite_moderators<const N: usize>(
+        &self,
+        operator_password: &str,
+    ) -> Result<[String; N]> {
         let session: Value = send(
             self.request(Method::POST, "/api/v1/operator/login")
                 .json(&json!({ "name": OPERATOR_NAME, "password": operator_password })),
         )
         .await?;
-        let made: Value = send(
-            self.request(Method::POST, "/api/v1/operator/invitations")
-                .bearer_auth(text(&session, "token")?)
-                .json(&json!({})),
+        let session = text(&session, "token")?;
+        let mut secrets = [const { String::new() }; N];
+        for secret in &mut secrets {
+            let made: Value = send(
+                self.request(Method::POST, "/api/v1/operator/invitations")
+                    .bearer_auth(&session)
+                    .json(&json!({})),
+            )
+            .await?;
+            *secret = text(&made, "secret")?;
+        }
+        Ok(secrets)
+    }
+
+    /// Create the first moderator with an invitation, and sign in.
+    pub async fn accept_as_moderator(&self, invitation: &str) -> Result<Moderator> {
+        let name = "Morgan (demo moderator)";
+        self.accept(invitation, MODERATOR_EMAIL, name, moderator_keypair())
+            .await
+    }
+
+    async fn accept(
+        &self,
+        invitation: &str,
+        email: &str,
+        name: &str,
+        keypair: ModeratorKeypair,
+    ) -> Result<Moderator> {
+        let body = json!({
+            "secret": invitation,
+            "email": email,
+            "display_name": name,
+            "password": MODERATOR_PASSWORD,
+            "signing_pk_b64": keypair.public_key().to_base64url(),
+        });
+        send::<Value>(
+            self.request(Method::POST, "/api/v1/invitations/accept")
+                .json(&body),
         )
         .await?;
-        text(&made, "secret")
+        self.sign_in(email, keypair).await
     }
 
     pub async fn sign_in_moderator(&self) -> Result<Moderator> {
@@ -364,20 +397,11 @@ impl Moderator {
 
     /// Accept `invitation`, the secret of one, as a second moderator who may sign releases for the user.
     pub async fn add_cosigner(&self, user_id: &str, invitation: &str) -> Result<Moderator> {
-        let body = json!({
-            "secret": invitation,
-            "email": COSIGNER_EMAIL,
-            "display_name": "Riley (demo co-signer)",
-            "password": MODERATOR_PASSWORD,
-            "signing_pk_b64": cosigner_keypair().public_key().to_base64url(),
-        });
-        send::<Value>(
-            self.api
-                .request(Method::POST, "/api/v1/invitations/accept")
-                .json(&body),
-        )
-        .await?;
-        let cosigner = self.api.sign_in(COSIGNER_EMAIL, cosigner_keypair()).await?;
+        let name = "Riley (demo co-signer)";
+        let cosigner = self
+            .api
+            .accept(invitation, COSIGNER_EMAIL, name, cosigner_keypair())
+            .await?;
         let body = json!({
             "moderator_id": cosigner.id,
             "user_id": user_id,

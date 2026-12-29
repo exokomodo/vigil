@@ -639,15 +639,19 @@ async fn the_last_ally_of_a_group_stays_as_long_as_it_has_people() {
     assert_eq!(h.ask().await, StatusCode::CREATED);
     h.run_until(DUE).await;
     assert!(h.is_closed());
-    // The server is as new, and takes its first moderator again.
+    // The server is as new, and can be set up again.
     assert_eq!(h.db().count_moderators().expect("count"), 0);
+    let use_token = |hash: &str| h.db().in_transaction(|tx| tx.use_setup_token(hash));
+    assert!(h.db().is_unclaimed().expect("db"));
+    assert!(use_token("first").expect("db"));
     let password = random();
-    let first = |id: &str, key: &str| {
-        h.db()
-            .create_first_moderator(id, WRITTEN[1], "New", &password, key, key, DUE)
-    };
-    assert!(first("mod_new", "key_new").is_ok());
-    assert!(first("mod_two", "key_two").is_err());
+    h.db()
+        .create_moderator(
+            "mod_new", WRITTEN[1], "New", &password, "key_new", "key_new", DUE,
+        )
+        .expect("the address is free again");
+    assert!(!h.db().is_unclaimed().expect("db"));
+    assert!(!use_token("second").expect("db"));
 }
 
 #[tokio::test]

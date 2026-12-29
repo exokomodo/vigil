@@ -362,9 +362,6 @@ column operators.created_at INTEGER clear
 column operators.id TEXT clear
 column operators.name TEXT clear
 column operators.password_hash TEXT clear
-column organization_setup_tokens.expires_at INTEGER clear
-column organization_setup_tokens.organization_id TEXT clear
-column organization_setup_tokens.token_hash TEXT clear
 column organizations.display_name TEXT clear
 column organizations.id TEXT clear
 column people_being_deleted.user_id TEXT clear
@@ -523,6 +520,7 @@ column usage_records.utc_offset_min INTEGER private
 column usage_status.device_id TEXT clear
 column usage_status.last_report_at INTEGER clear
 column usage_status.refused_items INTEGER private
+column used_setup_tokens.token_hash TEXT clear
 column user_login_codes.code_hash TEXT clear
 column user_login_codes.consumed_at INTEGER clear
 column user_login_codes.created_at INTEGER clear
@@ -758,9 +756,7 @@ field CreateEnrollmentTokenResp.user_id: String
 field CreateUserReq.display_name: String
 field CreateUserReq.email: Option<String>
 field Created.id: String
-field Created.setup_token: String
 field CreatedOrganizationResp.id: String
-field CreatedOrganizationResp.setup_token: String
 field CrossCheckFinding.confidence: String
 field CrossCheckFinding.confidence_label: String
 field CrossCheckFinding.device_id: String
@@ -968,6 +964,8 @@ field Identity.server_pk_b64: String
 field InTheWay.user_ids: Vec<String>
 field InterruptStep::Known.0: InterruptPrompt
 field InterruptStep::Unknown.0: String
+field Invitation.public_address: Option<String>
+field Invitation.secret: String
 field InviteAllyReq.invited_name: String
 field InviteAllyReq.role: String
 field InviteForMyselfReq.invited_name: String
@@ -1317,10 +1315,9 @@ field RedeemOfflineCodeResponse.tamper_metadata: serde_json::Value
 field RefusedNotice.exit_id: String
 field RefusedNotice.reason: String
 field RefusedNotice.step: String
-field RegisterModeratorReq.display_name: String
-field RegisterModeratorReq.email: String
-field RegisterModeratorReq.password: String
-field RegisterModeratorReq.signing_pk_b64: String
+field RegisterOperatorReq.name: String
+field RegisterOperatorReq.password: String
+field RegisteredOperatorResp.operator_id: String
 field RegistrableDomain.0: String
 field ReleaseGrant.device_id: String
 field ReleaseGrant.reason: String

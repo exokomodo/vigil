@@ -128,6 +128,7 @@ fn the_pages_outside_the_console_never_read_text_as_html() {
         include_str!("../../../web/dist/approve-panel.js"),
         include_str!("../../../web/dist/elements.js"),
         include_str!("../../../web/dist/operator.js"),
+        include_str!("../../../web/dist/operator-setup.js"),
         include_str!("../../../web/dist/operator-status.js"),
         include_str!("../../../web/dist/operator-invitations.js"),
         include_str!("../../../web/dist/ally-invitations.js"),

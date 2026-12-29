@@ -35,7 +35,6 @@ use vigil_core::{
     TamperEventKind, TelemetryCounters, TelemetrySeverity, build_query, extract_alias_targets,
     parse_query, sign_device_request, sign_heartbeat, verify_release,
 };
-use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
 use vigil_server::deadman::sweep_deadman_switch;
@@ -340,11 +339,9 @@ async fn live_doh_dot_wireguard_and_gateway_witness_end_to_end() {
     let dispatcher = AlertDispatcher::new();
     dispatcher.add_notifier(TelemetrySeverity::Warn, mem_notifier.clone());
 
-    let (bootstrap, bootstrap_token) = BootstrapToken::generate();
     let state = Arc::new(
         AppState::with_components(db, ServerKeypair::generate(), clock.clone(), dispatcher)
-            .with_gateway(Arc::clone(&gateway))
-            .with_bootstrap_token(bootstrap),
+            .with_gateway(Arc::clone(&gateway)),
     );
     let (addr, server_handle) =
         spawn_http_server(Arc::clone(&state), "127.0.0.1:0".parse().expect("addr"))
@@ -496,26 +493,24 @@ async fn live_doh_dot_wireguard_and_gateway_witness_end_to_end() {
     // 8. GatewayWitness: home-enrolled device queries /dns-query/{profile_id} at t0,
     //    then stops querying DNS while continuing signed heartbeats -> GATEWAY_WITNESS_MISSING!
     let mod_kp = ModeratorKeypair::generate();
-    assert_eq!(
-        http.post(format!("{base_url}/api/v1/mod/register"))
-            .header(BOOTSTRAP_TOKEN_HEADER, &bootstrap_token)
-            .json(&serde_json::json!({
-                "email": "gwmod@exokomodo.test",
-                "display_name": "Gateway Mod",
-                "password": "strong-gw-password",
-                "signing_pk_b64": mod_kp.public_key().to_base64url(),
-            }))
-            .send()
-            .await
-            .expect("reg mod")
-            .status(),
-        StatusCode::CREATED
-    );
+    let password = uuid::Uuid::new_v4().simple().to_string();
+    state
+        .db
+        .create_moderator(
+            "mod_gw",
+            "gwmod@exokomodo.test",
+            "Gateway Mod",
+            &password,
+            &mod_kp.public_key().to_base64url(),
+            mod_kp.public_key().key_id(),
+            t0,
+        )
+        .expect("Gateway Mod");
     let mod_tok = http
         .post(format!("{base_url}/api/v1/mod/login"))
         .json(&serde_json::json!({
             "email": "gwmod@exokomodo.test",
-            "password": "strong-gw-password",
+            "password": password,
         }))
         .send()
         .await
@@ -756,18 +751,14 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
     let db = Database::open_in_memory(generate_master_key()).expect("in-memory sqlite");
     let t0 = 1_798_300_000;
     let clock = Arc::new(ManualServerClock::new(t0));
-    let (bootstrap, bootstrap_token) = BootstrapToken::generate();
-    let state = Arc::new(
-        AppState::with_components(
-            db,
-            ServerKeypair::generate(),
-            clock.clone(),
-            AlertDispatcher::new().with_destinations(DestinationPolicy::new(vec![
-                format!("http://{mock_addr}").parse().expect("destination"),
-            ])),
-        )
-        .with_bootstrap_token(bootstrap),
-    );
+    let state = Arc::new(AppState::with_components(
+        db,
+        ServerKeypair::generate(),
+        clock.clone(),
+        AlertDispatcher::new().with_destinations(DestinationPolicy::new(vec![
+            format!("http://{mock_addr}").parse().expect("destination"),
+        ])),
+    ));
     let (addr, server_handle) =
         spawn_http_server(Arc::clone(&state), "127.0.0.1:0".parse().expect("addr"))
             .await
@@ -781,25 +772,19 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
     let mod3_kp = ModeratorKeypair::generate();
 
     let mod1_password = uuid::Uuid::new_v4().to_string();
-    let reg1: serde_json::Value = http
-        .post(format!("{base_url}/api/v1/mod/register"))
-        .header(BOOTSTRAP_TOKEN_HEADER, &bootstrap_token)
-        .json(&serde_json::json!({
-            "email": "primary@exokomodo.test",
-            "display_name": "Primary Mod",
-            "password": mod1_password,
-            "signing_pk_b64": mod1_kp.public_key().to_base64url(),
-        }))
-        .send()
-        .await
-        .expect("reg1")
-        .json()
-        .await
-        .expect("reg1 json");
-    let mod1_id = reg1["moderator"]["id"]
-        .as_str()
-        .expect("mod1 id")
-        .to_owned();
+    let mod1_id = "mod_1".to_owned();
+    state
+        .db
+        .create_moderator(
+            "mod_1",
+            "primary@exokomodo.test",
+            "Primary Mod",
+            &mod1_password,
+            &mod1_kp.public_key().to_base64url(),
+            mod1_kp.public_key().key_id(),
+            t0,
+        )
+        .expect("Primary Mod");
     let mod1_tok = http
         .post(format!("{base_url}/api/v1/mod/login"))
         .json(&serde_json::json!({ "email": "primary@exokomodo.test", "password": mod1_password }))

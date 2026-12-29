@@ -26,7 +26,6 @@ const RULES_RENEW_JS: &str = include_str!("../../../web/dist/rules-renew.js");
 const RENEW_RULES_JS: &str = include_str!("../../../web/dist/renew-rules.js");
 const RULES_SETUP_JS: &str = include_str!("../../../web/dist/rules-setup.js");
 const STARTER_RULES_JS: &str = include_str!("../../../web/dist/starter-rules.js");
-const FIRST_ACCOUNT_JS: &str = include_str!("../../../web/dist/first-account.js");
 const MODERATORS_JS: &str = include_str!("../../../web/dist/moderators.js");
 const READINESS_JS: &str = include_str!("../../../web/dist/readiness.js");
 const RENEWALS_JS: &str = include_str!("../../../web/dist/renewals.js");
@@ -88,6 +87,7 @@ const OPERATOR_JS: &str = include_str!("../../../web/dist/operator.js");
 const ALLY_INVITATIONS_JS: &str = include_str!("../../../web/dist/ally-invitations.js");
 const OPERATOR_INVITATIONS_JS: &str = include_str!("../../../web/dist/operator-invitations.js");
 const OPERATOR_MODERATORS_JS: &str = include_str!("../../../web/dist/operator-moderators.js");
+const OPERATOR_SETUP_JS: &str = include_str!("../../../web/dist/operator-setup.js");
 const OPERATOR_STATUS_JS: &str = include_str!("../../../web/dist/operator-status.js");
 const REQUEST_DETAILS_JS: &str = include_str!("../../../web/dist/request-details.js");
 const SERVER_REQUEST_JS: &str = include_str!("../../../web/dist/server-request.js");
@@ -208,6 +208,11 @@ pub async fn operator_js() -> Response {
 /// Serve the module with which whoever runs the server turns a sign-in off and on.
 pub async fn operator_moderators_js() -> Response {
     script(OPERATOR_MODERATORS_JS)
+}
+
+/// Serve the module that creates the account of whoever runs a new server.
+pub async fn operator_setup_js() -> Response {
+    script(OPERATOR_SETUP_JS)
 }
 
 /// Serve the module that words the state of the server.
@@ -705,11 +710,6 @@ pub async fn rules_setup_js() -> Response {
 /// Serve the module that makes and signs the first rules.
 pub async fn starter_rules_js() -> Response {
     script(STARTER_RULES_JS)
-}
-
-/// Serve the module that creates the first account of a server or an organization.
-pub async fn first_account_js() -> Response {
-    script(FIRST_ACCOUNT_JS)
 }
 
 /// Serve the module that shows who is there for a person and gives moderators a role.

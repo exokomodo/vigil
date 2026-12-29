@@ -9,7 +9,7 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 | `--db` | `vigil.db` | SQLite file |
 | `--sweep-interval-sec` | `60` | Time between dead-man's-switch sweeps, at least 5 |
 | `--key-file` | The `--db` path followed by `.keys` | File holding the [server's keys](./trust-and-keys.md#server-key-and-master-key), created for a new database |
-| `--bootstrap-token-file` | None | File holding the token that registers the [first moderator](./trust-and-keys.md#first-moderator) |
+| `--bootstrap-token-file` | None | File holding the token that [sets up a new server](./trust-and-keys.md#setting-up-a-new-server) |
 | `--allow-alert-destination` | None | A local, private or unencrypted [alert destination](#where-alerts-may-go) that channels may use. Can be repeated |
 | `--mail-account-file` | None | JSON file with the [mail account](#email-from-the-servers-account) that alerts by email are sent from |
 | `--public-address` | None | Where moderators open this server, such as `https://vigil.example.org`. The alert for an access request then [links to its page](#the-page-for-one-request), and the link of an [invitation](#inviting-a-moderator) starts with it. `https` only, or `http` for a loopback address, and nothing after the host and port. The server does not start with another value |
@@ -52,7 +52,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `db/grant_pickups.rs` | [Whether a device has a grant](#whether-the-device-has-the-grant), and when to ask it for the next heartbeat soon |
 | `public_address.rs` | The address that links in alerts and invitations start with |
 | `block_suggestions.rs`, `db/block_suggestions.rs` | [What a user asks to have blocked](#suggesting-what-to-block), and the answer |
-| `bootstrap.rs` | The token that registers the first moderator |
+| `bootstrap.rs` | The token that [sets up a new server](./trust-and-keys.md#setting-up-a-new-server) |
 | `user_moderators.rs` | [Who is there for a user](#who-is-there-for-a-user) |
 | `readiness.rs`, `db/readiness.rs` | [Whether protection works](#whether-protection-works) on each device |
 | `renewals.rs` | [Rules to renew](#rules-to-renew) |
@@ -131,12 +131,13 @@ the `CREATE` statements either: without it nobody can sign in, and an empty one 
 Step 14 is `upgrade` in `db/moderator_invitations.rs`, which creates the table of [invitations](#inviting-a-moderator).
 Step 15 is `upgrade_for_allies` in the same file, which adds the person, the ally, the name and the role of an [invitation from an ally](#an-ally-invites-another-one).
 Step 16 is `upgrade_for_people` in the same file. It makes the table again with its rows, so that [a person can invite somebody](#a-person-invites-somebody-themselves), and creates `unapproved_allies`.
+Step 17 is `upgrade_setup_tokens` in `db/operators.rs`. It creates `used_setup_tokens`, and deletes the table of the setup tokens that organizations had.
 The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
 | --- | --- |
 | `organizations` | [Organizations](#organizations): ID and name |
-| `organization_setup_tokens` | Hashes of the tokens that register the [first moderator of an organization](#adding-an-organization), until they are used |
+| `used_setup_tokens` | Hashes of the tokens that [set up this server](./trust-and-keys.md#setting-up-a-new-server), so that none works twice |
 | `moderators` | Accounts: email, Argon2id password hash, public signing key |
 | `moderator_sessions` | SHA-256 hashes of session tokens, with expiry |
 | `moderator_sign_in_changes` | [Password changes, recoveries and recovery codes](#who-is-told) of moderators, and when the alerts about each went out. For a recovery with a signing key, the hash of the challenge |
@@ -240,7 +241,7 @@ All routes are registered in `build_router` in `api.rs`.
 | Whether a record was deleted | `/api/v1/deleted-records/{id}` | None, because the session went with the record. The ID is random, and the answer is [a date](#asking-for-a-deletion) |
 | Licences of the lists of sites | `/lists`, `/lists/gpl-3.0.txt`, `/lists/texts/{sha256}`, `/lists/compiled/{sha256}` | None, because devices get these lists without anybody signing in. Nothing about a user. A list that a moderator uploaded is not found there. The original texts and the lists are limited to 30 downloads an hour together for each source address |
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
-| Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), or in the same header the setup token of an [organization](#adding-an-organization). A moderator session gets a 403, because everybody else is invited |
+| Setting up a new server | `/api/v1/operator/register` | [Bootstrap token](./trust-and-keys.md#setting-up-a-new-server) in `X-Bootstrap-Token`, while there is neither an operator nor a moderator |
 | Accepting an invitation | `/api/v1/invitations/accept` | The secret of an [invitation](#inviting-a-moderator), in the body |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
 | Moderator recovery | `/api/v1/mod/recover/challenge` | None. It returns [a challenge](#a-forgotten-password), stores nothing and answers the same for an address without an account |
@@ -477,15 +478,13 @@ These are still shared by the whole server:
 #### Adding an organization
 
 An [operator](#operator-accounts) adds one at `/operator`, or with `vigilctl organization create`. Both use
-`POST /api/v1/operator/organizations` with a `display_name`. The answer has the ID and a setup token. The server stores
-only the hash of the token. Whoever has it registers as the first moderator of the organization, by sending it in
-`X-Bootstrap-Token` to `/api/v1/mod/register`. It works once, within 7 days, and a registration that fails does not use
-it up. An operator then [invites the others](#inviting-a-moderator) with the ID. A token that was lost cannot be replaced: add another
-organization, and leave the one that nobody can join.
+`POST /api/v1/operator/organizations` with a `display_name`. The answer has the `id`, and in `invitation` an
+[invitation](#inviting-a-moderator) for the first moderator of the organization: the same `id`, `secret`, `expires_at` and `public_address`
+that the route for invitations returns. It is made in the same transaction, and everything that holds for an invitation holds for it.
+An operator [invites the others](#inviting-a-moderator) with the ID of the organization, and also the first one if the link was lost or
+has expired. The ID is not shown to an operator again, so it has to be saved.
 
-The route refuses with 409 while the server has no moderator, because the
-[bootstrap token](./trust-and-keys.md#first-moderator) works only until there is one. No route lists organizations or
-deletes one.
+No route lists organizations or deletes one.
 
 #### Showing and naming an organization
 
@@ -562,8 +561,8 @@ becomes a `viewer`, or has no assignment, stays signed in and at once has only
 A new password needs at least 15 characters, the minimum that NIST SP 800-63B-4 sets
 where a password is the only factor. It must not be the account's email address. There are no other rules.
 The server answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
-working. The [first moderator](./trust-and-keys.md#first-moderator) registers with a token, in the console
-or through the API. Everybody else chooses a password with [an invitation](#inviting-a-moderator).
+working. The first operator chooses a password with [the setup token](./trust-and-keys.md#setting-up-a-new-server), and a
+moderator with [an invitation](#inviting-a-moderator). For an operator, the name takes the place of the email address.
 
 ##### Changing a password
 
@@ -613,8 +612,7 @@ handed out and nobody has used ends in the same transaction. `end_unused_codes` 
 | Grant, policy, release or review | Stays. It is signed with the key and not with the session |
 | Alert channel, assignment, new account, MDM command that waits | Stays, because it is a change that was made and not something to use later. The log has it |
 
-Setup tokens for an [organization](#organizations) and for the [first moderator](./trust-and-keys.md#first-moderator) come from whoever runs the
-server, and codes for a hidden hold from the person, so they are not among these.
+The [setup token](./trust-and-keys.md#setting-up-a-new-server) comes from whoever runs the server, and codes for a hidden hold from the person, so they are not among these.
 
 The entry in the log has the number of them in `unused_codes_ended`, without saying which. Turning the sign-in on again does not bring them back. The routes that hand
 one out ask for the session again in the transaction that stores it, so none is left over from the same moment.
@@ -1207,7 +1205,8 @@ files once records are encrypted (#38).
 ### Operator accounts
 
 Whoever runs the server can have an account that shows how the server is doing. It is not a moderator account, and nobody
-who has one of those gets it. Only a command on the machine itself creates one:
+who has one of those gets it. **The first one of a new server** is created with [its setup token](./trust-and-keys.md#setting-up-a-new-server), at
+`/operator`. A command on the machine itself creates every other one, also the first on a server that has moderators already:
 
 ```sh
 vigil-server create-operator --db vigil.db --name robin --password-file operator-password
@@ -1233,13 +1232,15 @@ Only [the list of moderators](#turning-off-a-moderators-sign-in) names anybody.
 - **An account belongs to the whole server** and to no [organization](#organizations). It shows nothing about one, not
   even its name or how many there are, and a new field must not either. The list of moderators has those of all
   organizations and does not say which belong together.
-- **An operator can [add an organization](#adding-an-organization)**, and gets the token for its first moderator. Whoever
-  makes a token or an [invitation](#inviting-a-moderator) could use it themselves. That gives them an account that helps nobody, and
+- **One person can have both accounts**, as in a household. They are two sign-ins with two passwords, and neither session opens anything of the
+  other. The page says so when it asks for the first moderator.
+- **An operator can [add an organization](#adding-an-organization)**, and gets the invitation for its first moderator. Whoever
+  makes an [invitation](#inviting-a-moderator) could use it themselves. That gives them an account that helps nobody, and
   the link would then not work for the person it was meant for.
 - **A session lasts 12 hours** and counts only in the `Authorization` header. Signing out ends all sessions of the account.
 - **Failed sign-ins are limited** per name, like those of [moderators](#moderator-sessions).
 - **Moderators can see that an account was created or removed** (`OPERATOR_CREATED`, `OPERATOR_REMOVED`), because these
-  audit entries have no target. The entries for signing in and out are about the operator and are shown to no moderator.
+  audit entries have no target. The actor is `vigil-server` if a command did it, and the account itself if it was created with the setup token. The entries for signing in and out are about the operator and are shown to no moderator.
 
 **An operator has no access to records through Vigil. This does not mean that they cannot read them.** Whoever controls
 the machine can [open the database](./private-data.md). An account is therefore useful for somebody who looks after the
@@ -1248,14 +1249,14 @@ planned in #39.
 
 ### Inviting a moderator
 
-An operator adds moderators, apart from the first of a server or an organization. A primary ally can also [invite somebody for one person](#an-ally-invites-another-one), and so can [that person](#a-person-invites-somebody-themselves).
+An operator adds moderators, also the first of a server or an organization. A primary ally can also [invite somebody for one person](#an-ally-invites-another-one), and so can [that person](#a-person-invites-somebody-themselves).
 The operator does it at `/operator`, under **Invite a moderator**, and sends the link to the person. The invited person opens it, and chooses their own password
 and [signing key](./trust-and-keys.md#moderator-signing-key). Nobody else ever knows them. The new moderator sees nobody's record until
 somebody [gives them a role](./trust-and-keys.md#assignment-rules).
 
 | Route | What it does |
 | --- | --- |
-| `POST /api/v1/operator/invitations` | Makes an invitation. `organization_id` is optional, and without it the person joins `org_default`. Returns `id`, `secret`, `expires_at` and `public_address`, the start of the link if `--public-address` is set. 409 while the server has no moderator, because the bootstrap token works only until there is one |
+| `POST /api/v1/operator/invitations` | Makes an invitation. `organization_id` is optional, and without it the person joins `org_default`. Returns `id`, `secret`, `expires_at` and `public_address`, the start of the link if `--public-address` is set. |
 | `GET /api/v1/operator/invitations` | The open ones of operators: `id`, `created_at` and `expires_at`. No secret, and not which organization |
 | `DELETE /api/v1/operator/invitations/{invitation_id}` | Takes one back. 404 if it is not open |
 | `POST /api/v1/invitations/accept` | For the invited person: `secret`, `email`, `display_name`, `password` and `signing_pk_b64`. Returns the `moderator_id`, in `has_role` whether an ally or a person made the invitation, and in `awaits_approval` whether [a person did](#a-person-invites-somebody-themselves) |
@@ -1282,7 +1283,7 @@ sends one. So there is room for a second secret that the server must not get, wh
 The log has `MODERATOR_INVITED`, `MODERATOR_INVITATION_TAKEN_BACK` and `MODERATOR_INVITATION_USED` with the ID of the invitation. Every moderator of that
 organization sees them, and nobody in another one. `OPERATOR_REMOVED` has the number of invitations that ended with the account.
 
-**Without an operator account nobody can be invited.** Whoever has the machine makes one with [`create-operator`](#operator-accounts).
+**Without an operator account only an ally or a person can invite somebody.** Whoever has the machine makes one with [`create-operator`](#operator-accounts).
 
 #### An ally invites another one
 
@@ -1725,7 +1726,6 @@ A [hold](#holds) keeps all of it for the person it is about.
 | Entries of the audit log | `--entry-retention-days` after they were written, except those [that stay](#entries-that-leave-the-log) |
 | Sessions of moderators, users and operators | 30 days after they expired. Signing out deletes one at once |
 | Sign-in codes and enrollment tokens | 30 days after they were used, or expired unused |
-| Setup tokens of organizations | At their use. An expired one when the next is made, or after 30 days |
 
 Some heartbeats stay longer, so that nothing that is worked out from them changes:
 
@@ -2144,8 +2144,8 @@ text of private notes. What stays, because it is about a person's protection:
 - **The random ID, the public key and its ID.** Without them nobody could check an old signature, also not a device. The key cannot be used for a new account.
 - **The date, who asked, and whom the ally helped.**
 
-A closed account cannot sign in, recover, or get a role, a session, a channel or a passcode. It does not count as the first moderator either. If the
-last account of a server goes, a restart prints [a new token](./trust-and-keys.md#first-moderator).
+A closed account cannot sign in, recover, or get a role, a session, a channel or a passcode. If the last account of a
+server goes, an operator can [invite somebody](#inviting-a-moderator). Without an operator, a restart prints [a new setup token](./trust-and-keys.md#setting-up-a-new-server).
 
 #### Who is told that an ally leaves
 
@@ -3126,7 +3126,7 @@ not yet recorded.
 
 | Refusal | Recorded in |
 | --- | --- |
-| Registering the first moderator without the bootstrap token | Server log |
+| Setting up the server without a bootstrap token that works | Server log |
 | An MDM request without a known enrollment secret | Server log |
 | An MDM request with a known secret that is not valid for it or whose issuer may not act any more, or whose `Mdm-Signature` is missing, invalid or from another certificate, counted per device and reason | Audit log, as `MDM_REQUEST_REFUSED`. The entry with the number has it in `further_refusals` |
 | A signed request from a released device, counted per device. Only the first is recorded | Audit log, as `RELEASED_DEVICE_REFUSED`, with the number as above |

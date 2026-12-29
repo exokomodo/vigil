@@ -35,7 +35,7 @@ install -d -m 0700 -o vigil-server -g vigil-server "$data" "$backups"
 [ -e "$settings/server.env" ] ||
     install -m 0640 -o root -g vigil-server /usr/share/vigil-server/server.env "$settings/server.env"
 new_token "$settings/metrics-token"
-# Only a new server has a moderator to register with it.
+# Only a new server is set up with it.
 [ -e "$data/vigil.db" ] || new_token "$settings/bootstrap-token"
 
 # A new version changes the database when it starts, and an older one then refuses it. On an upgrade the old server

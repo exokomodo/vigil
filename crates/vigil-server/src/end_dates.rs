@@ -34,7 +34,7 @@ pub const DEFAULT_ENTRY_RETENTION_DAYS: u32 = 365;
 /// The fewest days that an operator can choose for them.
 pub const MIN_ENTRY_RETENTION_DAYS: u32 = 180;
 
-/// Days that a session, sign-in code, enrollment token or setup token is kept after it ended.
+/// Days that a session, sign-in code, enrollment token or invitation is kept after it ended.
 pub const ENDED_CREDENTIAL_DAYS: u32 = 30;
 
 impl AppState {

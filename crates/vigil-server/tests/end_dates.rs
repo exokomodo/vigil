@@ -15,9 +15,7 @@ use uuid::Uuid;
 use vigil_core::OfflineSecret;
 use vigil_server::clock::ManualServerClock;
 use vigil_server::cross_check;
-use vigil_server::db::{
-    DEFAULT_ORGANIZATION, Database, DbError, NewDevice, NewHeartbeat, TamperEventRecord,
-};
+use vigil_server::db::{Database, DbError, NewDevice, NewHeartbeat, TamperEventRecord};
 use vigil_server::deadman::{spawn_deadman_scheduler, sweep_deadman_switch};
 use vigil_server::end_dates::{prune_ended_credentials, prune_heartbeats};
 use vigil_server::{AppState, build_app, generate_master_key};
@@ -346,17 +344,6 @@ fn create_credentials(h: &Harness, name: &str, user: &str, ended_at: u64) {
     db.create_enrollment_token(&raw("token"), user, ALLY, "TIER_2_HARDENED", ended_at)
         .expect("token");
     h.sql()
-        .execute(
-            "INSERT INTO organization_setup_tokens (token_hash, organization_id, expires_at)
-             VALUES (?1, ?2, ?3)",
-            rusqlite::params![
-                name,
-                DEFAULT_ORGANIZATION,
-                i64::try_from(ended_at).expect("time")
-            ],
-        )
-        .expect("setup token");
-    h.sql()
         .execute_batch(&format!(
             "INSERT OR IGNORE INTO operators (id, name, password_hash, created_at)
              VALUES ('op_1', 'op', '', 0);
@@ -366,13 +353,12 @@ fn create_credentials(h: &Harness, name: &str, user: &str, ended_at: u64) {
         .expect("operator session");
 }
 
-const CREDENTIALS: [&str; 6] = [
+const CREDENTIALS: [&str; 5] = [
     "moderator_sessions",
     "user_sessions",
     "operator_sessions",
     "user_login_codes",
     "enrollment_tokens",
-    "organization_setup_tokens",
 ];
 
 #[test]
@@ -384,8 +370,8 @@ fn credentials_go_30_days_after_they_expired_and_valid_ones_stay() {
     h.at(T0 + HOUR + 30 * DAY);
     assert_eq!(prune_ended_credentials(&h.state).expect("prune"), 0);
     h.clock.advance(1);
-    assert_eq!(prune_ended_credentials(&h.state).expect("prune"), 6);
-    assert_eq!(CREDENTIALS.map(|table| h.count(table)), [1; 6]);
+    assert_eq!(prune_ended_credentials(&h.state).expect("prune"), 5);
+    assert_eq!(CREDENTIALS.map(|table| h.count(table)), [1; 5]);
 
     h.at(valid_until);
     assert_eq!(prune_ended_credentials(&h.state).expect("prune"), 0);

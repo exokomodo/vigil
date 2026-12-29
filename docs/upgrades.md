@@ -101,6 +101,16 @@ From schema version 15 on, a primary ally can invite somebody for a person whom 
 From schema version 16 on, a person can invite somebody themselves, who [only watches until a primary ally approves them](./architecture/server.md#a-person-invites-somebody-themselves).
 Nobody who helps somebody before the upgrade waits for an approval.
 
+From schema version 17 on, the [setup token of a new server](./architecture/trust-and-keys.md#setting-up-a-new-server) creates the operator
+account, who invites the first moderator. For a server that is in use:
+
+- **Everybody signs in as before**, moderators and operators. If there is no operator, nothing changes until
+  you want one, and then [the command](./self-hosting.md#create-an-operator-account) creates it.
+- **A setup token for an organization that nobody has used ends.** [Invite the person](./self-hosting.md#add-a-second-moderator) with the ID
+  of the organization instead. New organizations get an invitation from the start.
+- **Scripts need a change** if they use `/api/v1/mod/register`, which is gone, or `--setup-token-file` of `vigilctl organization create`,
+  which is now `--invitation-file` and holds a link.
+
 ## What the tests check
 
 The fixtures of the previous release are in `crates/vigil-server/tests/fixtures/v0.2.0/`. Release 0.2.0 wrote them

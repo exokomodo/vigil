@@ -30,7 +30,6 @@ use vigil_daemon::{
     render_service_hardening_commands, render_windows_browser_policies_reg,
     render_windows_firefox_policies_json,
 };
-use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
@@ -135,11 +134,12 @@ async fn phase2_desktop_adversarial_tamper_matrix_macos_windows_server_and_ffi()
     let sink = Arc::new(MemoryNotifier::new());
     let dispatcher = AlertDispatcher::new();
     dispatcher.add_notifier(TelemetrySeverity::Warn, sink.clone());
-    let (bootstrap, bootstrap_token) = BootstrapToken::generate();
-    let state = Arc::new(
-        AppState::with_components(db, ServerKeypair::generate(), clock.clone(), dispatcher)
-            .with_bootstrap_token(bootstrap),
-    );
+    let state = Arc::new(AppState::with_components(
+        db,
+        ServerKeypair::generate(),
+        clock.clone(),
+        dispatcher,
+    ));
     let (addr, server_handle) = spawn_http_server(
         Arc::clone(&state),
         "127.0.0.1:0".parse().expect("valid addr"),
@@ -153,25 +153,25 @@ async fn phase2_desktop_adversarial_tamper_matrix_macos_windows_server_and_ffi()
     let other_mod_kp = ModeratorKeypair::generate();
 
     // 1. Register primary Moderator + second unassigned Moderator + Protected User + macOS device.
-    let reg_resp = http
-        .post(format!("{base_url}/api/v1/mod/register"))
-        .header(BOOTSTRAP_TOKEN_HEADER, &bootstrap_token)
-        .json(&serde_json::json!({
-            "email": "mod-phase2@exokomodo.test",
-            "display_name": "Phase 2 Moderator",
-            "password": "StrongPassword!2026",
-            "signing_pk_b64": mod_kp.public_key().to_base64url(),
-        }))
-        .send()
-        .await
-        .expect("register primary moderator");
-    assert_eq!(reg_resp.status(), StatusCode::CREATED);
+    let password = Uuid::new_v4().simple().to_string();
+    state
+        .db
+        .create_moderator(
+            "mod_phase2",
+            "mod-phase2@exokomodo.test",
+            "Phase 2 Moderator",
+            &password,
+            &mod_kp.public_key().to_base64url(),
+            mod_kp.public_key().key_id(),
+            t0,
+        )
+        .expect("Phase 2 Moderator");
 
     let login_resp: serde_json::Value = http
         .post(format!("{base_url}/api/v1/mod/login"))
         .json(&serde_json::json!({
             "email": "mod-phase2@exokomodo.test",
-            "password": "StrongPassword!2026",
+            "password": password,
         }))
         .send()
         .await

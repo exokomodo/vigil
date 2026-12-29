@@ -136,7 +136,7 @@ pub struct AppState {
     pub password_checker: PasswordChecker,
     /// Makes and recognizes the challenges for moderators who forgot their password.
     pub recovery: RecoveryDesk,
-    /// Token that authorizes the first moderator. Without one, no first moderator can register.
+    /// Token that creates the first operator of a new server. Without one, only the command on the machine does.
     pub bootstrap_token: Option<BootstrapToken>,
     /// Days that reported usage is kept.
     pub usage_retention_days: u32,
@@ -304,7 +304,7 @@ impl AppState {
         }
     }
 
-    /// Allow the first moderator to register with `token`.
+    /// Allow the first operator to create their account with `token`.
     #[must_use]
     pub fn with_bootstrap_token(mut self, token: BootstrapToken) -> Self {
         self.bootstrap_token = Some(token);

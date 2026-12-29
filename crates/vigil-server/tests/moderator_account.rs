@@ -10,9 +10,8 @@ use serde_json::json;
 use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{ModeratorKeypair, ServerKeypair};
-use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
-use vigil_server::db::Database;
+use vigil_server::db::{DEFAULT_ORGANIZATION, Database, ModeratorInvitation};
 use vigil_server::login::MIN_PASSWORD_CHARS;
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
@@ -23,7 +22,8 @@ const ALLY: &str = "ally.of.sam@example.test";
 struct Harness {
     state: Arc<AppState>,
     app: Router,
-    bootstrap: String,
+    /// The secret of an open invitation.
+    invitation: String,
 }
 
 fn random() -> String {
@@ -44,18 +44,31 @@ fn password_of(chars: usize) -> String {
 }
 
 fn harness() -> Harness {
-    let (token, bootstrap) = BootstrapToken::generate();
     let state = AppState::with_components(
         Database::open_in_memory(generate_master_key()).expect("db"),
         ServerKeypair::generate(),
         Arc::new(ManualServerClock::new(T0)),
         AlertDispatcher::new(),
     );
-    let state = Arc::new(state.with_bootstrap_token(token));
+    let secret = random();
+    let invitation = ModeratorInvitation {
+        id: "inv_1".to_owned(),
+        organization_id: DEFAULT_ORGANIZATION.to_owned(),
+        created_at: T0,
+        expires_at: T0 + 600,
+    };
+    state
+        .db
+        .in_transaction(|tx| {
+            tx.insert_operator("opr_1", "robin", "", T0)?;
+            tx.insert_moderator_invitation(&invitation, &secret, "opr_1")
+        })
+        .expect("invitation");
+    let state = Arc::new(state);
     Harness {
         app: build_app(Arc::clone(&state)),
         state,
-        bootstrap,
+        invitation: secret,
     }
 }
 
@@ -71,15 +84,16 @@ impl Harness {
         self.app.clone().oneshot(request).await.expect("response")
     }
 
-    /// Register with the bootstrap token.
+    /// Create an account with the invitation.
     async fn register(&self, email: &str, password: &str) -> StatusCode {
         let body = json!({
+            "secret": self.invitation,
             "email": email,
             "display_name": "Ally",
             "password": password,
             "signing_pk_b64": ModeratorKeypair::generate().public_key().to_base64url(),
         });
-        let request = post("/api/v1/mod/register").header(BOOTSTRAP_TOKEN_HEADER, &self.bootstrap);
+        let request = post("/api/v1/invitations/accept");
         let request = request.body(Body::from(body.to_string())).expect("request");
         self.send(request).await.status()
     }

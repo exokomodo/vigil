@@ -13,14 +13,12 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::api::{
-    ApiError, MAX_NAME_CHARS, authenticate_moderator, ensure_approved, generate_random_token,
+    ApiError, MAX_NAME_CHARS, authenticate_moderator, ensure_approved, extract_bearer_token,
     refuse_binary_data,
 };
 use crate::db::OrganizationRecord;
+use crate::moderator_invitations::{InvitedResp, invite};
 use crate::operators::authenticate_operator;
-
-/// How long the token works that registers the first moderator of a new organization (7 days).
-const SETUP_TOKEN_TTL_SECS: u64 = 7 * 86_400;
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -54,13 +52,12 @@ impl OrganizationNameReq {
 #[derive(Serialize)]
 struct CreatedOrganizationResp {
     id: String,
-    /// Registers one moderator, sent in place of the bootstrap token. The database has only its hash.
-    setup_token: String,
-    expires_at: u64,
+    /// For its first moderator. It is an invitation like any other.
+    invitation: InvitedResp,
 }
 
-/// Add an organization (`POST /api/v1/operator/organizations`). The operator gets a token for its first moderator,
-/// and no way to look into it afterwards. The audit log gets the ID and not the name.
+/// Add an organization (`POST /api/v1/operator/organizations`). The operator gets an invitation for its first
+/// moderator, and no way to look into it afterwards. The audit log gets the ID and not the name.
 async fn create(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -68,38 +65,26 @@ async fn create(
 ) -> Result<(StatusCode, Json<CreatedOrganizationResp>), ApiError> {
     let operator_id = authenticate_operator(&state, &headers)?;
     let name = req.checked()?;
-    // The bootstrap token works only while nobody is registered, so a moderator of another organization would
-    // leave the server's own one without any forever.
-    if state.db.count_moderators()? == 0 {
-        return Err(ApiError::Conflict(
-            "register the first moderator of this server before you add an organization".to_owned(),
-        ));
-    }
     let now = state.clock.now_unix_ts();
-    let created = CreatedOrganizationResp {
-        id: format!("org_{}", Uuid::new_v4().simple()),
-        setup_token: generate_random_token(),
-        expires_at: now.saturating_add(SETUP_TOKEN_TTL_SECS),
-    };
-    state.db.in_transaction(|tx| {
-        tx.insert_organization(&created.id, name)?;
-        tx.insert_organization_setup_token(
-            &created.setup_token,
-            &created.id,
-            now,
-            created.expires_at,
-        )?;
+    let session = extract_bearer_token(&headers).unwrap_or_default();
+    let id = format!("org_{}", Uuid::new_v4().simple());
+    let made = state.db.in_transaction(|tx| {
+        tx.insert_organization(&id, name)?;
         tx.append_audit_log(
             "operator",
             &operator_id,
             "ORGANIZATION_CREATED",
-            Some(&created.id),
+            Some(&id),
             &serde_json::json!({}),
             now,
         )?;
-        Ok::<_, ApiError>(())
+        invite(tx, &session, &operator_id, id.clone(), now)
     })?;
-    Ok((StatusCode::CREATED, Json(created)))
+    let invitation = made.into_response(&state);
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedOrganizationResp { id, invitation }),
+    ))
 }
 
 /// Show the caller's own organization (`GET /api/v1/mod/organization`).

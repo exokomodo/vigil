@@ -34,13 +34,12 @@ const ORGANIZATIONS: &str = "/api/v1/operator/organizations";
 const STATUS: &str = "/api/v1/operator/status";
 
 /// Routes that need no session, or whose own test shows what they need instead.
-const WITHOUT_SESSION: [&str; 11] = [
+const WITHOUT_SESSION: [&str; 10] = [
     "/api/v1/block-choices",
     "/api/v1/deleted-records/{id}",
     "/api/v1/health",
     "/api/v1/health/ready",
     "/api/v1/mod/login",
-    "/api/v1/mod/register",
     "/api/v1/profiles",
     "/api/v1/user/login",
     // `moderator_invitations.rs` sends this one every session.
@@ -357,6 +356,8 @@ async fn nobody_elses_credentials_open_an_operator_route() {
             MODERATORS,
             "/api/v1/operator/moderators/{moderator_id}/sign-in",
             ORGANIZATIONS,
+            // `operator_setup.rs` shows who can use this one.
+            "/api/v1/operator/register",
             STATUS
         ]
     );

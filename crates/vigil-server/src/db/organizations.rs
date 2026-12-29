@@ -9,25 +9,13 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use serde::Serialize;
 
-use super::{
-    Database, DbError, DeviceRecord, ModeratorRecord, WriteTransaction, hash_password,
-    insert_error, sha256_hex, to_i64,
-};
+use super::{Database, DbError, DeviceRecord, WriteTransaction, insert_error};
 
 /// The organization of a server that has only one. Everything from before organizations existed is in it.
 pub const DEFAULT_ORGANIZATION: &str = "org_default";
 
 /// The name of the default organization until somebody gives it one.
 const UNNAMED: &str = "Default";
-
-/// Tokens that register the first moderator of an organization, by hash. A used one is deleted.
-pub(super) const SCHEMA: &str = "
-    CREATE TABLE IF NOT EXISTS organization_setup_tokens (
-        token_hash       TEXT PRIMARY KEY,
-        organization_id  TEXT NOT NULL REFERENCES organizations(id),
-        expires_at       INTEGER NOT NULL
-    );
-";
 
 /// An organization, as its own moderators see it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -169,7 +157,7 @@ pub(super) fn list(conn: &Connection) -> Result<Vec<String>, DbError> {
 }
 
 impl WriteTransaction<'_> {
-    /// Add an organization. It has no moderators until somebody registers with a setup token.
+    /// Add an organization. It has no moderators until somebody accepts an invitation to it.
     ///
     /// # Errors
     ///
@@ -189,34 +177,6 @@ impl WriteTransaction<'_> {
                     )],
                 )
             })?;
-        Ok(())
-    }
-
-    /// Store a token for the first moderator of an organization, by its hash. Expired ones are deleted.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    pub fn insert_organization_setup_token(
-        &self,
-        raw_token: &str,
-        organization_id: &str,
-        now: u64,
-        expires_at: u64,
-    ) -> Result<(), DbError> {
-        self.0.execute(
-            "DELETE FROM organization_setup_tokens WHERE expires_at < ?1",
-            [to_i64(now)],
-        )?;
-        self.0.execute(
-            "INSERT INTO organization_setup_tokens (token_hash, organization_id, expires_at)
-             VALUES (?1, ?2, ?3)",
-            params![
-                sha256_hex(raw_token.as_bytes()),
-                organization_id,
-                to_i64(expires_at)
-            ],
-        )?;
         Ok(())
     }
 
@@ -260,70 +220,6 @@ impl Database {
         Ok(OrganizationRecord {
             id: id.to_owned(),
             display_name: (!is_unnamed).then_some(name),
-        })
-    }
-
-    /// Whether [`Self::create_moderator_with_setup_token`] would accept this token at `now`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn is_organization_setup_token(&self, raw_token: &str, now: u64) -> Result<bool, DbError> {
-        Ok(self.conn.lock().expect("db lock").query_row(
-            "SELECT EXISTS (
-                SELECT 1 FROM organization_setup_tokens WHERE token_hash = ?1 AND expires_at >= ?2
-             )",
-            params![sha256_hex(raw_token.as_bytes()), to_i64(now)],
-            |r| r.get(0),
-        )?)
-    }
-
-    /// Register the first moderator of the organization that the token is for, and use the token up. If the
-    /// moderator cannot be stored, the token keeps working.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Conflict`] if the token has expired or was used, or for a duplicate email address or
-    /// signing key, or another [`DbError`] on failure.
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_moderator_with_setup_token(
-        &self,
-        raw_token: &str,
-        id: &str,
-        email: &str,
-        display_name: &str,
-        password: &str,
-        signing_pk_b64: &str,
-        signing_key_id: &str,
-        created_at: u64,
-    ) -> Result<ModeratorRecord, DbError> {
-        let password_hash = hash_password(password)?;
-        self.in_transaction(|tx| {
-            let organization_id = tx
-                .0
-                .query_row(
-                    "DELETE FROM organization_setup_tokens WHERE token_hash = ?1 AND expires_at >= ?2
-                     RETURNING organization_id",
-                    params![sha256_hex(raw_token.as_bytes()), to_i64(created_at)],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .ok_or_else(|| {
-                    DbError::Conflict("this setup token has expired or was used".to_owned())
-                })?;
-            let moderator = ModeratorRecord {
-                id: id.to_owned(),
-                email: email.trim().to_ascii_lowercase(),
-                display_name: display_name.to_owned(),
-                password_hash,
-                signing_pk_b64: signing_pk_b64.to_owned(),
-                signing_key_id: signing_key_id.to_owned(),
-                created_at,
-                organization_id,
-            };
-            super::insert_moderator(&tx.0, &moderator, false)?;
-            Ok(moderator)
         })
     }
 
