@@ -1,6 +1,6 @@
 //! Finds the browsers on a Linux device that do not have Vigil's settings.
 //!
-//! Only the browsers in [`KNOWN_BROWSERS`](vigil_core::known_browsers::KNOWN_BROWSERS) are looked for, each by name, and only where the system keeps
+//! Only the browsers in [`KNOWN_BROWSERS`] are looked for, each by name, and only where the system keeps
 //! programs, Snap and Flatpak packages. Directories of programs are never listed, home directories are not
 //! looked at, and nothing is read about how a browser is used.
 
