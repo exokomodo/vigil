@@ -27,12 +27,13 @@ use vigil_core::{
 use crate::AppState;
 use crate::access_requests::{self, CreateAccessRequestReq, DeviceRequestsResp};
 use crate::alert_groups;
+use crate::ally_invitations::{AllyInvitationItem, open_invitations};
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::category_lists;
 use crate::closed_setups;
 use crate::content_reports;
 use crate::db::{
-    AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AppBlockStatus,
+    AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AllyOfUser, AppBlockStatus,
     AssignedUserRecord, AssignmentRefusal, BrowserCoverage, CategoryCoverage, CheckInRecord,
     DbError, Deleted, DeviceApps, DeviceEnroller, DeviceEventOutcome, DeviceRecord, EntriesDeleted,
     KeptTime, LimitEnforcement, ModeratorAssignment, ModeratorRecord, ModeratorSignInChange,
@@ -313,6 +314,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/assets/operator-invitations.js",
             get(web::operator_invitations_js),
         )
+        .route("/assets/ally-invitations.js", get(web::ally_invitations_js))
         .route("/assets/operator.js", get(web::operator_js))
         .route(
             "/assets/operator-moderators.js",
@@ -496,6 +498,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::operators::routes())
         .merge(crate::moderator_accounts::routes())
         .merge(crate::moderator_invitations::routes())
+        .merge(crate::ally_invitations::routes())
         .merge(crate::organizations::routes())
         .merge(crate::record_copy::routes())
         .merge(release::routes())
@@ -899,6 +902,16 @@ fn default_primary_role() -> String {
     "primary".to_owned()
 }
 
+/// Refuse a role that does not exist.
+pub(crate) fn ensure_role_name(role: &str) -> Result<(), ApiError> {
+    if matches!(role, "primary" | "backup" | "quorum_cosigner" | "viewer") {
+        return Ok(());
+    }
+    Err(ApiError::BadRequest(
+        "role must be 'primary', 'backup', 'quorum_cosigner', or 'viewer'".to_owned(),
+    ))
+}
+
 async fn mod_assign_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -906,14 +919,7 @@ async fn mod_assign_user(
 ) -> Result<(StatusCode, Json<ModeratorAssignment>), ApiError> {
     let caller = authenticate_moderator(&state, &headers)?;
     ensure_moderator_signing_role(&state, &caller.id, &req.user_id)?;
-    if !matches!(
-        req.role.as_str(),
-        "primary" | "backup" | "quorum_cosigner" | "viewer"
-    ) {
-        return Err(ApiError::BadRequest(
-            "role must be 'primary', 'backup', 'quorum_cosigner', or 'viewer'".to_owned(),
-        ));
-    }
+    ensure_role_name(&req.role)?;
     let now = state.clock.now_unix_ts();
     let could_act = moderator_may_act(&state, &req.moderator_id, &req.user_id)?;
     let changed =
@@ -2123,6 +2129,10 @@ struct UserSummaryResp {
     gaps: GapPage,
     triage: Vec<TriageItem>,
     recent_check_ins: Vec<CheckInRecord>,
+    /// Everybody who helps the user now.
+    allies: Vec<AllyOfUser>,
+    /// Whom a primary ally invited to help the user, and who has not accepted yet.
+    ally_invitations: Vec<AllyInvitationItem>,
     moderator_views: Vec<ModeratorViews>,
     /// Latest changes to how the user's moderators sign in.
     moderator_sign_in_changes: Vec<ModeratorSignInChange>,
@@ -2445,6 +2455,8 @@ async fn user_summary(
         gaps: digest.gaps,
         triage: digest.triage,
         recent_check_ins: digest.recent_check_ins,
+        allies: state.db.list_allies_of(&user_id)?,
+        ally_invitations: open_invitations(&state, &user_id, now)?,
         moderator_views: state.db.list_moderator_views(&user_id, now)?,
         moderator_sign_in_changes: state.db.list_sign_in_changes_for_user(&user_id)?,
         log_checkpoint: digest.log_checkpoint,

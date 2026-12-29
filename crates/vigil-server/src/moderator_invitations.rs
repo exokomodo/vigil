@@ -1,5 +1,6 @@
-//! Invitations to an account as a moderator (#39). An operator makes one, and the invited person chooses their own password
-//! and signing key, so that nobody else ever knows them. The new moderator helps nobody until somebody gives them a role.
+//! Invitations to an account as a moderator (#39). An operator makes one here, and a primary ally with
+//! [`ally_invitations`](crate::ally_invitations). The invited person chooses their own password and signing key, so that nobody
+//! else ever knows them. Whoever an operator invited helps nobody until somebody gives them a role.
 //!
 //! The secret is in the link after the `#`, which a browser keeps to itself, so it is in no log, proxy or `Referer`. The page
 //! sends it in the body of one request. `docs/architecture/server.md` has the format of the link.
@@ -21,10 +22,18 @@ use crate::api::{
 use crate::db::{DEFAULT_ORGANIZATION, DbError, ModeratorInvitation, ModeratorRecord};
 use crate::login::{SIGN_IN_LIMIT, check_new_password};
 use crate::operators::authenticate_operator;
+use crate::rate_limit::RateLimit;
 use crate::refusals::Refusal;
 
 /// How long an invitation works (7 days).
-const INVITATION_TTL_SECS: u64 = 7 * 86_400;
+pub(crate) const INVITATION_TTL_SECS: u64 = 7 * 86_400;
+
+/// How often somebody can try to create an account with the invitations of one ally, all links together. Whoever holds a link
+/// learns whether an email address can be used, and an ally can make themselves many links.
+const TRIES_PER_ALLY: RateLimit = RateLimit {
+    max_requests: 20,
+    window_secs: 86_400,
+};
 
 /// Longest email address, as RFC 5321 allows.
 const MAX_EMAIL_LEN: usize = 254;
@@ -48,13 +57,27 @@ struct InviteReq {
 
 /// Not `Debug`, so that the secret it carries cannot be printed.
 #[derive(Serialize)]
-struct InvitedResp {
+pub(crate) struct InvitedResp {
     id: String,
     /// What the page puts into the link. The database has only its hash.
     secret: String,
     /// The start of the link. Null if nobody told the server where people reach it, and then the page uses its own address.
     public_address: Option<String>,
     expires_at: u64,
+}
+
+impl InvitedResp {
+    pub(crate) fn new(state: &AppState, id: String, secret: String, expires_at: u64) -> Self {
+        Self {
+            id,
+            secret,
+            public_address: state
+                .public_address
+                .as_ref()
+                .map(|address| address.origin().to_owned()),
+            expires_at,
+        }
+    }
 }
 
 /// Invite a moderator (`POST /api/v1/operator/invitations`).
@@ -102,18 +125,8 @@ async fn create(
         )?;
         Ok(())
     })?;
-    Ok((
-        StatusCode::CREATED,
-        Json(InvitedResp {
-            id: invitation.id,
-            secret,
-            public_address: state
-                .public_address
-                .as_ref()
-                .map(|address| address.origin().to_owned()),
-            expires_at: invitation.expires_at,
-        }),
-    ))
+    let made = InvitedResp::new(&state, invitation.id, secret, invitation.expires_at);
+    Ok((StatusCode::CREATED, Json(made)))
 }
 
 /// What an operator sees of an open invitation. It has no organization, because this page never says which ones there are.
@@ -139,7 +152,7 @@ struct OpenInvitationsResp {
     invitations: Vec<OpenInvitationItem>,
 }
 
-/// List the open invitations of every operator (`GET /api/v1/operator/invitations`).
+/// List the open invitations of every operator, and none of an ally (`GET /api/v1/operator/invitations`).
 async fn list(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -192,12 +205,15 @@ struct AcceptReq {
 struct AcceptedResp {
     /// What the new moderator tells whoever gives them a role.
     moderator_id: String,
+    /// Whether the account can help somebody already, because an ally made the invitation.
+    has_role: bool,
 }
 
-/// The one answer to a secret that is unknown, used, taken back or expired, so that nobody learns which it is.
+/// The one answer to a secret that is unknown, used, taken back or expired, or whose ally may not invite any more, so that
+/// nobody learns which it is.
 fn not_open() -> ApiError {
     ApiError::Unauthorized(
-        "this invitation does not work; ask whoever runs the server for a new one".to_owned(),
+        "this invitation does not work; ask whoever sent it for a new one".to_owned(),
     )
 }
 
@@ -217,18 +233,30 @@ async fn accept(
             SIGN_IN_LIMIT.window_secs / 60
         )));
     }
-    if !state.db.is_moderator_invitation(&req.secret, now)? {
+    let Some(terms) = state.db.find_moderator_invitation(&req.secret, now)? else {
         state
             .refusals
             .record(&state.db, &Refusal::Invitation, now)?;
         return Err(not_open());
-    }
+    };
 
     let email = checked_email(&req.email)?;
-    let display_name = checked_name(&req.display_name)?;
+    let display_name = checked_name("display_name", &req.display_name)?;
     check_new_password(&req.password, &email).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let public_key = ModeratorPublicKey::from_base64url(&req.signing_pk_b64)
         .map_err(|e| ApiError::BadRequest(format!("invalid moderator Ed25519 public key: {e}")))?;
+    if let Some(invited) = &terms.role
+        && !state.rate_limiter.allow(
+            "invitations_of_ally",
+            &invited.invited_by,
+            TRIES_PER_ALLY,
+            now,
+        )
+    {
+        return Err(ApiError::TooManyRequests(
+            "too many attempts with invitations of this ally; try again tomorrow".to_owned(),
+        ));
+    }
     let password_hash = state.password_checker.hash_new(req.password).await?;
 
     let moderator_id = format!("mod_{}", Uuid::new_v4().simple());
@@ -263,18 +291,37 @@ async fn accept(
             &serde_json::json!({ "key_id": moderator.signing_key_id }),
             now,
         )?;
-        // About the organization, so that its moderators see what became of the invitation.
+        if let Some(invited) = &invitation.role {
+            tx.give_invited_role(&moderator.id, invited, now)?;
+            tx.append_audit_log(
+                "moderator",
+                &invited.invited_by,
+                "MODERATOR_ASSIGNED",
+                Some(&invited.user_id),
+                &serde_json::json!({ "moderator_id": moderator.id, "role": invited.role }),
+                now,
+            )?;
+        }
+        // About the person or the organization, so that those who saw the invitation see what became of it.
+        let about = invitation
+            .role
+            .as_ref()
+            .map_or(&moderator.organization_id, |invited| &invited.user_id);
         tx.append_audit_log(
             "moderator",
             &moderator.id,
             "MODERATOR_INVITATION_USED",
-            Some(&moderator.organization_id),
+            Some(about),
             &serde_json::json!({ "invitation_id": invitation.id }),
             now,
         )?;
         Ok::<_, ApiError>(())
     })?;
-    Ok((StatusCode::CREATED, Json(AcceptedResp { moderator_id })))
+    let accepted = AcceptedResp {
+        moderator_id,
+        has_role: terms.role.is_some(),
+    };
+    Ok((StatusCode::CREATED, Json(accepted)))
 }
 
 fn checked_email(typed: &str) -> Result<String, ApiError> {
@@ -294,16 +341,17 @@ fn checked_email(typed: &str) -> Result<String, ApiError> {
     Ok(email)
 }
 
-fn checked_name(typed: &str) -> Result<String, ApiError> {
+/// The name in `field`, without spaces around it.
+pub(crate) fn checked_name(field: &str, typed: &str) -> Result<String, ApiError> {
     let name = typed.trim();
     if name.is_empty()
         || name.chars().count() > MAX_NAME_CHARS
         || name.chars().any(char::is_control)
     {
         return Err(ApiError::BadRequest(format!(
-            "display_name must have 1 to {MAX_NAME_CHARS} characters, all on one line"
+            "{field} must have 1 to {MAX_NAME_CHARS} characters, all on one line"
         )));
     }
-    refuse_binary_data("display_name", name)?;
+    refuse_binary_data(field, name)?;
     Ok(name.to_owned())
 }

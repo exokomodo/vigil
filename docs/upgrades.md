@@ -96,6 +96,8 @@ released. If that is long ago, the first start after the upgrade begins the 14 d
 From schema version 14 on, a moderator cannot create an account for another one. Whoever runs the server
 [invites them](./self-hosting.md#add-a-second-moderator) instead, and needs an operator account for it. Accounts from before stay as they are.
 
+From schema version 15 on, a primary ally can invite somebody for a person whom they help, without the operator.
+
 ## What the tests check
 
 The fixtures of the previous release are in `crates/vigil-server/tests/fixtures/v0.2.0/`. Release 0.2.0 wrote them

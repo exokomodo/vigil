@@ -87,6 +87,7 @@ const INPUTS: &[[&str; 4]] = &[
     ["person-name", "person_name", "text", "off"],
     ["device-name", "device_name", "text", "off"],
     ["device-own-key", "public_key", "text", "off"],
+    ["invite-ally-name", "invited_name", "text", "off"],
     ["role-moderator", "role_moderator", "text", "off"],
     ["limits-file", "limits_rules", "file", "off"],
     ["limit-id", "limit_id", "text", "off"],
@@ -214,7 +215,7 @@ fn sign_in_accepts_passwords_from_before_the_length_rule() {
 #[test]
 fn no_form_can_put_its_values_in_the_url() {
     let forms = opening_tags("form");
-    assert_eq!(forms.len(), 35);
+    assert_eq!(forms.len(), 36);
     let operator_forms = opening_tags_in(OPERATOR_PAGE, "form");
     assert_eq!(operator_forms.len(), 3);
     let invitation_forms = opening_tags_in(INVITATION_PAGE, "form");

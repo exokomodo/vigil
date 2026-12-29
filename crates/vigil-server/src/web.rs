@@ -85,6 +85,7 @@ const ACCEPT_INVITATION_JS: &str = include_str!("../../../web/dist/accept-invita
 const NEW_ACCOUNT_JS: &str = include_str!("../../../web/dist/new-account.js");
 const OPERATOR_HTML: &str = include_str!("../../../web/dist/operator.html");
 const OPERATOR_JS: &str = include_str!("../../../web/dist/operator.js");
+const ALLY_INVITATIONS_JS: &str = include_str!("../../../web/dist/ally-invitations.js");
 const OPERATOR_INVITATIONS_JS: &str = include_str!("../../../web/dist/operator-invitations.js");
 const OPERATOR_MODERATORS_JS: &str = include_str!("../../../web/dist/operator-moderators.js");
 const OPERATOR_STATUS_JS: &str = include_str!("../../../web/dist/operator-status.js");
@@ -183,6 +184,11 @@ pub async fn new_account_js() -> Response {
 /// Serve the module with which whoever runs the server invites moderators.
 pub async fn operator_invitations_js() -> Response {
     script(OPERATOR_INVITATIONS_JS)
+}
+
+/// Serve the script for the invitations of an ally.
+pub async fn ally_invitations_js() -> Response {
+    script(ALLY_INVITATIONS_JS)
 }
 
 /// Serve the page for whoever runs the server. It holds nothing until an operator signs in on it.

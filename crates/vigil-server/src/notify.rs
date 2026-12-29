@@ -1164,7 +1164,7 @@ fn sign_in_text(moderator_id: &str, change: SignInChange) -> String {
         }
     };
     let codes = if change.ends_unused_codes() {
-        " Sign-in codes for a person and codes to set up a device that they made and nobody used no longer work."
+        " Invitations, sign-in codes for a person and codes to set up a device that they made and nobody used no longer work."
     } else {
         ""
     };

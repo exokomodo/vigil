@@ -10,6 +10,7 @@ pub mod alert_retries;
 pub mod ally_deletion;
 pub mod ally_deletion_alerts;
 pub mod ally_deletion_routes;
+mod ally_invitations;
 pub mod api;
 pub mod backups;
 pub mod block_suggestions;

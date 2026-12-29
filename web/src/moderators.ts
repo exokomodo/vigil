@@ -2,7 +2,7 @@
 
 import { reportFailure } from "./failure-messages.js";
 import type { KnownUser } from "./publish-rules.js";
-import { canModeratorAct, escapeHtml, namedHtml, roleBadgeHtml, roleLabel } from "./readable.js";
+import { canModeratorAct, escapeHtml, localTime, namedHtml, roleBadgeHtml, roleLabel } from "./readable.js";
 
 export interface ModeratorsConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
@@ -64,6 +64,43 @@ export function moderatorsHtml(assigned: AssignedModerator[]): string {
         `<div class="card-row"><div>${namedHtml(display_name, moderator_id)}</div>${roleBadgeHtml(role)}</div>`
     )
     .join("");
+}
+
+/** Someone who helps the person whose page it is. */
+export interface OwnAlly {
+  display_name: string;
+  role: string;
+  since_at: number;
+}
+
+/** Someone whom a primary ally invited, and who has no account yet. */
+export interface InvitedAlly {
+  invited_name: string;
+  role: string;
+  invited_by: string;
+  created_at: number;
+  expires_at: number;
+}
+
+/** Who helps the person now, and who is invited to. */
+export function ownAlliesHtml(allies: OwnAlly[] | undefined, invited: InvitedAlly[] | undefined): string {
+  if (!allies || !invited) {
+    return `<p class="muted">Unknown. Who helps you could not be loaded.</p>`;
+  }
+  const row = (name: string, role: string, text: string) =>
+    `<div class="card-row"><div><strong>${escapeHtml(name)}</strong><div class="muted">${escapeHtml(text)}</div></div>${roleBadgeHtml(role)}</div>`;
+  const helping = allies.map((ally) => row(ally.display_name, ally.role, `Since ${localTime(ally.since_at)}`));
+  const waiting = invited.map((one) =>
+    row(
+      one.invited_name,
+      one.role,
+      `Invited by ${one.invited_by} on ${localTime(one.created_at)}, and has not accepted. The invitation ends on ${localTime(one.expires_at)}. They see nothing before they accept.`
+    )
+  );
+  return (
+    (helping.join("") || `<p class="muted">Nobody is assigned to you as an ally.</p>`) +
+    (waiting.length > 0 ? `<h3>Invited to Help You</h3>${waiting.join("")}` : "")
+  );
 }
 
 function find<T extends HTMLElement>(id: string): T {

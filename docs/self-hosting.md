@@ -625,8 +625,13 @@ same `--db` and `--name`, then create the account again. That also ends the invi
 
 ### Add a second moderator
 
-Do this soon. A moderator cannot create an account for somebody else. You invite the person, and they choose their own
+Do this soon. A moderator cannot create an account for somebody else. They invite the person, who chooses their own
 password and signing key.
+
+**The first moderator can do it alone**, in the console under **Other Moderators**. They choose the protected person and a role, and send the link.
+Whoever opens it creates a signing key and a password, and has the role at once.
+
+The steps below are for a moderator who is not to help one certain person yet, and for a new [organization](#add-another-organization).
 
 1. **You need an operator account.** If you have none, [create it](#create-an-operator-account) now.
 2. **You make the invitation.** Sign in at `https://vigil.example.org/operator` and press **Make an Invitation**. Send the link to the

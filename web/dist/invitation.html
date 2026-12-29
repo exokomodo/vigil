@@ -51,8 +51,11 @@
 
     <section id="invitation-done" class="card" hidden>
       <h2>What comes next</h2>
-      <p>Send this ID to the moderator who asked for your help. They need it to give you a role. Until then you see nobody.</p>
-      <div class="held-secret"><code id="invitation-moderator"></code></div>
+      <div id="invitation-no-role">
+        <p>Send this ID to the moderator who asked for your help. They need it to give you a role. Until then you see nobody.</p>
+        <div class="held-secret"><code id="invitation-moderator"></code></div>
+      </div>
+      <p id="invitation-has-role" hidden>You can help the person whom you were invited for right away. You see them in the console, and they see your name on their page.</p>
       <p><a href="/">Sign in to the console</a> with your email address and your new password.</p>
     </section>
   </main>

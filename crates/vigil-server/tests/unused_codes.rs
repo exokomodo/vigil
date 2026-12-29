@@ -200,6 +200,26 @@ impl Harness {
         found.expect("read").expect("profile").revoked_at.is_none()
     }
 
+    /// The secret of an invitation to help Sam.
+    async fn invitation(&self, session: &str) -> String {
+        let path = format!("mod/users/{SAM}/invitations");
+        let body = json!({ "invited_name": "Kim", "role": "viewer" });
+        let (status, body) = self.post(&path, Some(session), &body).await;
+        assert_eq!(status, StatusCode::CREATED);
+        body["secret"].as_str().expect("secret").to_owned()
+    }
+
+    async fn accept(&self, secret: &str) -> StatusCode {
+        let body = json!({
+            "secret": secret,
+            "email": email(&random()),
+            "display_name": "Kim",
+            "password": random(),
+            "signing_pk_b64": ModeratorKeypair::generate().public_key().to_base64url(),
+        });
+        self.post("invitations/accept", None, &body).await.0
+    }
+
     async fn use_code(&self, code: &str) -> (StatusCode, Value) {
         self.post("user/login", None, &json!({ "login_code": code }))
             .await
@@ -283,6 +303,9 @@ async fn every_change_ends_what_nobody_used_and_nothing_else() {
         let used_token = h.enrollment_token(&ally).await;
         let profile = h.profile(ALLY, PHONE);
         let used_profile = h.profile(ALLY, TABLET);
+        let invitation = h.invitation(&ally).await;
+        let used_invitation = h.invitation(&ally).await;
+        assert_eq!(h.accept(&used_invitation).await, StatusCode::CREATED);
         let others_code = h.sign_in_code(&colleague).await;
         let others_token = h.enrollment_token(&colleague).await;
 
@@ -304,13 +327,14 @@ async fn every_change_ends_what_nobody_used_and_nothing_else() {
         let says = answer["error"].as_str().expect("error");
         assert!(says.contains("ask the moderator for a new one"));
         assert!(!h.profile_works(&profile, PHONE));
+        assert_eq!(h.accept(&invitation).await, StatusCode::UNAUTHORIZED);
 
         assert!(h.is_person_signed_in(person).await, "{change:?}");
         assert!(h.profile_works(&used_profile, TABLET));
         assert_eq!(h.enroll(&used_token).await.0, StatusCode::CONFLICT);
         assert_eq!(h.use_code(&others_code).await.0, StatusCode::OK);
         assert_eq!(h.enroll(&others_token).await.0, StatusCode::CREATED);
-        assert_eq!(h.logged(change.log_entry()), [json!(3)], "{change:?}");
+        assert_eq!(h.logged(change.log_entry()), [json!(4)], "{change:?}");
     }
 }
 

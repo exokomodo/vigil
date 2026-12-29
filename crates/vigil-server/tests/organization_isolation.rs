@@ -15,8 +15,8 @@ use uuid::Uuid;
 use vigil_core::{DeviceKeypair, ModeratorKeypair, OfflineSecret, PolicyBundle, ServerKeypair};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{
-    AccessRequestRecord, AlertChannelRecord, DEFAULT_ORGANIZATION, Database, DbError, NewDevice,
-    PolicyRecord, QuorumRequestRecord,
+    AccessRequestRecord, AlertChannelRecord, AllyInvitation, DEFAULT_ORGANIZATION, Database,
+    DbError, NewDevice, PolicyRecord, QuorumRequestRecord,
 };
 use vigil_server::holds::{Hold, HoldKind, HoldSetter, PRECAUTION_SECS};
 use vigil_server::notify::AlertDispatcher;
@@ -81,7 +81,24 @@ fn add_side(db: &Database, organization: &'static str, moderator: &'static str) 
         key,
     };
     seed_records(db, &side);
+    seed_invitation(db, &side);
     side
+}
+
+fn seed_invitation(db: &Database, side: &Side) {
+    db.in_transaction(|tx| {
+        let invitation = AllyInvitation {
+            id: id_of(side, "inv"),
+            user_id: side.user.clone(),
+            invited_by: side.moderator.to_owned(),
+            invited_name: "Kim".to_owned(),
+            role: "viewer".to_owned(),
+            created_at: T0,
+            expires_at: T0 + 86_400,
+        };
+        tx.insert_ally_invitation(&invitation, &random())
+    })
+    .expect("invitation");
 }
 
 fn seed_records(db: &Database, side: &Side) {
@@ -289,7 +306,7 @@ impl Harness {
 }
 
 /// Routes that read something by an ID.
-const READS: [&str; 22] = [
+const READS: [&str; 23] = [
     "mod/users/{user}/digest",
     "mod/users/{user}/gaps",
     "mod/users/{user}/usage",
@@ -306,6 +323,7 @@ const READS: [&str; 22] = [
     "mod/users/{user}/key-checks",
     "mod/users/{user}/moderators",
     "mod/users/{user}/solo-exits",
+    "mod/users/{user}/invitations",
     "mod/devices/{dev}",
     "mod/devices/{dev}/key-holders",
     "mod/requests/{req}",
@@ -410,11 +428,27 @@ fn routes_with_ids() -> Vec<(Method, &'static str, Value)> {
             none,
         ),
     ]);
+    routes.extend(invitation_routes());
     routes
 }
 
-const KINDS: [&str; 10] = [
-    "user", "pol", "dev", "req", "qrm", "udid", "sug", "chn", "hld", "ext",
+fn invitation_routes() -> [(Method, &'static str, Value); 2] {
+    [
+        (
+            Method::POST,
+            "mod/users/{user}/invitations",
+            json!({ "invited_name": "New", "role": "viewer" }),
+        ),
+        (
+            Method::DELETE,
+            "mod/users/{user}/invitations/{inv}",
+            Value::Null,
+        ),
+    ]
+}
+
+const KINDS: [&str; 11] = [
+    "user", "pol", "dev", "req", "qrm", "udid", "sug", "chn", "hld", "ext", "inv",
 ];
 
 fn fill_in(text: &str, id: impl Fn(&str) -> String) -> String {
