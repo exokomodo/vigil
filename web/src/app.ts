@@ -31,6 +31,7 @@ import { setupRecordCopy } from "./record-copy.js";
 import { type ModeratorViews, recordViewText } from "./record-views.js";
 import { type DeviceEnroller, enrollerHtml, setUpHtml } from "./device-enroller.js";
 import { setupLimitsEditor } from "./limits-editor.js";
+import { setupExitWaitEditor } from "./exit-wait-editor.js";
 import { setupPromptsEditor } from "./prompts-editor.js";
 import { deletedHeartbeatsHtml, type DeletedHeartbeats } from "./end-dates.js";
 import { setupExcludedSites, setupSiteForm } from "./excluded-sites.js";
@@ -439,6 +440,7 @@ const releaseDevice = setupReleaseDevice(answerConsole);
 const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
 const limitsEditor = setupLimitsEditor({ request: apiFetch, setStatus });
 const promptsEditor = setupPromptsEditor({ request: apiFetch, setStatus });
+const exitWaitEditor = setupExitWaitEditor({ request: apiFetch, setStatus });
 const ruleChanges = setupRuleChanges("user", { request: userFetch, setStatus: setUserStatus });
 const modRuleChanges = setupRuleChanges("mod", { request: apiFetch, setStatus });
 const modReviews = setupModeratorReviews({
@@ -568,6 +570,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     publishRules.show(data.moderator_id, users, distinct, data.unlisted_sites ?? []);
     limitsEditor.show(data.moderator_id, users, distinct);
     promptsEditor.show(data.moderator_id, users, distinct);
+    exitWaitEditor.show(data.moderator_id, users, distinct);
     pauseDevice.show(data.moderator_id, users, distinct);
     void releaseDevice.show(data.moderator_id, users, distinct, data.release_keys ?? []);
     addDevice.show(data.moderator_id, users, data.devices);
@@ -590,6 +593,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     publishRules.showUnavailable();
     limitsEditor.showUnavailable();
     promptsEditor.showUnavailable();
+    exitWaitEditor.showUnavailable();
     pauseDevice.showUnavailable();
     releaseDevice.showUnavailable();
     addDevice.showUnavailable();
@@ -605,6 +609,7 @@ async function loadDashboard(notice?: string): Promise<void> {
       publishRules.clear();
       limitsEditor.clear();
       promptsEditor.clear();
+      exitWaitEditor.clear();
       siteForm.clear();
       pauseDevice.clear();
       releaseDevice.clear();
@@ -1837,6 +1842,7 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(publishRules.form, publishRules.submit);
   onSubmit(limitsEditor.form, limitsEditor.submit);
   onSubmit(promptsEditor.form, promptsEditor.submit);
+  onSubmit(exitWaitEditor.form, exitWaitEditor.submit);
   onSubmit(pauseDevice.form, pauseDevice.submit);
   onSubmit(releaseDevice.form, releaseDevice.submit);
   onSubmit(addDevice.personForm, addDevice.submitPerson);

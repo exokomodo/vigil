@@ -2,6 +2,7 @@
 // The devices check the signature and the list again. Nothing here takes a private key.
 import { categoryNames } from "./block-choices.js";
 import { textEl } from "./elements.js";
+import { exitWaitText } from "./exit-wait.js";
 import { reportFailure } from "./failure-messages.js";
 import { holdsPrivateKey, parseObject, readEnvelope } from "./grant-text.js";
 import { NOT_VALID, promptText, readPrompts } from "./prompt-rules.js";
@@ -87,6 +88,7 @@ export function readRules(text, nowSecs) {
         blockedSites: countOf(domains.deny),
         excludedSites: Array.isArray(excluded) ? excluded.map(String) : [],
         prompts: readPrompts(policy.interrupts),
+        exitWait: exitWaitText(policy.exit_wait_days),
         searchesOff: ["image", "video"].filter((kind) => safesearch[`block_${kind}_search`] === true),
         hidesPictures,
         closedApps: apps.close_denied === true ? (Array.isArray(apps.deny) ? apps.deny.map(String) : []) : null,
@@ -199,6 +201,7 @@ export function summaryLines(rules, users, devices) {
                 `Content analysis never looks at these sites: ${rules.excludedSites.join(", ")}. No Vigil client analyses pages yet. Today the list has one use: on a search engine that is in it, a browser extension that is connected to Vigil on Linux does not check a search before it is sent.`,
             ]),
         ...(rules.prompts === null ? [] : [rules.prompts === undefined ? NOT_VALID : promptText(rules.prompts)]),
+        ...(rules.exitWait === null ? [] : [rules.exitWait]),
     ];
 }
 export const NOT_COMPARED = "Not compared, because this server does not know these settings";

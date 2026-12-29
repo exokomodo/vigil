@@ -71,7 +71,7 @@ function find<T extends HTMLElement>(id: string): T {
 
 /** The file to choose, what is in it, and what the changes do: `${form}-file`, `${form}-now` and `${form}-result`. */
 export function setupRulesFile(
-  form: "limits" | "prompts",
+  form: "limits" | "prompts" | "exit-wait",
   page: Pick<PublishConsole, "request" | "setStatus">,
   editor: RulesEditor
 ) {

@@ -80,6 +80,20 @@ test("a file that is no signed policy, or that cannot be written again exactly, 
   assert.match(withPayload(payload_jcs.replace('"policy_version":1', '"policy_version":3,"policy_version":1')), /exactly/);
 });
 
+test("renewing keeps the wait before leaving alone, and refuses one that nobody may sign", () => {
+  const envelope = known.renewed[0].old;
+  const withDays = (days) =>
+    readOldRules(
+      JSON.stringify({
+        ...envelope,
+        payload_jcs: envelope.payload_jcs.replace('"expires_at"', `"exit_wait_days":${days},"expires_at"`),
+      })
+    );
+  const old = withDays(21);
+  assert.equal(JSON.parse(renewWith(old).payload).exit_wait_days, 21);
+  for (const days of [0, 13, 31, -1, 14.5, '"never"']) assert.match(withDays(days).problem, /not a whole number from 14 to 30/);
+});
+
 test("the page says for each choice what is different, and shows examples apart", () => {
   const older = { [OLD_LIST]: { gambling: change(73_000, 1_200, 300), adult: change(9, 0, 0), "explicit-video": change(9, 0, 0) } };
   const renewal = renewWith(rules(["gambling", "adult", "explicit-video"]), older);

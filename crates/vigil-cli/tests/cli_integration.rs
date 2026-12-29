@@ -1510,6 +1510,49 @@ fn cli_signs_the_prompts_on_a_blocked_page_and_says_what_follows_them() {
 }
 
 #[test]
+fn cli_signs_only_a_wait_of_14_to_30_days_and_says_that_it_has_no_effect_yet() {
+    let dir = unique_temp_dir("exit-wait");
+    let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
+    let [key, plain, adding] = ["key.json", "plain.toml", "adding.toml"].map(path);
+    run_ok(&["keygen", "--out", &key]);
+    let base = "policy_id = \"pol\"\npolicy_version = 1\nuser_id = \"usr\"\nissued_at = 1\nnot_before = 1\n\
+                expires_at = 2\n";
+    let write = |days: &str| {
+        fs::write(&adding, format!("{base}exit_wait_days = {days}\n")).expect("write policy");
+    };
+    fs::write(&plain, base).expect("write policy");
+    let sign = |policy: &str| run_shown(&["sign-policy", "--policy", policy, "--key", &key]);
+    let (signed, shown) = sign(&plain);
+    assert!(!signed.contains("exit_wait_days") && !shown.contains("exit_wait_days"));
+
+    for days in ["14", "30"] {
+        write(days);
+        let (signed, shown) = sign(&adding);
+        let envelope: SignedEnvelope = serde_json::from_str(&signed).expect("envelope");
+        let field = format!(r#""exit_wait_days":{days},"#);
+        assert!(envelope.payload_jcs.contains(&field), "{signed}");
+        assert!(
+            shown.contains("exit_wait_days has no effect yet"),
+            "{shown}"
+        );
+    }
+    let changes = run_ok(&["compare-policies", "--old", &plain, "--new", &adding]);
+    assert!(
+        changes.contains("no effect so far): 30 days, was 14 days"),
+        "{changes}"
+    );
+
+    for days in ["0", "13", "31"] {
+        write(days);
+        assert_refused(
+            &["sign-policy", "--policy", &adding, "--key", &key],
+            "exit_wait_days: must be 14 to 30 days",
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_says_what_a_new_policy_loosens_before_it_is_signed() {
     let dir = unique_temp_dir("policy-changes");
     let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();

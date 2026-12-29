@@ -1,6 +1,7 @@
 // Shows a user and their allies what each published version of the user's rules changed. The server compares the versions. What it could not
 // compare is shown as unknown, never as a version that changed nothing.
 import { button, saveRulesLink, textEl } from "./elements.js";
+import { exitWaitText } from "./exit-wait.js";
 import { reportFailure } from "./failure-messages.js";
 import { NOT_VALID, promptText, readPrompts } from "./prompt-rules.js";
 import { NOT_COMPARED, effectSections } from "./publish-rules.js";
@@ -64,6 +65,9 @@ export function versionNotes(version, label) {
     const prompts = readPrompts(interrupts);
     if (prompts !== null)
         notes.push(prompts === undefined ? NOT_VALID : promptText(prompts));
+    const exitWait = exitWaitText(version.exit_wait_days);
+    if (exitWait !== null)
+        notes.push(exitWait);
     if (others.length > 0) {
         notes.push(`It does not reach these devices, which take rules from another ally: ${names(others, label)}.`);
     }
@@ -126,7 +130,7 @@ export function setupRuleChanges(view, page) {
         const why = textEl("p", "Did you sign this version and lose your file? Save it here to ", "muted");
         const renew = textEl("a", "renew the rules");
         renew.href = "/rules-renew";
-        why.append(renew, ". That page checks with your key that nobody changed the file. The forms that change time limits and prompts do not check this. For those, use only a file that you kept yourself.");
+        why.append(renew, ". That page checks with your key that nobody changed the file. The forms that change time limits, prompts and the wait before leaving alone do not check this. For those, use only a file that you kept yourself.");
         return [why, save];
     }
     async function show(userId, label) {

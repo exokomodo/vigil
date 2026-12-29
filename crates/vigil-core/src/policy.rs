@@ -585,6 +585,11 @@ pub struct PolicyBundle {
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupts: Option<Interrupts>,
+    /// Days that a person waits before they can leave Vigil alone. Left out when it is not set, so that a policy without
+    /// it keeps its bytes. A device reads it only through [`exit_wait_secs`](crate::exit_wait_secs), which never gives
+    /// less than 14 days. Nobody can leave alone yet, so nothing follows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_wait_days: Option<u64>,
 }
 
 const fn default_schema_version() -> u32 {
@@ -1825,6 +1830,7 @@ mod tests {
             local_ai: LocalAiConfig::default(),
             unlisted_sites: None,
             interrupts: None,
+            exit_wait_days: None,
         }
     }
 

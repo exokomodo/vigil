@@ -899,6 +899,7 @@ mod tests {
             local_ai: LocalAiConfig::default(),
             unlisted_sites: None,
             interrupts: None,
+            exit_wait_days: None,
         }
     }
 

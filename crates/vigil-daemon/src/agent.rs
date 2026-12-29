@@ -3437,6 +3437,7 @@ fn default_placeholder_policy(device_id: &str) -> PolicyBundle {
         local_ai: vigil_core::LocalAiConfig::default(),
         unlisted_sites: None,
         interrupts: None,
+        exit_wait_days: None,
     }
 }
 

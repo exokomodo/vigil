@@ -1,6 +1,6 @@
 //! The bounds of a policy: its app limits (`apps.limits`), how long it lets a device be silent, the sites that
-//! content analysis leaves out, what it says about [unlisted sites](crate::unlisted_sites), and the
-//! [prompts](crate::interrupts) on a blocked page.
+//! content analysis leaves out, what it says about [unlisted sites](crate::unlisted_sites), the
+//! [prompts](crate::interrupts) on a blocked page, and the [wait](crate::solo_exit) before leaving alone.
 //!
 //! The server refuses a policy outside these bounds and `vigilctl sign-policy` will not sign one. A
 //! device evaluates whatever verified limits it receives. A device checks the bounds of `unlisted_sites` too, except whether
@@ -15,6 +15,7 @@ use crate::interrupts::{InterruptsError, check_interrupts, check_steps_are_known
 use crate::jcs::to_canonical_string;
 use crate::policy::{AppLimit, PolicyBundle, parse_hh_mm};
 use crate::silence_limits::{SilenceLimitError, check_silence_limits};
+use crate::solo_exit::{ExitWaitError, check_exit_wait_days};
 use crate::unlisted_sites::{UnlistedSitesError, check_hosts_are_public, check_unlisted_sites};
 use crate::usage::{AppCategory, AppId};
 
@@ -116,11 +117,14 @@ pub enum PolicyLimitError {
     /// The section about the prompts on a blocked page is outside its bounds.
     #[error("interrupts: {0}")]
     Interrupts(#[from] InterruptsError),
+    /// The wait before leaving alone is outside its limits.
+    #[error("exit_wait_days: {0}")]
+    ExitWait(#[from] ExitWaitError),
 }
 
 /// Check how long `policy` lets a device be silent, its `unlisted_sites`, its `interrupts`, its
-/// `local_ai.excluded_sites`, the list that it names for hiding pictures, the denied apps that it closes, and every
-/// limit in `policy.apps.limits`.
+/// `local_ai.excluded_sites`, the list that it names for hiding pictures, the denied apps that it closes, its
+/// `exit_wait_days`, and every limit in `policy.apps.limits`.
 ///
 /// # Errors
 ///
@@ -130,6 +134,7 @@ pub fn check_policy_limits(policy: &PolicyBundle) -> Result<(), PolicyLimitError
     check_excluded_sites(&policy.local_ai.excluded_sites)?;
     check_hidden_pictures(policy)?;
     check_close_denied(&policy.apps)?;
+    check_exit_wait_days(policy.exit_wait_days)?;
     if let Some(section) = &policy.unlisted_sites {
         // A policy that has no canonical form cannot be signed either.
         let payload_bytes = to_canonical_string(policy).map_or(usize::MAX, |text| text.len());
@@ -305,6 +310,25 @@ mod tests {
             assert!(!policy.apps.limits.is_empty(), "{kind} has no limits");
             assert_eq!(check_policy_limits(&policy), Ok(()), "{kind}");
         }
+    }
+
+    #[test]
+    fn a_wait_before_leaving_alone_is_14_to_30_days_or_left_out() {
+        let check = |days| {
+            let mut policy = policy_with(Vec::new());
+            policy.exit_wait_days = days;
+            check_policy_limits(&policy)
+        };
+        for days in [None, Some(14), Some(21), Some(30)] {
+            assert_eq!(check(days), Ok(()), "{days:?}");
+        }
+        for days in [0, 1, 13, 31, u64::MAX] {
+            assert_eq!(check(Some(days)), Err(ExitWaitError.into()), "{days}");
+        }
+        assert_eq!(
+            check(Some(13)).expect_err("too short").to_string(),
+            "exit_wait_days: must be 14 to 30 days. Without it, the wait is 14 days"
+        );
     }
 
     #[test]

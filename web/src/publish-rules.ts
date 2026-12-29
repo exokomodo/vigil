@@ -3,6 +3,7 @@
 
 import { categoryNames } from "./block-choices.js";
 import { textEl } from "./elements.js";
+import { exitWaitText } from "./exit-wait.js";
 import { reportFailure } from "./failure-messages.js";
 import { type SignedEnvelope, holdsPrivateKey, parseObject, readEnvelope } from "./grant-text.js";
 import { NOT_VALID, type PromptRules, promptText, readPrompts } from "./prompt-rules.js";
@@ -36,6 +37,8 @@ export interface Rules {
   excludedSites: string[];
   /** The prompts for blocked searches. `null` is as usual, and `undefined` is what a device refuses. */
   prompts: PromptRules | null | undefined;
+  /** What the rules say about the wait before leaving alone, or `null` if they set none. */
+  exitWait: string | null;
   /** Which searches are turned off: "image", "video". */
   searchesOff: string[];
   /** Whether pictures are hidden on sites that are neither known nor approved. */
@@ -194,6 +197,7 @@ export function readRules(text: string, nowSecs: number): Rules | { problem: str
     blockedSites: countOf(domains.deny),
     excludedSites: Array.isArray(excluded) ? excluded.map(String) : [],
     prompts: readPrompts(policy.interrupts),
+    exitWait: exitWaitText(policy.exit_wait_days),
     searchesOff: ["image", "video"].filter((kind) => safesearch[`block_${kind}_search`] === true),
     hidesPictures,
     closedApps: apps.close_denied === true ? (Array.isArray(apps.deny) ? apps.deny.map(String) : []) : null,
@@ -317,6 +321,7 @@ export function summaryLines(rules: Rules, users: KnownUser[], devices: KnownDev
           `Content analysis never looks at these sites: ${rules.excludedSites.join(", ")}. No Vigil client analyses pages yet. Today the list has one use: on a search engine that is in it, a browser extension that is connected to Vigil on Linux does not check a search before it is sent.`,
         ]),
     ...(rules.prompts === null ? [] : [rules.prompts === undefined ? NOT_VALID : promptText(rules.prompts)]),
+    ...(rules.exitWait === null ? [] : [rules.exitWait]),
   ];
 }
 

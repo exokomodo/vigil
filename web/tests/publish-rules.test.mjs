@@ -94,6 +94,10 @@ test("the page says in words what is about to be published", () => {
   assert.match(prompts({ steps: ["pause", "ally_prompt"] }), /^Prompts .*: pause, then reach your ally\. .*What is blocked stays blocked\.$/);
   assert.match(prompts({ steps: ["breathe"] }), /"breathe", which this version of Vigil does not know/);
   assert.match(prompts({ steps: ["block", "pause"] }), /not ones that Vigil accepts/);
+  assert.doesNotMatch(lines, /leave Vigil alone/);
+  const wait = (exit_wait_days) => summaryLines(rules({ exit_wait_days }), USERS, DEVICES).at(-1);
+  assert.match(wait(30), /leave Vigil alone: 30 days\. This has no effect yet/);
+  assert.match(wait(31), /not a whole number from 14 to 30/);
   assert.match(summaryLines(rules({ categories: {} }), USERS, DEVICES).join(), /No category of sites is blocked/);
 });
 
