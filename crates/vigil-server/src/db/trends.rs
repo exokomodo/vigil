@@ -10,7 +10,7 @@ use super::holds::EndedRows;
 use super::usage::{day_start, format_day, read_rows, utc_offset};
 use super::{Database, DbError, WriteTransaction, from_i64, to_i64};
 use crate::trends::{
-    DayFacts, Goal, MeasuredHour, TrendDay, TrendWeek, Trends, compare,
+    DayFacts, Goal, MeasuredHour, TrendDay, TrendWeek, Trends, compare, hours_measured,
     measured_from_midnight_to_midnight, mondays, progress,
 };
 
@@ -142,15 +142,12 @@ impl Database {
             let mut days = Vec::with_capacity(7);
             for day in monday..monday + 7 {
                 let (from, until) = (day_start(day, offset), day_start(day + 1, offset));
+                let reported = measured.range((day, String::new())..(day + 1, String::new()));
                 let expected = devices
                     .iter()
                     .filter(|d| !d.is_closed && d.from < until && d.until > from)
                     .map(|d| d.id.as_str())
-                    .chain(
-                        measured
-                            .range((day, String::new())..(day + 1, String::new()))
-                            .map(|((_, device), _)| device.as_str()),
-                    )
+                    .chain(reported.clone().map(|((_, device), _)| device.as_str()))
                     .collect();
                 let categories = totals.remove(&day);
                 let facts = DayFacts {
@@ -168,6 +165,7 @@ impl Database {
                     // Measured in full without any time in an app is no time, and not unknown.
                     categories: categories
                         .or_else(|| (state == crate::trends::DayState::Full).then(BTreeMap::new)),
+                    hours_measured: hours_measured(reported.flat_map(|(_, hours)| hours)),
                 });
             }
             weeks.push(TrendWeek {

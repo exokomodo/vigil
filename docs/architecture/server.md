@@ -2091,10 +2091,14 @@ Each day has a `state`:
 - **A computer that was off or asleep has no full day**, because the server cannot tell that from Vigil being switched off. Many
   people's days are therefore `partial`, and the console says why. A device that never reported time in apps is named in
   `devices_without_reports`. While it is enrolled, no day is full.
+- **`hours_measured`** is in how many of the 24 hours of the clock at least one device could tell which app was in front for all but a minute, or `null` if
+  no device said. The console shows it for a day in part, as "measured 14 of 24 hours", unless it is 24 and another device is missing. A device that
+  ran for a few minutes of an hour counts for that hour.
 - **Comparison.** `change` compares a week with the one before it, weekday by weekday, for the days that are over and have time in
   both. It is `incomplete` if one of those days in either week was not full, and `null` if there is nothing to compare. Today is never compared.
-- **A goal** is at most so many minutes a day in one category. On each day since it was set it is `met`, `over`, `unknown` or `today`.
-  Only a full day can be `met`. More time than the goal is `over` on any day, because it is certain. Days in a row are not
+- **A goal** is at most so many minutes a day in one category. On each day since it was set it is `met`, `within`, `over`, `unknown` or `today`.
+  Only a full day can be `met`. `within` is a day that is over, with some time in apps, of which part was not measured, and no more than the goal in
+  the rest. It is never counted, worded or shown as met. `unknown` is a day for which no time in apps was reported. More time than the goal is `over` on any day, because it is certain. Days in a row are not
   counted, and there is no score. New minutes also apply to the days before, so nobody starts over.
 - **A goal does nothing.** It blocks nothing and sends no alert.
 - **Goals are for the person only.** No route for moderators has one. The log entries `HIDDEN_GOAL_SET` and `HIDDEN_GOAL_REMOVED` are in

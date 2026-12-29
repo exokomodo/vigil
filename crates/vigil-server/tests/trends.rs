@@ -227,6 +227,11 @@ fn outcomes(trends: &Value) -> Vec<&str> {
         .collect()
 }
 
+async fn outcomes_of(h: &Harness) -> Vec<String> {
+    let trends = h.trends().await;
+    outcomes(&trends).into_iter().map(str::to_owned).collect()
+}
+
 #[tokio::test]
 async fn only_the_persons_own_session_opens_trends_and_goals() {
     let h = harness();
@@ -340,7 +345,18 @@ async fn days_that_were_not_measured_in_full_are_never_a_goal_met() {
     assert_eq!(outcomes[..7], ["unknown"; 7]);
     assert_eq!(outcomes[7], "over");
     assert_eq!(outcomes[8..14], ["met"; 6]);
-    assert_eq!(outcomes[14..], ["met", "unknown", "unknown", "today"]);
+    assert_eq!(outcomes[14..], ["met", "within", "unknown", "today"]);
+    // A device that slept: time for a few hours, and no report for the others.
+    h.hours(LAPTOP, MONDAY + 2 * DAY + 8 * HOUR, 5, 0);
+    assert_eq!(outcomes_of(&h).await[16], "unknown");
+    h.time(LAPTOP, MONDAY + 2 * DAY + 8 * HOUR, 0, "video", 9_000);
+    assert_eq!(outcomes_of(&h).await[16], "within");
+    let days = &h.trends().await["weeks"][0]["days"];
+    assert_eq!(days[2]["hours_measured"], 5);
+    assert_eq!(days[0]["hours_measured"], 24);
+    assert_eq!(days[4]["hours_measured"], Value::Null);
+    h.time(LAPTOP, MONDAY + 2 * DAY + 9 * HOUR, 0, "social", 3_601);
+    assert_eq!(outcomes_of(&h).await[16], "over");
 }
 
 #[tokio::test]

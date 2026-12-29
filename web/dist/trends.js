@@ -43,6 +43,7 @@ export function together(label, days) {
         categories: known.length === 0 ? null : known.reduce(add, {}),
         isIncomplete: state !== "not_kept" && days.some((day) => !WHOLE_SO_FAR.has(day.state)),
         dates: days.map((day) => day.date),
+        hours: days.length === 1 ? (days[0].hours_measured ?? null) : null,
     };
 }
 export function columnsOfWeek(week, locale) {
@@ -105,10 +106,13 @@ export function noChangeText(trends, index) {
 export function goalCounts(days) {
     const count = (outcome) => days.filter((day) => day.outcome === outcome).length;
     const said = [`met on ${counted(count("met"), "day")}`];
+    if (count("within") > 0) {
+        said.push(`at or under your goal in the time that was measured, on ${counted(count("within"), "day")}, but part of ${count("within") === 1 ? "that day" : "those days"} was not measured`);
+    }
     if (count("over") > 0)
         said.push(`more time on ${counted(count("over"), "day")}`);
     if (count("unknown") > 0) {
-        said.push(`not known for ${counted(count("unknown"), "day")}, because not all of the day was measured`);
+        said.push(`not known for ${counted(count("unknown"), "day")}, because no time in apps was reported`);
     }
     if (count("today") > 0)
         said.push("today is not over");
@@ -123,7 +127,7 @@ export function goalLines(goal, thisWeek, locale) {
     }
     return lines;
 }
-const OUTCOMES = { met: "met", over: "more", unknown: "not known", today: "not over" };
+const OUTCOMES = { met: "met", within: "under, in part", over: "more", unknown: "not known", today: "not over" };
 /** How a goal went in one column. */
 export function goalCell(goal, column) {
     const days = goal.days.filter((day) => column.dates.includes(day.date));
@@ -131,14 +135,17 @@ export function goalCell(goal, column) {
         return "–";
     if (column.dates.length === 1)
         return OUTCOMES[days[0].outcome] ?? "not known";
-    return `met on ${days.filter((day) => day.outcome === "met").length}`;
+    const count = (outcome) => days.filter((day) => day.outcome === outcome).length;
+    return `met on ${count("met")}${count("within") > 0 ? `; under, in part, on ${count("within")}` : ""}`;
 }
 /** What a reader has to know about the days that are shown. */
 export function gapsText(columns, unit) {
     const missing = columns.filter((column) => column.isIncomplete);
     if (missing.length === 0)
         return "";
-    const names = missing.map((column) => column.label).join(", ");
+    const names = missing
+        .map(({ label, hours }) => (hours === null || hours >= 24 ? label : `${label} (measured ${hours} of 24 hours)`))
+        .join(", ");
     return `Not measured in full: ${names}. More time may have been spent ${unit === "week" ? "in" : "on"} ${missing.length === 1 ? `that ${unit}` : `those ${unit}s`}. A day counts as measured in full only if each of your devices reported for all of it. A computer that was off or asleep for a while did not, because Vigil cannot tell that from being switched off itself.`;
 }
 /** Why no day can be measured in full, for the devices that never reported time in apps. */

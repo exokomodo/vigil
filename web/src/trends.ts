@@ -10,6 +10,7 @@ export interface TrendDay {
   date: string;
   state: string;
   categories: Record<string, number> | null;
+  hours_measured: number | null;
 }
 
 export interface Change {
@@ -56,6 +57,8 @@ export interface Column {
   isIncomplete: boolean;
   /** The dates that it stands for. */
   dates: string[];
+  /** In how many of the 24 hours of a single day a device was measuring, or null if that is not known. */
+  hours: number | null;
 }
 
 /** The choice that shows weeks beside each other. */
@@ -102,6 +105,7 @@ export function together(label: string, days: TrendDay[]): Column {
     categories: known.length === 0 ? null : known.reduce(add, {}),
     isIncomplete: state !== "not_kept" && days.some((day) => !WHOLE_SO_FAR.has(day.state)),
     dates: days.map((day) => day.date),
+    hours: days.length === 1 ? (days[0].hours_measured ?? null) : null,
   };
 }
 
@@ -167,9 +171,14 @@ export function noChangeText(trends: Trends, index: number): string {
 export function goalCounts(days: GoalProgress["days"]): string {
   const count = (outcome: string): number => days.filter((day) => day.outcome === outcome).length;
   const said = [`met on ${counted(count("met"), "day")}`];
+  if (count("within") > 0) {
+    said.push(
+      `at or under your goal in the time that was measured, on ${counted(count("within"), "day")}, but part of ${count("within") === 1 ? "that day" : "those days"} was not measured`
+    );
+  }
   if (count("over") > 0) said.push(`more time on ${counted(count("over"), "day")}`);
   if (count("unknown") > 0) {
-    said.push(`not known for ${counted(count("unknown"), "day")}, because not all of the day was measured`);
+    said.push(`not known for ${counted(count("unknown"), "day")}, because no time in apps was reported`);
   }
   if (count("today") > 0) said.push("today is not over");
   return `${said.join("; ")}.`;
@@ -185,21 +194,24 @@ export function goalLines(goal: GoalProgress, thisWeek: string, locale?: string)
   return lines;
 }
 
-const OUTCOMES: Record<string, string> = { met: "met", over: "more", unknown: "not known", today: "not over" };
+const OUTCOMES: Record<string, string> = { met: "met", within: "under, in part", over: "more", unknown: "not known", today: "not over" };
 
 /** How a goal went in one column. */
 export function goalCell(goal: GoalProgress, column: Column): string {
   const days = goal.days.filter((day) => column.dates.includes(day.date));
   if (days.length === 0) return "–";
   if (column.dates.length === 1) return OUTCOMES[days[0].outcome] ?? "not known";
-  return `met on ${days.filter((day) => day.outcome === "met").length}`;
+  const count = (outcome: string): number => days.filter((day) => day.outcome === outcome).length;
+  return `met on ${count("met")}${count("within") > 0 ? `; under, in part, on ${count("within")}` : ""}`;
 }
 
 /** What a reader has to know about the days that are shown. */
 export function gapsText(columns: Column[], unit: string): string {
   const missing = columns.filter((column) => column.isIncomplete);
   if (missing.length === 0) return "";
-  const names = missing.map((column) => column.label).join(", ");
+  const names = missing
+    .map(({ label, hours }) => (hours === null || hours >= 24 ? label : `${label} (measured ${hours} of 24 hours)`))
+    .join(", ");
   return `Not measured in full: ${names}. More time may have been spent ${unit === "week" ? "in" : "on"} ${missing.length === 1 ? `that ${unit}` : `those ${unit}s`}. A day counts as measured in full only if each of your devices reported for all of it. A computer that was off or asleep for a while did not, because Vigil cannot tell that from being switched off itself.`;
 }
 

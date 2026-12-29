@@ -7,7 +7,7 @@ import {
 } from "../dist/trends.js";
 
 const DATES = ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27"];
-const day = (n, state, categories) => ({ date: DATES[n], state, categories });
+const day = (n, state, categories) => ({ date: DATES[n], state, categories, hours_measured: null });
 const WEEK = {
   from: DATES[0],
   to: DATES[6],
@@ -78,9 +78,17 @@ test("a missing comparison has its reason", () => {
 test("a goal counts days and keeps the unknown ones apart", () => {
   assert.equal(
     goalCounts(GOAL.days),
-    "met on 1 day; more time on 1 day; not known for 1 day, because not all of the day was measured; today is not over."
+    "met on 1 day; more time on 1 day; not known for 1 day, because no time in apps was reported; today is not over."
   );
   assert.equal(goalCounts([]), "met on 0 days.");
+  const inPart = ["within", "unknown", "within"].map((outcome, n) => ({ date: DATES[n], outcome }));
+  assert.equal(
+    goalCounts(inPart),
+    "met on 0 days; at or under your goal in the time that was measured, on 2 days, but part of those days was not measured; not known for 1 day, because no time in apps was reported."
+  );
+  const slept = { ...GOAL, days: inPart };
+  assert.deepEqual(columnsOfWeek(WEEK).slice(0, 2).map((column) => goalCell(slept, column)), ["under, in part", "not known"]);
+  assert.equal(goalCell(slept, columnsOfWeeks([WEEK])[0]), "met on 0; under, in part, on 2");
   assert.deepEqual(goalLines(GOAL, DATES[0], "en-GB").length, 1);
   const lines = goalLines(GOAL, DATES[2], "en-GB");
   assert.match(lines[0], /^This week: met on 0 days; not known for 1 day/);
@@ -93,6 +101,12 @@ test("a goal counts days and keeps the unknown ones apart", () => {
 test("the days that were not measured in full are named with the reason", () => {
   assert.match(gapsText(columnsOfWeek(WEEK, "en-GB"), "day"), /^Not measured in full: .*22.*, .*23.*\. More time may have been spent on those days/);
   assert.equal(gapsText(columnsOfWeek({ ...WEEK, days: [WEEK.days[0]] }), "day"), "");
+  const named = (hours_measured) => gapsText(columnsOfWeek({ ...WEEK, days: [{ ...WEEK.days[1], hours_measured }] }), "day");
+  assert.match(named(14), /22[^,]* \(measured 14 of 24 hours\)\. /);
+  assert.match(named(0), /measured 0 of 24 hours/);
+  // Another device is missing, or no device said it.
+  assert.doesNotMatch(named(24), /24 hours/);
+  assert.doesNotMatch(named(null), /24 hours/);
 });
 
 test("devices that never reported time are named together", () => {

@@ -71,6 +71,9 @@ pub struct TrendDay {
     /// Seconds by category over all devices, or null if none is known. A category that is missing from a day with others
     /// had no time that was measured.
     pub categories: DayTotals,
+    /// In how many of the 24 hours of the clock at least one device could tell what was in front, or null if no device
+    /// said. All 24 do not make the day full, because another device can be missing.
+    pub hours_measured: Option<usize>,
 }
 
 /// How a week differs from the one before it.
@@ -105,7 +108,9 @@ pub enum GoalOutcome {
     Met,
     /// More time than the goal was measured. That is certain also on a day that was not measured in full.
     Over,
-    /// No more was measured than the goal, but the day was not measured in full.
+    /// Some time in apps was reported, and no more than the goal, but the day was not measured in full. This is not met.
+    Within,
+    /// No time in apps was reported.
     Unknown,
     /// The day is not over, and no more was measured so far.
     Today,
@@ -188,6 +193,24 @@ pub fn measured_from_midnight_to_midnight(day: i64, hours: &[MeasuredHour]) -> O
     (begins && ends && has_no_hole && unread < UNREAD_SECS).then_some((first.start, end))
 }
 
+/// In how many hours of the clock, from 0 to 23, a device could tell what was in front. `hours` are those of all devices on
+/// one day, each on its own calendar, and `None` is returned if there are none.
+#[must_use]
+pub fn hours_measured<'a>(hours: impl IntoIterator<Item = &'a MeasuredHour>) -> Option<usize> {
+    let mut hours = hours.into_iter().peekable();
+    hours.peek()?;
+    let of_the_clock: BTreeSet<u64> = hours
+        .filter(|hour| hour.unread_seconds < UNREAD_SECS)
+        .map(|hour| {
+            let local = hour
+                .start
+                .saturating_add_signed(i64::from(hour.utc_offset_min) * 60);
+            local % 86_400 / 3_600
+        })
+        .collect();
+    Some(of_the_clock.len())
+}
+
 /// The Monday of the week that `day` is in.
 #[must_use]
 pub fn monday_of(day: i64) -> i64 {
@@ -255,7 +278,8 @@ pub fn outcome(goal: &Goal, day: &TrendDay) -> Option<GoalOutcome> {
         _ if measured > u64::from(goal.daily_minutes) * 60 => Some(GoalOutcome::Over),
         DayState::Full => Some(GoalOutcome::Met),
         DayState::Today => Some(GoalOutcome::Today),
-        DayState::Partial | DayState::Unknown => Some(GoalOutcome::Unknown),
+        DayState::Partial => Some(GoalOutcome::Within),
+        DayState::Unknown => Some(GoalOutcome::Unknown),
     }
 }
 
@@ -452,6 +476,7 @@ mod tests {
             date: "2026-12-21".to_owned(),
             state,
             categories: known.then(|| times.iter().map(|(c, s)| ((*c).to_owned(), *s)).collect()),
+            hours_measured: None,
         }
     }
 
@@ -487,6 +512,22 @@ mod tests {
             let short = &all[..all.len() - 1];
             assert_eq!(measured_from_midnight_to_midnight(MONDAY, short), None);
         }
+    }
+
+    #[test]
+    fn an_hour_counts_once_for_all_devices_and_only_if_it_was_measured() {
+        let laptop = hours(MONDAY, 10, |_| 0);
+        let phone = hours(MONDAY, 14, |_| 540);
+        assert_eq!(hours_measured(&laptop), Some(10));
+        assert_eq!(hours_measured(laptop.iter().chain(&phone)), Some(14));
+        let mut blind = laptop;
+        blind[2].unread_seconds = 60;
+        assert_eq!(hours_measured(&blind), Some(9));
+        assert_eq!(hours_measured(&blind[2..3]), Some(0));
+        assert_eq!(hours_measured(&[]), None);
+        // An hour that the clock shows twice is one of the 24.
+        let back = hours(MONDAY, 25, |n| if n < 3 { 120 } else { 60 });
+        assert_eq!(hours_measured(&back), Some(24));
     }
 
     #[test]
@@ -568,7 +609,8 @@ mod tests {
         let on = |state, secs| outcome(&goal, &day(state, &[("social", secs)]));
         assert_eq!(on(DayState::Full, 3_600), Some(GoalOutcome::Met));
         assert_eq!(on(DayState::Full, 3_601), Some(GoalOutcome::Over));
-        assert_eq!(on(DayState::Partial, 0), Some(GoalOutcome::Unknown));
+        assert_eq!(on(DayState::Partial, 0), Some(GoalOutcome::Within));
+        assert_eq!(on(DayState::Partial, 3_600), Some(GoalOutcome::Within));
         assert_eq!(on(DayState::Partial, 3_601), Some(GoalOutcome::Over));
         assert_eq!(on(DayState::Unknown, 0), Some(GoalOutcome::Unknown));
         assert_eq!(on(DayState::Today, 3_600), Some(GoalOutcome::Today));
