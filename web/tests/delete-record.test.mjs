@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 
 import {
   CALLED_OFF,
+  JUST_CANCELLED,
   allyText,
   copiesText,
   deletedText,
   endsText,
+  forgetDeletion,
   formerText,
   obstacleText,
   setupDeleteRecord,
@@ -70,21 +72,27 @@ function page(t, answers) {
     return elements.get(id);
   };
   const stored = new Map();
+  const ofTab = new Map();
   globalThis.document = { getElementById: byId, createElement: () => new StandInElement() };
-  const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  Object.defineProperty(globalThis, "localStorage", {
-    configurable: true,
-    value: {
-      getItem: (key) => stored.get(key) ?? null,
-      setItem: (key, value) => stored.set(key, value),
-      removeItem: (key) => stored.delete(key),
-    },
+  const storages = [["localStorage", stored], ["sessionStorage", ofTab]].map(([name, map]) => {
+    const before = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, {
+      configurable: true,
+      value: {
+        getItem: (key) => map.get(key) ?? null,
+        setItem: (key, value) => map.set(key, value),
+        removeItem: (key) => map.delete(key),
+      },
+    });
+    return [name, before];
   });
   t.mock.method(console, "error", () => {});
   t.after(() => {
     delete globalThis.document;
-    if (before) Object.defineProperty(globalThis, "localStorage", before);
-    else delete globalThis.localStorage;
+    for (const [name, before] of storages) {
+      if (before) Object.defineProperty(globalThis, name, before);
+      else delete globalThis[name];
+    }
   });
   const asked = [];
   const said = [];
@@ -105,7 +113,7 @@ function page(t, answers) {
     await new Promise((resolve) => setImmediate(resolve));
   };
   const start = () => byId("user-delete-btn").listeners.click();
-  return { byId, asked, said, stored, card, press, start };
+  return { byId, asked, said, stored, ofTab, card, press, start };
 }
 
 test("a deletion that waits says when, by whom and what stays", () => {
@@ -175,12 +183,42 @@ test("what stands in the way is shown only after the button, and stops there", a
 });
 
 test("a deletion can be cancelled", async (t) => {
-  const { byId, asked, card, press, stored } = page(t, [WAITING, { ...NONE, state: "called_off" }]);
+  const CANCELLED = { ...NONE, state: "called_off" };
+  const { byId, asked, card, press, stored, ofTab } = page(t, [WAITING, CANCELLED, WAITING, CANCELLED]);
   await setupDeleteRecord(card).show("usr_1");
   await press("Cancel the Deletion");
   assert.deepEqual(asked[1], ["person", "POST", "/api/v1/user/usr_1/deletion/cancel", {}]);
-  assert.equal(byId("user-deletion").shown().trim(), CALLED_OFF);
+  assert.equal(byId("user-deletion").shown().trim(), JUST_CANCELLED);
   assert.equal(stored.size, 0);
+  // After a reload the server still shows it as waiting. This tab knows better, and offers nothing that would be refused.
+  await setupDeleteRecord(card).show("usr_1");
+  assert.equal(byId("user-deletion").shown().trim(), JUST_CANCELLED);
+  assert.equal(byId("user-delete-btn").hidden, true);
+  // Once everybody was told, it is as everywhere else.
+  await setupDeleteRecord(card).show("usr_1");
+  assert.equal(byId("user-deletion").shown().trim(), CALLED_OFF);
+  assert.equal(byId("user-delete-btn").hidden, false);
+  assert.equal(ofTab.size, 0);
+});
+
+test("what a tab knows of a cancelled deletion is not said of another one, and ends with the session", async (t) => {
+  const { byId, card, press, ofTab } = page(t, [WAITING, NONE, { ...WAITING, deletion_id: "del_2" }]);
+  const deletion = setupDeleteRecord(card);
+  await deletion.show("usr_1");
+  await press("Cancel the Deletion");
+  assert.equal(ofTab.size, 1);
+  await deletion.show("usr_1");
+  assert.match(byId("user-deletion").shown(), /Cancel the Deletion/);
+  forgetDeletion();
+  assert.equal(ofTab.size, 0);
+});
+
+test("both pages say that a deletion is shown until everybody was told of its end", () => {
+  for (const asked_by of ["person", "operator", "schedule"]) {
+    const waiting = { ...WAITING.waiting, asked_by };
+    assert.match(waitingText({ ...WAITING, waiting }, format).join(" "), /until everybody was told/);
+    assert.match(allyText(waiting, format), /until everybody was told/);
+  }
 });
 
 test("once the session is gone, the page says that the record was deleted", async (t) => {
@@ -230,10 +268,11 @@ test("a deletion that the server started says so and offers to keep the record",
   assert.match(text, /stays for another year/);
   assert.doesNotMatch(text, /asked for on this page/);
   assert.match(allyText(scheduled.waiting, format), /by itself.*the person can keep it for another year/);
-  const { byId, asked, card, press } = page(t, [scheduled, { ...NONE, state: "called_off", ends_by_itself_at: T0 }]);
+  const { byId, asked, card, press } = page(t, [scheduled, NONE, { ...NONE, state: "called_off", ends_by_itself_at: T0 }]);
   await setupDeleteRecord(card).show("usr_1");
   await press("Keep It for Another Year");
   assert.equal(asked[1][2], "/api/v1/user/usr_1/deletion/cancel");
+  await setupDeleteRecord(card).show("usr_1");
   assert.match(byId("user-deletion").shown(), /starts the deletion of your record by itself/);
 });
 

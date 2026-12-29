@@ -90,8 +90,18 @@ pub fn ask(
         return Err(DbError::NotFound("no such user".to_owned()).into());
     }
     db.in_transaction(|tx| {
-        if tx.waiting_record_deletion(user_id)?.is_some() {
-            return Err(DbError::Conflict("a deletion is waiting already".to_owned()).into());
+        // The operator can ask again at once, because the server that tells everybody may be stopped.
+        let earlier = if started_by == RemovalStarter::Operator {
+            tx.waiting_record_deletion(user_id)?
+        } else {
+            tx.shown_record_deletion(user_id)?
+        };
+        if earlier.is_some() {
+            return Err(DbError::Conflict(
+                "a deletion is waiting already, or was called off a moment ago. If you cancelled it, try again in a few minutes"
+                    .to_owned(),
+            )
+            .into());
         }
         if started_by == RemovalStarter::Schedule
             && tx.record_ends_at(user_id)?.is_none_or(|at| at > now)
@@ -125,6 +135,9 @@ pub fn ask(
 /// Cancel the waiting deletion of the record of `user_id`, as the person or the operator. The caller has to make sure who
 /// it is. The scheduler tells the allies, in the same words as for a deletion that was stopped.
 ///
+/// The pages show a deletion as waiting until then. So for the person this also works for one that ended meanwhile, and
+/// changes nothing.
+///
 /// # Errors
 ///
 /// Returns [`DbError::NotFound`] if none is waiting, or another [`DbError`] on failure.
@@ -140,9 +153,15 @@ pub fn cancel(
         RemovalStarter::Schedule => ("system", "vigil-server"),
     };
     db.in_transaction(|tx| {
-        let deletion = tx
-            .waiting_record_deletion(user_id)?
-            .ok_or_else(|| DbError::NotFound("no deletion is waiting".to_owned()))?;
+        let Some(deletion) = tx.waiting_record_deletion(user_id)? else {
+            let is_shown = cancelled_by == RemovalStarter::Person
+                && tx.shown_record_deletion(user_id)?.is_some();
+            return if is_shown {
+                Ok(())
+            } else {
+                Err(DbError::NotFound("no deletion is waiting".to_owned()))
+            };
+        };
         tx.end_record_deletion(&deletion.id, true, now)?;
         tx.record_hidden_end(actor, user_id, now)
     })

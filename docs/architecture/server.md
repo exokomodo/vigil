@@ -1895,6 +1895,9 @@ off", for all of them. The person's page has it too, because an ally can be the 
   action begins with `HIDDEN_`, and there too the reason is missing.
 - **A hidden hold stops a deletion at a moment that looks random**, between the request, or the hold if that is later, and the date. If it always were the date,
   the date would tell. The moment comes from the ID of the deletion and the master key. The allies are always told by the scheduler and never by the request that cancels.
+- **The end is shown when everybody is told of it.** Until that sweep, both pages go on showing the deletion as waiting, whatever ended it
+  (`shown_record_deletion`), and nobody can ask for a new one. Whoever cancels gets the answer that it was called off, and their browser tab remembers it
+  after a reload. Both pages say that a deletion that was just called off can still be shown.
 - **The page shows what is in the way only when somebody wants to ask again**, and never beside the message about the last one.
 
 An ally can still find out more:
