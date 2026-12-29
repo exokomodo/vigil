@@ -43,7 +43,7 @@ All can sign out in the console. **Sign Out Everywhere** also ends their session
 
 The second key holder has proven their key in a [key check-up](./architecture/trust-and-keys.md#key-check-ups), and the moderator never has.
 
-The work laptop reports two browsers without Vigil's settings, three denied categories that nothing blocks, that its app limits are only measured, and 44 connections without a site name in a day. The seed also creates tamper events of every severity, two pending access requests, one approved and one denied, check-ins from both sides, one open and one declined suggestion of what to block, and a signed `standard` policy.
+The work laptop reports two browsers without Vigil's settings, three denied categories that nothing blocks, that its app limits are only measured, and 44 connections without a site name in a day. It also has 19 days of time in three apps, one of them measured in part and one missing. The seed also creates tamper events of every severity, two pending access requests, one approved and one denied, check-ins from both sides, one open and one declined suggestion of what to block, and a signed `standard` policy.
 
 The seeded devices send no further heartbeats. Those still in `healthy`, `degraded`, `unknown` or `tamper_suspected` become `missing` when the policy's four-hour grace window ends.
 

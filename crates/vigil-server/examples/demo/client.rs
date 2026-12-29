@@ -12,8 +12,8 @@ use vigil_core::{
     HeartbeatResponse, KeyCheckChallenge, KeyHolderChange, MIN_RELEASE_THRESHOLD, ModeratorKeypair,
     ModeratorPublicKey, PolicyBundle, ProtectionTier, ReleaseGrant, ReleaseKeyHolders,
     SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity,
-    UnlockGrant, sign_device_request, sign_grant, sign_heartbeat, sign_policy, verify_policy,
-    verify_release,
+    UnlockGrant, UsageReport, sign_device_request, sign_grant, sign_heartbeat, sign_policy,
+    verify_policy, verify_release,
 };
 use vigil_server::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use vigil_server::db::{AccessRequestRecord, UserRecord};
@@ -469,6 +469,7 @@ impl Moderator {
             policy_version: 0,
             policy_sha256: String::new(),
             started_at: unix_now(),
+            usage: None,
         })
     }
 
@@ -496,6 +497,7 @@ impl Moderator {
             policy_version: 0,
             policy_sha256: String::new(),
             started_at: unix_now(),
+            usage: None,
         }))
     }
 }
@@ -515,6 +517,8 @@ pub struct Device {
     policy_version: u64,
     policy_sha256: String,
     started_at: u64,
+    /// Time in apps that goes with every heartbeat. The server stores it once.
+    pub usage: Option<UsageReport>,
 }
 
 impl Device {
@@ -567,7 +571,7 @@ impl Device {
                 ..TelemetryCounters::default()
             },
             events,
-            usage: None,
+            usage: self.usage.clone(),
             one_use_grants: None,
         };
         let body = serde_json::to_vec(&sign_heartbeat(payload, &self.keypair)?)?;

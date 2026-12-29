@@ -86,6 +86,7 @@ mod record_views;
 pub use record_copy::{CopyPage, LeftOut, PrivateNotes};
 pub use record_views::{ModeratorViews, RecordKind, VIEW_WINDOW_DAYS};
 
+mod trends;
 mod unlisted_sites;
 mod usage;
 mod user_sign_in;
@@ -1665,6 +1666,7 @@ impl Database {
             ",
         )?;
         tx.execute_batch(usage::SCHEMA)?;
+        tx.execute_batch(trends::SCHEMA)?;
         tx.execute_batch(cross_check::SCHEMA)?;
         tx.execute_batch(journal::SCHEMA)?;
         tx.execute_batch(held_passcodes::SCHEMA)?;
@@ -3429,8 +3431,8 @@ impl Database {
     /// itself names nobody and is visible to every moderator, unless it is for one organization. One about an
     /// organization, such as its name, is visible to all its moderators. Nothing of another organization is listed.
     ///
-    /// An action that begins with `HIDDEN_` is about a [hold](crate::holds) that allies may not know of, and is never
-    /// listed here. Nothing in the answer says so. The entry is in the log and its chain like every other.
+    /// An action that begins with `HIDDEN_` is about a [hold](crate::holds) or a [goal](crate::trends) that allies may
+    /// not know of, and is never listed here. Nothing in the answer says so. The entry is in the log and its chain like every other.
     ///
     /// A moderator's client chooses the IDs of policies, grants and MDM commands, so an ID is looked up
     /// only in the table that the action refers to. Otherwise a chosen ID could equal one of another kind.

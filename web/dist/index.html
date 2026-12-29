@@ -940,6 +940,35 @@
       </div>
 
       <div class="card">
+        <h2>Your Time by Day and Week</h2>
+        <p class="muted">Time in each kind of app, from all your devices, as far back as the server keeps it. Weeks begin on Monday. This page is only for you. Your ally can see the same time, in other views.</p>
+        <div class="form-inline">
+          <label>Show
+            <select id="user-trends-week" name="trends_week"></select>
+          </label>
+        </div>
+        <div id="user-trends-notes"></div>
+        <div id="user-trends-charts"><p class="muted">Sign in above to see your time.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Your Goals</h2>
+        <p>A goal is yours alone. It blocks nothing, and nobody gets an alert if you spend more time. No page of Vigil shows your goals to your allies.</p>
+        <p class="muted">Your allies make your sign-in codes, so one of them could open this page as you. Whoever runs the server can read its database. Your goals are also in a copy of your record.</p>
+        <div id="user-goals-list"><p class="muted">Sign in above to see your goals.</p></div>
+        <form id="user-goal-form" method="post" class="form-stack form-next">
+          <label>Kind of app
+            <select id="user-goal-category" name="goal_category" required></select>
+          </label>
+          <label>At most this many minutes a day
+            <input id="user-goal-minutes" name="goal_minutes" type="number" min="1" max="1440" step="1" inputmode="numeric" autocomplete="off" required aria-describedby="user-goal-note">
+          </label>
+          <p id="user-goal-note" class="muted field-note">If you have a goal for this kind of app already, this changes its minutes, also for the days so far. Time in apps that Vigil has no category for is not counted. A website counts for its own kind only if Vigil knows it, and otherwise as browsers.</p>
+          <button type="submit" class="btn btn-primary">Save Goal</button>
+        </form>
+      </div>
+
+      <div class="card">
         <h2>Silent Periods</h2>
         <p class="muted">Every time a device was not heard from when a heartbeat was due. Your ally sees the same list. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
         <div id="user-gaps-list"><p class="muted">Sign in above to see silent periods.</p></div>

@@ -91,6 +91,7 @@ import { setupTableScroll } from "./table-scroll.js";
 import { recordTab, tabFromSearch } from "./tab-url.js";
 import { tabForKey } from "./tabs.js";
 import { type WeeklyTimeUse, timeUseNotesHtml, timeUseTableHtml } from "./time-use.js";
+import { setupTrends } from "./trends.js";
 import { setupModeratorReviews, setupUserReviews } from "./weekly-reviews.js";
 
 interface UserSummaryItem {
@@ -453,6 +454,7 @@ const recordCopy = setupRecordCopy({ request: userFetch, setStatus: setUserStatu
 const excludedSites = setupExcludedSites("user", { request: userFetch });
 const modExcludedSites = setupExcludedSites("mod", { request: apiFetch });
 const modHolds = setupModeratorHolds(answerConsole);
+const ownTrends = setupTrends({ request: userFetch, setStatus: setUserStatus });
 const ownHolds = setupOwnHolds({ request: userFetch, setStatus: setUserStatus, confirm: answerConsole.confirm });
 const siteForm = setupSiteForm({ request: apiFetch, setStatus });
 const ownSuggestions = setupOwnSuggestions({ request: userFetch, setStatus: setUserStatus });
@@ -1432,6 +1434,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
   recordCopy.show(summary.user_id);
   void excludedSites.show(summary.user_id, label);
   void ownHolds.show(summary.user_id);
+  void ownTrends.show(summary.user_id, label);
   void ownSuggestions.show(summary.user_id);
   renderModeratorViews(summary.moderator_views);
   renderKeyHolders("user", summary.key_checks, KEY_HOLDERS_UNKNOWN, summary.devices);
@@ -1494,6 +1497,7 @@ function renderUserUnavailable(): void {
   recordCopy.showUnavailable();
   excludedSites.showUnavailable();
   ownHolds.showUnavailable();
+  ownTrends.showUnavailable();
   ownSuggestions.showUnavailable();
   renderModeratorViews(undefined);
   renderKeyHolders("user", undefined, KEY_HOLDERS_UNKNOWN);
@@ -1860,6 +1864,7 @@ window.addEventListener("DOMContentLoaded", () => {
     () => void handleCreateLoginCode()
   );
   onSubmit(byId<HTMLFormElement>("user-portal-form"), handleUserSummary);
+  onSubmit(ownTrends.form, ownTrends.submit);
   onSubmit(ownHolds.setForm, ownHolds.set);
   onSubmit(ownHolds.openForm, ownHolds.open);
   onSubmit(byId<HTMLFormElement>("mod-checkin-form"), handleModCheckIn);

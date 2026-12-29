@@ -247,6 +247,7 @@ fn with_ids(route: &str) -> String {
         .replace("{device_id}", DEVICE)
         .replace("{policy_id}", "pol_1")
         .replace("{hold_id}", "hld_1")
+        .replace("{goal_id}", "goal_1")
         .replace("{id}", device)
         .replace("{udid}", "UDID-1")
         .replace("{kind}", "screen_time")
@@ -264,6 +265,7 @@ fn body_for(route: &str) -> Value {
         "block-suggestions" => json!({ "kind": "domain", "value": "example.org" }),
         "weekly-reviews" => json!({ "to": "2026-01-04", "note": "hello" }),
         "holds" => json!({ "kind": "case" }),
+        "goals" => json!({ "app_category": "video", "daily_minutes": 60 }),
         "private" => json!({ "code": "hold_1", "action": "show" }),
         _ => json!({}),
     }

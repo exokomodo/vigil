@@ -36,6 +36,7 @@ depend on a private column is something that #38 would have to undo.
 | Data | Tables | What will stay clear |
 | --- | --- | --- |
 | Time in apps and on websites, limit events | `usage_records`, `usage_hours`, `usage_events`, `usage_status` | The device, the day and the hour, so that old usage can be deleted |
+| Goals that a person set for themselves | `habit_goals` | Whose goal it is, and its ID |
 | Details of events | `tamper_events` | Time, severity and kind, because alerts depend on them. The kind of a content finding is private, and the few details that the server acts on, such as the length of an offline pause, are clear |
 | Counters of lookups and blocks | `heartbeats` | Everything else in a heartbeat |
 | Mood and note of a check-in | `check_ins` | Who wrote it, and when. For [a request to get in touch](./protocol.md#asking-an-ally-to-get-in-touch) also the device and when the button was pressed (`check_in_asks`) |

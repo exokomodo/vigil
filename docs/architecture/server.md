@@ -63,6 +63,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `holds.rs`, `db/holds.rs` | [Holds](#holds), which stop the deletion of one person's record |
 | `usage.rs`, `db/usage.rs` | Receiving, storing, showing and deleting [usage](#usage) |
 | `time_use.rs` | The [weekly time-use digest](#weekly-time-use-digest): outliers, its text, its routes and its weekly alert |
+| `trends.rs`, `db/trends.rs` | [Trends and goals](#trends-and-goals): time by day and week for the person, and the goals that they set |
 | `weekly_reviews.rs`, `db/weekly_reviews.rs` | The [weekly review](#weekly-review) by each moderator, and what the user sees of it |
 | `deadman.rs` | Dead-man's-switch sweep |
 | `gaps.rs` | [Gap ledger](#gap-ledger): what counts as silence, its cause, and the routes that list it |
@@ -181,6 +182,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `key_check_reminders` | How many [reminders](./trust-and-keys.md#reminders-of-a-check-up) the holder of each key got since it was last proven, and when the last one was |
 | `record_views` | [Which moderator opened which part of a user's record](#who-opened-a-record), by UTC day |
 | `weekly_digests` | Each user's [weekly digest](#weekly-time-use-digest) alert: the week, whether it was sent, the attempts and which channels have it |
+| `habit_goals` | [Goals](#trends-and-goals) that a person set for themselves: the category and the most minutes a day, at most one for each category |
 | `weekly_reviews` | [Which moderator was expected to review which week](#weekly-review) of a user, when they did, and their private note |
 
 A database from an earlier version may also have `offline_release_codes`. Nothing reads or changes it any more.
@@ -216,6 +218,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User's access requests | `POST /api/v1/user/{user_id}/access-requests` | User session. Not a device request, because a device has `/access-requests`. See [Asking for access](#asking-for-access) |
 | User's suggestions | `GET` and `POST /api/v1/user/{user_id}/block-suggestions` | User session. Not a device request, because a person suggests. See [Suggesting what to block](#suggesting-what-to-block) |
 | [Holds](#holds) | `GET` and `POST /api/v1/user/{user_id}/holds`, `POST /api/v1/user/{user_id}/holds/private` | User session. Not a device request, because a person decides |
+| Time by day and week, and own goals | `GET /api/v1/user/{user_id}/trends`, `POST /api/v1/user/{user_id}/goals`, `DELETE /api/v1/user/{user_id}/goals/{goal_id}` | User session. Not a device request, because goals are for the person only. See [Trends and goals](#trends-and-goals) |
 | What changed in the user's rules | `/api/v1/user/{user_id}/policy-changes` | User session. Not a device request, for the same reason as the gaps. See [What each version changed](#what-each-version-changed) |
 | Copy of the user's record | `POST /api/v1/user/{user_id}/copy`, `GET /api/v1/user/{user_id}/copy/{part}` | User session. Not a device request, because only the person may take a copy. See [A copy of the record](#a-copy-of-the-record) |
 | Reviews of the user's weeks | `/api/v1/user/{user_id}/weekly-reviews` | User session. Not a device request, because it is about people. See [Weekly review](#weekly-review) |
@@ -1122,7 +1125,7 @@ files once records are encrypted (#38).
   right for the rows before it. If the server does not know, it says so.
 - **Visits and reviews by allies have a day and no time**, also in the log entries, as on [the person's page](#who-opened-a-record).
 - **A copy never tells of a hidden hold.** An ally makes the sign-in codes, so an ally may read the copy. Entries with an action
-  that begins with `HIDDEN_` are left out, and so are the numbers of entries, which would have gaps. Every copy has the
+  that begins with `HIDDEN_` are left out, also those about [goals](#trends-and-goals), and so are the numbers of entries, which would have gaps. Every copy has the
   same sentence that a hold or a law may keep data for longer. `tests/record_copy.rs` compares the answers with and without one.
 
 ### Operator accounts
@@ -1450,7 +1453,7 @@ and `severe_events_not_shown` of the dashboard, which the console shows below th
 
 The server stores the [usage](./protocol.md#usage) in a heartbeat, and can show and delete it. Only the Linux
 daemon reports any: hourly time, and limit events
-([platforms](./platforms.md#linux)). The console shows it only in the [weekly time-use digest](#weekly-time-use-digest).
+([platforms](./platforms.md#linux)). The console shows it in the [weekly time-use digest](#weekly-time-use-digest), and to the person also as [trends](#trends-and-goals).
 
 - **Storing** happens after the heartbeat and its events are stored, in a transaction of its own, so nothing about
   usage can undo them. If it fails, the server logs an error without the content, and the response tells the device to
@@ -1520,7 +1523,7 @@ holds are separate. Each has a kind and never a reason, because a reason would b
   deletion on schedule asks it in its own transaction. If it cannot be read whether there is a hold, nothing is deleted, the log has an error, and
   `deletions` is `failing` on the [page of the operator](#operator-accounts).
 - **A kept row moves.** When its end date comes, a row of a person with a hold goes from its table to `kept_rows`. So every page, sum and digest is
-  the same as without a hold. Whoever runs the server can read the kept rows in the database. They are deleted 30 days after the last hold ended.
+  the same as without a hold. A [goal](#trends-and-goals) that the person changes or removes is kept as it was too. Whoever runs the server can read the kept rows in the database. They are deleted 30 days after the last hold ended.
 - **Allies share three periods of 90 days**, however many they are: a new precaution takes one, and so does a renewal. Ending one early gives none back.
   They get three again 90 days after their last precaution ended. A precaution of the person does not count, because a refusal
   would tell the allies of it.
@@ -2066,6 +2069,46 @@ reported, or says that its evidence was not recorded. It names no app, website o
 server's log, or null before the first one. The console offers it to moderators and users as a file to save. Nobody
 holds a copy unless they save one.
 
+### Trends and goals
+
+`trends.rs` and `db/trends.rs` show a person their time per category for each day of this week and of up to 12 weeks before,
+Monday to Sunday (#696). They read the stored [usage](#usage) and keep nothing more, so trends reach back only as far as
+`--usage-retention-days`. A week of which some days were deleted already is left out.
+
+Each day has a `state`:
+
+| State | Meaning |
+| --- | --- |
+| `full` | Every device that was enrolled on the day, or reported for it, measured all of it |
+| `partial` | Some time was measured, and some may be missing |
+| `unknown` | No device reported any time. `categories` is `null` |
+| `today`, `future` | The day is not over, or has not begun |
+| `not_kept` | The day is older than what the server keeps |
+
+- **Measured in full** means that the device reported for every hour from midnight to midnight, could tell which app was in front for all but
+  a minute, sent a report after the end of the day, and has no [gap](#gap-ledger) in it. Midnight is the device's own, by the UTC offset
+  of each hour. So a day with a clock change has 23 or 25 hours, and devices in two time zones each have their own day.
+- **A computer that was off or asleep has no full day**, because the server cannot tell that from Vigil being switched off. Many
+  people's days are therefore `partial`, and the console says why. A device that never reported time in apps is named in
+  `devices_without_reports`. While it is enrolled, no day is full.
+- **`hours_measured`** is in how many of the 24 hours of the clock at least one device could tell which app was in front for all but a minute, or `null` if
+  no device said. The console shows it for a day in part, as "measured 14 of 24 hours", unless it is 24 and another device is missing. A device that
+  ran for a few minutes of an hour counts for that hour.
+- **Comparison.** `change` compares a week with the one before it, weekday by weekday, for the days that are over and have time in
+  both. It is `incomplete` if one of those days in either week was not full, and `null` if there is nothing to compare. Today is never compared.
+- **A goal** is at most so many minutes a day in one category. On each day since it was set it is `met`, `within`, `over`, `unknown` or `today`.
+  Only a full day can be `met`. `within` is a day that is over, with some time in apps, of which part was not measured, and no more than the goal in
+  the rest. It is never counted, worded or shown as met. `unknown` is a day for which no time in apps was reported. More time than the goal is `over` on any day, because it is certain. Days in a row are not
+  counted, and there is no score. New minutes also apply to the days before, so nobody starts over.
+- **A goal does nothing.** It blocks nothing and sends no alert.
+- **Goals are for the person only.** No route for moderators has one. The log entries `HIDDEN_GOAL_SET` and `HIDDEN_GOAL_REMOVED` are in
+  no list for them, and `HIDDEN_GOALS_CHECKED` is written at every look, so that a missing number does not show that there is a goal. Allies make the
+  codes for signing in, so one of them could open the page as the person. The console says this. Whether allies should see goals is not decided.
+- **Reading** writes `USER_TIME_USE_VIEWED` with the dates, as for the week of time use. It is limited to 60 requests a minute, and changes of goals
+  to 60 an hour.
+
+A [copy of the record](#a-copy-of-the-record) has the goals.
+
 ## DNS gateway
 
 `dns_gateway.rs` answers RFC 8484 DNS-over-HTTPS queries at `/dns-query`. It runs the same `vigil-core`
@@ -2313,7 +2356,7 @@ Every entry has the [organization](#organizations) of whoever acted, or else of 
 another organization. The [log chain](#log-chain) does not cover this column. Whoever can change the database could
 hide an entry from the console with it, but `vigilctl verify-log` reads every row whatever the column says.
 
-Entries about anybody else are left out without a note, and so are those about [hidden holds](#hidden-holds), whose actions begin
+Entries about anybody else are left out without a note, and so are those about [hidden holds](#hidden-holds) and [goals](#trends-and-goals), whose actions begin
 with `HIDDEN_`. Whoever has the database file still sees all of them.
 
 ### Log chain

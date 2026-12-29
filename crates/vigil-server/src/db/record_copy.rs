@@ -90,7 +90,7 @@ macro_rules! of_device {
 /// The log entries about the person. It follows `list_audit_log_for_moderator`, for one person and without what an ally
 /// did about something else.
 ///
-/// Entries about hidden holds have an action that begins with `HIDDEN_`, and none of them may be in a copy. When an ally
+/// Entries about hidden holds and about goals have an action that begins with `HIDDEN_`, and none of them may be in a copy. When an ally
 /// looked at the record or reviewed a week, only the day is given, as on the person's page: a time would show when nobody
 /// looks. `n` counts the entries with the same time, because the number of an entry would show that hidden ones exist.
 const LOG: &str = "(
@@ -490,6 +490,18 @@ const PARTS: &[Part] = &[
             plain("app", "t.app_id"),
             plain("category", "t.app_category"),
             plain("website", "t.domain"),
+        ],
+    },
+    Part {
+        name: "goals",
+        from: "habit_goals g",
+        condition: "g.user_id = ?1",
+        key: &["g.set_at", "g.id"],
+        fields: &[
+            plain("id", "g.id"),
+            plain("category", "g.app_category"),
+            plain("most_minutes_a_day", "g.daily_minutes"),
+            plain("set_at", "g.set_at"),
         ],
     },
     Part {

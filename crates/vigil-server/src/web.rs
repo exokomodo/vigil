@@ -91,6 +91,7 @@ const PAUSES_JS: &str = include_str!("../../../web/dist/pauses.js");
 const DEVICE_ENROLLER_JS: &str = include_str!("../../../web/dist/device-enroller.js");
 const RECORD_VIEWS_JS: &str = include_str!("../../../web/dist/record-views.js");
 const TIME_USE_JS: &str = include_str!("../../../web/dist/time-use.js");
+const TRENDS_JS: &str = include_str!("../../../web/dist/trends.js");
 const RECORD_COPY_JS: &str = include_str!("../../../web/dist/record-copy.js");
 const COPY_PAGE_JS: &str = include_str!("../../../web/dist/copy-page.js");
 const WEEKLY_REVIEWS_JS: &str = include_str!("../../../web/dist/weekly-reviews.js");
@@ -407,6 +408,11 @@ pub async fn device_enroller_js() -> Response {
 /// Serve the module that shows a week of time use.
 pub async fn time_use_js() -> Response {
     script(TIME_USE_JS)
+}
+
+/// Serve the module that shows a person their trends and goals.
+pub async fn trends_js() -> Response {
+    script(TRENDS_JS)
 }
 
 /// Serve the module that shows either sign-in forms or active session controls.
