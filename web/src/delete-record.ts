@@ -41,6 +41,9 @@ export interface DeletionConsole {
 /** The random ID of a deletion that waits. It is all that is left to ask with once the session is gone. */
 const REMEMBERED = "vigil_deletion_id";
 
+/** The random ID of the deletion that was cancelled in this tab. Everybody else sees it as waiting until all were told. */
+const CANCELLED = "vigil_cancelled_deletion_id";
+
 const CONFIRM_WORD = "delete";
 
 const IN_THE_WAY: Record<string, string> = {
@@ -54,6 +57,10 @@ const NOTHING_ASKED = "Nobody has asked for a deletion.";
 export const CALLED_OFF =
   "The last deletion was called off. Nothing was deleted, and your record stays. Somebody cancelled it on this page or with a command on the server, or something stood in its way. Vigil never says which, not even here, because somebody else could be reading this page.";
 const UNKNOWN = "Not loaded, so it is unknown whether a deletion waits.";
+export const JUST_CANCELLED =
+  "You cancelled the deletion. Nothing is deleted, and your record stays. Everybody is told soon, usually within minutes. Until then other pages still show it as waiting, and nobody can ask for a new one.";
+/** For everybody, because a deletion that was called off is shown as waiting until all were told. */
+const SHOWN_UNTIL_TOLD = "If it was called off a moment ago, this page still shows it until everybody was told. That usually takes minutes.";
 const WRONG_WORD = `Type the word ${CONFIRM_WORD} first.`;
 
 /** Until when backups can have the data. */
@@ -71,6 +78,7 @@ export function waitingText({ waiting, copies_until }: Deletion, format: TimeFor
       `Your record is deleted on ${localTime(waiting.due_at, format)} at the earliest.`,
       `The server started this by itself on ${localTime(waiting.asked_at, format)}, because your last device was released a year ago or more. All your allies can see it when they sign in, and those who have alerts switched on get a message. You need not do anything. If you cancel it, your record stays for another year.`,
       copiesText(copies_until, format),
+      SHOWN_UNTIL_TOLD,
     ];
   }
   const who = waiting.asked_by === "operator" ? "Whoever runs the server asked for this" : "This was asked for on this page";
@@ -79,6 +87,7 @@ export function waitingText({ waiting, copies_until }: Deletion, format: TimeFor
     `${who} on ${localTime(waiting.asked_at, format)}. All your allies can see it when they sign in, and those who have alerts switched on get a message. Until then you can cancel it here. A new device ends it too, and so does a hold.`,
     copiesText(copies_until, format),
     "If you did not expect this, cancel it. Your allies make your sign-in codes, so one of them could have done it in your name.",
+    SHOWN_UNTIL_TOLD,
   ];
 }
 
@@ -108,6 +117,7 @@ function find<T extends HTMLElement>(id: string): T {
 
 /** Forget the deletion in this browser. For signing out, so that the next person sees nothing of it. */
 export function forgetDeletion(): void {
+  sessionStorage.removeItem(CANCELLED);
   localStorage.removeItem(REMEMBERED);
 }
 
@@ -139,6 +149,10 @@ export function setupDeleteRecord(page: DeletionConsole) {
     closeFlow();
     inTheWay = deletion.in_the_way;
     const isWaiting = deletion.waiting !== null;
+    if (isWaiting && deletion.deletion_id !== null && deletion.deletion_id === sessionStorage.getItem(CANCELLED)) {
+      showCancelled();
+      return;
+    }
     start.hidden = isWaiting;
     start.disabled = false;
     if (isWaiting) {
@@ -151,6 +165,14 @@ export function setupDeleteRecord(page: DeletionConsole) {
     }
     forgetDeletion();
     say(deletion.state === "called_off" ? CALLED_OFF : NOTHING_ASKED, ...endsText(deletion.ends_by_itself_at, "your record"));
+  }
+
+  /** For the tab in which it was cancelled, also after a reload. */
+  function showCancelled(): void {
+    closeFlow();
+    start.hidden = true;
+    localStorage.removeItem(REMEMBERED);
+    say(JUST_CANCELLED);
   }
 
   async function show(user: string): Promise<void> {
@@ -167,13 +189,19 @@ export function setupDeleteRecord(page: DeletionConsole) {
     }
   }
 
-  async function send(path: string, body: object, done: string, action: "ask_deletion" | "cancel_deletion"): Promise<void> {
+  async function send(
+    path: string,
+    body: object,
+    done: string,
+    action: "ask_deletion" | "cancel_deletion",
+    showAnswer: (deletion: Deletion) => void = render
+  ): Promise<void> {
     if (userId === "" || isBusy) return;
     isBusy = true;
     const load = ++latest;
     try {
       const deletion = await page.request<Deletion>(`${pathOf(userId)}${path}`, { method: "POST", body: JSON.stringify(body) });
-      if (load === latest) render(deletion);
+      if (load === latest) showAnswer(deletion);
       page.setStatus(done);
     } catch (err) {
       page.setStatus(reportFailure(action, err), true);
@@ -185,7 +213,17 @@ export function setupDeleteRecord(page: DeletionConsole) {
   }
 
   async function cancel(): Promise<void> {
-    await send("/cancel", {}, "The deletion was called off. Nothing was deleted, and your allies who have alerts switched on get a message soon", "cancel_deletion");
+    const id = localStorage.getItem(REMEMBERED);
+    await send(
+      "/cancel",
+      {},
+      "The deletion was called off. Nothing was deleted, and your allies who have alerts switched on get a message soon",
+      "cancel_deletion",
+      () => {
+        if (id !== null) sessionStorage.setItem(CANCELLED, id);
+        showCancelled();
+      }
+    );
   }
 
   function showStep(...content: HTMLElement[]): void {
@@ -330,10 +368,10 @@ const MOD_UNKNOWN = "Not loaded, so it is unknown whether a deletion waits.";
 export function allyText(waiting: WaitingDeletion | null, format: TimeFormat = {}): string {
   if (waiting === null) return NONE_WAITS;
   if (waiting.asked_by === "schedule") {
-    return `The server started the deletion of this record by itself on ${localTime(waiting.asked_at, format)}, because the last device was released a year ago or more. It is deleted on ${localTime(waiting.due_at, format)} at the earliest. Until then you can read it, and the person can keep it for another year.`;
+    return `The server started the deletion of this record by itself on ${localTime(waiting.asked_at, format)}, because the last device was released a year ago or more. It is deleted on ${localTime(waiting.due_at, format)} at the earliest. Until then you can read it, and the person can keep it for another year. ${SHOWN_UNTIL_TOLD}`;
   }
   const who = waiting.asked_by === "operator" ? "Whoever runs the server" : "Somebody on this person's page";
-  return `${who} asked for the deletion of this record on ${localTime(waiting.asked_at, format)}. It is deleted on ${localTime(waiting.due_at, format)} at the earliest. Until then you can read it. If you did not expect this, talk to the person.`;
+  return `${who} asked for the deletion of this record on ${localTime(waiting.asked_at, format)}. It is deleted on ${localTime(waiting.due_at, format)} at the earliest. Until then you can read it. If you did not expect this, talk to the person. ${SHOWN_UNTIL_TOLD}`;
 }
 
 /** All that a former ally learns about a record that is gone. */

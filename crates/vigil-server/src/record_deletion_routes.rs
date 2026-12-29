@@ -111,11 +111,22 @@ async fn copies_until(state: &AppState, deleted_at: u64) -> Option<u64> {
     }
 }
 
-async fn answer(state: &AppState, user_id: &str) -> Result<Json<UserDeletionResp>, ApiError> {
+/// The answer to the person. `is_cancelled` is for whoever cancelled the deletion just now: they learn at once that it ended.
+/// Every other answer shows it as waiting until everybody was told.
+async fn answer(
+    state: &AppState,
+    user_id: &str,
+    is_cancelled: bool,
+) -> Result<Json<UserDeletionResp>, ApiError> {
     let now = state.clock.now_unix_ts();
     let (latest, due_at, in_the_way, ends_by_itself_at) = state.db.in_transaction(|tx| {
-        let latest = tx.latest_record_deletion(user_id)?;
-        let waiting = latest.as_ref().filter(|d| d.state == "waiting");
+        let shown = tx.shown_record_deletion(user_id)?;
+        let is_waiting = shown.is_some() && !is_cancelled;
+        let latest = match shown {
+            Some(shown) => Some(shown),
+            None => tx.latest_record_deletion(user_id)?,
+        };
+        let waiting = latest.as_ref().filter(|_| is_waiting);
         let due_at = waiting
             .map(|deletion| tx.deletion_due_at(deletion, now))
             .transpose()?;
@@ -158,7 +169,7 @@ async fn user_deletion(
 ) -> Result<Json<UserDeletionResp>, ApiError> {
     authenticate_this_user(&state, &headers, &user_id)?;
     enforce_user_rate_limit(&state, "deletion", &user_id, READ_LIMIT)?;
-    answer(&state, &user_id).await
+    answer(&state, &user_id, false).await
 }
 
 /// The answer to the question about a court case is not in it unless it is "no". The page sends nothing otherwise.
@@ -205,7 +216,7 @@ async fn user_ask(
     if let Err(err) = send_again(&state) {
         tracing::error!(error = %err, "messages about a deletion wait for the next sweep");
     }
-    Ok((StatusCode::CREATED, answer(&state, &user_id).await?))
+    Ok((StatusCode::CREATED, answer(&state, &user_id, false).await?))
 }
 
 /// The allies are told by the scheduler and not here. So the time of the message does not show whether somebody cancelled
@@ -219,7 +230,7 @@ async fn user_cancel(
     enforce_user_rate_limit(&state, "cancel_deletion", &user_id, READ_LIMIT)?;
     let now = state.clock.now_unix_ts();
     cancel(&state.db, &user_id, RemovalStarter::Person, now)?;
-    answer(&state, &user_id).await
+    answer(&state, &user_id, true).await
 }
 
 #[derive(Debug, Serialize)]
@@ -246,7 +257,8 @@ async fn deleted_record(
 
 #[derive(Debug, Serialize)]
 struct ModDeletionResp {
-    /// Null if none waits. Nothing says whether an earlier one was cancelled or stopped.
+    /// Null if none waits. One that was called off counts as waiting until everybody was told. Nothing says whether it was
+    /// cancelled or stopped.
     waiting: Option<Waiting>,
     /// From when on the server starts a deletion by itself. Null while a device is not released or one waits.
     ends_by_itself_at: Option<u64>,
@@ -262,7 +274,7 @@ async fn mod_deletion(
     let now = state.clock.now_unix_ts();
     let (waiting, ends_by_itself_at) = state.db.in_transaction(|tx| {
         let ends_at = tx.record_ends_at(&user_id)?;
-        let Some(deletion) = tx.waiting_record_deletion(&user_id)? else {
+        let Some(deletion) = tx.shown_record_deletion(&user_id)? else {
             return Ok::<_, ApiError>((None, ends_at));
         };
         let waiting = Waiting {

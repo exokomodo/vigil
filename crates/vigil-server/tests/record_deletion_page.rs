@@ -21,7 +21,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
-use vigil_core::{OfflineSecret, ServerKeypair};
+use vigil_core::{OfflineSecret, RemovalStarter, ServerKeypair};
 use vigil_server::alert_retries::send_again;
 use vigil_server::clock::{ManualServerClock, ServerClock};
 use vigil_server::db::{AlertChannelRecord, Database, NewDevice};
@@ -32,7 +32,9 @@ use vigil_server::holds::{HoldKind, set_as_operator};
 use vigil_server::keys::{KeySource, open_database};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::operators::create_operator;
-use vigil_server::record_deletion::{DeletionLists, KEPT_AFTER_RELEASE_SECS, WAIT_SECS, carry_out};
+use vigil_server::record_deletion::{
+    DeletionLists, KEPT_AFTER_RELEASE_SECS, WAIT_SECS, cancel, carry_out,
+};
 use vigil_server::{AppState, build_app, generate_master_key};
 
 const HOUR: u64 = 3_600;
@@ -552,6 +554,136 @@ async fn an_ally_and_the_page_cannot_tell_a_hidden_hold_from_a_cancelled_deletio
         all.push((nothing_asked, waiting, ally_waiting, told, page, ally, log));
     }
     assert!(all.iter().all(|seen| *seen == all[0]));
+}
+
+/// How a deletion ends in the test below, between two sweeps.
+#[derive(Clone, Copy, PartialEq)]
+enum Meanwhile {
+    Nothing,
+    CancelledByPerson,
+    CancelledByOperator,
+    Order,
+    OwnHold,
+    Device,
+}
+
+const MEANWHILE: [Meanwhile; 6] = [
+    Meanwhile::Nothing,
+    Meanwhile::CancelledByPerson,
+    Meanwhile::CancelledByOperator,
+    Meanwhile::Order,
+    Meanwhile::OwnHold,
+    Meanwhile::Device,
+];
+
+impl Harness {
+    /// Let `what` happen to a deletion that waits.
+    async fn happen(&self, what: Meanwhile) {
+        let now = self.now();
+        match what {
+            Meanwhile::Nothing => {}
+            Meanwhile::CancelledByPerson => assert_eq!(self.cancel().await, StatusCode::OK),
+            Meanwhile::CancelledByOperator => {
+                cancel(&self.state.db, SAM, RemovalStarter::Operator, now).expect("cancel");
+            }
+            Meanwhile::Order => {
+                set_as_operator(&self.state.db, SAM, HoldKind::Order, now).expect("order");
+            }
+            Meanwhile::OwnHold => self.run(&format!(
+                "INSERT INTO record_holds (id, user_id, kind, set_by, code_hash, set_at, confirmed_at)
+                 VALUES ('hold_own', '{SAM}', 'case', 'person', 'hash', {now}, {now})"
+            )),
+            Meanwhile::Device => self.run(&format!(
+                "UPDATE devices SET unenrolled_at = NULL, deadman_state = 'healthy' WHERE user_id = '{SAM}'"
+            )),
+        }
+    }
+
+    /// Everything that the person and an ally get about a deletion, except its random ID.
+    async fn everything_shown(&self) -> Vec<Value> {
+        let mut page = self.page().await;
+        assert!(page["deletion_id"].take().is_string());
+        let session = self.session(SAM);
+        let again = self
+            .send(Some(&session), Method::POST, &own(), &yes())
+            .await;
+        assert_eq!(again.0, StatusCode::CONFLICT);
+        let log: Vec<_> = self
+            .log_of_ally()
+            .into_iter()
+            .filter(|(_, action, _, _)| action.contains("DELETION"))
+            .collect();
+        vec![page, again.1, self.seen_by_ally().await, json!(log)]
+    }
+}
+
+#[tokio::test]
+async fn the_end_of_a_deletion_is_shown_when_everybody_is_told_of_it() {
+    let mut between = Vec::new();
+    for what in MEANWHILE {
+        let h = harness().await;
+        assert_eq!(h.ask().await, StatusCode::CREATED);
+        h.told(STARTED);
+        h.run_until(T0 + HOUR).await;
+        h.clock.advance(HOUR / 4);
+        h.happen(what).await;
+        // At once, and later before the next sweep.
+        let mut shown = h.everything_shown().await;
+        h.clock.advance(HOUR / 2);
+        shown.extend(h.everything_shown().await);
+        assert_eq!(shown[0]["state"], "waiting");
+        between.push(shown);
+        if what == Meanwhile::Nothing {
+            continue;
+        }
+        assert_eq!(h.to.texts().len(), 0);
+        // With each sweep either everybody is told and it is shown, or neither.
+        loop {
+            assert!(h.now() < DUE);
+            h.run_until(h.now() + HOUR).await;
+            if !h.told(CALLED_OFF).is_empty() {
+                break;
+            }
+            assert_eq!(h.page().await["state"], "waiting");
+            assert!(h.seen_by_ally().await["waiting"].is_object());
+        }
+        assert_eq!(h.page().await["state"], "called_off");
+        assert_eq!(h.seen_by_ally().await["waiting"], Value::Null);
+    }
+    assert!(between.iter().all(|shown| *shown == between[0]));
+}
+
+#[tokio::test]
+async fn whoever_cancels_gets_the_same_answer_whatever_happened_before() {
+    let mut answers = Vec::new();
+    for what in MEANWHILE {
+        // A device is no secret, and the answer says that it is in the way.
+        if what == Meanwhile::Device {
+            continue;
+        }
+        let h = harness().await;
+        assert_eq!(h.ask().await, StatusCode::CREATED);
+        h.happen(what).await;
+        let session = h.session(SAM);
+        let path = format!("{}/cancel", own());
+        let answer = h
+            .send(Some(&session), Method::POST, &path, &json!({}))
+            .await;
+        assert_eq!(answer.0, StatusCode::OK);
+        assert_eq!(answer.1["state"], "called_off");
+        assert_eq!(answer.1["waiting"], Value::Null);
+        // It ended once, and all are told once.
+        assert_eq!(
+            h.count("audit_log WHERE action = 'HIDDEN_RECORD_DELETION_ENDED'"),
+            1
+        );
+        h.told(STARTED);
+        assert!(h.sweep().await);
+        assert_eq!(h.told(CALLED_OFF), [PRIMARY, VIEWER]);
+        assert_eq!(h.cancel().await, StatusCode::NOT_FOUND);
+        answers.push(answer.1);
+    }
+    assert!(answers.iter().all(|answer| *answer == answers[0]));
 }
 
 /// The first start with this version finds a record whose time was over long ago, and still waits 14 days.

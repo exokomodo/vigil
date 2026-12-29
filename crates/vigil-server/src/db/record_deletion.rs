@@ -692,6 +692,29 @@ impl WriteTransaction<'_> {
             .optional()?)
     }
 
+    /// The deletion of the record of `user_id` that the pages show as waiting: one that waits, or one that was called off and
+    /// of which nobody was told yet. Everybody hears of the end at the same time, with the message about it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn shown_record_deletion(&self, user_id: &str) -> Result<Option<RecordDeletion>, DbError> {
+        Ok(self
+            .0
+            .query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM record_deletions d WHERE user_id = ?1
+                        AND (state = 'waiting'
+                             OR NOT EXISTS (SELECT 1 FROM record_deletion_told t
+                                             WHERE t.deletion_id = d.id AND t.what = 'called_off'))
+                      ORDER BY state = 'waiting' DESC, asked_at DESC, rowid DESC LIMIT 1"
+                ),
+                [user_id],
+                read_deletion,
+            )
+            .optional()?)
+    }
+
     /// The latest deletion of the record of `user_id` that somebody asked for, whatever became of it.
     ///
     /// # Errors
