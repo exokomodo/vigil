@@ -30,8 +30,9 @@ make_work_directory
 
 step "Set up the networks, the service account and the settings of the browser"
 extension=$(realpath "$4")
-set_up_networks "$1"/{vigil-server,vigilctl,vigil-daemon,vigil-browser-helper}
+# Before the networks, because it can hide what they change in /etc.
 use_own_settings "$2"
+set_up_networks "$1"/{vigil-server,vigilctl,vigil-daemon,vigil-browser-helper}
 cp "${scripts}"/{browser-daemon,extension.shared,extension.chromium,extension.firefox}.mjs "${work}/"
 mkdir "${work}/extension"
 cp -r "${extension}"/{manifest.json,managed_schema.json,blocked.html,pictures.css,dist} "${work}/extension/"
