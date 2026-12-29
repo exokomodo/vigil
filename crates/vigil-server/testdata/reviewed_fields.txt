@@ -322,9 +322,13 @@ column moderator_assignments.user_id TEXT clear
 column moderator_invitations.created_at INTEGER clear
 column moderator_invitations.expires_at INTEGER clear
 column moderator_invitations.id TEXT clear
+column moderator_invitations.invited_by TEXT clear
+column moderator_invitations.invited_name TEXT private
 column moderator_invitations.operator_id TEXT clear
 column moderator_invitations.organization_id TEXT clear
+column moderator_invitations.role TEXT clear
 column moderator_invitations.token_hash TEXT clear
+column moderator_invitations.user_id TEXT clear
 column moderator_recovery_codes.change_id INTEGER clear
 column moderator_recovery_codes.code_hash TEXT clear
 column moderator_recovery_codes.expires_at INTEGER clear
@@ -587,6 +591,12 @@ field AlertMessage.link: Option<String>
 field AlertMessage.metadata: serde_json::Value
 field AlertMessage.title: String
 field AlertMessage.user_id: String
+field AllyInvitationItem.id: String
+field AllyInvitationItem.invited_by: String
+field AllyInvitationItem.invited_name: String
+field AllyInvitationItem.role: String
+field AllyOfUser.display_name: String
+field AllyOfUser.role: String
 field AllyRequest.mood: String
 field AllyRequest.note: String
 field AllyView.display_name: String
@@ -952,6 +962,8 @@ field Identity.server_pk_b64: String
 field InTheWay.user_ids: Vec<String>
 field InterruptStep::Known.0: InterruptPrompt
 field InterruptStep::Unknown.0: String
+field InviteAllyReq.invited_name: String
+field InviteAllyReq.role: String
 field InviteReq.organization_id: Option<String>
 field InvitedResp.id: String
 field InvitedResp.public_address: Option<String>
@@ -1425,6 +1437,7 @@ field SwayNode.floating_nodes: Vec<Self>
 field SwayNode.kind: String
 field SwayNode.nodes: Vec<Self>
 field SwayProperties.class: Option<String>
+field TakenBackResp.id: String
 field TamperEventRecord.device_id: String
 field TamperEventRecord.id: String
 field TamperEventRecord.kind: String

@@ -22,7 +22,8 @@ import { lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { setupOrganization } from "./organization.js";
 import { setupFirstAccount } from "./first-account.js";
-import { setupModerators } from "./moderators.js";
+import { ownAlliesHtml, setupModerators } from "./moderators.js";
+import { setupAllyInvitations } from "./ally-invitations.js";
 import { setupPauseDevice } from "./pause-device.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { setupPasswords } from "./password.js";
@@ -154,6 +155,7 @@ const answerConsole = {
 const addDevice = setupAddDevice({ request: apiFetch, setStatus, reload: loadDashboard });
 const alertChannels = setupAlertChannels({ request: apiFetch, setStatus });
 const moderators = setupModerators(answerConsole);
+const allyInvitations = setupAllyInvitations(answerConsole);
 // Nobody is signed in yet, and the token stands in for a session.
 const firstAccount = setupFirstAccount({ request: (path, init) => apiFetch(path, init, null), setStatus }, (email) => {
     loginEmail.value = email;
@@ -294,6 +296,7 @@ async function loadDashboard(notice) {
         void releaseDevice.show(data.moderator_id, users, distinct, data.release_keys ?? []);
         addDevice.show(data.moderator_id, users, data.devices);
         void moderators.show(data.moderator_id, users);
+        void allyInvitations.show(data.moderator_id, users);
         readiness.show(deviceLabels(data.devices), { devices: data.devices, running: data.running_pauses });
         void alertChannels.show(data.moderator_id);
         void modDeletions.showFormer();
@@ -325,6 +328,7 @@ async function loadDashboard(notice) {
         releaseDevice.showUnavailable();
         addDevice.showUnavailable();
         moderators.showUnavailable();
+        allyInvitations.showUnavailable();
         readiness.showUnavailable();
         alertChannels.showUnavailable();
         organization.clear();
@@ -343,6 +347,7 @@ async function loadDashboard(notice) {
             releaseDevice.clear();
             addDevice.clear();
             moderators.clear();
+            allyInvitations.clear();
             alertChannels.clear();
             keyChecks.clear();
             soloExits.clear();
@@ -1065,6 +1070,7 @@ function renderUserSummary(summary) {
     void userLeavingAllies.show(`/api/v1/user/${encodeURIComponent(summary.user_id)}/leaving-allies`);
     void ownTrends.show(summary.user_id, label);
     void ownSuggestions.show(summary.user_id, summary.entries_deleted);
+    byId("user-allies").innerHTML = ownAlliesHtml(summary.allies, summary.ally_invitations);
     renderModeratorViews(summary.moderator_views);
     renderKeyHolders("user", summary.key_checks, KEY_HOLDERS_UNKNOWN, summary.devices);
     renderSignInChanges("user", summary.moderator_sign_in_changes);
@@ -1463,6 +1469,7 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(addDevice.deviceForm, addDevice.submitDevice);
     onSubmit(firstAccount.form, firstAccount.submit);
     onSubmit(moderators.roleForm, moderators.submitRole);
+    onSubmit(allyInvitations.inviteForm, allyInvitations.submitInvitation);
     onSubmit(alertChannels.form, alertChannels.submit);
     onSubmit(alertChannels.emailForm, alertChannels.submitEmail);
     onSubmit(alertChannels.codeForm, alertChannels.submitCode);

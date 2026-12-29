@@ -259,6 +259,7 @@ const GOES: &[(&str, &str)] = &[
     ("solo_exits", OF_DEVICE),
     ("record_holds", OF_USER),
     ("devices", OF_USER),
+    ("moderator_invitations", OF_USER),
     ("moderator_assignments", OF_USER),
     ("ally_deletion_people", OF_USER),
     ("record_deletion_told", OF_USER),
@@ -667,6 +668,11 @@ impl WriteTransaction<'_> {
                 to_i64(deletion.asked_at),
                 to_i64(deletion.due_at),
             ],
+        )?;
+        // Nobody new is to see a record that is about to go. If the deletion is called off, an ally invites again.
+        self.0.execute(
+            "DELETE FROM moderator_invitations WHERE user_id = ?1",
+            [&deletion.user_id],
         )?;
         Ok(())
     }
@@ -1165,7 +1171,6 @@ mod tests {
         ("list_texts", "the same for everybody"),
         ("log_chain", "hashes of the whole log"),
         ("log_checkpoint", "hashes of the whole log"),
-        ("moderator_invitations", "for somebody who has no account"),
         ("moderator_recovery_codes", "belongs to an ally"),
         ("moderator_sessions", "belongs to an ally"),
         ("moderator_sign_in_changes", "belongs to an ally"),

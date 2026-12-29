@@ -316,13 +316,38 @@
         <h2>Other Moderators</h2>
         <h3>Invite Someone</h3>
         <p class="muted">Releasing a device takes two people, and a third means that one lost key locks nobody out.</p>
-        <p>Ask whoever runs this server for an invitation. They make a link on <a href="/operator">their page</a>. The other person opens it and chooses their own password and signing key, so nobody else ever knows them. Then give them a role below.</p>
+        <p>For somebody who has no account on this server. You make a link, and they open it and choose their own password and signing key, so nobody else ever knows them. They then help the person you choose, and nobody else. Ask that person first. They see on their page whom you invited.</p>
+        <form id="invite-ally-form" method="post" class="form-stack">
+          <label>To help whom
+            <select id="invite-ally-person" name="invite_person" required>
+              <option value="">Sign in to load users…</option>
+            </select>
+          </label>
+          <label>Name of the one you invite
+            <input id="invite-ally-name" name="invited_name" type="text" autocomplete="off" maxlength="100" required>
+          </label>
+          <label>Role
+            <select id="invite-ally-role" name="invite_role">
+              <option value="backup">Backup ally: can do everything that you can, except change a primary ally</option>
+              <option value="quorum_cosigner">Release co-signer: the same, and meant for signing releases</option>
+              <option value="viewer">Read-only viewer: sees the record and changes nothing</option>
+              <option value="primary">Primary ally: can also change other primary allies and invite others</option>
+            </select>
+          </label>
+          <button id="invite-ally-submit-btn" type="submit" class="btn btn-primary" disabled>Make an Invitation</button>
+        </form>
+        <div id="invited-ally" hidden>
+          <p>This link is for <span id="invited-ally-names"></span>. Send it in a message that nobody else can read, because whoever opens it first can use it. It works once, until <span id="invited-ally-until"></span>, and is not shown again.</p>
+          <div class="held-secret"><code id="invited-ally-link"></code></div>
+        </div>
+        <div id="ally-invitations"><p class="muted">Sign in to see the open invitations.</p></div>
         <details class="details-box">
-          <summary>Nobody has an account for that page yet</summary>
-          <p>Whoever can sign in to the computer that the server runs on makes one there, with <code>vigil-server create-operator</code>. That may be you. <a href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#add-a-second-moderator">How to do it</a></p>
+          <summary>You are not the primary ally, or it is not about one person</summary>
+          <p>Ask whoever runs this server for an invitation. They make a link on <a href="/operator">their page</a>. The new moderator sees nobody until somebody gives them a role below.</p>
+          <p>If nobody has an account for that page yet, whoever can sign in to the computer that the server runs on makes one there, with <code>vigil-server create-operator</code>. That may be you. <a href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#add-a-second-moderator">How to do it</a></p>
         </details>
         <h3>Give Someone a Role</h3>
-        <p class="muted">A new moderator sees nobody's record until they have a role for that person. Ask the person before you give anyone access.</p>
+        <p class="muted">For somebody who has an account already. A moderator sees nobody's record until they have a role for that person. Ask the person before you give anyone access.</p>
         <form id="role-form" method="post" class="form-stack">
           <label>For whom
             <select id="role-person" name="role_person" required>
@@ -339,7 +364,7 @@
               <option value="backup">Backup ally: can do everything that you can, except change a primary ally</option>
               <option value="quorum_cosigner">Release co-signer: the same, and meant for signing releases</option>
               <option value="viewer">Read-only viewer: sees the record and changes nothing</option>
-              <option value="primary">Primary ally: can also change other primary allies</option>
+              <option value="primary">Primary ally: can also change other primary allies and invite others</option>
             </select>
           </label>
           <button id="role-submit-btn" type="submit" class="btn btn-primary" disabled>Give This Role</button>
@@ -1065,6 +1090,12 @@
         </form>
         <p class="muted">If you lost the code, whoever runs the server can end the hold for you.</p>
         <div id="user-hold-result" class="held-flow" aria-live="polite"></div>
+      </div>
+
+      <div class="card">
+        <h2>Who Helps You</h2>
+        <p class="muted">Your allies, and whom a primary ally invited to help you. If you do not know somebody here, or do not want their help, talk to your primary ally.</p>
+        <div id="user-allies"><p class="muted">Sign in above to see who helps you.</p></div>
       </div>
 
       <div class="card">

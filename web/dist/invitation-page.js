@@ -44,7 +44,7 @@ function openLink() {
 async function submit() {
     if (secret === null)
         return;
-    const moderatorId = await acceptInvitation(secret, {
+    const accepted = await acceptInvitation(secret, {
         name: fields.name.value,
         email: fields.email.value,
         publicKey: fields.publicKey.value,
@@ -65,12 +65,14 @@ async function submit() {
         if (looksLikeVigilKey(field.value))
             field.value = "";
     }
-    if (moderatorId === null)
+    if (accepted === null)
         return;
     secret = null;
     form.reset();
     form.hidden = true;
-    byId("invitation-moderator").textContent = moderatorId;
+    byId("invitation-moderator").textContent = accepted.moderator_id;
+    byId("invitation-no-role").hidden = accepted.has_role;
+    byId("invitation-has-role").hidden = !accepted.has_role;
     done.hidden = false;
 }
 let sending = false;

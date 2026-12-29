@@ -61,7 +61,7 @@ fn ended_heartbeats() -> String {
 ///
 /// The token that enrolled a device stays while nobody knows whose key the device was given, because
 /// `backfill_device_pins` works that out from the tokens.
-const PERSONAL_CREDENTIALS: [EndedRows<'static>; 4] = [
+const PERSONAL_CREDENTIALS: [EndedRows<'static>; 5] = [
     EndedRows {
         from: "moderator_sessions JOIN moderator_assignments a
                ON a.moderator_id = moderator_sessions.moderator_id",
@@ -85,6 +85,11 @@ const PERSONAL_CREDENTIALS: [EndedRows<'static>; 4] = [
                  AND d.enrolled_at = enrollment_tokens.consumed_at
                  AND NOT EXISTS (
                      SELECT 1 FROM device_moderator_pins p WHERE p.device_id = d.id))",
+    ),
+    EndedRows::of(
+        "moderator_invitations",
+        "user_id",
+        "expires_at < ?1 AND user_id IS NOT NULL",
     ),
 ];
 

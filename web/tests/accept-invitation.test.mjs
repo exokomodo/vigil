@@ -15,7 +15,7 @@ function page(failure) {
     request: async (path, init) => {
       seen.calls.push([path, init]);
       if (failure) throw failure;
-      return { moderator_id: "mod_kim" };
+      return { moderator_id: "mod_kim", has_role: true };
     },
     setStatus: (message, isError = false) => seen.said.push([message, isError]),
     failed: (err) => seen.failures.push(err),
@@ -42,7 +42,7 @@ test("a link that was cut short is no invitation", () => {
 
 test("the account is created with the secret in the body, and the ID comes back", async () => {
   const p = page();
-  assert.equal(await acceptInvitation(SECRET, NEW, p), "mod_kim");
+  assert.deepEqual(await acceptInvitation(SECRET, NEW, p), { moderator_id: "mod_kim", has_role: true });
   const [path, init] = p.calls[0];
   assert.equal(path, "/api/v1/invitations/accept");
   assert.deepEqual(Object.keys(init).sort(), ["body", "method"]);

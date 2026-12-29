@@ -708,6 +708,27 @@ fn reading_calls() -> Vec<Call> {
     .collect()
 }
 
+/// Only a primary ally may use these. `ally_invitations.rs` tests that.
+fn invitation_calls() -> [Call; 3] {
+    [
+        call(
+            Method::GET,
+            format!("mod/users/{SAM}/invitations"),
+            Value::Null,
+        ),
+        call(
+            Method::POST,
+            format!("mod/users/{SAM}/invitations"),
+            json!({ "invited_name": "New", "role": "viewer" }),
+        ),
+        call(
+            Method::DELETE,
+            format!("mod/users/{SAM}/invitations/inv_1"),
+            Value::Null,
+        ),
+    ]
+}
+
 /// One call to every route that any moderator may use, or whose rules have tests of their own.
 fn remaining_calls() -> Vec<Call> {
     let passcode = format!("mod/devices/{DEVICE}/held-passcodes/screen_time");
@@ -811,7 +832,7 @@ fn remaining_calls() -> Vec<Call> {
             json!({ "to_moderator_id": NEWCOMER }),
         ),
     ]);
-    calls
+    calls.into_iter().chain(invitation_calls()).collect()
 }
 
 /// The moderator routes that the source registers, apart from those that need no session.
@@ -970,8 +991,14 @@ async fn every_route_that_shows_a_record_records_the_view() {
         });
         assert!(recorded_views(&h).iter().all(|(user, ..)| user == ALEX));
 
+        // Only a primary ally sees the open invitations.
+        let reader = if call.path.ends_with("/invitations") {
+            ACTING[0].0
+        } else {
+            VIEWER
+        };
         for _ in 0..2 {
-            assert_eq!(send(&h, Some(VIEWER), &call).await, StatusCode::OK);
+            assert_eq!(send(&h, Some(reader), &call).await, StatusCode::OK);
         }
         let views = recorded_views(&h);
         let of_sam = views.iter().filter(|(user, ..)| user == SAM).count();
@@ -980,7 +1007,7 @@ async fn every_route_that_shows_a_record_records_the_view() {
         assert!(
             views
                 .iter()
-                .all(|(user, _, by)| (user == SAM) == (by == VIEWER))
+                .all(|(user, _, by)| (user == SAM) == (by == reader))
         );
     }
 }

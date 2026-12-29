@@ -11,6 +11,7 @@ const MOST_COLUMNS = 7;
 const PARTS = {
     person: ["You"],
     allies: ["Your allies", "Those who can see your record now."],
+    invitations_to_help_you: ["Whom your allies invited to help you", "Those who had not accepted when the copy was made."],
     former_allies: ["Allies whose account was deleted", "What they did is in this record, without their name."],
     ally_sign_in_changes: ["Changes to how your allies sign in", "New passwords, recovery codes and sign-ins turned off, of those who can see your record now."],
     devices: ["Your devices"],

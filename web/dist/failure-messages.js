@@ -533,9 +533,33 @@ const WORDINGS = {
         secret: true,
         byStatus: {
             400: "Your account was not created. Check your name, the public key and the email address, and use a password of at least 15 characters.",
-            401: "This invitation does not work. A link works once and for 7 days, and it can be taken back. If you have created your account already, sign in to the console. Otherwise ask the person who runs the server for a new link.",
+            401: "This invitation does not work. A link works once and for 7 days, and it can be taken back. If you have created your account already, sign in to the console. Otherwise ask whoever sent it to you for a new one.",
             409: "Your account was not created, because this email address or this public key cannot be used. If you have an account here, sign in with it. Otherwise use another address, or create a new key.",
             429: "Your account was not created. There were too many attempts with this link. Wait a few minutes, then try again.",
+        },
+    },
+    invite_ally: {
+        failed: "No invitation was made.",
+        view: "mod",
+        secret: true,
+        noAnswer: "The Vigil server did not answer, so there may be an invitation whose link nobody has. Nobody can use that one. Check your internet connection, load this page again to take it back, then make another.",
+        byStatus: {
+            400: "No invitation was made. Enter a name with at most 100 characters.",
+            403: "No invitation was made. Only a primary ally can invite somebody to help this person.",
+            409: "No invitation was made, because somebody asked to delete the record of this person.",
+        },
+    },
+    load_ally_invitations: {
+        failed: "It is not known which invitations are open, because they could not be loaded.",
+        view: "mod",
+    },
+    take_back_ally_invitation: {
+        failed: "The invitation was not taken back.",
+        view: "mod",
+        noAnswer: "The Vigil server did not answer, so it is not known whether the invitation was taken back. Check your internet connection, then load this page again.",
+        byStatus: {
+            403: "The invitation was not taken back. Only a primary ally of this person can do that.",
+            404: "The invitation was not taken back, because it is not open any more. If you did not expect that, load this page again and see who has a role.",
         },
     },
     give_role: {

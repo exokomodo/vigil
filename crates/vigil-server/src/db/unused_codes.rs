@@ -1,5 +1,5 @@
-//! What a moderator hands out for somebody else to use later: sign-in codes, enrollment tokens and Apple MDM profiles. It
-//! ends unused when the sign-in of the moderator changes.
+//! What a moderator hands out for somebody else to use later: sign-in codes, enrollment tokens, Apple MDM profiles
+//! and invitations. It ends unused when the sign-in of the moderator changes.
 
 use rusqlite::params;
 
@@ -112,8 +112,8 @@ impl WriteTransaction<'_> {
         Ok(())
     }
 
-    /// End every sign-in code, enrollment token and Apple MDM profile from `moderator_id` that nobody has used and that
-    /// has not expired. Returns how many that were. What was used, and what somebody opened with it, stays.
+    /// End every sign-in code, enrollment token, Apple MDM profile and invitation from `moderator_id` that nobody has used
+    /// and that has not expired. Returns how many that were. What was used, and what somebody opened with it, stays.
     ///
     /// # Errors
     ///
@@ -125,6 +125,7 @@ impl WriteTransaction<'_> {
               WHERE moderator_id = ?1 AND consumed_at IS NULL AND expires_at >= ?2",
             "DELETE FROM enrollment_tokens
               WHERE moderator_id = ?1 AND consumed_at IS NULL AND expires_at >= ?2",
+            "DELETE FROM moderator_invitations WHERE invited_by = ?1 AND expires_at >= ?2",
             // Marked and not deleted, so that a request with one is refused and recorded as one that ended.
             "UPDATE mdm_enrollment_secrets SET revoked_at = ?2
               WHERE moderator_id = ?1 AND udid IS NULL AND revoked_at IS NULL",

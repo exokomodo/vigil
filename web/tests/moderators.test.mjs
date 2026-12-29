@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { HttpError } from "../dist/failure-messages.js";
-import { giveRole, moderatorsHtml } from "../dist/moderators.js";
+import { giveRole, moderatorsHtml, ownAlliesHtml } from "../dist/moderators.js";
 
 const SAM = { id: "usr_sam", display_name: "Sam", role: "primary" };
 const KIM = { moderator_id: "mod_kim", display_name: "Kim", role: "backup" };
@@ -66,4 +66,20 @@ test("the names of moderators are escaped", () => {
   const html = moderatorsHtml([{ ...KIM, display_name: "<img src=x>" }]);
   assert.ok(!html.includes("<img"));
   assert.ok(html.includes("mod_kim"));
+});
+
+test("a person sees who helps them, and who is invited and by whom", () => {
+  const html = ownAlliesHtml(
+    [{ display_name: "Kim", role: "primary", since_at: 1_797_600_000 }],
+    [{ invited_name: "<b>Lee</b>", role: "viewer", invited_by: "Kim", created_at: 1_797_600_000, expires_at: 1_798_204_800 }]
+  );
+  assert.match(html, /Kim.*Since.*Primary ally/s);
+  assert.match(html, /&lt;b&gt;Lee.*Invited by Kim.*has not accepted.*Read-only viewer/s);
+  assert.ok(!html.includes("<b>"));
+});
+
+test("a person who has nobody is told so, and an unknown list is not an empty one", () => {
+  assert.match(ownAlliesHtml([], []), /Nobody is assigned/);
+  assert.match(ownAlliesHtml(undefined, []), /Unknown/);
+  assert.match(ownAlliesHtml([], undefined), /Unknown/);
 });

@@ -15,7 +15,7 @@ export function secretIn(hash) {
     const secret = new URLSearchParams(hash.replace(/^#/, "")).get(SECRET)?.trim() ?? "";
     return /^[A-Za-z0-9_-]{43}$/.test(secret) ? secret : null;
 }
-/** Creates the account and returns the ID of the new moderator, or null if there is none. */
+/** Creates the account and returns it, or null if there is none. */
 export async function acceptInvitation(secret, entered, page) {
     const account = trimmed(entered);
     const problem = problemWith(account);
@@ -24,12 +24,12 @@ export async function acceptInvitation(secret, entered, page) {
         return null;
     }
     try {
-        const { moderator_id } = await page.request("/api/v1/invitations/accept", {
+        const accepted = await page.request("/api/v1/invitations/accept", {
             method: "POST",
             body: JSON.stringify({ secret, ...registration(account) }),
         });
         page.setStatus("Your account is ready");
-        return moderator_id;
+        return accepted;
     }
     catch (err) {
         page.failed(err);

@@ -77,7 +77,9 @@ pub use key_checks::{AssignedKey, OpenKeyCheck};
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
 pub use moderator_accounts::ModeratorAccount;
-pub use moderator_invitations::ModeratorInvitation;
+pub use moderator_invitations::{
+    AllyInvitation, InvitationTerms, InvitedRole, ModeratorInvitation,
+};
 pub use moderator_password::{
     EndedAccess, ModeratorSignInChange, RecoveryCodeState, SignInChange, UnannouncedChange,
 };
@@ -104,7 +106,7 @@ pub use ally_deletion::{
 pub use deletion_notices::PersonAddress;
 pub use record_copy::{CopyPage, LeftOut, PrivateNotes};
 pub use record_deletion::{ListedDeletion, ListedKind, Obstacle, RecordDeletion, Settled};
-pub use record_views::{ModeratorViews, RecordKind, VIEW_WINDOW_DAYS};
+pub use record_views::{AllyOfUser, ModeratorViews, RecordKind, VIEW_WINDOW_DAYS};
 
 mod trends;
 mod unlisted_sites;
@@ -214,7 +216,7 @@ fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
 /// [`UPGRADES`].
-pub const SCHEMA_VERSION: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 15;
 
 /// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
 /// also be safe on a new database, which starts at version 0 with the current tables.
@@ -236,6 +238,7 @@ const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [
     record_deletion::allow_schedule,
     moderator_accounts::upgrade,
     moderator_invitations::upgrade,
+    moderator_invitations::upgrade_for_allies,
 ];
 
 /// Why a change to a user's moderator assignments was refused.
@@ -2333,7 +2336,7 @@ impl Database {
     /// concurrent requests cannot break them together.
     ///
     /// A role that may not act also ends the user's sessions that codes from `moderator_id` opened, and
-    /// cancels their unused codes.
+    /// cancels their unused codes. A role other than primary ends their invitations for the user.
     ///
     /// # Errors
     ///
@@ -2370,6 +2373,9 @@ impl Database {
         let assignment = upsert_assignment(&tx, moderator_id, user_id, role, now)?;
         if !is_acting_role(role) && current.iter().any(|a| a.moderator_id == moderator_id) {
             user_sign_in::end_access_from_codes(&tx, caller_id, moderator_id, user_id, now)?;
+        }
+        if role != "primary" {
+            moderator_invitations::end_invitations_for(&tx, caller_id, moderator_id, user_id, now)?;
         }
         tx.commit()?;
         Ok(assignment)

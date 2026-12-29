@@ -94,7 +94,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `key_checks.rs`, `db/key_checks.rs` | [Key check-ups](#key-check-up-routes): challenges, answers and who holds which key |
 | `operators.rs`, `db/operators.rs` | [Accounts of the people who run the server](#operator-accounts), and what they see |
 | `moderator_accounts.rs`, `sign_in_switch_alerts.rs`, `db/moderator_accounts.rs` | [The moderators' accounts for the operator](#turning-off-a-moderators-sign-in): the list, turning a sign-in off and on, and who is told |
-| `moderator_invitations.rs`, `db/moderator_invitations.rs` | [Invitations](#inviting-a-moderator) to an account as a moderator |
+| `moderator_invitations.rs`, `ally_invitations.rs`, `db/moderator_invitations.rs` | [Invitations](#inviting-a-moderator) to an account as a moderator, from an operator or [from an ally](#an-ally-invites-another-one) |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
 | `mdm.rs` | Apple MDM check-in and commands |
 | `mdm_signature.rs` | Verification of the `Mdm-Signature` CMS signature on Apple MDM requests |
@@ -128,6 +128,7 @@ Step 12 is `allow_schedule` in `db/record_deletion.rs`, which makes `record_dele
 Step 13 is `upgrade` in `db/moderator_accounts.rs`, which creates the table of the [sign-ins that are turned off](#turning-off-a-moderators-sign-in). It is not in
 the `CREATE` statements either: without it nobody can sign in, and an empty one in its place would let everybody in.
 Step 14 is `upgrade` in `db/moderator_invitations.rs`, which creates the table of [invitations](#inviting-a-moderator).
+Step 15 is `upgrade_for_allies` in the same file, which adds the person, the ally, the name and the role of an [invitation from an ally](#an-ally-invites-another-one).
 The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
@@ -211,7 +212,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `usage_status` | When each device last reported usage, and how much of it was refused |
 | `operators` | [Operator accounts](#operator-accounts): name and Argon2id password hash |
 | `operator_sessions` | SHA-256 hashes of their session tokens, with expiry |
-| `moderator_invitations` | Hashes of the secrets of open [invitations](#inviting-a-moderator), each with its organization, its expiry and the operator who made it |
+| `moderator_invitations` | Hashes of the secrets of open [invitations](#inviting-a-moderator), each with its organization, its expiry and the operator who made it. One [from an ally](#an-ally-invites-another-one) has the person, the ally, the role and the name of the invited one in place of the operator |
 | `key_check_challenges` | The open [key check-up](./trust-and-keys.md#key-check-ups) of each moderator, at most one. Answering it removes it |
 | `key_proofs` | When each signing key was last proven, by key ID |
 | `key_check_reminders` | How many [reminders](./trust-and-keys.md#reminders-of-a-check-up) the holder of each key got since it was last proven, and when the last one was |
@@ -601,7 +602,8 @@ handed out and nobody has used ends in the same transaction. `end_unused_codes` 
 | Unused enrollment token | Deleted. It gets a 404 that says so |
 | Apple MDM profile that no device enrolled with | [Refused with 403](#apple-mdm) |
 | Used code, token or profile, and what it opened: the session of a person, an enrolled device | Stays |
-| Codes, tokens and profiles from other moderators | Stay |
+| Unused [invitation to help a person](#an-ally-invites-another-one) | Deleted. It gets a 401 |
+| Codes, tokens, profiles and invitations from other moderators | Stay |
 | Code to confirm an email address for alerts | Stays, because only a session of the same moderator can use it |
 | Offline code | Cannot be ended. The device checks it [without the server](./protocol.md#offline-codes) |
 | Grant, policy, release or review | Stays. It is signed with the key and not with the session |
@@ -1241,17 +1243,17 @@ planned in #39.
 
 ### Inviting a moderator
 
-An operator is the only one who can add a moderator, apart from the first of a server or an organization. They do it at
-`/operator`, under **Invite a moderator**, and send the link to the person. The invited person opens it, and chooses their own password
+An operator adds moderators, apart from the first of a server or an organization. A primary ally can also [invite somebody for one person](#an-ally-invites-another-one).
+The operator does it at `/operator`, under **Invite a moderator**, and send the link to the person. The invited person opens it, and chooses their own password
 and [signing key](./trust-and-keys.md#moderator-signing-key). Nobody else ever knows them. The new moderator sees nobody's record until
 somebody [gives them a role](./trust-and-keys.md#assignment-rules).
 
 | Route | What it does |
 | --- | --- |
 | `POST /api/v1/operator/invitations` | Makes an invitation. `organization_id` is optional, and without it the person joins `org_default`. Returns `id`, `secret`, `expires_at` and `public_address`, the start of the link if `--public-address` is set. 409 while the server has no moderator, because the bootstrap token works only until there is one |
-| `GET /api/v1/operator/invitations` | The open ones: `id`, `created_at` and `expires_at`. No secret, and not which organization |
+| `GET /api/v1/operator/invitations` | The open ones of operators: `id`, `created_at` and `expires_at`. No secret, and not which organization |
 | `DELETE /api/v1/operator/invitations/{invitation_id}` | Takes one back. 404 if it is not open |
-| `POST /api/v1/invitations/accept` | For the invited person: `secret`, `email`, `display_name`, `password` and `signing_pk_b64`. Returns the `moderator_id` |
+| `POST /api/v1/invitations/accept` | For the invited person: `secret`, `email`, `display_name`, `password` and `signing_pk_b64`. Returns the `moderator_id`, and in `has_role` whether an ally made the invitation |
 
 **The link is `https://vigil.example.org/invitation#invitation=<secret>`.** A browser never sends what is after the `#`, so the secret is in no
 server log, proxy or referrer. The page takes it out of the address at once, keeps it only in memory and sends it in the body of one request. The server
@@ -1276,6 +1278,32 @@ The log has `MODERATOR_INVITED`, `MODERATOR_INVITATION_TAKEN_BACK` and `MODERATO
 organization sees them, and nobody in another one. `OPERATOR_REMOVED` has the number of invitations that ended with the account.
 
 **Without an operator account nobody can be invited.** Whoever has the machine makes one with [`create-operator`](#operator-accounts).
+
+#### An ally invites another one
+
+A primary ally of a person invites somebody who is to help this person too, in the console under **Other Moderators**. The link, the page, the limits and
+the 401 are the same. The difference is that accepting also gives the role, for this person and for nobody else, in the same transaction.
+
+| Route | What it does |
+| --- | --- |
+| `POST /api/v1/mod/users/{user_id}/invitations` | `role` and `invited_name`, which the ally types. Returns the same as the route for an operator. 409 while a [deletion of the record](#deleting-a-record) waits |
+| `GET /api/v1/mod/users/{user_id}/invitations` | The open ones for this person, of all their primary allies: `id`, `invited_name`, `role`, the name of the ally in `invited_by`, `created_at` and `expires_at` |
+| `DELETE /api/v1/mod/users/{user_id}/invitations/{invitation_id}` | Takes one back, and returns its `id`. 404 if it is not open |
+
+- **Only a primary ally of the person** makes, sees and takes back these. Every other role gets a 403. A primary can give [every role](./trust-and-keys.md#assignment-rules),
+  so an invitation can have every one.
+- **All of it is looked up again when the link is used.** The ally still has to be a primary of the person, their sign-in has to be on, and nobody may have
+  asked to delete the record. If one of these changes, or the ally [changes their password](#unused-codes-end-with-a-change-of-the-sign-in), the invitation is also
+  deleted, so it does not come back later.
+- **The person sees it** on their page, under **Who Helps You**: whom an ally invited, as what and until when, and then the new ally with the day on which they
+  accepted. As with [giving a role](./trust-and-keys.md#assignment-rules), nobody asks the person first.
+- **An operator does not see it.** It is not in their list, and taking it back gets the 404 of an unknown one. They do see the new account among the moderators,
+  as they see every other, and not whom it helps.
+- **It is for a new account only.** Somebody who has an account signs in and gets a role by their ID. The ally types no email address and is
+  told nothing about one. An ally who opens their own link could try addresses and see which get the 409. So all invitations of one ally together allow 20
+  attempts to create an account in a day.
+- **The log** has the same three actions, about the person, and `MODERATOR_ASSIGNED` for the role. It has the role and never the name. The name is deleted with the invitation,
+  and is in the [copy of the record](#a-copy-of-the-record) while that is open.
 
 ### Turning off a moderator's sign-in
 

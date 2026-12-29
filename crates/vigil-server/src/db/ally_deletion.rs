@@ -361,7 +361,7 @@ const KEPT: [&str; 5] = [
 
 /// What goes with the account, after it was closed. `?1` is the ally and `?2` the ID of their key. A table comes before
 /// those that it refers to.
-const GOES: [&str; 12] = [
+const GOES: [&str; 13] = [
     "UPDATE weekly_reviews SET note = NULL WHERE moderator_id = ?1 AND note IS NOT NULL AND ?2 = ?2",
     "DELETE FROM alert_retries WHERE channel_id IN (SELECT id FROM alert_channels WHERE moderator_id = ?1) AND ?2 = ?2",
     "DELETE FROM alert_channels WHERE moderator_id = ?1 AND ?2 = ?2",
@@ -373,6 +373,7 @@ const GOES: [&str; 12] = [
     "DELETE FROM key_proofs WHERE moderator_key_id = ?2 AND ?1 = ?1",
     "DELETE FROM key_check_reminders WHERE moderator_key_id = ?2 AND ?1 = ?1",
     "DELETE FROM deletion_notices WHERE moderator_id = ?1 AND ?2 = ?2",
+    "DELETE FROM moderator_invitations WHERE invited_by = ?1 AND ?2 = ?2",
     "DELETE FROM moderator_assignments WHERE moderator_id = ?1 AND ?2 = ?2",
 ];
 

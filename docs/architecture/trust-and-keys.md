@@ -162,6 +162,8 @@ Only a moderator with an acting role for a user may add or change that user's as
    acting role may.
 3. At least one moderator must keep an acting role. One whose [sign-in is turned off](./server.md#turning-off-a-moderators-sign-in) does not count.
 
+A `primary` can also give a role with [an invitation](./server.md#an-ally-invites-another-one) to somebody who has no account yet.
+
 To hand over, a `primary` makes the other moderator `primary` and then changes their own role.
 `check_assignment_change` in `crates/vigil-server/src/db.rs` applies the rules in the transaction that
 makes the change.
@@ -288,7 +290,7 @@ from the checkpoint that is being checked, or from the server at the time of the
 ## First moderator
 
 While the `moderators` table is empty, `POST /api/v1/mod/register` needs a bootstrap token in the
-`X-Bootstrap-Token` header. After that, an operator [invites](./server.md#inviting-a-moderator) everybody else. A moderator
+`X-Bootstrap-Token` header. After that, an operator or a primary ally [invites](./server.md#inviting-a-moderator) everybody else. A moderator
 cannot create an account for somebody else, because they would then know its password.
 
 The token comes from one of three places:

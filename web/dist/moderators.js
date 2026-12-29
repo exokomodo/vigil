@@ -1,6 +1,6 @@
 // Shows who is there for a person, and gives them a role.
 import { reportFailure } from "./failure-messages.js";
-import { canModeratorAct, escapeHtml, namedHtml, roleBadgeHtml, roleLabel } from "./readable.js";
+import { canModeratorAct, escapeHtml, localTime, namedHtml, roleBadgeHtml, roleLabel } from "./readable.js";
 const NO_ID = "Choose a person, and enter the ID of the moderator. It starts with mod_.";
 /** Gives a moderator a role for a person. Asks first if they have another one, because that takes something away. */
 export async function giveRole(person, moderatorId, role, assigned, page) {
@@ -33,6 +33,17 @@ export function moderatorsHtml(assigned) {
     return assigned
         .map(({ moderator_id, display_name, role }) => `<div class="card-row"><div>${namedHtml(display_name, moderator_id)}</div>${roleBadgeHtml(role)}</div>`)
         .join("");
+}
+/** Who helps the person now, and who is invited to. */
+export function ownAlliesHtml(allies, invited) {
+    if (!allies || !invited) {
+        return `<p class="muted">Unknown. Who helps you could not be loaded.</p>`;
+    }
+    const row = (name, role, text) => `<div class="card-row"><div><strong>${escapeHtml(name)}</strong><div class="muted">${escapeHtml(text)}</div></div>${roleBadgeHtml(role)}</div>`;
+    const helping = allies.map((ally) => row(ally.display_name, ally.role, `Since ${localTime(ally.since_at)}`));
+    const waiting = invited.map((one) => row(one.invited_name, one.role, `Invited by ${one.invited_by} on ${localTime(one.created_at)}, and has not accepted. The invitation ends on ${localTime(one.expires_at)}. They see nothing before they accept.`));
+    return ((helping.join("") || `<p class="muted">Nobody is assigned to you as an ally.</p>`) +
+        (waiting.length > 0 ? `<h3>Invited to Help You</h3>${waiting.join("")}` : ""));
 }
 function find(id) {
     const el = document.getElementById(id);

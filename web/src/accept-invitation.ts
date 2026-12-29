@@ -27,12 +27,18 @@ export interface InvitationPage {
   failed: (err: unknown) => void;
 }
 
-/** Creates the account and returns the ID of the new moderator, or null if there is none. */
+/** The new account. `has_role` says whether an ally made the invitation, so that the account can help somebody already. */
+export interface AcceptedInvitation {
+  moderator_id: string;
+  has_role: boolean;
+}
+
+/** Creates the account and returns it, or null if there is none. */
 export async function acceptInvitation(
   secret: string,
   entered: NewAccount,
   page: InvitationPage
-): Promise<string | null> {
+): Promise<AcceptedInvitation | null> {
   const account = trimmed(entered);
   const problem = problemWith(account);
   if (problem !== null) {
@@ -40,12 +46,12 @@ export async function acceptInvitation(
     return null;
   }
   try {
-    const { moderator_id } = await page.request<{ moderator_id: string }>("/api/v1/invitations/accept", {
+    const accepted = await page.request<AcceptedInvitation>("/api/v1/invitations/accept", {
       method: "POST",
       body: JSON.stringify({ secret, ...registration(account) }),
     });
     page.setStatus("Your account is ready");
-    return moderator_id;
+    return accepted;
   } catch (err) {
     page.failed(err);
     page.setStatus(reportFailure("accept_invitation", err), true);

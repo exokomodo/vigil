@@ -85,7 +85,41 @@ pub struct ModeratorViews {
     pub days_viewed: u64,
 }
 
+/// Somebody who helps a user, as the user sees them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AllyOfUser {
+    /// The moderator's display name.
+    pub display_name: String,
+    /// What they are for the user now.
+    pub role: String,
+    /// When they got their first role for the user (Unix seconds).
+    pub since_at: u64,
+}
+
 impl Database {
+    /// Everybody who has a role for `user_id`, in the order in which they came.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_allies_of(&self, user_id: &str) -> Result<Vec<AllyOfUser>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT m.display_name, a.role, a.created_at
+               FROM moderator_assignments a JOIN moderators m ON m.id = a.moderator_id
+              WHERE a.user_id = ?1 ORDER BY a.created_at, m.id",
+        )?;
+        let rows = stmt.query_map([user_id], |r| {
+            Ok(AllyOfUser {
+                display_name: r.get(0)?,
+                role: r.get(1)?,
+                since_at: from_i64(r.get(2)?),
+            })
+        })?;
+        rows.collect::<Result<_, _>>().map_err(DbError::from)
+    }
+
     /// Record that a moderator sees `kind` of `user_id`'s record, or of every assigned user's when it is
     /// `None`. The first view of a day also writes `RECORD_VIEWED` to the audit log.
     ///

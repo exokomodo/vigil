@@ -18,7 +18,7 @@ const FEWEST_CHARACTERS = 15;
 
 // The server ends them in the same step as it stores the password.
 const UNUSED_CODES =
-  "Sign-in codes and codes to set up a device that you made and nobody used no longer work, so make new ones";
+  "Invitations, sign-in codes and codes to set up a device that you made and nobody used no longer work, so make new ones";
 
 // Only a signature or a recovery code is ever sent. Anything else could be the signing key itself.
 export function readProof(typed: string): Proof {

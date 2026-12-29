@@ -7,7 +7,9 @@ use rusqlite::Connection;
 use serde_json::json;
 use uuid::Uuid;
 use vigil_core::{OfflineSecret, ServerKeypair};
-use vigil_server::db::{Database, DbError, ModeratorInvitation, NewDevice, SCHEMA_VERSION};
+use vigil_server::db::{
+    Database, DbError, ModeratorInvitation, NewDevice, SCHEMA_VERSION, sha256_hex,
+};
 use vigil_server::generate_master_key;
 
 const T0: u64 = 1_797_600_000;
@@ -648,4 +650,53 @@ fn a_database_from_version_13_gains_invitations_and_keeps_its_accounts() {
     conn.pragma_update(None, "foreign_keys", true)
         .expect("foreign keys");
     assert!(conn.execute("DELETE FROM operators", []).is_err());
+}
+
+#[test]
+fn an_open_invitation_from_version_14_still_works_and_leads_to_nobody() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    old_database(&path, key);
+    drop(Database::open(&path, key).expect("to the current version"));
+    let conn = Connection::open(&path).expect("open");
+    let columns = |conn: &Connection| -> Vec<String> {
+        conn.prepare("SELECT name FROM pragma_table_info('moderator_invitations') ORDER BY name")
+            .expect("prepare")
+            .query_map([], |r| r.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("columns")
+    };
+    let current = columns(&conn);
+    conn.execute_batch(
+        "DROP TABLE moderator_invitations;
+         CREATE TABLE moderator_invitations (
+             id               TEXT PRIMARY KEY,
+             token_hash       TEXT NOT NULL UNIQUE,
+             organization_id  TEXT NOT NULL REFERENCES organizations(id),
+             operator_id      TEXT REFERENCES operators(id),
+             created_at       INTEGER NOT NULL,
+             expires_at       INTEGER NOT NULL
+         );
+         INSERT INTO operators (id, name, password_hash, created_at) VALUES ('opr_1', 'robin', 'hash', 1);
+         PRAGMA user_version = 14;",
+    )
+    .expect("version 14");
+    let secret = "secret";
+    conn.execute(
+        "INSERT INTO moderator_invitations VALUES ('inv_1', ?1, 'org_default', 'opr_1', 1, 2)",
+        [sha256_hex(secret.as_bytes())],
+    )
+    .expect("invitation");
+    drop(conn);
+
+    let db = Database::open(&path, key).expect("upgrade");
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    assert_eq!(columns(&conn), current);
+    assert_eq!(db.open_moderator_invitations(2).expect("open").len(), 1);
+    let used = db.in_transaction(|tx| tx.use_moderator_invitation(secret, 2));
+    let used = used.expect("db").expect("open");
+    assert_eq!((used.id.as_str(), used.role), ("inv_1", None));
 }
