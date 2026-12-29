@@ -198,12 +198,11 @@ impl Harness {
             .await
     }
 
-    async fn remove_goal(&self, id: &str) -> StatusCode {
+    async fn remove_goal(&self, id: &str) -> (StatusCode, Value) {
         let session = self.session(SAM);
         let path = format!("user/usr_sam/goals/{id}");
         self.call(Some(&session), Method::DELETE, &path, &Value::Null)
             .await
-            .0
     }
 
     fn count(&self, table: &str) -> i64 {
@@ -442,8 +441,10 @@ async fn a_goal_can_be_changed_and_a_wrong_one_is_refused() {
         );
     }
     let id = first["id"].as_str().expect("id");
-    assert_eq!(h.remove_goal(id).await, StatusCode::NO_CONTENT);
-    assert_eq!(h.remove_goal(id).await, StatusCode::NOT_FOUND);
+    // The console reads every answer as JSON, so an empty one would look like a failure there.
+    let removed = (StatusCode::OK, json!({ "removed": true }));
+    assert_eq!(h.remove_goal(id).await, removed);
+    assert_eq!(h.remove_goal(id).await.0, StatusCode::NOT_FOUND);
     assert_eq!(h.trends().await["goals"], json!([]));
 }
 
@@ -494,7 +495,7 @@ async fn a_hold_keeps_a_goal_that_was_changed_or_removed() {
     h.set_goal("social", 40).await;
     // The same minutes again change nothing.
     h.set_goal("social", 40).await;
-    assert_eq!(h.remove_goal(id).await, StatusCode::NO_CONTENT);
+    assert_eq!(h.remove_goal(id).await.0, StatusCode::OK);
     assert_eq!(h.count("habit_goals"), 0);
     let kept: Vec<i64> = h
         .sql()
