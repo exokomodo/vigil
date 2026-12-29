@@ -254,6 +254,10 @@ step "Set up Vigil"
 # As the user would in the settings, which this phone does not have.
 adb shell appops set com.exokomodo.vigil android:get_usage_stats allow
 adb shell dpm set-device-owner com.exokomodo.vigil/.VigilDeviceAdminReceiver >/dev/null
+# `dpm` does not wait for the app to hear of it, and `am instrument` below stops the app first. If it is stopped too early,
+# its report is lost.
+app_stored_a_report() { adb shell run-as com.exokomodo.vigil grep -rqF "'no moderator key is pinned'" .; }
+wait_for "the app reports that it has no key yet, so it sets no locks" 60 app_stored_a_report
 enrollment=$(api mod/enrollment-tokens -d "$(jq -n --arg u "${user}" '{user_id: $u}')" | jq -r .enrollment_token)
 # The settings are those of a real QR code. Nothing is downloaded from its address.
 vigilctl android-qr --apk-url https://example.com/vigil.apk --apk-checksum "$(openssl rand 32 | basenc --base64url | tr -d =)" \
