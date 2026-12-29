@@ -94,6 +94,8 @@ pub struct AllyOfUser {
     pub role: String,
     /// When they got their first role for the user (Unix seconds).
     pub since_at: u64,
+    /// Whether the user invited them, and no primary ally has approved them yet.
+    pub awaits_approval: bool,
 }
 
 impl Database {
@@ -106,7 +108,9 @@ impl Database {
     pub fn list_allies_of(&self, user_id: &str) -> Result<Vec<AllyOfUser>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
-            "SELECT m.display_name, a.role, a.created_at
+            "SELECT m.display_name, a.role, a.created_at,
+                    EXISTS (SELECT 1 FROM unapproved_allies n
+                             WHERE n.moderator_id = a.moderator_id AND n.user_id = a.user_id)
                FROM moderator_assignments a JOIN moderators m ON m.id = a.moderator_id
               WHERE a.user_id = ?1 ORDER BY a.created_at, m.id",
         )?;
@@ -115,6 +119,7 @@ impl Database {
                 display_name: r.get(0)?,
                 role: r.get(1)?,
                 since_at: from_i64(r.get(2)?),
+                awaits_approval: r.get(3)?,
             })
         })?;
         rows.collect::<Result<_, _>>().map_err(DbError::from)

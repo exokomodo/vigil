@@ -1,4 +1,4 @@
-//! Invitations to an account as a moderator (#39). An operator makes one here, and a primary ally with
+//! Invitations to an account as a moderator (#39). An operator makes one here, and a primary ally or a person with
 //! [`ally_invitations`](crate::ally_invitations). The invited person chooses their own password and signing key, so that nobody
 //! else ever knows them. Whoever an operator invited helps nobody until somebody gives them a role.
 //!
@@ -19,7 +19,9 @@ use crate::AppState;
 use crate::api::{
     ApiError, MAX_NAME_CHARS, extract_bearer_token, generate_random_token, refuse_binary_data,
 };
-use crate::db::{DEFAULT_ORGANIZATION, DbError, ModeratorInvitation, ModeratorRecord};
+use crate::db::{
+    DEFAULT_ORGANIZATION, DbError, InvitedRole, Inviter, ModeratorInvitation, ModeratorRecord,
+};
 use crate::login::{SIGN_IN_LIMIT, check_new_password};
 use crate::operators::authenticate_operator;
 use crate::rate_limit::RateLimit;
@@ -28,9 +30,9 @@ use crate::refusals::Refusal;
 /// How long an invitation works (7 days).
 pub(crate) const INVITATION_TTL_SECS: u64 = 7 * 86_400;
 
-/// How often somebody can try to create an account with the invitations of one ally, all links together. Whoever holds a link
-/// learns whether an email address can be used, and an ally can make themselves many links.
-const TRIES_PER_ALLY: RateLimit = RateLimit {
+/// How often somebody can try to create an account with the invitations of one ally or person, all links together. Whoever holds
+/// a link learns whether an email address can be used, and an ally or a person can make themselves many links.
+const TRIES_PER_INVITER: RateLimit = RateLimit {
     max_requests: 20,
     window_secs: 86_400,
 };
@@ -205,8 +207,10 @@ struct AcceptReq {
 struct AcceptedResp {
     /// What the new moderator tells whoever gives them a role.
     moderator_id: String,
-    /// Whether the account can help somebody already, because an ally made the invitation.
+    /// Whether the account can help somebody already, because an ally made the invitation or a person did.
     has_role: bool,
+    /// Whether it can only watch until a primary ally approves it, because the person made the invitation themselves.
+    awaits_approval: bool,
 }
 
 /// The one answer to a secret that is unknown, used, taken back or expired, or whose ally may not invite any more, so that
@@ -245,17 +249,8 @@ async fn accept(
     check_new_password(&req.password, &email).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let public_key = ModeratorPublicKey::from_base64url(&req.signing_pk_b64)
         .map_err(|e| ApiError::BadRequest(format!("invalid moderator Ed25519 public key: {e}")))?;
-    if let Some(invited) = &terms.role
-        && !state.rate_limiter.allow(
-            "invitations_of_ally",
-            &invited.invited_by,
-            TRIES_PER_ALLY,
-            now,
-        )
-    {
-        return Err(ApiError::TooManyRequests(
-            "too many attempts with invitations of this ally; try again tomorrow".to_owned(),
-        ));
+    if let Some(invited) = &terms.role {
+        limit_tries(&state, invited, now)?;
     }
     let password_hash = state.password_checker.hash_new(req.password).await?;
 
@@ -293,9 +288,13 @@ async fn accept(
         )?;
         if let Some(invited) = &invitation.role {
             tx.give_invited_role(&moderator.id, invited, now)?;
+            let (actor_type, actor_id) = match &invited.invited_by {
+                Inviter::Ally(ally) => ("moderator", ally),
+                Inviter::Person => ("user", &invited.user_id),
+            };
             tx.append_audit_log(
-                "moderator",
-                &invited.invited_by,
+                actor_type,
+                actor_id,
                 "MODERATOR_ASSIGNED",
                 Some(&invited.user_id),
                 &serde_json::json!({ "moderator_id": moderator.id, "role": invited.role }),
@@ -320,8 +319,28 @@ async fn accept(
     let accepted = AcceptedResp {
         moderator_id,
         has_role: terms.role.is_some(),
+        awaits_approval: terms
+            .role
+            .is_some_and(|invited| invited.invited_by == Inviter::Person),
     };
     Ok((StatusCode::CREATED, Json(accepted)))
+}
+
+fn limit_tries(state: &AppState, invited: &InvitedRole, now: u64) -> Result<(), ApiError> {
+    let (action, sender) = match &invited.invited_by {
+        Inviter::Ally(ally) => ("invitations_of_ally", ally),
+        Inviter::Person => ("invitations_of_person", &invited.user_id),
+    };
+    if state
+        .rate_limiter
+        .allow(action, sender, TRIES_PER_INVITER, now)
+    {
+        return Ok(());
+    }
+    Err(ApiError::TooManyRequests(
+        "too many attempts with invitations from whoever sent this one; try again tomorrow"
+            .to_owned(),
+    ))
 }
 
 fn checked_email(typed: &str) -> Result<String, ApiError> {

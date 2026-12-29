@@ -263,6 +263,9 @@ fn with_ids(route: &str) -> String {
 
 /// Bodies that the routes of users accept, so that the session is what they refuse.
 fn body_for(route: &str) -> Value {
+    if route == "/api/v1/user/{user_id}/invitations" {
+        return json!({ "invited_name": "Kim" });
+    }
     match route.rsplit('/').next().expect("last part") {
         "check-ins" => json!({ "mood": "struggled", "note": "hello" }),
         "access-requests" | "requests" => json!({

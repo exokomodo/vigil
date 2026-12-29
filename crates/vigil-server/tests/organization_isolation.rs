@@ -16,7 +16,7 @@ use vigil_core::{DeviceKeypair, ModeratorKeypair, OfflineSecret, PolicyBundle, S
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{
     AccessRequestRecord, AlertChannelRecord, AllyInvitation, DEFAULT_ORGANIZATION, Database,
-    DbError, NewDevice, PolicyRecord, QuorumRequestRecord,
+    DbError, Inviter, NewDevice, PolicyRecord, QuorumRequestRecord,
 };
 use vigil_server::holds::{Hold, HoldKind, HoldSetter, PRECAUTION_SECS};
 use vigil_server::notify::AlertDispatcher;
@@ -90,7 +90,7 @@ fn seed_invitation(db: &Database, side: &Side) {
         let invitation = AllyInvitation {
             id: id_of(side, "inv"),
             user_id: side.user.clone(),
-            invited_by: side.moderator.to_owned(),
+            invited_by: Inviter::Ally(side.moderator.to_owned()),
             invited_name: "Kim".to_owned(),
             role: "viewer".to_owned(),
             created_at: T0,

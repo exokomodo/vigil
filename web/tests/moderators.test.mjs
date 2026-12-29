@@ -2,10 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { HttpError } from "../dist/failure-messages.js";
-import { giveRole, moderatorsHtml, ownAlliesHtml } from "../dist/moderators.js";
+import { giveRole, moderatorsHtml, ownAlliesHtml, waitingAlliesHtml } from "../dist/moderators.js";
 
 const SAM = { id: "usr_sam", display_name: "Sam", role: "primary" };
-const KIM = { moderator_id: "mod_kim", display_name: "Kim", role: "backup" };
+const KIM = { moderator_id: "mod_kim", display_name: "Kim", role: "backup", awaits_approval: false };
+const NEW = { moderator_id: "mod_new", display_name: "Robin", role: "viewer", awaits_approval: true };
 
 function page({ answer, confirm = true } = {}) {
   const seen = { calls: [], said: [], asked: [], reloads: [] };
@@ -82,4 +83,43 @@ test("a person who has nobody is told so, and an unknown list is not an empty on
   assert.match(ownAlliesHtml([], []), /Nobody is assigned/);
   assert.match(ownAlliesHtml(undefined, []), /Unknown/);
   assert.match(ownAlliesHtml([], undefined), /Unknown/);
+});
+
+test("approving somebody whom the person invited always asks, also for the role that they have", async () => {
+  for (const [role, words] of [
+    ["backup", /Sam invited Robin themselves.*sign releases.*another email address/s],
+    ["viewer", /Sam invited Robin themselves.*keeps watching.*another email address/s],
+  ]) {
+    const p = page({ confirm: false });
+    assert.ok(!(await giveRole(SAM, "mod_new", role, [NEW], p)));
+    assert.deepEqual(p.calls, []);
+    assert.match(p.asked[0], words);
+  }
+});
+
+test("only a primary ally gets the button to approve, and nobody is shown as an ally who can act", () => {
+  const ally = { ...NEW, display_name: "<i>Robin</i>" };
+  const primary = moderatorsHtml([KIM, ally], true);
+  assert.match(primary, /data-approve="mod_new"/);
+  assert.ok(!primary.includes('data-approve="mod_kim"') && !primary.includes("<i>"));
+  const other = moderatorsHtml([ally]);
+  assert.match(other, /Waits for approval/);
+  assert.ok(!other.includes("data-approve"));
+});
+
+test("the dashboard says who waits, and to whom it matters", () => {
+  const user = { display_name: "<b>Sam</b>", role: "primary", awaits_approval: false, others_await_approval: 0 };
+  assert.equal(waitingAlliesHtml([user]), "");
+  assert.match(waitingAlliesHtml([{ ...user, others_await_approval: 1 }]), /&lt;b&gt;Sam.*somebody who waits.*choose a role/s);
+  assert.match(waitingAlliesHtml([{ ...user, role: "backup", others_await_approval: 2 }]), /2 people who wait.*Only a primary/s);
+  assert.match(waitingAlliesHtml([{ ...user, role: "viewer", awaits_approval: true }]), /only watch.*approve you/s);
+});
+
+test("a person takes back only what they made, and sees who waits for approval", () => {
+  const invited = { id: "inv_1", invited_name: '"Lee"', role: "viewer", created_at: 1_797_600_000, expires_at: 1_798_204_800 };
+  const own = ownAlliesHtml([], [{ ...invited, invited_by: null }]);
+  assert.match(own, /Invited by you.*data-own-invitation="inv_1" data-invited-name="&quot;Lee&quot;"/s);
+  assert.ok(!ownAlliesHtml([], [{ ...invited, invited_by: "Kim" }]).includes("data-own-invitation"));
+  const waiting = ownAlliesHtml([{ display_name: "Robin", role: "viewer", since_at: 1, awaits_approval: true }], []);
+  assert.match(waiting, /change nothing until a primary ally approves.*Waits for approval/s);
 });

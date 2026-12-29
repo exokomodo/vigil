@@ -23,8 +23,8 @@ import { type LastBackup, lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { type Organization, setupOrganization } from "./organization.js";
 import { setupFirstAccount } from "./first-account.js";
-import { type InvitedAlly, type OwnAlly, ownAlliesHtml, setupModerators } from "./moderators.js";
-import { setupAllyInvitations } from "./ally-invitations.js";
+import { type InvitedAlly, type OwnAlly, ownAlliesHtml, setupModerators, waitingAlliesHtml } from "./moderators.js";
+import { setupAllyInvitations, setupOwnInvitations } from "./ally-invitations.js";
 import { setupPauseDevice } from "./pause-device.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
 import { setupPasswords } from "./password.js";
@@ -111,6 +111,7 @@ import { type WeeklyTimeUse, timeUseNotesHtml, timeUseTableHtml } from "./time-u
 import { setupTrends } from "./trends.js";
 import { setupModeratorReviews, setupUserReviews } from "./weekly-reviews.js";
 
+// `awaits_approval`: the person invited this moderator, and no primary ally has approved them yet.
 interface UserSummaryItem {
   id: string;
   display_name: string;
@@ -118,6 +119,8 @@ interface UserSummaryItem {
   status: string;
   created_at: number;
   role: string;
+  awaits_approval: boolean;
+  others_await_approval: number;
 }
 
 interface DeviceSummary {
@@ -512,6 +515,7 @@ const askConsole: AskConsole = {
 };
 const askAccess = setupAskAccess(askConsole);
 const askAppTime = setupAskAppTime(askConsole);
+const ownInvitations = setupOwnInvitations({ ...askConsole, confirm: answerConsole.confirm });
 
 const organization = setupOrganization({
   box: byId<HTMLDivElement>("mod-organization"),
@@ -588,6 +592,7 @@ async function loadDashboard(notice?: string): Promise<void> {
       (id) => userNames.get(id) ?? id,
       deviceLabels(data.devices)
     );
+    byId<HTMLDivElement>("allies-awaiting").innerHTML = waitingAlliesHtml(users);
     populateModeratorUsers(users, data.digests ?? []);
     syncOfflineRoleControls(users);
     renderDevices(
@@ -1528,6 +1533,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
   void ownTrends.show(summary.user_id, label);
   void ownSuggestions.show(summary.user_id, summary.entries_deleted);
   byId<HTMLDivElement>("user-allies").innerHTML = ownAlliesHtml(summary.allies, summary.ally_invitations);
+  ownInvitations.show(summary.user_id);
   renderModeratorViews(summary.moderator_views);
   renderKeyHolders("user", summary.key_checks, KEY_HOLDERS_UNKNOWN, summary.devices);
   renderSignInChanges("user", summary.moderator_sign_in_changes);
@@ -1594,6 +1600,8 @@ function renderUserUnavailable(): void {
   userLeavingAllies.showUnavailable();
   ownTrends.showUnavailable();
   ownSuggestions.showUnavailable();
+  byId<HTMLDivElement>("user-allies").innerHTML = ownAlliesHtml(undefined, undefined);
+  ownInvitations.showUnavailable();
   renderModeratorViews(undefined);
   renderKeyHolders("user", undefined, KEY_HOLDERS_UNKNOWN);
   renderSignInChanges("user", undefined);
@@ -1962,6 +1970,7 @@ window.addEventListener("DOMContentLoaded", () => {
     () => void handleCreateLoginCode()
   );
   onSubmit(byId<HTMLFormElement>("user-portal-form"), handleUserSummary);
+  onSubmit(ownInvitations.form, ownInvitations.submitInvitation);
   onSubmit(ownTrends.form, ownTrends.submit);
   onSubmit(ownHolds.setForm, ownHolds.set);
   onSubmit(ownHolds.openForm, ownHolds.open);

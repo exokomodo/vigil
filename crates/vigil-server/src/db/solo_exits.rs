@@ -434,7 +434,7 @@ impl WriteTransaction<'_> {
     }
 
     /// Store for every enabled channel of every ally of the user, in any role, that it lacks `alert`. Returns how many
-    /// allies have such a channel.
+    /// allies have such a channel, without those whom the user invited and nobody approved.
     pub(crate) fn queue_for_every_ally(&self, alert: &AlertMessage) -> Result<u32, DbError> {
         let channels = self.ally_channels(&alert.user_id)?;
         for (channel_id, _) in &channels {
@@ -442,7 +442,11 @@ impl WriteTransaction<'_> {
         }
         let mut allies: Vec<String> = channels.into_iter().map(|(_, ally)| ally).collect();
         allies.dedup();
-        Ok(u32::try_from(allies.len()).unwrap_or(u32::MAX))
+        let mut told = 0;
+        for ally in allies {
+            told += u32::from(!self.awaits_approval(&ally, &alert.user_id)?);
+        }
+        Ok(told)
     }
 
     /// Every enabled channel of every ally of `user_id`, in any role, with the ID of the ally.

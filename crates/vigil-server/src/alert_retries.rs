@@ -26,7 +26,7 @@ use crate::solo_exit_alerts::EXIT_KINDS;
 
 /// The kinds that are sent again. Others either come again by themselves, are about something that a device
 /// reported, or only wait for somebody in the console.
-pub const RETRIED_KINDS: [AlertKind; 18] = [
+pub const RETRIED_KINDS: [AlertKind; 19] = [
     AlertKind::Event(TamperEventKind::CriticalDeadman),
     AlertKind::Event(TamperEventKind::GatewayWitnessMissing),
     AlertKind::Event(TamperEventKind::MdmProfileRemoved),
@@ -37,6 +37,7 @@ pub const RETRIED_KINDS: [AlertKind; 18] = [
     AlertKind::Notice(NoticeKind::KeyHolderChangeRequested),
     AlertKind::Notice(NoticeKind::ReleaseKeysChanged),
     AlertKind::Notice(NoticeKind::DeviceEnrolled),
+    AlertKind::Notice(NoticeKind::AllyAwaitsApproval),
     AlertKind::Notice(NoticeKind::RulesLoosened),
     AlertKind::Notice(NoticeKind::RulesMayBeLoosened),
     AlertKind::Notice(NoticeKind::AskedToGetInTouch),
@@ -278,7 +279,7 @@ fn is_still_right(
     }
 }
 
-/// The alert as it is sent again. One about the deletion of a record always has its whole text. The others have the same kind, severity and time, without the details that were in it. One about
+/// The alert as it is sent again. One about the deletion of a record or a new ally always has its whole text. The others have the same kind, severity and time, without the details that were in it. One about
 /// several silent devices still names each.
 fn late_alert(
     db: &Database,
@@ -293,6 +294,9 @@ fn late_alert(
     };
     if let Some(alert) = about_deletion {
         return Ok(alert.message(&due.user_id, due.raised_at));
+    }
+    if kind == AlertKind::Notice(NoticeKind::AllyAwaitsApproval) {
+        return Ok(stored_alert(due, kind, &AlertDetails::AllyAwaitsApproval));
     }
     let silence = kind == AlertKind::Event(TamperEventKind::CriticalDeadman);
     let details = if silence && due.device_id == SEVERAL_DEVICES {

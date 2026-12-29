@@ -743,6 +743,10 @@ fn fill(server: &Server, person: &str, number: i64) -> Vec<String> {
                 _ if table == "record_holds" && name == "set_by" => {
                     Sql::Text("operator".to_owned())
                 }
+                // The account of somebody else, which stays without the person.
+                _ if table == "unapproved_allies" && name == "moderator_id" => {
+                    Sql::Text(format!("mod_waits_{number}"))
+                }
                 _ if name == "organization_id" => Sql::Text(DEFAULT_ORGANIZATION.to_owned()),
                 (Some(start), _) => Sql::Text(format!("{start}_{person}")),
                 (None, _) if name == "id" => Sql::Text(format!("{own_id}_{person}")),
@@ -890,6 +894,8 @@ fn everything_about_the_person_goes_and_nothing_about_anybody_else() {
             .map(|(table, rows)| (table.to_owned(), rows))
             .into()
     );
+    let waits = "moderator_id = 'mod_waits_1001' AND user_id IS NULL";
+    assert_eq!(server.count("unapproved_allies", waits), 1);
     assert_eq!(server.count("gap_journals", "gap_id = 1001"), 0);
     assert_eq!(server.count("gap_journals", "gap_id = 2002"), 1);
 

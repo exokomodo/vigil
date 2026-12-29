@@ -239,7 +239,10 @@ async fn mod_solo_exits(
             .filter_map(Result::transpose)
             .collect::<Result<_, DbError>>()
     })?;
-    let allies = state.db.assigned_keys(&user_id)?;
+    // Whoever may not say that they have seen an exit is not somebody who has yet to say it.
+    let unapproved = state.db.unapproved_allies_of(&user_id)?;
+    let mut allies = state.db.assigned_keys(&user_id)?;
+    allies.retain(|ally| !unapproved.contains(&ally.assignment.moderator_id));
     record_view(&state, &moderator.id, Some(&user_id), RecordKind::Devices)?;
     Ok(Json(SoloExitsResp {
         allies: allies

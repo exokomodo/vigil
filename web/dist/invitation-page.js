@@ -72,7 +72,8 @@ async function submit() {
     form.hidden = true;
     byId("invitation-moderator").textContent = accepted.moderator_id;
     byId("invitation-no-role").hidden = accepted.has_role;
-    byId("invitation-has-role").hidden = !accepted.has_role;
+    byId("invitation-has-role").hidden = !accepted.has_role || accepted.awaits_approval;
+    byId("invitation-awaits-approval").hidden = !accepted.awaits_approval;
     done.hidden = false;
 }
 let sending = false;

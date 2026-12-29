@@ -242,6 +242,13 @@ async fn an_invited_ally_gets_an_account_with_that_role_for_that_person_only() {
         let (status, answer) = h.call(Method::POST, ACCEPT, None, &new).await;
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(answer["has_role"], true);
+        assert_eq!(answer["awaits_approval"], false);
+        assert!(
+            !h.state
+                .db
+                .is_unapproved_account(answer["moderator_id"].as_str().expect("id"))
+                .expect("db")
+        );
         let moderator = answer["moderator_id"].as_str().expect("id").to_owned();
         let db = &h.state.db;
         let assignment = db.get_moderator_assignment(&moderator, SAM).expect("db");
@@ -521,7 +528,9 @@ async fn the_person_sees_who_is_invited_and_who_came() {
     let allies = summary["allies"].as_array().expect("allies");
     assert_eq!(
         allies.last(),
-        Some(&json!({ "display_name": "Kim", "role": "viewer", "since_at": T0 + DAY }))
+        Some(
+            &json!({ "display_name": "Kim", "role": "viewer", "since_at": T0 + DAY, "awaits_approval": false })
+        )
     );
 }
 

@@ -83,6 +83,8 @@ fn console_assigned_user_matches_the_dashboard_response() {
         status: "active".to_owned(),
         created_at: 1_797_600_000,
         role: "viewer".to_owned(),
+        awaits_approval: true,
+        others_await_approval: 1,
     };
     let Value::Object(fields) = serde_json::to_value(&sample).expect("serialize user") else {
         panic!("assigned user is not a JSON object");

@@ -184,9 +184,9 @@ impl From<DbError> for ApiError {
             DbError::InvalidUsagePeriod => Self::BadRequest(err.to_string()),
             DbError::IssuerMayNotAct => Self::Forbidden(err.to_string()),
             DbError::AssignmentRefused(refusal) => match refusal {
-                AssignmentRefusal::PrimaryRole | AssignmentRefusal::GrantPrimary => {
-                    Self::Forbidden(refusal.to_string())
-                }
+                AssignmentRefusal::PrimaryRole
+                | AssignmentRefusal::GrantPrimary
+                | AssignmentRefusal::ApproveAlly => Self::Forbidden(refusal.to_string()),
                 AssignmentRefusal::LastActing => Self::Conflict(refusal.to_string()),
             },
             other => Self::Internal(other.to_string()),
@@ -845,6 +845,7 @@ async fn mod_create_user(
     Json(req): Json<CreateUserReq>,
 ) -> Result<(StatusCode, Json<UserRecord>), ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
+    ensure_approved(&state, &moderator.id)?;
     let display_name = req.display_name.trim();
     if display_name.is_empty() || display_name.chars().count() > MAX_NAME_CHARS {
         return Err(ApiError::BadRequest(format!(
@@ -2131,7 +2132,7 @@ struct UserSummaryResp {
     recent_check_ins: Vec<CheckInRecord>,
     /// Everybody who helps the user now.
     allies: Vec<AllyOfUser>,
-    /// Whom a primary ally invited to help the user, and who has not accepted yet.
+    /// Whom a primary ally or the user invited to help the user, and who has not accepted yet.
     ally_invitations: Vec<AllyInvitationItem>,
     moderator_views: Vec<ModeratorViews>,
     /// Latest changes to how the user's moderators sign in.
@@ -3876,6 +3877,19 @@ pub(crate) fn moderator_may_act(
 ) -> Result<bool, ApiError> {
     let assignment = state.db.get_moderator_assignment(moderator_id, user_id)?;
     Ok(assignment.is_some_and(|a| is_acting_role(&a.role)))
+}
+
+/// The answer to an ally whom the person invited themselves, and whom no primary ally has approved.
+pub(crate) const NOT_APPROVED: &str =
+    "you can only watch until a primary ally of the person who invited you approves you";
+
+/// Refuse an account that a person invited themselves and that no primary ally has approved. For what a moderator may do without
+/// a role for anybody, which [`ensure_moderator_signing_role`] does not see. The person could have made the account themselves.
+pub(crate) fn ensure_approved(state: &AppState, moderator_id: &str) -> Result<(), ApiError> {
+    if state.db.is_unapproved_account(moderator_id)? {
+        return Err(ApiError::Forbidden(NOT_APPROVED.to_owned()));
+    }
+    Ok(())
 }
 
 /// Require an assignment to `user_id` whose role may act for that user, as [`is_acting_role`]

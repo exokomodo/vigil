@@ -13,7 +13,8 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::api::{
-    ApiError, MAX_NAME_CHARS, authenticate_moderator, generate_random_token, refuse_binary_data,
+    ApiError, MAX_NAME_CHARS, authenticate_moderator, ensure_approved, generate_random_token,
+    refuse_binary_data,
 };
 use crate::db::OrganizationRecord;
 use crate::operators::authenticate_operator;
@@ -118,6 +119,7 @@ async fn rename(
     Json(req): Json<OrganizationNameReq>,
 ) -> Result<Json<OrganizationRecord>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
+    ensure_approved(&state, &moderator.id)?;
     let name = req.checked()?;
     let now = state.clock.now_unix_ts();
     state.db.in_transaction(|tx| {

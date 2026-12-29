@@ -195,8 +195,9 @@ async fn an_invited_person_chooses_everything_themselves_and_helps_nobody_yet() 
     let new = account(&secret);
     let (status, answer) = h.accept(&new).await;
     assert_eq!(status, StatusCode::CREATED);
-    // The answer has the ID, that there is no role yet, and nothing else.
-    assert_eq!(answer.as_object().expect("object").len(), 2);
+    // The answer has the ID, that there is no role yet and nothing to approve, and nothing else.
+    assert_eq!(answer.as_object().expect("object").len(), 3);
+    assert_eq!(answer["awaits_approval"], false);
     assert_eq!(answer["has_role"], false);
     let moderator_id = answer["moderator_id"].as_str().expect("id");
     let stored = h.state.db.get_moderator_by_id(moderator_id).expect("db");

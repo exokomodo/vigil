@@ -27,10 +27,14 @@ export interface InvitationPage {
   failed: (err: unknown) => void;
 }
 
-/** The new account. `has_role` says whether an ally made the invitation, so that the account can help somebody already. */
+/**
+ * The new account. `has_role` says whether an ally or a person made the invitation, so that the account can help somebody
+ * already. `awaits_approval` says that it can only watch, because the person invited them.
+ */
 export interface AcceptedInvitation {
   moderator_id: string;
   has_role: boolean;
+  awaits_approval: boolean;
 }
 
 /** Creates the account and returns it, or null if there is none. */

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { inviteAlly, takeBackAlly } from "../dist/ally-invitations.js";
+import { inviteAlly, inviteForMyself, takeBackAlly } from "../dist/ally-invitations.js";
 import { HttpError } from "../dist/failure-messages.js";
 
 const SAM = { id: "usr_sam", display_name: "Sam", role: "primary" };
@@ -74,4 +74,35 @@ test("one that is not open any more is not said to be taken back", async (t) => 
   assert.equal(await takeBackAlly("usr_sam", OPEN, p), false);
   assert.match(p.said[0][0], /not taken back/);
   assert.ok(p.said[0][1]);
+});
+
+test("a person invites for themselves, and chooses no role", async () => {
+  const p = page();
+  assert.deepEqual(await inviteForMyself("usr_sam", " Kim ", p), MADE);
+  assert.deepEqual(p.calls, [["POST", "/api/v1/user/usr_sam/invitations", '{"invited_name":"Kim"}']]);
+});
+
+test("a person who is not signed in or names nobody sends nothing", async () => {
+  for (const [user, name] of [
+    [null, "Kim"],
+    ["usr_sam", " "],
+  ]) {
+    const p = page();
+    assert.equal(await inviteForMyself(user, name, p), null);
+    assert.deepEqual(p.calls, []);
+    assert.ok(p.said[0][1]);
+  }
+});
+
+test("a person whose invitation is refused hears what can be the reason", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const p = page({ error: new HttpError(409, "") });
+  assert.equal(await inviteForMyself("usr_sam", "Kim", p), null);
+  assert.match(p.said[0][0], /wait for approval already.*no primary ally/s);
+});
+
+test("a person takes back their own through their own route", async () => {
+  const p = page();
+  assert.equal(await takeBackAlly("usr_sam", OPEN, p, true), true);
+  assert.deepEqual(p.calls, [["DELETE", "/api/v1/user/usr_sam/invitations/inv_1", undefined]]);
 });

@@ -22,8 +22,8 @@ import { lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { setupOrganization } from "./organization.js";
 import { setupFirstAccount } from "./first-account.js";
-import { ownAlliesHtml, setupModerators } from "./moderators.js";
-import { setupAllyInvitations } from "./ally-invitations.js";
+import { ownAlliesHtml, setupModerators, waitingAlliesHtml } from "./moderators.js";
+import { setupAllyInvitations, setupOwnInvitations } from "./ally-invitations.js";
 import { setupPauseDevice } from "./pause-device.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { setupPasswords } from "./password.js";
@@ -213,6 +213,7 @@ const askConsole = {
 };
 const askAccess = setupAskAccess(askConsole);
 const askAppTime = setupAskAppTime(askConsole);
+const ownInvitations = setupOwnInvitations({ ...askConsole, confirm: answerConsole.confirm });
 const organization = setupOrganization({
     box: byId("mod-organization"),
     text: byId("mod-organization-text"),
@@ -280,6 +281,7 @@ async function loadDashboard(notice) {
         renderTriage(byId("triage-list"), data.triage, data.devices);
         const userNames = new Map(users.map((user) => [user.id, user.display_name || user.id]));
         byId("rules-to-renew").innerHTML = renewalsHtml(data.rules_to_renew, (id) => userNames.get(id) ?? id, deviceLabels(data.devices));
+        byId("allies-awaiting").innerHTML = waitingAlliesHtml(users);
         populateModeratorUsers(users, data.digests ?? []);
         syncOfflineRoleControls(users);
         renderDevices(data.devices, userRoles(users), data.release_keys ?? [], data.browser_coverage ?? [], data.category_coverage ?? [], data.limit_enforcement ?? [], data.unnamed_connections ?? [], data.device_enrollers ?? [], data.app_blocks ?? [], data.unlisted_sites ?? [], data.running_pauses);
@@ -1071,6 +1073,7 @@ function renderUserSummary(summary) {
     void ownTrends.show(summary.user_id, label);
     void ownSuggestions.show(summary.user_id, summary.entries_deleted);
     byId("user-allies").innerHTML = ownAlliesHtml(summary.allies, summary.ally_invitations);
+    ownInvitations.show(summary.user_id);
     renderModeratorViews(summary.moderator_views);
     renderKeyHolders("user", summary.key_checks, KEY_HOLDERS_UNKNOWN, summary.devices);
     renderSignInChanges("user", summary.moderator_sign_in_changes);
@@ -1132,6 +1135,8 @@ function renderUserUnavailable() {
     userLeavingAllies.showUnavailable();
     ownTrends.showUnavailable();
     ownSuggestions.showUnavailable();
+    byId("user-allies").innerHTML = ownAlliesHtml(undefined, undefined);
+    ownInvitations.showUnavailable();
     renderModeratorViews(undefined);
     renderKeyHolders("user", undefined, KEY_HOLDERS_UNKNOWN);
     renderSignInChanges("user", undefined);
@@ -1477,6 +1482,7 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(byId("organization-form"), organization.submit);
     byId("mod-login-code-btn").addEventListener("click", () => void handleCreateLoginCode());
     onSubmit(byId("user-portal-form"), handleUserSummary);
+    onSubmit(ownInvitations.form, ownInvitations.submitInvitation);
     onSubmit(ownTrends.form, ownTrends.submit);
     onSubmit(ownHolds.setForm, ownHolds.set);
     onSubmit(ownHolds.openForm, ownHolds.open);

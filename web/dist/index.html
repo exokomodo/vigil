@@ -177,6 +177,7 @@
 
       <div class="card">
         <h2>Plain-English Triage &amp; Action Items</h2>
+        <div id="allies-awaiting"></div>
         <div id="triage-list"><p class="muted">Sign in to review plain-English device posture and action items.</p></div>
         <h3>Rules to Renew</h3>
         <div id="rules-to-renew"><p class="muted">Sign in to see whether rules have to be renewed.</p></div>
@@ -1094,8 +1095,21 @@
 
       <div class="card">
         <h2>Who Helps You</h2>
-        <p class="muted">Your allies, and whom a primary ally invited to help you. If you do not know somebody here, or do not want their help, talk to your primary ally.</p>
+        <p class="muted">Your allies, and who is invited to help you. If you do not know somebody here, or do not want their help, talk to your primary ally.</p>
         <div id="user-allies"><p class="muted">Sign in above to see who helps you.</p></div>
+        <h3>Invite Someone</h3>
+        <p>You can ask somebody else to help you too. You make a link, and they open it and make their own account. It has to be another person: a second account of your own helps nobody.</p>
+        <p class="muted">They see your whole record as soon as they accept, and Vigil cannot take that back later. They can change nothing, approve nothing and release nothing until one of your primary allies approves them. Your allies are told when they come.</p>
+        <form id="user-invite-form" method="post" class="form-stack">
+          <label>Name of the one you invite
+            <input id="user-invite-name" name="own_invited_name" type="text" autocomplete="off" maxlength="100" required>
+          </label>
+          <button id="user-invite-btn" type="submit" class="btn btn-primary" disabled>Make an Invitation</button>
+        </form>
+        <div id="user-invited" hidden>
+          <p>This link is for <span id="user-invited-name"></span>. Send it in a message that nobody else can read, because whoever opens it first can use it and then sees your record. It works once, until <span id="user-invited-until"></span>, and is not shown again. It stops working when you sign out here.</p>
+          <div class="held-secret"><code id="user-invited-link"></code></div>
+        </div>
       </div>
 
       <div class="card">

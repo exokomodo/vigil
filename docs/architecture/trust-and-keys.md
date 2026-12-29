@@ -146,7 +146,7 @@ reverse proxy that logs full URLs therefore logs the secret.
 | Server | Relay or withhold envelopes, sign time, compute offline codes | Forge a policy, a grant or a release |
 | Device | Report its own state | Change policy, or mark itself released without a release that enough key holders signed |
 | Operator account | See [the state of the server](./server.md#operator-accounts) | Read a record, assign a moderator, or set or change a password through Vigil. Whoever controls the machine can still [open the database](./private-data.md) |
-| User | See their summary, post check-ins, request exceptions for their own devices, suggest what to block | Approve their own request |
+| User | See their summary, post check-ins, request exceptions for their own devices, suggest what to block, [invite somebody who only watches](./server.md#a-person-invites-somebody-themselves) | Approve their own request, or whom they invited |
 
 ### Assignment rules
 
@@ -155,12 +155,14 @@ roles. They have the same authority on the server, except over who is `primary`.
 without [signed or secret fields](./server.md#fields-withheld-from-a-viewer).
 The routes for each role are listed in [server.md](./server.md#moderator-sessions).
 
-Only a moderator with an acting role for a user may add or change that user's assignments, and:
+Only a moderator with an acting role for a user may add or change that user's assignments. The one exception is that a user can bring a [`viewer` who waits for
+approval](./server.md#a-person-invites-somebody-themselves). And:
 
 1. A `primary` keeps that role until they give it up themselves.
 2. Only a `primary` may make someone else `primary`. If the user has no `primary`, any moderator with an
    acting role may.
 3. At least one moderator must keep an acting role. One whose [sign-in is turned off](./server.md#turning-off-a-moderators-sign-in) does not count.
+4. Only a `primary` may give a role to somebody [whom the user invited themselves](./server.md#a-person-invites-somebody-themselves). Until then that one is a `viewer`.
 
 A `primary` can also give a role with [an invitation](./server.md#an-ally-invites-another-one) to somebody who has no account yet.
 
@@ -290,7 +292,7 @@ from the checkpoint that is being checked, or from the server at the time of the
 ## First moderator
 
 While the `moderators` table is empty, `POST /api/v1/mod/register` needs a bootstrap token in the
-`X-Bootstrap-Token` header. After that, an operator or a primary ally [invites](./server.md#inviting-a-moderator) everybody else. A moderator
+`X-Bootstrap-Token` header. After that, an operator, a primary ally or [the user](./server.md#a-person-invites-somebody-themselves) [invites](./server.md#inviting-a-moderator) everybody else. A moderator
 cannot create an account for somebody else, because they would then know its password.
 
 The token comes from one of three places:

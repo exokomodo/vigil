@@ -98,6 +98,9 @@ From schema version 14 on, a moderator cannot create an account for another one.
 
 From schema version 15 on, a primary ally can invite somebody for a person whom they help, without the operator.
 
+From schema version 16 on, a person can invite somebody themselves, who [only watches until a primary ally approves them](./architecture/server.md#a-person-invites-somebody-themselves).
+Nobody who helps somebody before the upgrade waits for an approval.
+
 ## What the tests check
 
 The fixtures of the previous release are in `crates/vigil-server/tests/fixtures/v0.2.0/`. Release 0.2.0 wrote them

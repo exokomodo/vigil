@@ -270,6 +270,8 @@ function canBeSeen(exit: SoloExit): boolean {
 }
 
 function seenButtonHtml(entry: DeviceExits, exit: SoloExit, context: ExitContext): string {
+  // Whoever is not in the list of allies waits for approval, and the server does not let them say it.
+  if (!context.allies.some((ally) => ally.moderator_id === context.ownId)) return "";
   if (!canBeSeen(exit) || exit.seen_by.some((s) => s.moderator_id === context.ownId)) return "";
   const label = escapeHtml(`I have seen this, about ${context.device?.name ?? entry.device_id}`);
   return `<button type="button" class="btn" data-seen-device="${escapeHtml(entry.device_id)}" data-seen-exit="${escapeHtml(exit.exit_id)}" aria-label="${label}">I Have Seen This</button>

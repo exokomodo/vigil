@@ -1156,6 +1156,10 @@ mod tests {
             "deleted_ally_accounts",
             "the list for backups, with a random ID",
         ),
+        (
+            "unapproved_allies",
+            "about the account of an ally, and loses the person with their row",
+        ),
         ("deleted_records", "the list for backups, with a random ID"),
         ("deletion_list", "about the server"),
         ("deletion_notices", "names an ally, and has only a date"),
@@ -1223,8 +1227,17 @@ mod tests {
             .filter(|(table, _)| *table != "deleted_records")
         {
             for column in ["user_id", "device_id", "udid", "grant_id", "exit_id"] {
+                // One that is emptied when the row of the person goes does not lead to them.
+                let is_emptied: bool = conn
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM pragma_foreign_key_list(?1)
+                                         WHERE \"from\" = ?2 AND \"table\" = 'users' AND on_delete = 'SET NULL')",
+                        [table, column],
+                        |r| r.get(0),
+                    )
+                    .expect("keys");
                 assert!(
-                    !conn.column_exists(None, *table, column).expect("column"),
+                    is_emptied || !conn.column_exists(None, *table, column).expect("column"),
                     "{table}.{column}"
                 );
             }

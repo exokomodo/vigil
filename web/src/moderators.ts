@@ -16,9 +16,25 @@ export interface AssignedModerator {
   moderator_id: string;
   display_name: string;
   role: string;
+  /** The person invited them, and no primary ally has approved them yet. */
+  awaits_approval: boolean;
 }
 
 const NO_ID = "Choose a person, and enter the ID of the moderator. It starts with mod_.";
+
+/** What to ask before the role of somebody changes. Null if nothing does. */
+function questionAbout(current: AssignedModerator, role: string, person: KnownUser): string | null {
+  const { display_name: name } = current;
+  if (current.awaits_approval) {
+    return `${person.display_name} invited ${name} themselves. Make ${name} ${roleLabel(role)}?\n\n${
+      canModeratorAct(role)
+        ? `${name} can then change the rules and sign releases. `
+        : `${name} then keeps watching, and is not waiting for you any more. `
+    }Vigil cannot tell who ${name} is. Approve them only if you have talked to them and know that they are not ${person.display_name} under another email address.`;
+  }
+  if (current.role === role) return null;
+  return `Change ${name} from ${roleLabel(current.role)} to ${roleLabel(role)} for ${person.display_name}?`;
+}
 
 /** Gives a moderator a role for a person. Asks first if they have another one, because that takes something away. */
 export async function giveRole(
@@ -35,15 +51,8 @@ export async function giveRole(
   }
   const current = assigned.find(({ moderator_id }) => moderator_id === id);
   const name = current?.display_name ?? id;
-  if (
-    current &&
-    current.role !== role &&
-    !page.confirm(
-      `Change ${name} from ${roleLabel(current.role)} to ${roleLabel(role)} for ${person.display_name}?`
-    )
-  ) {
-    return false;
-  }
+  const question = current && questionAbout(current, role, person);
+  if (question && !page.confirm(question)) return false;
   try {
     await page.request("/api/v1/mod/assignments", {
       method: "POST",
@@ -57,12 +66,47 @@ export async function giveRole(
   return true;
 }
 
-export function moderatorsHtml(assigned: AssignedModerator[]): string {
+const WAITING_BADGE = `<span class="badge badge-warn">Waits for approval</span>`;
+
+/** `canApprove` says whether the reader is a primary ally of the person. */
+export function moderatorsHtml(assigned: AssignedModerator[], canApprove = false): string {
   return assigned
-    .map(
-      ({ moderator_id, display_name, role }) =>
-        `<div class="card-row"><div>${namedHtml(display_name, moderator_id)}</div>${roleBadgeHtml(role)}</div>`
-    )
+    .map(({ moderator_id, display_name, role, awaits_approval }) => {
+      const named = namedHtml(display_name, moderator_id);
+      if (!awaits_approval) return `<div class="card-row"><div>${named}</div>${roleBadgeHtml(role)}</div>`;
+      const next = canApprove
+        ? `<button type="button" class="btn" data-approve="${escapeHtml(moderator_id)}" aria-label="${escapeHtml(`Choose a role for ${display_name}`)}">Choose a Role</button>`
+        : "";
+      return `<div class="card-row"><div>${named}<div class="muted">The person invited them. They see the record and get alerts, and can change nothing until a primary ally approves them.</div>${next}</div>${WAITING_BADGE}</div>`;
+    })
+    .join("");
+}
+
+/** Someone's name, and whether they or somebody else wait for the approval of a primary ally. */
+export interface WaitingFor {
+  display_name: string;
+  role: string;
+  awaits_approval: boolean;
+  others_await_approval: number;
+}
+
+/** What to say at the top of the dashboard about allies whom people invited themselves. Empty if nobody waits. */
+export function waitingAlliesHtml(users: WaitingFor[]): string {
+  return users
+    .flatMap(({ display_name, role, awaits_approval, others_await_approval: others }) => {
+      const name = escapeHtml(display_name);
+      if (awaits_approval) {
+        return [`<strong>You can only watch for ${name} so far.</strong> A primary ally has to approve you before you can change anything. ${name} can ask them to.`];
+      }
+      if (others === 0) return [];
+      const who = others === 1 ? "somebody who waits" : `${others} people who wait`;
+      const next =
+        role === "primary"
+          ? "Talk to them first. Then choose a role below, under Give Someone a Role."
+          : "Only a primary ally can approve them.";
+      return [`<strong>${name} invited ${who} for approval.</strong> They already see the record. ${next}`];
+    })
+    .map((text) => `<p>${text}</p>`)
     .join("");
 }
 
@@ -71,13 +115,16 @@ export interface OwnAlly {
   display_name: string;
   role: string;
   since_at: number;
+  awaits_approval: boolean;
 }
 
-/** Someone whom a primary ally invited, and who has no account yet. */
+/** Someone who is invited, and has no account yet. */
 export interface InvitedAlly {
+  id: string;
   invited_name: string;
   role: string;
-  invited_by: string;
+  /** The name of the ally who did. Null if the person did. */
+  invited_by: string | null;
   created_at: number;
   expires_at: number;
 }
@@ -87,14 +134,25 @@ export function ownAlliesHtml(allies: OwnAlly[] | undefined, invited: InvitedAll
   if (!allies || !invited) {
     return `<p class="muted">Unknown. Who helps you could not be loaded.</p>`;
   }
-  const row = (name: string, role: string, text: string) =>
-    `<div class="card-row"><div><strong>${escapeHtml(name)}</strong><div class="muted">${escapeHtml(text)}</div></div>${roleBadgeHtml(role)}</div>`;
-  const helping = allies.map((ally) => row(ally.display_name, ally.role, `Since ${localTime(ally.since_at)}`));
+  const row = (name: string, badge: string, text: string, action = "") =>
+    `<div class="card-row"><div><strong>${escapeHtml(name)}</strong><div class="muted">${escapeHtml(text)}</div>${action}</div>${badge}</div>`;
+  const helping = allies.map((ally) =>
+    ally.awaits_approval
+      ? row(
+          ally.display_name,
+          WAITING_BADGE,
+          `Since ${localTime(ally.since_at)}. You invited them. They see your record and get alerts, and can change nothing until a primary ally approves them.`
+        )
+      : row(ally.display_name, roleBadgeHtml(ally.role), `Since ${localTime(ally.since_at)}`)
+  );
   const waiting = invited.map((one) =>
     row(
       one.invited_name,
-      one.role,
-      `Invited by ${one.invited_by} on ${localTime(one.created_at)}, and has not accepted. The invitation ends on ${localTime(one.expires_at)}. They see nothing before they accept.`
+      roleBadgeHtml(one.role),
+      `Invited by ${one.invited_by ?? "you"} on ${localTime(one.created_at)}, and has not accepted. The invitation ends on ${localTime(one.expires_at)}. They see nothing before they accept.`,
+      one.invited_by === null
+        ? `<button type="button" class="btn" data-own-invitation="${escapeHtml(one.id)}" data-invited-name="${escapeHtml(one.invited_name)}" aria-label="${escapeHtml(`Take back the invitation for ${one.invited_name}`)}">Take Back</button>`
+        : ""
     )
   );
   return (
@@ -149,7 +207,7 @@ export function setupModerators(page: ModeratorsConsole) {
       const loaded = await page.request<AssignedModerator[]>(path);
       if (thisLoad !== latestLoad) return;
       assigned = loaded;
-      list.innerHTML = moderatorsHtml(loaded);
+      list.innerHTML = moderatorsHtml(loaded, chosen.role === "primary");
       roleButton.disabled = !canModeratorAct(chosen.role);
     } catch (err) {
       const failure = reportFailure("load_moderators", err);
@@ -200,5 +258,12 @@ export function setupModerators(page: ModeratorsConsole) {
   }
 
   person.addEventListener("change", () => void load());
+  list.addEventListener("click", (ev) => {
+    const pressed = ev.target instanceof Element ? ev.target.closest<HTMLButtonElement>("[data-approve]") : null;
+    if (!pressed) return;
+    moderator.value = pressed.dataset.approve ?? "";
+    role.focus();
+    page.setStatus("Their ID is in the form now. Choose what they may do, then press Give This Role");
+  });
   return { roleForm, show, showUnavailable, clear, submitRole };
 }

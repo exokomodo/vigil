@@ -76,6 +76,7 @@ MDM_PROFILE_GENERATED: payload_removal_disallowed
 MDM_PROFILE_REMOVED: source udid
 MDM_REQUEST_REFUSED: further_refusals reason
 MDM_TOKEN_UPDATE: device_id has_unlock_token udid
+MODERATOR_APPROVED: moderator_id
 MODERATOR_ASSIGNED: moderator_id role
 MODERATOR_CHECK_IN_CREATED: check_in_id
 MODERATOR_INVITATION_TAKEN_BACK: invitation_id
