@@ -13,7 +13,7 @@ people who help them ("allies"). Take your time. Ask about whatever is not clear
 - Your allies see when your devices were silent, how much time you spent in which kind of app, and what you write in Vigil.
 - **Whoever runs the server can read nearly all of that too.** It is not locked away from them today.
 - **You cannot end it alone today.** Two people have to sign before a device is let go.
-- **Many records have no end date**, and the others are kept for up to a year. You can have all of it deleted, but only after two people let every device go, and after 14 more days.
+- **Many records stay for as long as you use Vigil and a year after that**, and the others are kept for up to a year. You can have all of it deleted, but only after two people let every device go, and after 14 more days.
 - Vigil does not catch everything, and it is not a treatment.
 
 If one of these is not right for you, do not join.
@@ -132,9 +132,10 @@ of it. They may ask why. They may not make you wait for a better reason. Vigil c
   it is possible that nobody may tell you.
 - Events, check-ins, answered requests and most of the log are deleted after one year, unless whoever runs the server chose another number. If they
   choose a shorter time, it applies after 14 days, and your page says so.
-- **Everything else has no end date**: silent periods, rules, weekly reviews, and the part of the log about releases and allies. Vigil keeps some of it so that nobody
+- **Everything else stays while you have a device with Vigil**: silent periods, rules, weekly reviews, and the part of the log about releases and allies. Vigil keeps some of it so that nobody
   can hide something later.
-- **Letting a device go deletes nothing on the server.**
+- **Letting a device go deletes nothing on the server at first.** One year after the last one was let go, the server deletes everything about you, after 14 more days in
+  which you can stop it for another year. You and your allies are told. [A lawyer has to look at this before anybody uses it.]
 - **You can save a copy of your record** from your page at any time. It says what it leaves out. Your allies can see in the log that you made one.
 - **An ally can write private notes about you.** You cannot read them, but the copy says how many there are and by whom.
 - **You can have your whole record deleted** on your page, once every device is let go. [A lawyer has to look at this before anybody uses it.] It takes 14 days. All your allies can see it at once, those who have alerts switched on get a message,

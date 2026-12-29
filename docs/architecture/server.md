@@ -122,6 +122,7 @@ Counts that are running go on.
 Step 10 is `upgrade` in `db/ally_deletion.rs`, which replaces the trigger on `weekly_reviews`, so that a private note can go with [the account of its writer](#deleting-an-allys-account).
 Step 11 is `upgrade` in `db/kept_times.rs`, which creates the two tables of [end dates](#what-is-deleted-on-schedule). They are not in the `CREATE`
 statements either, so a lost one stops deletions. What was kept without an end until then [gets one after 14 days](#a-shorter-time).
+Step 12 is `allow_schedule` in `db/record_deletion.rs`, which makes `record_deletions` again with its rows, so that a record can [end by itself](#a-record-that-ends-by-itself).
 The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
@@ -1798,10 +1799,10 @@ exit of a person who [leaves alone](#leaving-alone), of which every ally is told
 | No request waits | A release, or a change of the key holders, that waits for signatures |
 | No [hold](#holds) | One that is on, or ended less than 30 days ago |
 
-- **Only the person or the operator can ask.** An ally can neither ask nor start one. An ally can delay one, with a precaution or
+- **Only the person or the operator can ask**, and the server starts one [after a year without a device](#a-record-that-ends-by-itself). An ally can neither ask nor start one. An ally can delay one, with a precaution or
   an enrollment token, and the person sees both.
 - **The conditions are checked twice**, at the request and again in the transaction that deletes. A device that was enrolled in between
-  stops the deletion at once, also if it was released again. A deletion that was stopped does not go on by itself. Somebody has to ask anew.
+  stops the deletion at once, also if it was released again. A deletion that was stopped does not go on. Somebody has to ask anew, or a year has to pass.
 - **The person is not told of a hidden hold.** An ally makes the sign-in codes and could be the one who asks. So a request gets the same answer with
   and without such a hold. Then the deletion is [called off](#what-an-ally-can-conclude-from-a-deletion-that-ended) without a reason. The
   operator sees all holds anyway, so a request by the operator is refused at once.
@@ -1858,12 +1859,32 @@ that every ally is told at once.
 
 | Message | To the allies | To the person |
 | --- | --- | --- |
-| `RECORD_DELETION_STARTED` | At once: when, on the page or with a command, and the date | With the next sweep |
+| `RECORD_DELETION_STARTED` | At once: when, on the page or with a command, or that the last device was released a year ago, and the date | With the next sweep |
 | `RECORD_DELETION_CALLED_OFF` | With the next sweep, the same text for every reason | The same |
 | `RECORD_DELETED` | "A record that you had access to was deleted on" and the date. Nobody is named, and both IDs are `none` | The same date, and that copies can still have the data |
 
 The person gets theirs by email, if an ally entered an address and the server has a [mail account](#email-from-the-servers-account). It is tried for about an hour. The address is
 only in memory meanwhile, so that nothing of a deleted record stays, and a stop of the server loses the message.
+
+### A record that ends by itself
+
+One year after the last device of a person was released, the server starts the deletion of their record (`start_scheduled` in `record_deletion.rs`, at
+each sweep). It is the same deletion, with the same conditions, messages and 14 days. The messages, the pages and the log say that the server started it.
+
+- **The year begins with the release of the last device.** It does not begin while one is enrolled, however long that one has been silent. A person who never
+  had a device keeps their record without an end.
+- **The person can keep the record for another year**, with the button on their page, and so can the operator with `cancel-deletion`. An ally can only
+  set a [hold](#holds).
+- **After every deletion that was called off, it is another year**, counted from the message about it. That is so for each reason, because a shorter time
+  after a hidden hold would show that there was one.
+- **While something stands in the way that everybody may see**, such as a hold of an ally or an open enrollment token, nothing starts and nobody is told. The
+  server tries again at each sweep. A [hidden hold](#hidden-holds) does not prevent the start. It stops the deletion later, like one that a person asked for.
+- **After an update to schema version 12**, records whose year is over get their 14 days then, with all messages.
+- **Without a list of deletions**, as in a server that is only a part of a test, nothing starts.
+- The year is fixed. No option changes it.
+
+`ends_by_itself_at` in the answers to the person and to allies is the time from which the server starts it. It is null while a device is not released, while a
+deletion waits, for a person who never had a device, and between the end of a deletion and the message about it. Both pages show the date.
 
 ### What an ally can conclude from a deletion that ended
 

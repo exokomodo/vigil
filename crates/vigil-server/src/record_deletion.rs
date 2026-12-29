@@ -1,8 +1,10 @@
 //! Deleting the record of one person: who may ask, the wait of 14 days, and the list that repeats a deletion after a
 //! backup was restored. [`crate::db`] deletes, and has the triggers that check the conditions on their own.
 //!
-//! The person asks on their page ([`crate::record_deletion_routes`]) and the operator with a command. The scheduler calls
-//! [`carry_out`]. **A lawyer has to look at this before anybody outside the owner's household uses it** (#690).
+//! The person asks on their page ([`crate::record_deletion_routes`]) and the operator with a command. If nobody does, the
+//! scheduler asks one year after the last device was released. It has the same conditions, messages and 14 days, and whoever
+//! cancels it keeps the record for another year. The scheduler calls [`carry_out`]. **A lawyer has to look at this before
+//! anybody outside the owner's household uses it** (#690).
 //!
 //! An answer never tells of a hold that not everybody may know of. [`ask`] therefore says the same with and without one.
 //! Such a hold ends the deletion at some moment of the 14 days, and what everybody is told then is the same as after
@@ -36,6 +38,10 @@ use crate::record_deletion_alerts::PersonMail;
 /// How long a deletion waits after it was asked for (14 days). A constraint in the database has the same number.
 pub const WAIT_SECS: u64 = 14 * 86_400;
 
+/// How long a record stays after the last device of the person was released, or after a deletion was called off (one year).
+/// Then the server asks for the deletion itself.
+pub const KEPT_AFTER_RELEASE_SECS: u64 = 365 * 86_400;
+
 const FORMAT_VERSION: u32 = 1;
 
 /// How long the folder of the backups may take to answer. A network drive that is gone can take for ever, and the server
@@ -55,8 +61,9 @@ pub enum AskError {
 
 /// Ask for the deletion of the record of `user_id`. Nothing is deleted before [`WAIT_SECS`] are over.
 ///
-/// `started_by` is the person or the operator. An ally can never ask. The caller has to make sure who asks, and has to ask
-/// about a court case first.
+/// `started_by` is the person, the operator, or the schedule once
+/// [the record ends](crate::db::WriteTransaction::record_ends_at). An ally can never ask. The caller has to make sure who
+/// asks, and has to ask a human about a court case first.
 ///
 /// All allies are told in the same transaction. If that cannot be stored, nobody has asked for anything.
 ///
@@ -66,8 +73,8 @@ pub enum AskError {
 /// # Errors
 ///
 /// Returns [`AskError::Refused`] with every condition that is not met, or [`AskError::Db`] with [`DbError::NotFound`] if
-/// there is no such person, with [`DbError::Conflict`] if a deletion is waiting already or `started_by` is the schedule,
-/// or with another [`DbError`] on failure.
+/// there is no such person, with [`DbError::Conflict`] if a deletion is waiting already or `started_by` is the schedule
+/// and it is too early, or with another [`DbError`] on failure.
 pub fn ask(
     db: &Database,
     user_id: &str,
@@ -77,11 +84,7 @@ pub fn ask(
     let actor = match started_by {
         RemovalStarter::Person => ("user", user_id),
         RemovalStarter::Operator => ("operator", "vigil-server"),
-        RemovalStarter::Schedule => {
-            return Err(
-                DbError::Conflict("no record is deleted on schedule yet".to_owned()).into(),
-            );
-        }
+        RemovalStarter::Schedule => ("system", "vigil-server"),
     };
     if db.get_user(user_id)?.is_none() {
         return Err(DbError::NotFound("no such user".to_owned()).into());
@@ -89,6 +92,11 @@ pub fn ask(
     db.in_transaction(|tx| {
         if tx.waiting_record_deletion(user_id)?.is_some() {
             return Err(DbError::Conflict("a deletion is waiting already".to_owned()).into());
+        }
+        if started_by == RemovalStarter::Schedule
+            && tx.record_ends_at(user_id)?.is_none_or(|at| at > now)
+        {
+            return Err(DbError::Conflict("this record does not end yet".to_owned()).into());
         }
         let mut obstacles = tx.deletion_obstacles(user_id, now)?;
         if started_by == RemovalStarter::Operator
@@ -197,6 +205,35 @@ pub fn settle(
     Ok(report)
 }
 
+/// Ask for the deletion of every record that ends by itself. Returns whether there are messages, and whether all of it worked.
+///
+/// While something stands in the way that everybody may know of, such as a hold that an ally set, nothing is asked for. It is
+/// tried again with each sweep.
+fn start_scheduled(state: &AppState, now: u64) -> (bool, bool) {
+    let people = match state.db.people_whose_record_ends(now) {
+        Ok(people) => people,
+        Err(err) => {
+            tracing::error!(error = %err, "the records that end by themselves could not be read");
+            return (false, false);
+        }
+    };
+    let (mut has_messages, mut all_done) = (false, true);
+    for user_id in people {
+        match ask(&state.db, &user_id, RemovalStarter::Schedule, now) {
+            Ok(_) => has_messages = true,
+            // The second one: somebody asked, enrolled a device or deleted the record since the list was read.
+            Err(
+                AskError::Refused(_) | AskError::Db(DbError::Conflict(_) | DbError::NotFound(_)),
+            ) => {}
+            Err(AskError::Db(err)) => {
+                all_done = false;
+                tracing::error!(error = %err, "a record that ends by itself could not be scheduled for deletion");
+            }
+        }
+    }
+    (has_messages, all_done)
+}
+
 /// How long the server waits before it tries again to send an email to a person. After the last try it gives up.
 const MAIL_WAITS: [Duration; 5] = [
     Duration::ZERO,
@@ -215,6 +252,7 @@ pub async fn carry_out(state: &Arc<AppState>) -> bool {
     let mut all_done = true;
     let mut has_messages = false;
     if state.deletion_lists.is_some() {
+        (has_messages, all_done) = start_scheduled(state, now);
         let of_thread = Arc::clone(state);
         // The folder of the backups can take seconds to answer.
         let settled = tokio::task::spawn_blocking(move || {
@@ -302,6 +340,7 @@ fn tell(state: &AppState, now: u64) -> Result<bool, DbError> {
         })?;
         if let Some((address, deletion)) = address.zip(deletion) {
             let text = PersonMail::Started {
+                by: deletion.started_by,
                 asked: state.db.utc_date(deletion.asked_at)?,
                 due: state.db.utc_date(due_at)?,
             };

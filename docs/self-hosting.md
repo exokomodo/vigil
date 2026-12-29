@@ -992,6 +992,8 @@ sudo -u vigil-server vigil-server delete-record --db /var/lib/vigil-server/vigil
 - All allies of the person who have alerts switched on get a message, the others see it when they sign in, and the person gets an email if the server has a mail account and their address. The running server does that, and it deletes after 14 days in
   which it was running. A server that is off tells nobody and deletes nothing.
 - `cancel-deletion --user usr_...` cancels it until then, also if the person asked for it. Everybody is told that it was called off, and not by whom.
+- **One year after the last device of a person was released, the server starts the same deletion by itself**, with the same messages and 14 days. The person can cancel it on
+  their page and you with `cancel-deletion`. Then the record stays for another year. If it has to stay for a court case, set a hold instead. The year cannot be changed.
 - **Your backups still have the record.** The script above deletes them after 30 days. Delete by hand the copies that you made yourself, unless a law says that you have to
   keep them. After you [restore an older one](#restore-for-real), the server deletes the record again, if it has [the list of deletions](./architecture/server.md#the-list-for-backups).
 

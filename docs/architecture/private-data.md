@@ -61,7 +61,7 @@ depend on a private column is something that #38 would have to undo.
 - **End dates.** How long data is kept, and up to which day [entries of a person were deleted](./server.md#what-is-deleted-on-schedule).
 - **Leaving alone.** That a person [is leaving](./server.md#leaving-alone), how far it is, and which ally has seen it. The server has
   to tell the allies and to check the wait. A notice has no field for a reason.
-- **Deletions of a record.** When somebody asked for one and what became of it, and afterwards the random ID that the person had. A
+- **Deletions of a record.** When somebody asked for one or the server started it, what became of it, and afterwards the random ID that the person had. A
   [restored backup](./server.md#the-list-for-backups) needs that.
 - **Deletions of an ally's account.** The same, and [whom the ally helped](./server.md#deleting-an-allys-account). The name and the email address are gone afterwards.
 - **The audit log**, which has identifiers and no content. [`audit_details.txt`](../../crates/vigil-server/testdata/audit_details.txt)

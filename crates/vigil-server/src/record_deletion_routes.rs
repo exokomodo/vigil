@@ -1,8 +1,9 @@
 //! The page on which a person has their record deleted, and what their allies see of it.
 //!
-//! Only a session of the person starts or cancels a deletion here. The operator does it with a command, and an ally not at
-//! all. But allies make the codes that a person signs in with, so one could do it in the person's name. That is why every
-//! ally is told at once and nothing is deleted for 14 days.
+//! Only a session of the person starts or cancels a deletion here. The operator does it with a command, the scheduler
+//! starts one after a year without a device, and an ally can do neither. But allies make the codes that a person signs
+//! in with, so one could do it in the person's name. That is why every ally is told at once and nothing is deleted for 14
+//! days.
 //!
 //! What the person gets is the same with and without a hold that allies may not know of, because an ally can be the one who
 //! reads it.
@@ -88,6 +89,8 @@ struct UserDeletionResp {
     deletion_id: Option<String>,
     /// While one waits, until when copies of the database can still have the record. Null if the server does not know.
     copies_until: Option<u64>,
+    /// From when on the server starts a deletion by itself. Null while a device is not released or one waits.
+    ends_by_itself_at: Option<u64>,
     /// While none waits, what stands in the way as far as everybody concerned may know.
     in_the_way: Vec<Obstacle>,
     /// Always [`LAW_NOTE`].
@@ -110,7 +113,7 @@ async fn copies_until(state: &AppState, deleted_at: u64) -> Option<u64> {
 
 async fn answer(state: &AppState, user_id: &str) -> Result<Json<UserDeletionResp>, ApiError> {
     let now = state.clock.now_unix_ts();
-    let (latest, due_at, in_the_way) = state.db.in_transaction(|tx| {
+    let (latest, due_at, in_the_way, ends_by_itself_at) = state.db.in_transaction(|tx| {
         let latest = tx.latest_record_deletion(user_id)?;
         let waiting = latest.as_ref().filter(|d| d.state == "waiting");
         let due_at = waiting
@@ -121,7 +124,8 @@ async fn answer(state: &AppState, user_id: &str) -> Result<Json<UserDeletionResp
         } else {
             tx.deletion_obstacles(user_id, now)?
         };
-        Ok::<_, ApiError>((latest, due_at, in_the_way))
+        let ends_at = tx.record_ends_at(user_id)?;
+        Ok::<_, ApiError>((latest, due_at, in_the_way, ends_at))
     })?;
     let waiting = latest.as_ref().zip(due_at);
     Ok(Json(UserDeletionResp {
@@ -140,6 +144,7 @@ async fn answer(state: &AppState, user_id: &str) -> Result<Json<UserDeletionResp
             asked_by: deletion.started_by,
             due_at,
         }),
+        ends_by_itself_at,
         in_the_way,
         note: LAW_NOTE,
         lawyer_note: LAWYER_NOTE,
@@ -243,6 +248,8 @@ async fn deleted_record(
 struct ModDeletionResp {
     /// Null if none waits. Nothing says whether an earlier one was cancelled or stopped.
     waiting: Option<Waiting>,
+    /// From when on the server starts a deletion by itself. Null while a device is not released or one waits.
+    ends_by_itself_at: Option<u64>,
 }
 
 async fn mod_deletion(
@@ -253,18 +260,23 @@ async fn mod_deletion(
     let moderator = authenticate_moderator(&state, &headers)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
     let now = state.clock.now_unix_ts();
-    let waiting = state.db.in_transaction(|tx| {
+    let (waiting, ends_by_itself_at) = state.db.in_transaction(|tx| {
+        let ends_at = tx.record_ends_at(&user_id)?;
         let Some(deletion) = tx.waiting_record_deletion(&user_id)? else {
-            return Ok::<_, ApiError>(None);
+            return Ok::<_, ApiError>((None, ends_at));
         };
-        Ok(Some(Waiting {
+        let waiting = Waiting {
             asked_at: deletion.asked_at,
             asked_by: deletion.started_by,
             due_at: tx.deletion_due_at(&deletion, now)?,
-        }))
+        };
+        Ok((Some(waiting), ends_at))
     })?;
     record_view(&state, &moderator.id, Some(&user_id), RecordKind::Overview)?;
-    Ok(Json(ModDeletionResp { waiting }))
+    Ok(Json(ModDeletionResp {
+        waiting,
+        ends_by_itself_at,
+    }))
 }
 
 #[derive(Debug, Serialize)]

@@ -87,6 +87,10 @@ ran. Until then heartbeats and time in apps are not deleted either. [Choose long
 
 Use a `vigilctl` of the same release for `verify-log`: an older one reports a broken log once entries have ended.
 
+From schema version 12 on, the server also deletes the [whole record of a person](./architecture/server.md#a-record-that-ends-by-itself) one year after their last device was
+released. If that is long ago, the first start after the upgrade begins the 14 days in which the person and their allies are told and the person can keep it.
+[Set a hold](./self-hosting.md#keep-everything-for-a-court-case) before the upgrade for everybody whose record a court case or an investigation is about.
+
 ## What the tests check
 
 The fixtures of the previous release are in `crates/vigil-server/tests/fixtures/v0.2.0/`. Release 0.2.0 wrote them

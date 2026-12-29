@@ -6,6 +6,7 @@ import {
   allyText,
   copiesText,
   deletedText,
+  endsText,
   formerText,
   obstacleText,
   setupDeleteRecord,
@@ -220,4 +221,27 @@ test("an ally sees a deletion that waits, and dates of records that are gone", a
   await ally.showFormer();
   assert.match(byId("mod-deletion").shown(), /asked for the deletion of this record/);
   assert.match(byId("mod-deleted-records").shown(), /A record that you had access to was deleted on/);
+});
+
+test("a deletion that the server started says so and offers to keep the record", async (t) => {
+  const scheduled = { ...WAITING, waiting: { ...WAITING.waiting, asked_by: "schedule" } };
+  const text = waitingText(scheduled, format).join("\n");
+  assert.match(text, /started this by itself on 20 Dec 2026/);
+  assert.match(text, /stays for another year/);
+  assert.doesNotMatch(text, /asked for on this page/);
+  assert.match(allyText(scheduled.waiting, format), /by itself.*the person can keep it for another year/);
+  const { byId, asked, card, press } = page(t, [scheduled, { ...NONE, state: "called_off", ends_by_itself_at: T0 }]);
+  await setupDeleteRecord(card).show("usr_1");
+  await press("Keep It for Another Year");
+  assert.equal(asked[1][2], "/api/v1/user/usr_1/deletion/cancel");
+  assert.match(byId("user-deletion").shown(), /starts the deletion of your record by itself/);
+});
+
+test("both pages say when a record ends by itself, and nothing without a date", async (t) => {
+  assert.deepEqual(endsText(null, "your record"), []);
+  assert.deepEqual(endsText(undefined, "your record"), []);
+  assert.match(endsText(T0, "your record", format)[0], /your record by itself on 20 Dec 2026 at the earliest/);
+  const { byId, card } = page(t, [{ waiting: null, ends_by_itself_at: T0 }]);
+  await setupModeratorDeletions(card.request).show("usr_1");
+  assert.match(byId("mod-deletion").shown(), /No deletion waits[^]*this record by itself/);
 });

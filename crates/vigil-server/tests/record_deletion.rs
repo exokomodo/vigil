@@ -20,13 +20,16 @@ use vigil_server::db::{
 use vigil_server::generate_master_key;
 use vigil_server::holds::{HOLD_GRACE_SECS, HoldKind, set_as_operator};
 use vigil_server::record_deletion::{
-    AskError, DeletionListState, DeletionLists, SettleReport, WAIT_SECS, ask, cancel, settle,
+    AskError, DeletionListState, DeletionLists, KEPT_AFTER_RELEASE_SECS, SettleReport, WAIT_SECS,
+    ask, cancel, settle,
 };
 
 const DAY: u64 = 86_400;
 const T0: u64 = 1_797_753_600;
 const ASKED: u64 = T0 + 10 * DAY;
 const DUE: u64 = ASKED + WAIT_SECS;
+/// When the record of a person ends by itself after [`Server::release`].
+const ENDS: u64 = T0 + DAY + KEPT_AFTER_RELEASE_SECS;
 /// Every text about one person has their mark, so that a search finds what is left of them.
 const SAM: &str = "usr_zqsam";
 const ALEX: &str = "usr_zqalex";
@@ -253,7 +256,7 @@ fn a_record_is_deleted_after_14_days_and_not_before() {
 }
 
 #[test]
-fn nobody_asks_for_an_unknown_person_or_in_the_name_of_the_schedule() {
+fn nobody_asks_for_an_unknown_person_or_too_early_in_the_name_of_the_schedule() {
     let server = server();
     server.release(SAM);
     assert!(matches!(
@@ -265,6 +268,109 @@ fn nobody_asks_for_an_unknown_person_or_in_the_name_of_the_schedule() {
         Err(AskError::Db(DbError::Conflict(_)))
     ));
     assert_eq!(server.count("record_deletions", "1"), 0);
+}
+
+#[test]
+fn a_record_ends_by_itself_a_year_after_the_last_release_and_only_then() {
+    let server = server();
+    let ends = || {
+        server
+            .db
+            .in_transaction(|tx| tx.record_ends_at(SAM))
+            .expect("read")
+    };
+    let people = |now| server.db.people_whose_record_ends(now).expect("read");
+    let is_too_early = |now| {
+        matches!(
+            ask(&server.db, SAM, RemovalStarter::Schedule, now),
+            Err(AskError::Db(DbError::Conflict(_)))
+        )
+    };
+    // A device that is enrolled, however silent, is no reason to delete anything.
+    assert_eq!(ends(), None);
+    assert!(is_too_early(ENDS + 1_000 * DAY));
+    // One of two is released.
+    device(&server.db, "dev_second", SAM, T0);
+    server.run(&format!(
+        "UPDATE devices SET unenrolled_at = {T0}, deadman_state = 'unenrolled' WHERE id = 'dev_second'"
+    ));
+    assert_eq!(ends(), None);
+    assert_eq!(people(ENDS + 1_000 * DAY).len(), 0);
+    server.release(SAM);
+    assert_eq!(ends(), Some(ENDS));
+    assert_eq!(people(ENDS - 1).len(), 0);
+    assert!(is_too_early(ENDS - 1));
+    assert_eq!(people(ENDS), [SAM]);
+    let deletion = ask(&server.db, SAM, RemovalStarter::Schedule, ENDS).expect("ask");
+    assert_eq!(deletion.due_at, ENDS + WAIT_SECS);
+    // While it waits there is no second one.
+    assert_eq!(ends(), None);
+    assert_eq!(people(ENDS + DAY).len(), 0);
+    assert_eq!(server.settle(deletion.due_at - 1).deleted, 0);
+    assert_eq!(server.settle(deletion.due_at).deleted, 1);
+    assert!(!server.sam_exists());
+    assert!(server.db.get_user(ALEX).expect("read").is_some());
+}
+
+#[test]
+fn a_person_who_never_had_a_device_is_never_deleted_on_schedule() {
+    let server = server();
+    server
+        .db
+        .create_user("usr_new", "New", None, T0)
+        .expect("user");
+    let far = ENDS + 1_000 * DAY;
+    let ends = server.db.in_transaction(|tx| tx.record_ends_at("usr_new"));
+    assert_eq!(ends.expect("read"), None);
+    let people = server.db.people_whose_record_ends(far).expect("read");
+    assert_eq!(people.len(), 0);
+    assert!(matches!(
+        ask(&server.db, "usr_new", RemovalStarter::Schedule, far),
+        Err(AskError::Db(DbError::Conflict(_)))
+    ));
+}
+
+#[test]
+fn what_stands_in_the_way_of_a_deletion_stops_the_schedule_too() {
+    let server = server();
+    server.release(SAM);
+    let hold = set_as_operator(&server.db, SAM, HoldKind::Case, ENDS).expect("hold");
+    let refused = |now| server.obstacles(RemovalStarter::Schedule, now);
+    assert_eq!(refused(ENDS), [Obstacle::Hold]);
+    let ended = ENDS + DAY;
+    server.run(&format!(
+        "UPDATE record_holds SET ended_at = {ended} WHERE id = '{}'",
+        hold.id
+    ));
+    assert_eq!(refused(ended + HOLD_GRACE_SECS - 1), [Obstacle::Hold]);
+    ask(
+        &server.db,
+        SAM,
+        RemovalStarter::Schedule,
+        ended + HOLD_GRACE_SECS,
+    )
+    .expect("ask");
+    // A device that is set up meanwhile stops it at once.
+    device(&server.db, "dev_new", SAM, ended + HOLD_GRACE_SECS);
+    assert_eq!(server.settle(ended + HOLD_GRACE_SECS + DAY).stopped, 1);
+    assert!(server.sam_exists());
+}
+
+#[test]
+fn a_restored_backup_does_not_undo_a_deletion_on_schedule() {
+    let server = server();
+    server.lists(T0);
+    let copy = server.back_up();
+    server.release(SAM);
+    ask(&server.db, SAM, RemovalStarter::Schedule, ENDS).expect("ask");
+    assert_eq!(server.settle(ENDS + WAIT_SECS).deleted, 1);
+    let server = server.restore(&copy);
+    assert!(server.sam_exists());
+    assert_eq!(
+        server.restart_lists(ENDS + WAIT_SECS + DAY),
+        DeletionListState::Complete
+    );
+    assert!(!server.sam_exists());
 }
 
 #[test]
