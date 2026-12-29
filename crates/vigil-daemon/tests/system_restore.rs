@@ -135,7 +135,7 @@ fn released() -> CheckedEnd {
 }
 
 #[tokio::test]
-async fn only_a_reported_release_that_the_device_verified_lets_root_restore_anything() {
+async fn only_a_release_that_the_device_verified_lets_root_restore_anything() {
     let mut world = World::new().await;
     world.publish_policy(1);
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -169,14 +169,17 @@ async fn only_a_reported_release_that_the_device_verified_lets_root_restore_anyt
     assert!(matches!(refusal(dir), RestoreRefused::NoRelease(_)));
     fs::rename(&aside, &state).expect("move back");
 
-    // The daemon keeps the release at once, but root waits until the server knows.
+    // The daemon keeps the release at once, and root does not wait until the server knows.
     world.release(&device_id);
     world.set_link(Link::LosesEvents).await;
     let now = world.clock.advance(60);
     let report = agent.send_heartbeat(UPTIME + 120, now).await;
     assert!(report.expect("heartbeat").unenrolled);
-    assert!(read_release_proof(dir).expect("read").is_some());
-    assert!(matches!(refusal(dir), RestoreRefused::StillEnrolled(_)));
+    let proof = read_release_proof(dir).expect("read").expect("a release");
+    assert!(agent.should_let_root_restore());
+    let end = CheckedEnd::read(dir, dir).expect("released");
+    assert!(end.report_is_pending());
+    assert_refused_beside_a_state(dir, &proof);
 
     // Until then the system may have no other resolver, and it filters nothing any more.
     let query = build_query(7, "dns.google", TYPE_A).expect("query");
@@ -192,7 +195,8 @@ async fn only_a_reported_release_that_the_device_verified_lets_root_restore_anyt
 
     world.set_link(Link::Up).await;
     agent.finish_release(now).await.expect("reported");
-    CheckedEnd::read(dir, dir).expect("released");
+    let end = CheckedEnd::read(dir, dir).expect("released");
+    assert!(!end.report_is_pending());
     drop(agent);
 
     // A new device is not covered by the release of the old one, even if its state is lost.
@@ -200,6 +204,57 @@ async fn only_a_reported_release_that_the_device_verified_lets_root_restore_anyt
     assert!(matches!(refusal(dir), RestoreRefused::StillEnrolled(_)));
     fs::remove_file(&state).expect("remove");
     assert!(matches!(refusal(dir), RestoreRefused::NoRelease(_)));
+}
+
+/// Change the state or the release of a device whose release is not reported yet, so that nothing may be restored.
+fn assert_refused_beside_a_state(dir: &Path, good: &ReleaseProof) {
+    let (state, release) = (dir.join("state.json"), dir.join("release.json"));
+    let refusal = || CheckedEnd::read(dir, dir).expect_err("it was accepted");
+    let [saved, kept] = [&state, &release].map(|path| fs::read(path).expect("read"));
+
+    for (field, value) in [
+        ("released", json!(false)),
+        ("release_not_counted", json!(true)),
+        ("release_holders", Value::Null),
+        ("format", json!(1_000)),
+    ] {
+        let mut other: Value = serde_json::from_slice(&saved).expect("json");
+        other[field] = value;
+        fs::write(&state, other.to_string()).expect("write");
+        assert!(
+            matches!(refusal(), RestoreRefused::StillEnrolled(_)),
+            "{field}"
+        );
+    }
+    fs::write(&state, "{").expect("write");
+    assert!(matches!(refusal(), RestoreRefused::StillEnrolled(_)));
+    fs::write(&state, &saved).expect("write");
+
+    // A good release of another device, and one that other keys signed for this device.
+    let (a, b) = (ModeratorKeypair::generate(), ModeratorKeypair::generate());
+    let terms = cosigned::release(&good.device_id, (T0, T0 + 600));
+    let by_others = ReleaseProof {
+        device_id: good.device_id.clone(),
+        holders: cosigned::holders(&[&a, &b], 2),
+        release: cosigned::sign_all(&terms, &[&a, &b]),
+        accepted_at: T0 + 1,
+    };
+    for other in [proof(), by_others] {
+        other.verify().expect("good in itself");
+        fs::write(&release, serde_json::to_vec(&other).expect("json")).expect("write");
+        assert!(matches!(refusal(), RestoreRefused::MixedUp));
+    }
+    let mut expired = good.clone();
+    expired.accepted_at += 30 * 86_400;
+    fs::write(&release, serde_json::to_vec(&expired).expect("json")).expect("write");
+    assert!(matches!(refusal(), RestoreRefused::Invalid(_)));
+    fs::write(&release, "{}").expect("write");
+    assert!(matches!(refusal(), RestoreRefused::State(_)));
+    fs::remove_file(&release).expect("remove");
+    assert!(matches!(refusal(), RestoreRefused::StillEnrolled(_)));
+
+    fs::write(&release, kept).expect("write");
+    CheckedEnd::read(dir, dir).expect("everything as it was");
 }
 
 #[test]

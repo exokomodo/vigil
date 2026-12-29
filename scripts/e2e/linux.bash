@@ -170,7 +170,7 @@ start_daemon() {
   setpriv --reuid _vigil --regid _vigil --clear-groups --no-new-privs \
     --inh-caps -all,+net_admin,+net_bind_service --ambient-caps -all,+net_admin,+net_bind_service \
     --bounding-set -all,+net_admin,+net_bind_service \
-    vigil-daemon run --server-url http://vigil.home.test:8080 --moderator-pk "$(cat moderator.pub)" --heartbeat-secs 2 \
+    vigil-daemon run --server-url "http://vigil.home.test:${server_port:-8080}" --moderator-pk "$(cat moderator.pub)" --heartbeat-secs 2 \
     --release-holders "$(cat second.pub)" --dns-bind "${proxy}" --upstream-dns "${upstream}:53" --state-dir "${work}/state" \
     --usage-account nobody --usage-socket "${work}/run/usage.sock" --learning-socket "${work}/run/learning.sock" --closer-socket "${work}/run/closer.sock" \
     --foreground-socket "${work}/run/foreground.sock" --notice-socket "${work}/run/notices.sock" >>daemon.log 2>&1 &
@@ -458,12 +458,16 @@ cat later.json >state/state.json
 
 step "Leave the system alone without a release"
 enabled="${system}/etc/systemd/system/multi-user.target.wants/vigil-daemon.service"
-mkdir -p "${system}"/etc/{vigil,chromium/policies/managed,polkit-1/rules.d} "${enabled%/*}" "${system}/var/log"
-ln -s /etc/systemd/system/vigil-daemon.service "${enabled}"
-echo 'nameserver 192.0.2.1' >"${system}/etc/vigil/resolv.conf.before"
-printf 'nameserver 127.0.0.1\noptions edns0\n' >"${system}/etc/resolv.conf"
-vigil-daemon print-templates --kind chromium >"${system}/etc/chromium/policies/managed/vigil.json"
-vigil-daemon print-templates --kind polkit >"${system}/etc/polkit-1/rules.d/50-vigil-lockdown.rules"
+chromium_policy="${system}/etc/chromium/policies/managed/vigil.json"
+set_up_system() {
+  mkdir -p "${system}"/etc/{vigil,chromium/policies/managed,polkit-1/rules.d} "${enabled%/*}" "${system}/var/log"
+  ln -s /etc/systemd/system/vigil-daemon.service "${enabled}"
+  echo 'nameserver 192.0.2.1' >"${system}/etc/vigil/resolv.conf.before"
+  printf 'nameserver 127.0.0.1\noptions edns0\n' >"${system}/etc/resolv.conf"
+  vigil-daemon print-templates --kind chromium >"${chromium_policy}"
+  vigil-daemon print-templates --kind polkit >"${system}/etc/polkit-1/rules.d/50-vigil-lockdown.rules"
+}
+set_up_system
 after_stop || fail "the step fails after an ordinary stop"
 device_record="${system}/etc/vigil/enrolled-device.json"
 jq --exit-status --slurpfile state state/state.json \
@@ -496,11 +500,15 @@ seq=$(device last_heartbeat_seq)
 wait_for "it reports again" 30 heartbeat_after "${seq}"
 unnamed() { api mod/dashboard | jq -e '.unnamed_connections[0].report | .connections == 1 and .udp == 1 and .days == 1'; }
 wait_for "the ally gets the number of connections that no lookup explains, once a day" 30 unnamed
-vigilctl sign-release --device-id "${device_id}" --holders-version 1 --reason "end-to-end test" \
-  --key moderator.key --out release.json >/dev/null
-request=$(jq '{envelope: .}' release.json | api "mod/devices/${device_id}/unenroll-quorum" -d @- | jq -r .quorum.id)
-vigilctl cosign --envelope release.json --key second.key --out release.both.json >/dev/null
-jq '{envelope: .}' release.both.json | token=${second_token} api "mod/quorum/${request}/approve" -d @- >/dev/null
+release_device() {
+  local request
+  vigilctl sign-release --device-id "${device_id}" --holders-version 1 --reason "end-to-end test" \
+    --key moderator.key --out release.json >/dev/null
+  request=$(jq '{envelope: .}' release.json | api "mod/devices/${device_id}/unenroll-quorum" -d @- | jq -r .quorum.id)
+  vigilctl cosign --envelope release.json --key second.key --out release.both.json >/dev/null
+  jq '{envelope: .}' release.both.json | token=${second_token} api "mod/quorum/${request}/approve" -d @- >/dev/null
+}
+release_device
 ended() { ! kill -0 "${daemon}"; }
 wait_for "the daemon ends" 30 ended
 status=0
@@ -527,5 +535,68 @@ printf 'nameserver 127.0.0.1\n' >"${system}/etc/resolv.conf"
 tail -n 1 "${record}" | jq --exit-status 'any(.steps[]; .what == "/etc/resolv.conf" and .outcome == "not_restored")' \
   >/dev/null || fail "the record does not say what was not restored"
 ok "what cannot be restored is reported and recorded"
+
+step "Release a device whose server takes no report"
+rm "${system}/etc/resolv.conf"
+set_up_system
+# Passes everything on but the reports, until there is a file that says so.
+node -e '
+  const { createServer, request } = require("http");
+  createServer((asked, answer) => {
+    if (asked.url.startsWith("/api/v1/events") && !require("fs").existsSync("takes-reports")) return asked.socket.destroy();
+    const { url: path, method, headers } = asked;
+    const passed = request({ host: "127.0.0.1", port: 8080, path, method, headers }, (got) => {
+      answer.writeHead(got.statusCode, got.headers);
+      got.pipe(answer);
+    });
+    asked.pipe(passed);
+  }).listen(8081);
+' >lossy.log 2>&1 &
+server_port=8081
+wait_for "something loses the reports on their way" 10 curl -fsS "http://127.0.0.1:${server_port}/api/v1/health"
+VIGIL_ENROLLMENT_TOKEN=$(api mod/enrollment-tokens -d "$(jq -n --arg u "${user}" '{user_id: $u}')" | jq -r .enrollment_token)
+export VIGIL_ENROLLMENT_TOKEN
+start_daemon
+unset VIGIL_ENROLLMENT_TOKEN
+second_device() { device_id=$(jq -er .device_id state/state.json) && api mod/devices | jq -e --arg d "${device_id}" 'any(.[]; .id == $d and .last_heartbeat_seq > 1)'; }
+wait_for "a second device reports" 30 second_device
+device_id=$(jq -r .device_id state/state.json)
+release_device
+wait_for "the daemon ends, so that root can restore the system" 60 ended
+status=0
+wait "${daemon}" || status=$?
+((status == 143)) || fail "it ended with ${status}, so systemd would not start it again"
+status 0 --json | jq -e '.release == "reporting"' >/dev/null || fail "the status does not say that the report is still to be sent"
+after_stop || fail "the system was not restored"
+[[ $(cat "${system}/etc/resolv.conf") == "nameserver 192.0.2.1" ]] || fail "the resolver was not restored"
+[[ ! -e ${chromium_policy} ]] || fail "the browser policy was left"
+[[ -L ${enabled} && -e state/state.json ]] || fail "the report would not be sent after the next boot"
+grep -q 'NOT SENT' restore.log || fail "root does not say that the report was not sent"
+last_record() { tail -n 1 "${record}" | jq --exit-status --arg d "${device_id}" ".device_id == \$d and $1" >/dev/null; }
+last_record '.report_is_pending == true' || fail "the record does not say that the report was not sent"
+ok "the system is restored, and the report is kept"
+lines=$(wc -l <"${record}")
+start_daemon
+wait_for "the daemon passes every lookup on" 20 resolves "${proxy}" denied.test
+sleep 10
+! ended || fail "it ended again"
+kill -TERM "${daemon}"
+wait "${daemon}" || true
+# As after an upgrade of the package.
+vigil-daemon print-templates --kind chromium >"${chromium_policy}"
+after_stop && [[ ! -e ${chromium_policy} ]] || fail "a browser policy that came back was left"
+after_stop && [[ $(wc -l <"${record}") == $((lines + 1)) ]] || fail "a stop that changed nothing was recorded"
+ok "it goes on without ending again, and a policy that comes back is removed"
+touch takes-reports
+start_daemon
+wait_for "the daemon ends once the server takes the report" 30 ended
+status=0
+wait "${daemon}" || status=$?
+((status == 0)) || fail "it ended with ${status}, so systemd would start it again"
+reported() { api mod/events | jq -e --arg d "${device_id}" 'any(.[]; .kind == "CLEAN_UNENROLL" and .device_id == $d)'; }
+reported >/dev/null || fail "the server has no CLEAN_UNENROLL event of the second device"
+after_stop && [[ ! -L ${enabled} && ! -e state/state.json ]] || fail "the service was not disabled"
+last_record '.report_is_pending == null' || fail "the record does not say that the report was sent"
+ok "the server knows, and the service is disabled"
 
 printf '\nAll end-to-end checks passed.\n'

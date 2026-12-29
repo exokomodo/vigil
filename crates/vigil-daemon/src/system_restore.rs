@@ -18,7 +18,8 @@ use crate::enrolled_device::{self, DEVICE_RECORD};
 use crate::extension_setup::EXTENSION_FILES;
 use crate::firewall::FirewallBackend;
 use crate::state::{
-    StateError, holds_device, read_ended_exit, read_exit_proof, read_release_proof,
+    ReleaseProof, SavedEnd, StateError, holds_device, read_exit_proof, read_release_proof,
+    read_unreported_end,
 };
 use crate::templates::{
     CHROMIUM_BROWSERS, EARLIER_POLKIT_RULES, FIREFOX_BROWSERS, FLATPAK_BROWSERS,
@@ -91,10 +92,9 @@ const UNSENT_REPORT: &str = "it was NOT SENT, so your allies may only see that t
 /// Why nothing was restored.
 #[derive(Debug, thiserror::Error)]
 pub enum RestoreRefused {
-    /// The device is enrolled, or its release has not been reported.
+    /// The device is enrolled, or its state does not say clearly that Vigil ended.
     #[error(
-        "{0} still holds a device. Only a release that its key holders signed and that was reported, or a finished exit, \
-         ends that"
+        "{0} still holds a device. Only a release that its key holders signed, or a finished exit, ends that"
     )]
     StillEnrolled(PathBuf),
 
@@ -156,7 +156,7 @@ impl EndedBy {
     }
 }
 
-/// A release or a finished exit that was checked here. After an exit, the daemon may still have to report it.
+/// A release or a finished exit that was checked here. The daemon may still have to report it.
 #[derive(Debug)]
 pub struct CheckedEnd {
     device_id: String,
@@ -170,8 +170,8 @@ impl CheckedEnd {
     /// device below `root`. If there are both, both have to be good and for the same device, and the release counts,
     /// because others signed it.
     ///
-    /// A directory that still holds a device is accepted only if its state says that Vigil ended with the very exit of the
-    /// proof. The server may never take the report of that.
+    /// A directory that still holds a device is accepted only if its state says that Vigil ended, with the very exit of
+    /// the proof or by the key holders of the release. The server may never take the report of that.
     ///
     /// # Errors
     ///
@@ -194,35 +194,45 @@ impl CheckedEnd {
 
     fn read_unreported(state_dir: &Path, root: &Path) -> Result<Self, RestoreRefused> {
         let still_enrolled = || RestoreRefused::StillEnrolled(state_dir.to_owned());
-        let ended = read_ended_exit(state_dir).ok_or_else(still_enrolled)?;
-        let proof = read_exit_proof(state_dir)?.ok_or_else(still_enrolled)?;
-        let is_same = proof
-            .verify(Some(&ended.device))
-            .is_ok_and(|exit| exit.exit_id == ended.exit_id);
-        // This says more precisely what is wrong with the proof, if it is not only another one.
-        let exit = Self::check_exit(&proof, root)?;
+        let ended = read_unreported_end(state_dir).ok_or_else(still_enrolled)?;
+        // The checks say more precisely what is wrong with a proof that is not only another one.
+        let (end, is_same) = match ended.ended_by {
+            SavedEnd::Exit { exit_id } => {
+                let proof = read_exit_proof(state_dir)?.ok_or_else(still_enrolled)?;
+                let exit = proof.verify(Some(&ended.device));
+                let is_same = exit.is_ok_and(|exit| exit.exit_id == exit_id);
+                (Self::check_exit(&proof, root)?, is_same)
+            }
+            SavedEnd::Release { holders } => {
+                let proof = read_release_proof(state_dir)?.ok_or_else(still_enrolled)?;
+                let is_same = proof.device_id == ended.device.device_id && proof.holders == holders;
+                (Self::check_release(&proof)?, is_same)
+            }
+        };
         if !is_same {
             return Err(RestoreRefused::MixedUp);
         }
         Ok(Self {
             report_is_pending: true,
-            ..exit
+            ..end
         })
     }
 
     fn read_release(state_dir: &Path) -> Result<Option<Self>, RestoreRefused> {
-        let Some(proof) = read_release_proof(state_dir)? else {
-            return Ok(None);
-        };
+        let proof = read_release_proof(state_dir)?;
+        proof.as_ref().map(Self::check_release).transpose()
+    }
+
+    fn check_release(proof: &ReleaseProof) -> Result<Self, RestoreRefused> {
         let grant = proof.verify()?;
-        Ok(Some(Self {
+        Ok(Self {
             device_id: grant.device_id,
             ended_by: EndedBy::Release {
                 release_id: grant.release_id,
             },
             ended_at: proof.accepted_at,
             report_is_pending: false,
-        }))
+        })
     }
 
     fn read_exit(state_dir: &Path, root: &Path) -> Result<Option<Self>, RestoreRefused> {

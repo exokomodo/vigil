@@ -92,7 +92,7 @@ impl DaemonAgent {
         let Some((ReleaseGrant { release_id, .. }, envelope)) = released else {
             return Ok(false);
         };
-        self.keep_release_proof(envelope, wall_unix_ts);
+        self.proof_is_new = self.keep_release_proof(envelope, wall_unix_ts);
         self.execute_clean_unenroll(
             wall_unix_ts,
             serde_json::json!({
@@ -104,11 +104,11 @@ impl DaemonAgent {
         Ok(true)
     }
 
-    /// Leave the release where [`crate::system_restore`] can check it again. A full disk does not hold back a
-    /// release.
-    fn keep_release_proof(&self, release: CosignedEnvelope, accepted_at: u64) {
+    /// Leave the release where [`crate::system_restore`] can check it again. Returns whether it is there. A full
+    /// disk does not hold back a release.
+    fn keep_release_proof(&self, release: CosignedEnvelope, accepted_at: u64) -> bool {
         let Some(store) = &self.store else {
-            return;
+            return false;
         };
         let proof = ReleaseProof {
             device_id: self.device_id.clone(),
@@ -116,12 +116,13 @@ impl DaemonAgent {
             release,
             accepted_at,
         };
-        if let Err(err) = store.save_release_proof(&proof) {
+        let kept = store.save_release_proof(&proof).inspect_err(|err| {
             tracing::error!(
                 error = %err,
                 "could not keep the release; the settings of the system have to be restored by hand"
             );
-        }
+        });
+        kept.is_ok()
     }
 
     async fn ask_for_release(
