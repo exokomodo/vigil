@@ -387,8 +387,8 @@ pub struct DaemonAgent {
     /// The server answered that the report of the release does not count.
     release_not_counted: bool,
     unenrolled: bool,
-    /// Whether this run of the daemon left the first proof of an exit, so that root has not seen it.
-    exit_proof_is_new: bool,
+    /// Whether this run of the daemon left the first proof of a release or an exit, so that root has not seen it.
+    proof_is_new: bool,
     firewall_unreadable: bool,
     /// When the server last acknowledged a heartbeat, by the device's wall clock.
     last_heartbeat_ack_at: Option<u64>,
@@ -862,7 +862,7 @@ impl DaemonAgent {
             released: false,
             release_not_counted: false,
             unenrolled: false,
-            exit_proof_is_new: false,
+            proof_is_new: false,
             firewall_unreadable: false,
             last_heartbeat_ack_at: None,
             pause: PauseState::Unknown,
@@ -3290,7 +3290,8 @@ impl DaemonAgent {
             metadata,
         });
         self.released = true;
-        self.save(false);
+        // The next run would enforce again if it did not find that here.
+        self.proof_is_new &= self.save(false);
         self.report_and_end(now_secs).await
     }
 

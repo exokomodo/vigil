@@ -766,21 +766,31 @@ pub(crate) fn read_enrolled_device(dir: &Path) -> Result<Option<EnrolledDevice>,
     }))
 }
 
-/// The exit with which Vigil ended for the device in `dir`, if the state says so and fits together. `None` for every other
-/// state, one that cannot be used included.
+/// What the state in `dir` says about how Vigil ended for its device, if it did and the report is still to be sent. `None`
+/// for every other state, one that cannot be used or whose report did not count included.
 #[cfg(target_os = "linux")]
-pub(crate) fn read_ended_exit(dir: &Path) -> Option<EndedExit> {
+pub(crate) fn read_unreported_end(dir: &Path) -> Option<UnreportedEnd> {
     let path = dir.join(STATE_FILE);
     let raw = read_regular(&path, MAX_STATE_BYTES).ok()??;
     let state = parse_saved(path, &raw).ok()?;
+    if !state.released || state.release_not_counted {
+        return None;
+    }
     let server_key = ServerPublicKey::from_base64url(&state.server_pk_b64).ok()?;
     let exits = &state.solo_exits;
     exits
         .check_saved(&state.device_id, &server_key, state.released)
         .ok()?;
-    let (_, exit) = exits.proof()?;
-    Some(EndedExit {
-        exit_id: exit.report().exit_id,
+    let ended_by = match exits.proof() {
+        Some((_, exit)) => SavedEnd::Exit {
+            exit_id: exit.report().exit_id,
+        },
+        None => SavedEnd::Release {
+            holders: state.release_holders?,
+        },
+    };
+    Some(UnreportedEnd {
+        ended_by,
         device: EnrolledDevice {
             device_id: state.device_id,
             server_pk_b64: state.server_pk_b64,
@@ -788,11 +798,20 @@ pub(crate) fn read_ended_exit(dir: &Path) -> Option<EndedExit> {
     })
 }
 
-/// What [`read_ended_exit`] finds.
+/// What [`read_unreported_end`] finds.
 #[cfg(target_os = "linux")]
-pub(crate) struct EndedExit {
-    pub(crate) exit_id: String,
+pub(crate) struct UnreportedEnd {
+    pub(crate) ended_by: SavedEnd,
     pub(crate) device: EnrolledDevice,
+}
+
+/// What the proof beside the state has to agree with.
+#[cfg(target_os = "linux")]
+pub(crate) enum SavedEnd {
+    /// The person left alone, with this exit.
+    Exit { exit_id: String },
+    /// Enough of these key holders released the device.
+    Release { holders: ReleaseKeyHolders },
 }
 
 /// Read a JSON file of at most `max_bytes`, as [`read_regular`] does. An error quotes nothing from the file.

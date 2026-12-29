@@ -235,15 +235,16 @@ impl DaemonAgent {
         if let Some(store) = self.store.clone()
             && !store.has_exit_proof()
         {
-            self.exit_proof_is_new = self.keep_exit_proof(&store);
+            self.proof_is_new |= self.keep_exit_proof(&store);
         }
     }
 
     /// Whether the daemon should end now and be started again, because only root can restore the system, and does that when
-    /// the daemon has ended. The report of the exit is saved, and the next run goes on with it. True once for each exit.
+    /// the daemon has ended. The report is saved, and the next run goes on with it. True only in the run that left the first
+    /// proof of a release or an exit.
     #[must_use]
     pub const fn should_let_root_restore(&self) -> bool {
-        self.exit_proof_is_new
+        self.proof_is_new
     }
 
     /// Leave the proof of a finished exit, with the receipts so far, where the step that restores the system can check it.

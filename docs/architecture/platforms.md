@@ -1230,7 +1230,7 @@ the daemon has ended all the same, but does not send the report again. It keeps 
 release, it keeps the signed release and the key holders it was checked with in `release.json` in the state
 directory. The unit's `ExecStopPost` runs `vigil-daemon restore-system` as root each time the daemon ends
 (`system_restore.rs`). While the directory holds a device, it restores nothing and only [notes which device that is](#restoring-the-system-after-an-exit),
-except after a finished exit that the server has not taken yet.
+unless its state says that Vigil ended. The server may never take the report of that.
 It does nothing if there is neither such a release nor a finished exit, and it verifies either again before it changes anything. The files it may change are fixed. A resolver, a browser
 policy or a Polkit rule whose contents are not what this version of Vigil installs is reported and left alone. It also
 removes the link that starts the unit with the computer, which the daemon's account cannot. A state that is missing
@@ -1341,15 +1341,17 @@ second case has no less behind it than the third. The output also says whether t
 - **With a release and an exit side by side,** both have to be valid and for the same device. The release then counts.
 - **After an interruption** the next run does the rest. The step after a stop does nothing more once the log has the exit.
 - **Root does not wait for the server,** which may never come back. A state directory that still holds a device is accepted
-  if its state can be read, fits together and says that Vigil ended with the exit of the proof, for the same device and server
-  key. Anything else counts as enrolled. After a release, root still waits until it was reported.
+  if its state can be read, fits together and says that Vigil ended. After an exit, it has to be the exit of the proof, for the
+  same device and server key. After a release, the device and the key holders have to be those of `release.json`. Anything else
+  counts as enrolled, also a report that the server did not count, until the daemon has set the state aside.
 - **An unsent report is kept.** The step then restores the lookups, the browsers and the Polkit rule, but leaves the state, the
   settings and the start with the computer. The output says `NOT SENT`, and the log has `report_is_pending`. The daemon passes
   lookups on unfiltered and sends the report when the server answers, also after a restart. Then it ends with status 0, and
-  the step disables the service and logs the exit again.
+  the step disables the service and logs the end again.
 - **Until then the step runs at every stop,** because an upgrade can bring browser policies back. It logs only what changed.
 - **The daemon ends once with status 143** when it has left the first proof and the first report after it failed, so that root's
-  step runs and systemd starts it again. No test runs this part of `main.rs` yet, because nothing can finish an exit in the program.
+  step runs and systemd starts it again. It does not if the end could not be saved, because the next run would enforce again.
+  `make test/e2e/linux` tests all this with a release. After an exit it is the same code, but nothing can finish one in the program yet.
 
 #### SELinux
 
