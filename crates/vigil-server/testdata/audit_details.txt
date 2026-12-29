@@ -41,6 +41,8 @@ HELD_PASSCODE_ENDED: holder_id kind record_id
 HELD_PASSCODE_HANDOVER_SET: handover_to holder_id kind record_id
 HELD_PASSCODE_RECORDED: kind previous_holder_id record_id
 HELD_PASSCODE_REMINDER_SENT: holder_id kind record_id
+HIDDEN_GOAL_REMOVED: user_id
+HIDDEN_GOAL_SET: user_id
 HIDDEN_HOLD_CONFIRMED: ends_at hold_id kind user_id
 HIDDEN_HOLD_ENDED: ends_at hold_id kind user_id
 HIDDEN_HOLD_RENEWED: ends_at hold_id kind user_id

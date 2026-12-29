@@ -358,6 +358,10 @@ fn fill(h: &Harness, user: &str, device: &str, ally: &str, mark: &str) {
         &[&id("sug"), &user, &id("suggestion_note"), &now],
     );
     run(
+        "INSERT INTO habit_goals VALUES (?1, ?2, 'games', 45, ?3)",
+        &[&id("goal"), &user, &now],
+    );
+    run(
         "INSERT INTO quorum_requests (id, device_id, user_id, reason, requested_by, created_at, expires_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
         &[&id("quo"), &device, &user, &id("release_reason"), &ally, &now],
@@ -437,6 +441,12 @@ async fn a_copy_has_everything_of_one_person_and_no_secret() {
     assert_eq!(copy["heartbeats"][0]["health"]["clock_verified"], true);
     assert_eq!(copy["time_in_apps"][0]["used_sec"], 600);
     assert_eq!(copy["time_in_apps"][0]["day"], "2026-12-20");
+    assert_eq!(
+        copy["goals"],
+        [
+            json!({ "id": "goal_ofsam", "category": "games", "most_minutes_a_day": 45, "set_at": T0 })
+        ]
+    );
     assert_eq!(copy["allies"][0]["name"], "Pat");
     assert_eq!(
         copy["ally_sign_in_changes"],

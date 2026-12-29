@@ -46,6 +46,7 @@ nothing of it. It is not built, and it will not cover everything. This page has 
 | Browsers from a fixed list that are installed without Vigil's settings | No end date |
 | Time in each app by the hour, by the name of the app. Known banking and health apps and password managers only by their kind | [90] days |
 | Reached time limits, with the app or kind | [90] days |
+| Goals that you set for your time in apps. No page shows them to your allies, but one who signs in as you, or who runs the server, can see them | Until you change or remove them |
 | Your check-ins, with mood and note | No end date |
 | What you asked for, such as a website or an app, with your reason and the answer | No end date |
 | Your suggestions of what to block, with notes and answers | No end date |

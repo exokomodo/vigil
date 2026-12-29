@@ -175,6 +175,11 @@ column grant_uses.ends_at INTEGER private
 column grant_uses.ends_day INTEGER private
 column grant_uses.grant_id TEXT clear
 column grant_uses.reported_at INTEGER clear
+column habit_goals.app_category TEXT private
+column habit_goals.daily_minutes INTEGER private
+column habit_goals.id TEXT clear
+column habit_goals.set_at INTEGER private
+column habit_goals.user_id TEXT clear
 column heartbeat_deletions.deleted_before INTEGER clear
 column heartbeat_deletions.device_id TEXT clear
 column heartbeat_schedules.device_id TEXT clear
@@ -582,6 +587,7 @@ field CategoryReport.not_blocked: BTreeSet<String>
 field ChainStart.chain_id: String
 field ChallengeReq.email: String
 field ChallengeResp.challenge: String
+field Change.categories: BTreeMap<String, i64>
 field ChangePasswordReq.current_password: String
 field ChangePasswordReq.new_password: String
 field CheckAntiBypassRequest.dst_host: Option<String>
@@ -788,6 +794,9 @@ field Given.id: String
 field Given.limit_id: String
 field Given.process: Option<FrontProcess>
 field GivenPause.by_name: String
+field Goal.app_category: String
+field Goal.id: String
+field GoalDay.date: String
 field GrantRequest.device_id: String
 field GrantRequest.envelope: serde_json::Value
 field GrantRequest.moderator_pk_b64: String
@@ -1275,6 +1284,13 @@ field TelemetryEvent.metadata: serde_json::Value
 field TimeUseDay.categories: Option<BTreeMap<String, u64>>
 field TimeUseDay.date: String
 field TimeUseDay.weekday: String
+field TrendDay.categories: DayTotals
+field TrendDay.date: String
+field TrendWeek.from: String
+field TrendWeek.to: String
+field Trends.devices_without_reports: Vec<String>
+field Trends.kept_from: String
+field Trends.user_id: String
 field TriageItem.category: String
 field TriageItem.device_id: String
 field TriageItem.device_name: String

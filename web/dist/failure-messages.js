@@ -245,6 +245,17 @@ const WORDINGS = {
             409: "The hold was not changed. It has ended, or was renewed twice already. A hold for a court case has no end date.",
         },
     },
+    user_trends: {
+        failed: "Your time by week and your goals are unknown, because they could not be loaded.",
+        view: "user",
+    },
+    user_set_goal: { failed: "The goal was not saved.", view: "user", unsure: "the goal was saved" },
+    user_remove_goal: {
+        failed: "The goal was not removed.",
+        view: "user",
+        unsure: "the goal was removed",
+        byStatus: { 404: "This goal was removed already. Press Refresh to see." },
+    },
     user_weekly_reviews: {
         failed: "Who reviewed your week is unknown, because it could not be loaded.",
         view: "user",

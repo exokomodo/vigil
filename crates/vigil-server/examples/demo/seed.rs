@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use vigil_core::{
-    GrantScope, HealthFlags, OfflineAction, ProtectionTier, StarterProfileKind, TamperEventKind,
-    TelemetrySeverity, build_starter_policy,
+    AppCategory, AppId, GrantScope, HealthFlags, OfflineAction, ProtectionTier, StarterProfileKind,
+    TamperEventKind, TelemetrySeverity, UsageAttributes, UsageHour, UsageRecord, UsageReport,
+    build_starter_policy,
 };
 
 use crate::client::{
@@ -131,9 +132,56 @@ async fn enroll_and_beat(
     Ok(device)
 }
 
+/// Nineteen days of time in apps, and today so far, in UTC. On one day the device was off for some hours, and of
+/// another nothing is known.
+fn time_in_apps(now: u64) -> Result<UsageReport> {
+    const HOUR: u64 = 3_600;
+    let app = |id: &str, app_category| -> Result<UsageAttributes> {
+        Ok(UsageAttributes {
+            app_id: Some(AppId::try_from(id.to_owned())?),
+            app_category: Some(app_category),
+            domain: None,
+        })
+    };
+    let apps = [
+        (20, app("org.example.chat", AppCategory::Social)?),
+        (21, app("org.example.films", AppCategory::Video)?),
+        (10, app("org.example.editor", AppCategory::Development)?),
+    ];
+    let today = now / DAY_SECS * DAY_SECS;
+    let mut report = UsageReport::default();
+    for back in (0..20).rev().filter(|back| *back != 9) {
+        let midnight = today - back * DAY_SECS;
+        let hours = (0..24).filter(|hour| back != 3 || !(2..6).contains(hour));
+        for start in hours.map(|hour| midnight + hour * HOUR) {
+            if start + HOUR <= now {
+                report.hours.push(UsageHour {
+                    start_unix_ts: start,
+                    utc_offset_min: 0,
+                    unread_seconds: 0,
+                });
+            }
+        }
+        for (n, (hour, attributes)) in (0..).zip(&apps) {
+            let start = midnight + hour * HOUR;
+            if start + HOUR <= now {
+                report.records.push(UsageRecord {
+                    start_unix_ts: start,
+                    utc_offset_min: 0,
+                    foreground_seconds: 600 + u32::try_from((back * 7 + n * 5) % 10)? * 300,
+                    attributes: attributes.clone(),
+                });
+            }
+        }
+    }
+    Ok(report)
+}
+
 async fn seed_healthy_device(moderator: &Moderator, user_id: &str) -> Result<()> {
     let tier = ProtectionTier::Tier2Hardened;
-    let device = enroll_and_beat(moderator, user_id, "Work laptop", "linux", tier).await?;
+    let mut device = enroll_and_beat(moderator, user_id, "Work laptop", "linux", tier).await?;
+    device.usage = Some(time_in_apps(unix_now())?);
+    device.heartbeat(HealthFlags::healthy(), Vec::new()).await?;
     device.sync_release(&key_holders(true)?).await?;
     device
         .report(&[

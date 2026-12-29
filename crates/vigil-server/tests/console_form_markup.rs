@@ -112,6 +112,7 @@ fn every_input_says_what_it_holds() {
             ["user-login-code", "login_code", "text", "one-time-code"],
             ["user-portal-id", "user_id", "text", "off"],
             ["user-ask-site", "site", "text", "off"],
+            ["user-goal-minutes", "goal_minutes", "number", "off"],
             ["user-hold-code", "hold_code", "text", "off"],
         ]
     );

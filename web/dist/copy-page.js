@@ -33,6 +33,7 @@ const PARTS = {
         "How long a device ran and could not tell which app was in use. Added up for each day. The file for programs has every hour.",
     ],
     limits_and_blocks: ["Limits that were reached and apps that were blocked"],
+    goals: ["Your goals", "The most time a day that you want to spend in a kind of app. No page of Vigil shows them to your allies."],
     record_views: ["Who opened your record", "Days in UTC. There is no time of day."],
     weekly_reviews: ["Who reviewed your weeks", "If there is no day, the ally had not reviewed the week when this copy was made."],
     weekly_summaries: ["Weekly summaries for your allies"],

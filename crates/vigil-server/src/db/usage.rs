@@ -724,7 +724,7 @@ impl Database {
     }
 }
 
-fn read_rows<T>(
+pub(super) fn read_rows<T>(
     conn: &Connection,
     sql: &str,
     params: &[&dyn ToSql],
