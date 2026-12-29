@@ -4,6 +4,7 @@
 //! An ally turns it on with `apps.close_denied`, so that rules signed before it change nothing. The Linux daemon
 //! follows it.
 
+use crate::known_browsers::is_closed_in_strict;
 use crate::never_closed::{is_name_of, is_never_closed};
 use crate::policy::AppsConfig;
 use crate::process_names::AppNames;
@@ -175,6 +176,7 @@ pub fn closed_with_contents(apps: &AppsConfig) -> Vec<&str> {
     let has_contents = |name: &&str| {
         let app = AppId::try_from((*name).to_owned());
         LAUNCHERS.contains(&name.to_ascii_lowercase().as_str())
+            || is_closed_in_strict(name)
             || app.is_ok_and(|app| categorize_app(&app).0 == AppCategory::Browsers)
     };
     names_to_close(apps).filter(has_contents).collect()
@@ -319,6 +321,8 @@ mod tests {
             ["Steam", "firefox", "net.lutris.Lutris"]
         );
         assert_eq!(closed_with_contents(&denying(&names, false).apps), [""; 0]);
+        let strict = build_starter_policy(StarterProfileKind::Strict, "pol", "usr", None, 1, 1);
+        assert_eq!(closed_with_contents(&strict.apps), strict.apps.deny);
     }
 
     #[test]
@@ -330,8 +334,10 @@ mod tests {
         ] {
             let mut policy = build_starter_policy(kind, "pol", "usr", None, 1, 1);
             assert_eq!(policy.apps.close_denied, closes);
-            // None of them names an app, so nothing closes until the ally names one.
-            assert!(!closes_any_denied_app(&policy.apps));
+            // `strict` names browsers from the start, and the others nothing.
+            assert_eq!(closes_any_denied_app(&policy.apps), closes);
+            assert_eq!(closes_denied_app(&policy.apps, "epiphany"), closes);
+            assert!(!closes_denied_app(&policy.apps, "firefox"));
             policy.apps.deny.push("supertux".to_owned());
             assert_eq!(closes_denied_app(&policy.apps, "supertux"), closes);
         }

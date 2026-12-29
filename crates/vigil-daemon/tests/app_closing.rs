@@ -1635,6 +1635,68 @@ async fn a_denied_app_closes_each_time_it_is_opened_and_the_ally_hears_of_it_onc
     assert_eq!(device.told().await[1..], [counted]);
 }
 
+#[tokio::test]
+async fn strict_rules_close_a_browser_without_settings_and_the_ally_hears_of_it() {
+    let started = |kind| build_starter_policy(kind, "pol", "usr_sam", None, T0, 10).apps;
+    // The name of the process, the class of its window, what the ally reads, and whether only the window is asked.
+    for (process, class, told, only_window) in [
+        ("falkon", "org.kde.falkon", "falkon", false),
+        ("yandex_browser", "Yandex-browser", "yandex_browser", false),
+        ("firefox.real", "Tor_Browser", "Tor_Browser", true),
+    ] {
+        for (kind, closes) in [
+            (StarterProfileKind::Strict, true),
+            (StarterProfileKind::Standard, false),
+            (StarterProfileKind::Focus, false),
+        ] {
+            let mut device = Device::with_apps(started(kind)).await;
+            device.agent.give_notices();
+            device.look(None);
+            let mut browser = Program::start(process, device.now + 1);
+            device.look_with_class(Some(&browser), Some(class));
+            if !closes {
+                assert!(!device.has_job(), "{kind} {process}");
+                assert_eq!(named_to_the_ally(&mut device).await, []);
+                continue;
+            }
+            if only_window {
+                let job = device.agent.take_close_job().expect("something to close");
+                assert!(job.only_window && job.asks_first);
+                assert_eq!(job.app.as_str(), told);
+                continue;
+            }
+            device.close(&mut browser);
+            let expected = [(told.to_owned(), 1, 0)];
+            assert_eq!(named_to_the_ally(&mut device).await, expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn strict_rules_leave_a_browser_with_settings_open() {
+    let kind = StarterProfileKind::Strict;
+    let strict = build_starter_policy(kind, "pol", "usr_sam", None, T0, 10).apps;
+    let mut device = Device::with_apps(strict).await;
+    device.agent.give_notices();
+    device.look(None);
+    for (process, class) in [
+        ("firefox", "firefox"),
+        ("chrome", "Google-chrome"),
+        ("chromium", "Chromium"),
+        ("brave", "Brave-browser"),
+        ("msedge", "Microsoft-edge"),
+        ("vivaldi-bin", "Vivaldi-stable"),
+        ("opera", "Opera"),
+    ] {
+        let browser = Program::start(process, device.now + 1);
+        for _ in 0..2 {
+            device.look_with_class(Some(&browser), Some(class));
+            assert!(!device.has_job(), "{process}");
+        }
+    }
+    assert_eq!(named_to_the_ally(&mut device).await, []);
+}
+
 /// What Linux keeps of [`LONG_NAME`].
 const CUT_NAME: &str = "gnome-calculato";
 const LONG_NAME: &str = "gnome-calculator";

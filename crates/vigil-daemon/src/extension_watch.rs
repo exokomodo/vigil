@@ -690,6 +690,15 @@ mod tests {
     }
 
     #[test]
+    fn strict_rules_close_no_browser_that_can_have_the_extension() {
+        let kind = vigil_core::StarterProfileKind::Strict;
+        let strict = vigil_core::build_starter_policy(kind, "pol", "usr", None, 1, 1).apps;
+        for name in BROWSERS.iter().flat_map(|(_, names)| *names) {
+            assert!(!vigil_core::closes_denied_app(&strict, name), "{name}");
+        }
+    }
+
+    #[test]
     fn processes_that_cannot_be_seen_make_it_unknown() {
         let mut device = Device::new();
         device.proc.start(11, "chromium", 1);

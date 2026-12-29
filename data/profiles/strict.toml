@@ -38,7 +38,46 @@ allow = []
 deny = []
 
 [apps]
-deny = []
+# The browsers on Linux that Vigil has no settings for, by every name that they are known by. The same as in
+# crates/vigil-core/src/known_browsers.rs.
+deny = [
+    # Ecosia
+    "ecosia-browser",
+    "org.ecosia.Browser",
+    # Epiphany (GNOME Web)
+    "epiphany",
+    "epiphany-browser",
+    "org.gnome.Epiphany",
+    # Falkon
+    "falkon",
+    "org.kde.falkon",
+    # FireDragon
+    "firedragon",
+    "org.garudalinux.firedragon",
+    # Konqueror
+    "konqueror",
+    # Mullvad Browser
+    "mullvad-browser",
+    "net.mullvad.MullvadBrowser",
+    "mullvadbrowser.real",
+    # Pale Moon
+    "palemoon",
+    # qutebrowser
+    "qutebrowser",
+    "org.qutebrowser.qutebrowser",
+    # SeaMonkey
+    "seamonkey",
+    # Tor Browser
+    "tor-browser",
+    "torbrowser-launcher",
+    "org.torproject.torbrowser-launcher",
+    "Tor_Browser",
+    # Yandex Browser
+    "yandex-browser",
+    "yandex-browser-stable",
+    "ru.yandex.Browser",
+    "yandex_browser",
+]
 close_denied = true
 schedules = []
 [[apps.limits]]

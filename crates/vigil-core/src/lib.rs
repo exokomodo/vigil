@@ -40,6 +40,7 @@ pub mod journal;
 pub mod kept_journal;
 pub mod key_check;
 pub mod key_text;
+pub mod known_browsers;
 pub mod known_sites;
 pub mod limit_reports;
 pub mod list_sources;
@@ -240,7 +241,8 @@ pub use process_names::{
     AppNames, LINUX_PROCESS_NAME_LEN, app_id_text, kept_by_linux, name_in_rules,
 };
 pub use profiles::{
-    StarterProfileKind, StarterProfileMetadata, build_starter_policy, starter_profile_catalog,
+    StarterProfileKind, StarterProfileMetadata, build_starter_policy, names_of_closed_browsers,
+    starter_profile_catalog,
 };
 pub use protocol::{
     ANSWER_SIGNATURE_FIELD, DEVICE_REQUEST_DOMAIN_PREFIX, DeviceKeypair, DevicePublicKey,
