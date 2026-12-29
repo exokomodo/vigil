@@ -13,7 +13,8 @@ use crate::gaps::{
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
 use crate::pauses::{cover_of, grants_during};
 
-/// `REPLACE` deletes rows without running delete triggers, so inserts are guarded as well.
+/// `REPLACE` deletes rows without running delete triggers, so inserts are guarded as well. The one exception, for the
+/// ledger and for whatever else is permanent, is in [`super::record_deletion`].
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS gaps (
         id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -35,6 +36,7 @@ pub(super) const SCHEMA: &str = "
     CREATE UNIQUE INDEX IF NOT EXISTS idx_gaps_one_open ON gaps (device_id) WHERE ended_at IS NULL;
 
     CREATE TRIGGER IF NOT EXISTS gaps_never_deleted BEFORE DELETE ON gaps
+    WHEN OLD.device_id NOT IN (SELECT id FROM devices_being_deleted)
     BEGIN SELECT RAISE(ABORT, 'the gap ledger is permanent'); END;
 
     CREATE TRIGGER IF NOT EXISTS gaps_never_replaced BEFORE INSERT ON gaps
@@ -91,6 +93,7 @@ pub(super) const SCHEMA: &str = "
         WHERE ended_at IS NULL;
 
     CREATE TRIGGER IF NOT EXISTS analysis_gaps_never_deleted BEFORE DELETE ON analysis_gaps
+    WHEN OLD.device_id NOT IN (SELECT id FROM devices_being_deleted)
     BEGIN SELECT RAISE(ABORT, 'the gap ledger is permanent'); END;
 
     CREATE TRIGGER IF NOT EXISTS analysis_gaps_never_replaced BEFORE INSERT ON analysis_gaps

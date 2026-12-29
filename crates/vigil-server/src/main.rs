@@ -30,6 +30,7 @@ use vigil_server::moderator_password::create_recovery_code;
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::operators::{create_operator, remove_operator};
 use vigil_server::public_address::PublicAddress;
+use vigil_server::record_deletion::DeletionLists;
 use vigil_server::usage::DEFAULT_USAGE_RETENTION_DAYS;
 use vigil_server::{AppState, build_app};
 
@@ -120,7 +121,8 @@ struct Args {
 
     /// Directory in which `vigil-backup` keeps copies of the database, such as `/var/backups/vigil-server`.
     /// The console then tells moderators how old the newest one is. The server reads the names, sizes and
-    /// times of the files, never their content. Without it, the console says that no backup is known.
+    /// times of the files, never the content of a copy. Without it, the console says that no backup is known.
+    /// The server also saves the list of deleted records there, so it has to be able to write to it.
     #[arg(long, value_name = "PATH")]
     backup_dir: Option<PathBuf>,
 
@@ -427,7 +429,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rules = load_cross_check_rules(args.cross_check_rules.as_deref())?;
     let (db, server_keypair) =
         open_database(&args.db, &key_source, now).map_err(|err| err.to_string())?;
+    // Before anything else, so that nobody can see a record that was deleted.
+    let deletion_lists = DeletionLists::new(&args.db, args.backup_dir.as_deref());
+    deletion_lists
+        .repeat(&db, &server_keypair, now)
+        .map_err(|err| err.to_string())?;
     let mut state = AppState::new(db)
+        .with_deletion_lists(deletion_lists)
         .with_cross_check_rules(rules)
         .with_server_keypair(server_keypair)
         .with_dns_queries_per_minute(args.dns_queries_per_minute)

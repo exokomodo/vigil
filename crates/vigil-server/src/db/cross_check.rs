@@ -34,6 +34,7 @@ pub(super) const SCHEMA: &str = "
         ON cross_check_findings (gap_id, rule) WHERE gap_id IS NOT NULL;
 
     CREATE TRIGGER IF NOT EXISTS cross_check_findings_never_deleted BEFORE DELETE ON cross_check_findings
+    WHEN OLD.device_id NOT IN (SELECT id FROM devices_being_deleted)
     BEGIN SELECT RAISE(ABORT, 'cross-check findings are permanent'); END;
 
     CREATE TRIGGER IF NOT EXISTS cross_check_findings_never_replaced BEFORE INSERT ON cross_check_findings

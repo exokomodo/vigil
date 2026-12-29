@@ -14,6 +14,7 @@ function status(overrides = {}) {
     checks: { database: "ok", server_keys: "ok", deadman_sweep: "ok", alert_delivery: "ok" },
     last_sweep_at: NOW - 60,
     deletions: "ok",
+    deletion_list: "complete",
     database_bytes: 25_400_000,
     alerts: { delivered: 3, failed: 0, dropped: 0, waiting: 1 },
     last_backup: { state: "recent", made_at: NOW - 3600 },
@@ -57,6 +58,21 @@ test("a deletion that failed stands out, and an unknown one is not shown as work
     const { badge, text } = line("Deleting old records", { deletions });
     assert.equal(badge.word, "Unknown");
     assert.match(text, /Not known/);
+  }
+});
+
+test("a list of deletions that is lost, old or unknown is never shown as saved", () => {
+  const list = (deletion_list) => line("List of deleted records", { deletion_list });
+  assert.equal(list("complete").badge.tone, "ok");
+  assert.match(list("incomplete").text, /deleted records may be back/);
+  for (const state of ["not_saved", "incomplete", "not_repeated", "damaged"]) {
+    assert.equal(list(state).badge.tone, "bad", state);
+  }
+  for (const state of ["only_beside_database", "not_in_backup_folder"]) {
+    assert.equal(list(state).badge.tone, "warn", state);
+  }
+  for (const state of ["unknown", undefined, "a later word"]) {
+    assert.equal(list(state).badge.word, "Unknown");
   }
 });
 

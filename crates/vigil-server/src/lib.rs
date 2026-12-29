@@ -49,6 +49,7 @@ pub mod public_address;
 pub mod rate_limit;
 mod readiness;
 pub mod record_copy;
+pub mod record_deletion;
 pub mod refusals;
 pub mod release;
 mod renewals;
@@ -87,6 +88,7 @@ use crate::moderator_password::RecoveryDesk;
 use crate::notify::AlertDispatcher;
 use crate::public_address::PublicAddress;
 use crate::rate_limit::{RateLimiter, SharedCounters};
+use crate::record_deletion::DeletionLists;
 use crate::refusals::RefusalLog;
 use crate::usage::DEFAULT_USAGE_RETENTION_DAYS;
 
@@ -134,6 +136,8 @@ pub struct AppState {
     pub public_address: Option<PublicAddress>,
     /// Where the copies of the database are. Without it, no backup is known.
     pub backup_dir: Option<BackupDir>,
+    /// The files with the list of deleted records.
+    pub deletion_lists: Option<DeletionLists>,
     /// Fetches lists of sites. Without it, the server fetches none.
     pub list_fetcher: Option<ListFetcher>,
 }
@@ -181,6 +185,7 @@ impl AppState {
             metrics_token: None,
             public_address: None,
             backup_dir: None,
+            deletion_lists: None,
             list_fetcher: None,
         }
     }
@@ -245,6 +250,13 @@ impl AppState {
     #[must_use]
     pub fn with_backup_dir(mut self, dir: BackupDir) -> Self {
         self.backup_dir = Some(dir);
+        self
+    }
+
+    /// Keep the list of deleted records in `lists`.
+    #[must_use]
+    pub fn with_deletion_lists(mut self, lists: DeletionLists) -> Self {
+        self.deletion_lists = Some(lists);
         self
     }
 

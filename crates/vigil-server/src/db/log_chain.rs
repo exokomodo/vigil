@@ -12,8 +12,8 @@ use super::{Database, DbError, TamperEventRecord, audit_details, from_i64, to_i6
 /// Seconds between signed checkpoints of a log that is growing.
 pub const CHECKPOINT_INTERVAL_SECS: u64 = 3_600;
 
-/// The place in the chain of each entry whose row a deletion removed. `vigilctl verify-log` reads it. Nothing
-/// writes it yet.
+/// The place in the chain of each entry whose row a deletion removed. `vigilctl verify-log` reads it, and
+/// only [`super::record_deletion`] writes it.
 ///
 /// It does not say which table the row was in, because the gaps in the chain do not say that either.
 pub(super) const SCHEMA: &str = "
@@ -91,6 +91,18 @@ fn store_checkpoint_if_due(
     if latest.is_some_and(|latest| !is_due(&latest, &head, now)) {
         return Ok(false);
     }
+    sign_head(&tx, keypair, now)?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Sign the log as it is in this transaction.
+pub(super) fn sign_head(
+    tx: &Transaction<'_>,
+    keypair: &ServerKeypair,
+    now: u64,
+) -> Result<(), DbError> {
+    let head = read_head(tx)?;
     let signed = sign_log_checkpoint(
         &LogCheckpoint {
             chain_id: head.chain_id,
@@ -113,8 +125,7 @@ fn store_checkpoint_if_due(
             signed.signature_ed25519
         ],
     )?;
-    tx.commit()?;
-    Ok(true)
+    Ok(())
 }
 
 fn is_due(latest: &LogCheckpoint, head: &Head, now: u64) -> bool {

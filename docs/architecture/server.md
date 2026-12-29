@@ -61,6 +61,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `journal.rs`, `db/journal.rs` | [Journal backfill](#journal-backfill) and the gaps it explains |
 | `end_dates.rs`, `db/end_dates.rs` | [Deleting old heartbeats and ended credentials](#what-is-deleted-on-schedule) |
 | `holds.rs`, `db/holds.rs` | [Holds](#holds), which stop the deletion of one person's record |
+| `record_deletion.rs`, `db/record_deletion.rs` | [Deleting the record of a person](#deleting-a-record), and the list that repeats it after a backup was restored. Nothing starts one yet |
 | `usage.rs`, `db/usage.rs` | Receiving, storing, showing and deleting [usage](#usage) |
 | `time_use.rs` | The [weekly time-use digest](#weekly-time-use-digest): outliers, its text, its routes and its weekly alert |
 | `trends.rs`, `db/trends.rs` | [Trends and goals](#trends-and-goals): time by day and week for the person, and the goals that they set |
@@ -109,6 +110,8 @@ default one. It copies `users` to a new table, so foreign keys are off until the
 Step 6 is `upgrade` in `db/end_dates.rs`, which notes for every device that none of its heartbeats was deleted so far.
 Step 7 is `upgrade` in `db/holds.rs`, which creates the two tables of [holds](#holds). They are not in the `CREATE` statements of every start:
 a lost table must stop deletions, and an empty one in its place would allow them.
+Step 8 is `upgrade` in `db/record_deletion.rs`, which replaces the triggers that refuse every deletion with ones that allow
+[one exception](#deleting-a-record).
 The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
@@ -134,12 +137,15 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `grant_uses` | What a device last said about [the use of an approval for one use](#approvals-for-one-use). No row means unknown |
 | `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON. [Old ones are deleted](#what-is-deleted-on-schedule) |
 | `heartbeat_deletions` | Before which time the heartbeats of each device were deleted, empty if none were. No row means unknown |
-| `record_holds` | [Holds](#holds): the person, the kind, who set it, when it ends or ended, and the hash of the code of a hold that the person set. A trigger refuses to delete one |
+| `record_holds` | [Holds](#holds): the person, the kind, who set it, when it ends or ended, and the hash of the code of a hold that the person set. A trigger refuses to delete one, except [with the whole record](#deleting-a-record) |
 | `kept_rows` | Rows whose end date has come and that a [hold](#holds) keeps, each as JSON with the table it was in. No route reads them |
 | `tamper_events` | Events reported by devices or created by the server |
 | `device_contacts` | When something first arrived from each device. [A setup can be closed](#closing-a-setup-that-never-finished) only without a row |
-| `closed_setups` | Who closed the entry of a setup that never finished, when, and when the device was heard from after all. Rows are never deleted |
-| `set_up_again_marks` | Which silent device a moderator [marked as set up again](#a-device-that-was-set-up-again), as which one, when, and when that ended. Rows are never deleted |
+| `record_deletions` | [Deletions of a record](#deleting-a-record) that somebody asked for: the person, who asked, when, from when it can be carried out, and whether it waits or was cancelled or stopped. It goes with the record |
+| `deleted_records` | Deletions that were carried out: a random ID, the random ID that the person had, when, and who asked |
+| `deletion_list` | One row once the server keeps [the list for backups](#the-list-for-backups) |
+| `closed_setups` | Who closed the entry of a setup that never finished, when, and when the device was heard from after all. Rows are deleted only [with the whole record](#deleting-a-record) |
+| `set_up_again_marks` | Which silent device a moderator [marked as set up again](#a-device-that-was-set-up-again), as which one, when, and when that ended. Rows are deleted only [with the whole record](#deleting-a-record) |
 | `gaps` | The [gap ledger](#gap-ledger): one row per silent period |
 | `analysis_gaps` | The [gap ledger](#content-analysis): one row per period in which content analysis did not run |
 | `journal_entries` | The verified chain of each device's [journal](#journal-backfill): sequence number, device time, record type and hashes. Never the record's content |
@@ -155,7 +161,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `audit_log` | Administrative and security actions |
 | `log_chain` | One row: where the [log chain](#log-chain) starts, how many entries it has and the hash of the last one |
 | `log_checkpoint` | One row: the latest signed checkpoint of the chain |
-| `removed_log_entries` | The number and hashes of each entry of the chain whose row [a deletion removed](./protocol.md#lists-of-removed-entries). Nothing writes it yet |
+| `removed_log_entries` | The number and hashes of each entry of the chain whose row [a deletion removed](./protocol.md#lists-of-removed-entries) |
 | `mdm_enrollments` | Apple devices known to the MDM endpoints |
 | `mdm_enrollment_secrets` | Hashes of MDM enrollment secrets, with the device and Apple UDID each belongs to |
 | `mdm_signing_certificates` | Fingerprint of the identity certificate pinned to each MDM enrollment secret |
@@ -1151,7 +1157,7 @@ ends the sessions, and create the account again. The server can keep running for
 The operator signs in at `/operator`. `GET /api/v1/operator/status` returns the server's version, start and time, whether [deleting on
 schedule](#what-is-deleted-on-schedule) works, the
 [check states](#health-and-metrics), the time of the last sweep, the size of the database, the counts of delivered, failed,
-dropped and waiting alerts, the [age of the last backup](#age-of-the-last-backup), and for each [list of sites that the server
+dropped and waiting alerts, the [age of the last backup](#age-of-the-last-backup), the state of [the list of deleted records](#the-list-for-backups), and for each [list of sites that the server
 fetches](#lists-that-the-server-fetches) when that last worked and why not since. What is not known is null or
 `unknown`. It names no user, device or moderator and does not count them. Free disk space is not in it.
 
@@ -1509,8 +1515,8 @@ that out from the tokens.
 keeps a copy where no route reads it. A `before` of null means that none was
 deleted. If `heartbeats_deleted` itself is null, the page says "unknown".
 
-A shorter time takes effect at the next start, cannot be undone, and nobody is told (#654). Deleted rows can remain in backups, and in
-unused parts of the database file until they are overwritten.
+A shorter time takes effect at the next start, cannot be undone, and nobody is told (#654). Deleted rows can remain in backups, and, if an
+earlier version deleted them, in unused parts of the database file until they are overwritten.
 
 ## Holds
 
@@ -1669,6 +1675,81 @@ These alerts go to every ally in any role, on every channel that is switched on,
 `POST /api/v1/mod/devices/{id}/solo-exit/seen` with an `exit_id` records that an ally has seen the exit (`SOLO_EXIT_SEEN`). Every
 role may do it, because every role gets the alerts. It changes nothing about the wait.
 
+## Deleting a record
+
+`record_deletion.rs` can delete everything that the server has about one person, 14 days after somebody asked for it. **Nothing
+starts it yet**: there is no page, no route and no command, and the scheduler does not call it (#654).
+**A lawyer has to look at this before anybody outside the owner's household uses it.** A law can require that something is kept, or that it is deleted.
+
+It must not become a way to hide silence. So the devices have to be released first. That takes the signatures of two key holders, or a finished
+exit of a person who [leaves alone](#leaving-alone), of which every ally is told.
+
+| Condition | What stands in the way |
+| --- | --- |
+| Every device is released | One that is missing too. Not a [closed setup](#closing-a-setup-that-never-finished) from which nothing ever arrived, and not a device that was [set up again](#a-device-that-was-set-up-again) as one that is released |
+| Nobody can add a device | An enrollment token that is not used and not expired |
+| No request waits | A release, or a change of the key holders, that waits for signatures |
+| No [hold](#holds) | One that is on, or ended less than 30 days ago |
+
+- **Only the person or the operator can ask.** An ally can neither ask nor start one. An ally can delay one, with a precaution or
+  an enrollment token, and the person sees both.
+- **The conditions are checked twice**, at the request and again in the transaction that deletes. A device that was enrolled in between
+  stops the deletion at once, also if it was released again. A deletion that was stopped does not go on by itself. Somebody has to ask anew.
+- **The person is not told of a hidden hold.** An ally makes the sign-in codes and could be the one who asks. So a request gets the same answer with
+  and without such a hold. After 14 days the deletion is stopped, and the entry `RECORD_DELETION_STOPPED` is the same for every condition and gives no reason. The
+  operator sees all holds anyway, so a request by the operator is refused at once.
+- **The database checks on its own.** Its triggers let a silent period, a journal, a finding, a mark, a review or a hold go only
+  while a deletion of that person is `running`. Another trigger refuses to start one before the 14 days are over, with a device
+  that is not released, or with a hold. `tests/record_deletion.rs` tries this with statements that go past the code. `server_outages` are about the server and
+  stay for ever.
+- **All of it is one transaction**: the conditions, every row, the entry in the log and a signed checkpoint.
+
+**Every table is on one of two lists** in `db/record_deletion.rs`: `GOES`, or `STAYS` with the reason why nothing in it is about the person. A test
+fails for a table that is on neither.
+
+What stays:
+
+- **In the log, the place of each entry** that is gone, and an entry `RECORD_DELETED` with [their numbers](./protocol.md#lists-of-removed-entries). It
+  names nobody. Entries of other people and their devices stay as they are, also if they have an ID of this person.
+- **`SERVER_KEYS_REPLACED` entries**, which have the random IDs of the devices of several people.
+- **The random ID that the person had**, in `deleted_records`.
+- **What left the server before**: alerts that were sent, copies that somebody saved, checkpoints and backups.
+
+`PRAGMA secure_delete` overwrites deleted rows in the database file, and the write-ahead log is emptied after each deletion. If somebody reads the
+database at that time, this is tried again. What earlier versions deleted can still be in unused parts of the
+file until they are overwritten. What the disk itself keeps is out of reach.
+
+### The list for backups
+
+A backup from before a deletion still has the record. So the server keeps a list of deletions in a file beside the
+database, `vigil.db.deletions`, and with the same name in `--backup-dir`. It has random IDs, dates and who asked, and no names. The table
+`deleted_records` has the same, and the files are written after each deletion and at every start.
+
+**At a start, before it answers anybody, the server deletes again** what the list has and the database does not know of. It first marks the devices of that
+person as released, and the holds as ended, as they were at the time of the deletion. Then the same triggers decide. So a hold that was set after the restore
+is stronger, and the record stays until somebody has looked at it.
+
+- **Each line has a check value** made with the master key, because otherwise whoever can write to the folder of the backups could have any
+  record deleted. A line that does not fit is not carried out. It is reported, and stays in the file. That also happens to
+  old lines after the [keys were replaced](./trust-and-keys.md#lost-keys), if the database comes from before a deletion.
+- **One file is enough.** What only one of them has is added to the other.
+- **A file that cannot be read is never overwritten.** While it is the one beside the database, no record is deleted.
+- **A missing file is said**, at every start in the log and always to the [operator](#operator-accounts), until the old one is put back.
+
+| `deletion_list` for the operator | Meaning |
+| --- | --- |
+| `complete` | Both files are saved |
+| `only_beside_database` | The server was started without `--backup-dir` |
+| `not_in_backup_folder` | That folder could not be read or written, or did not answer within three seconds |
+| `not_saved` | The file beside the database could not be written |
+| `incomplete` | The file was missing. If the database is from a backup, records that were deleted may be back, and the server does not know which |
+| `not_repeated` | A line could not be carried out. That record is back, or the line is not genuine |
+| `damaged` | The file beside the database cannot be read |
+| `unknown` | Nobody looked yet |
+
+**What the server cannot notice:** that the database and both files are old together, or that the database is from before version 8 of the schema and the files
+are missing. So [take the newest list along](../self-hosting.md#restore-for-real), and not the one from the day of the backup.
+
 ## Dead-man's switch
 
 `sweep_deadman_switch` in `deadman.rs` runs at each interval. For every device that is not
@@ -1778,7 +1859,8 @@ or after the outage does not get the cause `server_down`.
 ### Permanence
 
 Triggers in the database refuse to delete a gap, to change a closed one, to change where an open one started, and to
-replace one through an insert. The same holds for `server_outages`. No route or command changes either. This protects
+replace one through an insert. The same holds for `server_outages`. No route or command changes either. The one exception is
+[deleting a whole record](#deleting-a-record), 14 days after somebody asked and only once every device of that person is released. It leaves the outages. This protects
 against mistakes and faulty code. Someone who can write to the database file can drop the triggers, which hash chaining
 in #27 is meant to reveal.
 
@@ -2468,7 +2550,7 @@ with `HIDDEN_`. Whoever has the database file still sees all of them.
 
 ### Log chain
 
-The code only ever inserts rows into `audit_log` and `tamper_events`. Both are linked into
+The code only inserts rows into `audit_log` and `tamper_events`, and removes them only with [a whole record](#deleting-a-record). Both are linked into
 [one hash chain](./protocol.md#log-chain), so a later change to a row can be found.
 [What that proves](./trust-and-keys.md#what-the-log-chain-proves) depends on somebody keeping a checkpoint.
 
@@ -2508,7 +2590,7 @@ The [mail account](#email-from-the-servers-account) is a file of its own that th
    the server runs. It includes what is still only in the `-wal` file. Copying `vigil.db` on its own does not.
    `VACUUM INTO` is not a substitute, because it can renumber the rows that events are ordered by.
 2. Copy the key file, and save the `log_checkpoint` from the [digest](#digest) at the same time.
-3. To restore, put both files in a new directory and start `vigil-server` with `--db` pointing at the copy. Check
+3. To restore, put both files and the newest [list of deletions](#the-list-for-backups) in a new directory and start `vigil-server` with `--db` pointing at the copy. Check
    the log with `vigilctl verify-log` against the checkpoint, as above.
 
 Enrolled devices carry on without enrolling again. Their next heartbeat continues the sequence, and the time the
@@ -2521,7 +2603,7 @@ while a device is enrolled. `a_backup_of_a_running_server_restores_a_log_that_ve
 ### Age of the last backup
 
 `--backup-dir` names the directory in which `vigil-backup` keeps its copies. `backups.rs` reads the names, sizes and times
-in it and never opens a copy, so **a recent copy says nothing about whether it can be restored**. The server looks each time
+in it and never opens a copy (it also keeps [the list of deletions](#the-list-for-backups) there), so **a recent copy says nothing about whether it can be restored**. The server looks each time
 that someone asks.
 
 - **A copy counts** if it is a file with a name such as `vigil-20260101T000000Z.db` and is not empty. The script gives

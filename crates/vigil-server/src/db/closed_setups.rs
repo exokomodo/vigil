@@ -20,6 +20,8 @@ pub(super) const SCHEMA: &str = "
     );
 
     CREATE TRIGGER IF NOT EXISTS closed_setups_never_deleted BEFORE DELETE ON closed_setups
+    WHEN OLD.device_id NOT IN (
+        SELECT d.id FROM devices d JOIN people_being_deleted p ON p.user_id = d.user_id)
     BEGIN SELECT RAISE(ABORT, 'the record of a closed setup is permanent'); END;
 
     CREATE TRIGGER IF NOT EXISTS closed_setups_never_replaced BEFORE INSERT ON closed_setups

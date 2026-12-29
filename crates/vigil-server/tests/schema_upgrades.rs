@@ -448,3 +448,39 @@ fn everything_from_version_4_joins_the_default_organization() {
             .is_err()
     );
 }
+
+#[test]
+fn the_triggers_from_version_7_get_the_exception_for_a_deletion_and_nothing_else() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    old_database(&path, key);
+    drop(Database::open(&path, key).expect("to the current version"));
+    let conn = Connection::open(&path).expect("open");
+    let current = schema(&conn);
+    conn.execute_batch(
+        "DROP TRIGGER gaps_never_deleted;
+         CREATE TRIGGER gaps_never_deleted BEFORE DELETE ON gaps
+         BEGIN SELECT RAISE(ABORT, 'the gap ledger is permanent'); END;
+         DROP TRIGGER record_holds_kept;
+         CREATE TRIGGER record_holds_kept BEFORE DELETE ON record_holds
+         BEGIN SELECT RAISE(ABORT, 'a hold is ended, never deleted'); END;
+         DROP TRIGGER record_deletions_start_guard;
+         DROP VIEW devices_being_deleted;
+         DROP VIEW people_being_deleted;
+         DROP VIEW unreleased_devices;
+         DROP TABLE record_deletions;
+         DROP TABLE deleted_records;
+         DROP TABLE deletion_list;
+         PRAGMA user_version = 7;",
+    )
+    .expect("version 7");
+    drop(conn);
+
+    drop(Database::open(&path, key).expect("upgrade"));
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    assert_eq!(schema(&conn), current);
+    assert!(conn.execute_batch("DELETE FROM gaps").is_err());
+    assert_eq!(counts(&conn), [1; 7]);
+}

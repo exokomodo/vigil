@@ -92,6 +92,7 @@ OPERATOR_LOGOUT: sessions_ended
 OPERATOR_REMOVED: operator_id
 POLICY_PUBLISHED: device_id sha256 user_id version
 RECORD_DELETED: entries older_audit_rows older_event_rows removed started_by
+RECORD_DELETION_ASKED: due_at
 RECORD_VIEWED: kind
 RELEASED_DEVICE_REFUSED: further_refusals
 RELEASE_KEYS_REPORTED: expected key_ids threshold version
