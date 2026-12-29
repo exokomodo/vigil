@@ -2,7 +2,7 @@
 # Installs, upgrades and removes the Arch Linux package on a small system of its own, with the checks of the Debian
 # package and a few for what pacman does differently.
 #
-#   scripts/test-arch.bash <package> <directory with vigil-server>
+#   scripts/test-arch.bash <package> <directory with vigil-server> <directory from make build/exit-states>
 #
 # The system is a container without a network: this machine gets no package, account or firewall rule. Needs podman,
 # root or not, and a mirror of Arch Linux to build the image from.
@@ -31,13 +31,14 @@ make_packages() {
   bsdtar -xf "$1" -C "$2/files"
   repack "$2/files" next "$3/next.pkg"
   repack "$2/files" next2 "$3/next2.pkg"
+  repack "$2/files" next3 "$3/next3.pkg"
   cp -r "$2/files" "$2/before"
   remove_helper "$2/before"
   repack "$2/before" before "$3/before.pkg"
   for policy in "${other_policies[@]}"; do
     echo ' ' >>"$2/files${policy}"
   done
-  repack "$2/files" next3 "$3/policies.pkg"
+  repack "$2/files" next4 "$3/policies.pkg"
 }
 tools=(bsdtar)
 # -Syu, because Arch Linux supports no other way to add packages to an older system.

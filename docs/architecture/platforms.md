@@ -29,7 +29,8 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 - `make test/deb` boots a small system with systemd and no network. It checks that the daemon runs under the
   packaged unit, that Polkit refuses to let an ordinary user stop, disable or mask it, that systemd replaces a
   daemon that crashed or hangs, that the firewall table is present or absent when it should be, and that an upgrade
-  replaces the Firefox policies of earlier versions and no others.
+  replaces the Firefox policies of earlier versions and no others. It also checks that an upgrade or a removal after a
+  release or an exit leaves the restored system alone, and that neither ends protection before.
 - `make test/arch` runs the same checks with the Arch Linux package in a container of Arch Linux, and also checks what
   `pacman` does with files that somebody changed.
 - `make test/rpm` does that with the Fedora package in a container of Fedora. A container does not enforce
@@ -1348,10 +1349,12 @@ second case has no less behind it than the third. The output also says whether t
   settings and the start with the computer. The output says `NOT SENT`, and the log has `report_is_pending`. The daemon passes
   lookups on unfiltered and sends the report when the server answers, also after a restart. Then it ends with status 0, and
   the step disables the service and logs the end again.
-- **Until then the step runs at every stop,** because an upgrade can bring browser policies back. It logs only what changed.
+- **Until then the step runs at every stop,** because an upgrade can bring browser policies back. The packages also run it
+  themselves when they are installed or upgraded, because the daemon may not run then. It logs only what changed.
 - **The daemon ends once with status 143** when it has left the first proof and the first report after it failed, so that root's
   step runs and systemd starts it again. It does not if the end could not be saved, because the next run would enforce again.
   `make test/e2e/linux` tests all this with a release. After an exit it is the same code, but nothing can finish one in the program yet.
+  The package tests upgrade and remove the packages after an exit, with a state directory that a unit test of the daemon wrote.
 
 #### SELinux
 

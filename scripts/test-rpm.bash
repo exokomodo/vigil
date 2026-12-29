@@ -2,7 +2,7 @@
 # Installs, upgrades and removes the .rpm on a small Fedora system of its own, with the checks of the Debian package and
 # a few for what rpm does differently.
 #
-#   scripts/test-rpm.bash <package> <directory with vigil-server>
+#   scripts/test-rpm.bash <package> <directory with vigil-server> <directory from make build/exit-states>
 #
 # The system is a container without a network: this machine gets no package, account or firewall rule. Needs podman,
 # root or not, rpmbuild, the files.tar that build-rpm.bash left beside the package, and a mirror of Fedora to build the
@@ -32,6 +32,7 @@ make_packages() {
   tar -xf "$(dirname "$1")/files.tar" -C "$2/rpm"
   repack "$2/rpm" +next "$3/next.rpm"
   repack "$2/rpm" +next2 "$3/next2.rpm"
+  repack "$2/rpm" +next3 "$3/next3.rpm"
   cp -r "$2/rpm" "$2/before"
   remove_helper "$2/before/files"
   sed -i '/vigil-closer/d; /vigil-rights-check/d' "$2/before/files.list"
@@ -39,7 +40,7 @@ make_packages() {
   for policy in "${other_policies[@]}"; do
     echo ' ' >>"$2/rpm/files${policy}"
   done
-  repack "$2/rpm" +next3 "$3/policies.rpm"
+  repack "$2/rpm" +next4 "$3/policies.rpm"
 }
 tools=(rpmbuild)
 image='FROM registry.fedoraproject.org/fedora:latest
