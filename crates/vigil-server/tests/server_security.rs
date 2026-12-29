@@ -160,6 +160,7 @@ async fn enforces_device_signatures_monotonic_seq_and_moderator_assignments() {
         local_ai: LocalAiConfig::default(),
         unlisted_sites: None,
         interrupts: None,
+        exit_wait_days: None,
     };
     let wrong_key_env = sign_policy(&policy, &mod2_kp).expect("sign with mod2");
     let forged_resp = http

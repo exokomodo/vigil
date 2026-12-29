@@ -248,6 +248,36 @@ warns that it does not know the setting, and signs the policy without it. An old
 checking the bounds, and its comparison only says that it does not know the setting. A device that knows the section
 refuses a policy outside the bounds, which only a tool other than `vigilctl` can sign, and keeps the rules that it has.
 
+### Wait before leaving alone
+
+`exit_wait_days` is an optional whole number at the top of the policy. It says how many days a person waits before they can
+[leave alone](#leaving-alone). **It has no effect yet**, because no client lets anybody leave alone. `vigilctl sign-policy`,
+the comparison of two policies and the console say so too.
+
+| Value | Signing and storing | What a device counts |
+| --- | --- | --- |
+| Not there, or `null` | Accepted | 14 days |
+| 14 to 30 | Accepted | That many days |
+| 0 to 13 | Refused | 14 days |
+| 31 or more | Refused | 30 days |
+| Anything else, such as `-1`, `14.5` or `"never"` | Refused | Nothing: the policy cannot be read, so the device keeps the rules that it has |
+
+- **No value means "never", and none gives less than 14 days.** `exit_wait_secs` in `crates/vigil-core/src/solo_exit.rs` is
+  the only reading of the field, and it applies the nearest limit. A device does not refuse a policy for a number outside
+  the limits, because its other rules would be lost with it.
+- **Bounds.** `check_policy_limits` refuses a number outside 14 to 30. The server answers 400, `vigilctl sign-policy` will not
+  sign it, and the console neither edits nor renews rules that have it.
+- **Comparison.** A longer wait counts as tighter and a shorter one as looser. The days are compared as a device counts them,
+  so no value and 14 are the same.
+
+The field is left out of the payload when it is not set, so a policy without it keeps its bytes, hash and signature. A client
+older than the field accepts the policy under the same prefix and ignores the field. That is safe because such a client
+cannot let anybody leave alone. The first client that does has to know the field.
+
+**Upgrade order:** the server, then `vigilctl`. A `vigilctl` from before the field warns that it does not know the setting,
+and signs the policy without it. An older server stores the policy without checking the limits, and its comparison only says
+that it does not know the setting.
+
 ### App limits
 
 `apps.limits` is an optional list of `AppLimit`s. It is left out of the payload when empty, so a policy
@@ -1117,9 +1147,9 @@ release. Devices never see it. The server and `vigilctl` both need a version tha
 
 ## Leaving alone
 
-**Nothing uses this yet.** No client can start an exit, the server has no route for the messages, and the policy has no
-field for the wait. A person cannot leave alone today. What is here is the part in `vigil-core` that later steps of
-[#29](https://github.com/exokomodo/vigil/issues/29) build on.
+**Nothing uses this yet.** No client can start an exit, and the server has no route for the messages. The policy can already
+set [the wait](#wait-before-leaving-alone), without any effect. A person cannot leave alone today. What is here is the part
+in `vigil-core` that later steps of [#29](https://github.com/exokomodo/vigil/issues/29) build on.
 
 A person starts the wait on the device and confirms at the end on the device. The device counts. The server cannot start,
 confirm or cancel an exit. It only confirms that it has a notice and has put it out to the allies.
@@ -1150,7 +1180,7 @@ all of this:
 
 1. The person declared on the device, and did not cancel.
 2. A receipt covers exactly the `declared` notice of this exit. The wait starts at its `received_at`.
-3. The wait has passed. A policy value outside 14 to 30 days counts as the nearest limit, and no value as 14 days.
+3. The wait has passed. It is what [the policy](#wait-before-leaving-alone) said at the declaration, 14 to 30 days.
 4. A receipt covers the `last_day` notice, which the device makes 24 hours before the end, and 24 hours have passed since.
 5. The person confirmed within 7 days after that was possible. Otherwise the exit lapses, and protection goes on.
 

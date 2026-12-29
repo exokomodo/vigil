@@ -37,6 +37,27 @@ pub fn exit_wait_secs(days: Option<u64>) -> u64 {
         * DAY_SECS
 }
 
+/// The wait that a policy asks for is outside the limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "must be {MIN_EXIT_WAIT_DAYS} to {MAX_EXIT_WAIT_DAYS} days. Without it, the wait is {MIN_EXIT_WAIT_DAYS} days"
+)]
+pub struct ExitWaitError;
+
+/// Refuse days outside the limits, for whoever signs or stores a policy. A device does not refuse a signed policy for
+/// them, because that would throw away its other rules. It uses [`exit_wait_secs`].
+///
+/// # Errors
+///
+/// Returns [`ExitWaitError`] for a value below [`MIN_EXIT_WAIT_DAYS`] or above [`MAX_EXIT_WAIT_DAYS`].
+pub fn check_exit_wait_days(days: Option<u64>) -> Result<(), ExitWaitError> {
+    if days.is_none_or(|days| (MIN_EXIT_WAIT_DAYS..=MAX_EXIT_WAIT_DAYS).contains(&days)) {
+        Ok(())
+    } else {
+        Err(ExitWaitError)
+    }
+}
+
 /// Why a message, or something a person asked for, is refused.
 #[derive(Debug, thiserror::Error)]
 pub enum SoloExitError {

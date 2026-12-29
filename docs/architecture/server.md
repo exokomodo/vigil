@@ -930,7 +930,8 @@ record. Both use the comparison that `vigil-core` also makes before publishing. 
 - A version that a device does not use, because it had a higher one already, is `not_used`. Devices that pinned another key
   are listed apart.
 - The answer has when each version was published, begins and ends, and the name of the moderator whose key signed it. It also
-  has `interrupts`, [the prompts](./protocol.md#prompts-on-a-blocked-page) as they were signed, if the version sets any. So
+  has `interrupts`, [the prompts](./protocol.md#prompts-on-a-blocked-page) as they were signed, if the version sets any, and
+  `exit_wait_days`, [the wait before leaving alone](./protocol.md#wait-before-leaving-alone), in the same way. So
   they show up for the first version too, which has nothing to compare with. It has
   10 versions, newest first. `?before=` lists older ones, so that later versions cannot hide an earlier change.
 - A user has 30 requests a minute, and each writes `USER_POLICY_CHANGES_VIEWED`.
@@ -1221,18 +1222,20 @@ All paths are under `/api/v1/mod`. `{kind}` is `screen_time_passcode` for an `io
 
 ### Editing time limits and prompts
 
-The console edits `apps.limits` (`web/src/limits-editor.ts`, `limit-rules.ts`) and the
-[prompts on a blocked page](./protocol.md#prompts-on-a-blocked-page) (`prompts-editor.ts`, `prompt-rules.ts`). Each has a form of
-its own, and neither has a route of its own. `rules-file.ts` does what both share:
+The console edits `apps.limits` (`web/src/limits-editor.ts`, `limit-rules.ts`), the
+[prompts on a blocked page](./protocol.md#prompts-on-a-blocked-page) (`prompts-editor.ts`, `prompt-rules.ts`) and the
+[wait before leaving alone](./protocol.md#wait-before-leaving-alone) (`exit-wait-editor.ts`, `exit-wait.ts`). Each has a form of
+its own, and none has a route of its own. `rules-file.ts` does what they share:
 
 - **The rules come from the moderator's own computer**, as the latest signed file. A server that somebody took over could
   put other rules into the stored copy, and the moderator would sign them, because nothing here checks the signature. So the
   console offers that copy only for [renewing](#page-for-renewing-rules), and says there that it is not for these forms.
-- **Only the limits or the prompts, `policy_version` and `policy_id` change.** Settings that the console does not know stay,
+- **Only the limits, the prompts or the wait, `policy_version` and `policy_id` change.** Settings that the console does not know stay,
   in the policy, in a limit and in `interrupts`. Rules that the console cannot write back byte for byte are refused, and so
-  are rules with limits or prompts that it cannot read. A prompt that it does not know is shown with its name, and the form
+  are rules with limits, prompts or a wait that it cannot read. A prompt that it does not know is shown with its name, and the form
   stays closed. It never starts from empty rules.
 - **"As usual" takes `interrupts` out.** The form cannot choose a prompt that is gentler than the one before.
+- **The usual 14 days take `exit_wait_days` out.** The form takes 14 to 30 days, and says that nobody can leave alone yet.
 - **It offers no file to sign before the server has compared the new rules**, and none if a newer policy is in force on every
   device or if no device takes policies from this moderator's key.
 - **The key stays out of it.** The moderator signs with `vigilctl sign-policy --replaces`, which compares again on their

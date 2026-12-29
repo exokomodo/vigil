@@ -252,6 +252,7 @@ impl DnsGateway {
             local_ai: LocalAiConfig::default(),
             unlisted_sites: None,
             interrupts: None,
+            exit_wait_days: None,
         };
         let upstream = Arc::new(UdpGatewayUpstream::new(
             SocketAddr::from(([9, 9, 9, 9], 53)),

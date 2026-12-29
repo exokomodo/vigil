@@ -73,6 +73,9 @@ pub(crate) struct PublishedVersion {
     /// The prompts on a blocked page as they were signed. Left out if the policy sets none or cannot be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     interrupts: Option<Interrupts>,
+    /// Days to wait before the person can leave alone, as they were signed. Left out like `interrupts`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_wait_days: Option<u64>,
     pub(crate) comparisons: Vec<VersionComparison>,
     /// Devices that take policies from another moderator's key only, so that this version does not reach them.
     other_key_device_ids: Vec<String>,
@@ -310,6 +313,7 @@ impl ToCompare {
             interrupts: new
                 .as_ref()
                 .and_then(|(policy, _)| policy.interrupts.clone()),
+            exit_wait_days: new.as_ref().and_then(|(policy, _)| policy.exit_wait_days),
             comparisons: comparisons.collect(),
             other_key_device_ids: self.other_key_device_ids,
         }

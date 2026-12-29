@@ -20,13 +20,14 @@ use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
 const PAGES: [&str; 3] = ["/rules-setup", "/rules-renew", "/pause-sign"];
-const SCRIPTS: [&str; 12] = [
+const SCRIPTS: [&str; 13] = [
     include_str!("../../../web/dist/pause-sign.js"),
     include_str!("../../../web/dist/sign-pause.js"),
     include_str!("../../../web/dist/signing.js"),
     include_str!("../../../web/dist/signing-page.js"),
     include_str!("../../../web/dist/rules-renew.js"),
     include_str!("../../../web/dist/renew-rules.js"),
+    include_str!("../../../web/dist/exit-wait.js"),
     include_str!("../../../web/dist/grant-text.js"),
     include_str!("../../../web/dist/rules-setup.js"),
     include_str!("../../../web/dist/starter-rules.js"),

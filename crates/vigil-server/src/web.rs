@@ -54,6 +54,8 @@ const LIMIT_RULES_JS: &str = include_str!("../../../web/dist/limit-rules.js");
 const LIMITS_EDITOR_JS: &str = include_str!("../../../web/dist/limits-editor.js");
 const PROMPT_RULES_JS: &str = include_str!("../../../web/dist/prompt-rules.js");
 const PROMPTS_EDITOR_JS: &str = include_str!("../../../web/dist/prompts-editor.js");
+const EXIT_WAIT_JS: &str = include_str!("../../../web/dist/exit-wait.js");
+const EXIT_WAIT_EDITOR_JS: &str = include_str!("../../../web/dist/exit-wait-editor.js");
 const RULES_FILE_JS: &str = include_str!("../../../web/dist/rules-file.js");
 const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
 const PAUSE_SIGN_HTML: &str = include_str!("../../../web/dist/pause-sign.html");
@@ -285,6 +287,16 @@ pub async fn prompt_rules_js() -> Response {
 /// Serve the module with which a moderator chooses those prompts.
 pub async fn prompts_editor_js() -> Response {
     script(PROMPTS_EDITOR_JS)
+}
+
+/// Serve the module that reads the days to wait before leaving alone in signed rules.
+pub async fn exit_wait_js() -> Response {
+    script(EXIT_WAIT_JS)
+}
+
+/// Serve the module with which a moderator chooses those days.
+pub async fn exit_wait_editor_js() -> Response {
+    script(EXIT_WAIT_EDITOR_JS)
 }
 
 /// Serve the module that opens a moderator's own signed rules to change a part of them.

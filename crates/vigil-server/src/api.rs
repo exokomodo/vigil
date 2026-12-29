@@ -266,6 +266,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/limits-editor.js", get(web::limits_editor_js))
         .route("/assets/prompt-rules.js", get(web::prompt_rules_js))
         .route("/assets/prompts-editor.js", get(web::prompts_editor_js))
+        .route("/assets/exit-wait.js", get(web::exit_wait_js))
+        .route("/assets/exit-wait-editor.js", get(web::exit_wait_editor_js))
         .route("/assets/rules-file.js", get(web::rules_file_js))
         .route("/assets/publish-rules.js", get(web::publish_rules_js))
         .route("/assets/pause-device.js", get(web::pause_device_js))

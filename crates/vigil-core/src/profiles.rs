@@ -323,6 +323,7 @@ pub fn build_starter_policy(
         local_ai: LocalAiConfig::default(),
         unlisted_sites: None,
         interrupts: None,
+        exit_wait_days: None,
     }
 }
 

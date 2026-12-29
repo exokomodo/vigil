@@ -703,6 +703,7 @@ mod tests {
             local_ai: LocalAiConfig::default(),
             unlisted_sites: None,
             interrupts: None,
+            exit_wait_days: None,
         }
     }
 
@@ -1133,6 +1134,91 @@ mod tests {
         let signed = sign_policy(&policy, &keypair).expect("sign");
         let verified = verify_policy(&signed, keypair.public_key()).expect("verify");
         assert_eq!(verified.policy, policy);
+    }
+
+    #[test]
+    fn the_wait_before_leaving_alone_is_signed_and_never_shorter_than_14_days() {
+        // `KAT_POLICY_JCS` with the field, as every later version has to write and sign it. A device does not refuse
+        // the values that nobody may sign, because it would lose every other rule. It counts the nearest limit.
+        const SIGNED: [(u64, u64, &str); 4] = [
+            (
+                21,
+                21,
+                "J5x8WQSKAp7qE-un_iKSS3TJAGugdNUy4mJrjHQ07gw-r9p6R9Yz9va_TT7oEJy6Hy3zYdu_nRRUluQoWRI1Ag",
+            ),
+            (
+                0,
+                14,
+                "CBGpco9IRzgv7gNojgDhfC4Kj1PfPlIMBSW71ZrbZLuoSTfOkxyQdBFm5-HYNuqppz8-L8aRi7oMJtttvMhGAg",
+            ),
+            (
+                13,
+                14,
+                "6d_oz-ctIQkPf3aU9Ww5s4q2Z1vYTCwb0bCBZuY1LTRqxuICoebJTPXqNsvPHJJasPXVhAEassjhROV9qPANCg",
+            ),
+            (
+                31,
+                30,
+                "x0SSugqEcWN_8upp2o8JkoyNWWR_ezf36eB1Wby6s7LtHWS7UKcf3-wmKhNiZZxtubnCdzkqXccSkavodx6AAA",
+            ),
+        ];
+        let keypair = ModeratorKeypair::from_secret_bytes(&KAT_SEED);
+        // `known_answer_signed_policy` holds the signature of the policy without the field.
+        let old: PolicyBundle = serde_json::from_str(KAT_POLICY_JCS).expect("old policy");
+        assert_eq!(old.exit_wait_days, None);
+        assert_eq!(crate::exit_wait_secs(old.exit_wait_days), 14 * 86_400);
+        assert_eq!(
+            to_canonical_string(&old).expect("canonical"),
+            KAT_POLICY_JCS
+        );
+
+        for (days, counted, signature) in SIGNED {
+            let field = format!(r#""exit_wait_days":{days},"#);
+            let policy = PolicyBundle {
+                exit_wait_days: Some(days),
+                ..old.clone()
+            };
+            let signed = sign_policy(&policy, &keypair).expect("sign");
+            let after = r#""expires_at""#;
+            let expected = KAT_POLICY_JCS.replacen(after, &format!("{field}{after}"), 1);
+            assert_eq!(signed, kat_envelope(&expected, signature));
+            let verified = verify_policy(&signed, keypair.public_key()).expect("verify");
+            assert_eq!(verified.policy, policy);
+            assert_eq!(
+                crate::exit_wait_secs(verified.policy.exit_wait_days),
+                counted * 86_400
+            );
+            assert_eq!(
+                crate::check_policy_limits(&policy).is_ok(),
+                days == counted,
+                "{days}"
+            );
+
+            // An old device checks the same bytes under the same prefix, and then ignores the field.
+            verify_envelope_signature(&signed, POLICY_DOMAIN_PREFIX, keypair.public_key())
+                .expect("an old device accepts the signature");
+            for changed in ["", r#""exit_wait_days":14,"#] {
+                let tampered = SignedEnvelope {
+                    payload_jcs: signed.payload_jcs.replace(&field, changed),
+                    ..signed.clone()
+                };
+                assert!(matches!(
+                    verify_policy(&tampered, keypair.public_key()),
+                    Err(CryptoError::InvalidSignature)
+                ));
+            }
+        }
+
+        // `null` is no value. What is no number of days is no policy, so a device keeps the rules that it has.
+        let with = |value: &str| {
+            let after = r#""expires_at""#;
+            let field = format!(r#""exit_wait_days":{value},{after}"#);
+            serde_json::from_str::<PolicyBundle>(&KAT_POLICY_JCS.replacen(after, &field, 1))
+        };
+        assert_eq!(with("null").expect("policy"), old);
+        for value in ["-1", "14.5", "\"never\"", "false"] {
+            assert!(with(value).is_err(), "{value}");
+        }
     }
 
     #[test]

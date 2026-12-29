@@ -166,6 +166,13 @@ async fn limits_outside_the_bounds_are_refused() {
         assert!(body.to_string().contains(expected), "{expected}");
     }
     policy.interrupts = None;
+    for days in [0, 13, 31] {
+        policy.exit_wait_days = Some(days);
+        let (status, body) = h.publish(&policy).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{days}");
+        assert!(body.to_string().contains("must be 14 to 30 days"), "{days}");
+    }
+    policy.exit_wait_days = None;
     policy.categories.list_bundle_sha256 = Some("newest".to_owned());
     let (status, body) = h.publish(&policy).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -175,6 +182,19 @@ async fn limits_outside_the_bounds_are_refused() {
         h.publish(&starter(StarterProfileKind::Strict, 1)).await.0,
         StatusCode::CREATED
     );
+}
+
+#[tokio::test]
+async fn a_wait_of_14_to_30_days_is_stored_as_it_was_signed() {
+    let h = harness().await;
+    for (version, days) in [(1, 14), (2, 30)] {
+        let mut policy = starter(StarterProfileKind::Strict, version);
+        policy.exit_wait_days = Some(days);
+        let (status, body) = h.publish(&policy).await;
+        assert_eq!(status, StatusCode::CREATED, "{days}");
+        let stored = body["policy"]["payload_jcs"].as_str().expect("payload");
+        assert!(stored.contains(&format!(r#""exit_wait_days":{days},"#)));
+    }
 }
 
 #[tokio::test]

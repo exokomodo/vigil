@@ -2,6 +2,7 @@
 // compare is shown as unknown, never as a version that changed nothing.
 
 import { button, saveRulesLink, textEl } from "./elements.js";
+import { exitWaitText } from "./exit-wait.js";
 import { reportFailure } from "./failure-messages.js";
 import type { SignedEnvelope } from "./grant-text.js";
 import { NOT_VALID, promptText, readPrompts } from "./prompt-rules.js";
@@ -29,6 +30,8 @@ export interface PublishedVersion {
   expires_at: number | null;
   /** The section with the prompts for blocked searches. Not there if they are as usual or cannot be read. */
   interrupts?: unknown;
+  /** The days to wait before leaving alone. Not there if the rules set none or cannot be read. */
+  exit_wait_days?: unknown;
   comparisons: VersionComparison[];
   /** Devices that take rules from another ally only. */
   other_key_device_ids: string[];
@@ -113,6 +116,8 @@ export function versionNotes(version: PublishedVersion, label: Label): string[] 
   ];
   const prompts = readPrompts(interrupts);
   if (prompts !== null) notes.push(prompts === undefined ? NOT_VALID : promptText(prompts));
+  const exitWait = exitWaitText(version.exit_wait_days);
+  if (exitWait !== null) notes.push(exitWait);
   if (others.length > 0) {
     notes.push(`It does not reach these devices, which take rules from another ally: ${names(others, label)}.`);
   }
@@ -181,7 +186,7 @@ export function setupRuleChanges(view: "user" | "mod", page: RuleHistoryConsole)
     renew.href = "/rules-renew";
     why.append(
       renew,
-      ". That page checks with your key that nobody changed the file. The forms that change time limits and prompts do not check this. For those, use only a file that you kept yourself."
+      ". That page checks with your key that nobody changed the file. The forms that change time limits, prompts and the wait before leaving alone do not check this. For those, use only a file that you kept yourself."
     );
     return [why, save];
   }

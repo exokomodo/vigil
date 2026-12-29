@@ -144,6 +144,7 @@ fn build_gateway_fixtures() -> (PolicyBundle, Vec<u8>, HashMap<String, Vec<u8>>)
         local_ai: LocalAiConfig::default(),
         unlisted_sites: None,
         interrupts: None,
+        exit_wait_days: None,
     };
 
     let mut responses = HashMap::new();

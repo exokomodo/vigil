@@ -17,6 +17,7 @@ use crate::policy::{
     EnforcementConfig, KeywordsConfig, LimitMode, LimitSchedule, LocalAiConfig, PolicyBundle,
     SafeSearchConfig, SafeSearchLevel, WEEK, Weekday, blocked_minutes, normalize_rule_pattern,
 };
+use crate::solo_exit::{DAY_SECS, exit_wait_secs};
 use crate::unlisted_sites::{UnlistedSites, UnlistedSitesMode};
 use crate::url_filter::{KeywordListRegistry, normalize_path_pattern};
 
@@ -86,6 +87,7 @@ pub fn policy_changes(
         local_ai,
         unlisted_sites: _,
         interrupts,
+        exit_wait_days,
     } = old;
     if *user_id != new.user_id {
         return Err(OtherUser);
@@ -113,6 +115,14 @@ pub fn policy_changes(
     changes.unlisted_sites(old, new);
     changes.hidden_pictures(old, new);
     changes.interrupts(interrupts.as_ref(), new.interrupts.as_ref());
+    // Compared as a device counts it, so that no value is the same as 14 days.
+    changes.level(
+        EXIT_WAIT,
+        &exit_wait_secs(*exit_wait_days),
+        &exit_wait_secs(new.exit_wait_days),
+        ChangeEffect::Tightens,
+        |secs| format!("{} days", secs / DAY_SECS),
+    );
     changes.0.sort_by_key(|change| change.effect);
     Ok(changes.0)
 }
@@ -169,6 +179,10 @@ const CLOSING: &str = "denied apps on computers (only the Linux client does that
 /// client or page starts to follow the section.
 const PROMPTS: &str = "the prompts on a blocked page (only the browser extension follows them, for searches on the \
                        explicit, gambling and alcohol lists)";
+
+/// Said with every change to `exit_wait_days`. Take the brackets out when a device lets a person leave alone.
+const EXIT_WAIT: &str =
+    "Wait before the person can leave Vigil alone (nobody can yet, so this has no effect so far)";
 
 struct Changes(Vec<PolicyChange>);
 
@@ -1734,6 +1748,26 @@ mod tests {
                 .contains("gentler at some times and firmer at others"),
             "{mixed:?}"
         );
+    }
+
+    #[test]
+    fn a_longer_wait_before_leaving_alone_tightens_and_none_means_14_days() {
+        check(&[(
+            |p| p.exit_wait_days = Some(30),
+            Tightens,
+            "Wait before the person can leave Vigil alone (nobody can yet, so this has no effect so far): 30 days, \
+             was 14 days",
+        )]);
+        let with = |days| {
+            let mut policy = policy();
+            policy.exit_wait_days = days;
+            policy
+        };
+        assert_eq!(changes(&with(Some(30)), &with(Some(20)))[0].0, Loosens);
+        // A device counts these the same.
+        for (one, other) in [(None, Some(14)), (Some(0), Some(13)), (Some(30), Some(31))] {
+            assert_eq!(changes(&with(one), &with(other)), []);
+        }
     }
 
     #[test]

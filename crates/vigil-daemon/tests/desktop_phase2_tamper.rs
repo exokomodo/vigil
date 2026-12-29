@@ -80,6 +80,7 @@ fn build_policy(user_id: &str, device_id: &str, version: u64, now: u64) -> Polic
         local_ai: LocalAiConfig::default(),
         unlisted_sites: None,
         interrupts: None,
+        exit_wait_days: None,
     }
 }
 
