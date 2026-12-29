@@ -92,6 +92,7 @@ these matter day to day.
 | `make test/unit/licenses` | The script that collects licence texts. Needs Node.js |
 | `make test/e2e/linux` | The server, daemon and `vigilctl` with real `nftables` rules, in namespaces that leave your machine alone. Needs Linux with `nft`, `ip`, `jq` and Node.js. Not part of `make test` |
 | `make test/e2e/browser-ext` | The extension in a real Chromium and a real Firefox with managed settings, in a namespace that leaves your browsers' settings alone. Needs Linux, both browsers and Node.js; add `/chromium` or `/firefox` for one of them. Not part of `make test` |
+| `make test/e2e/browser-daemon` | The extension in a real Chromium and a real Firefox with the real daemon, helper, server and `vigilctl`, in namespaces that leave your machine alone. Needs what the two above need; add `/chromium` or `/firefox` for one browser. Not part of `make test` |
 | `make test/e2e/android` | The Android app in an emulator, as Device Owner, with the real server and `vigilctl`. Needs Linux with KVM, what `make build/shims/android` needs, and the emulator with its Android 14 image. Not part of `make test` |
 | `make build/licenses` | The licence texts of the compiled-in packages, in `target/`. Run it after a dependency change: [`CONTRIBUTING.md`](CONTRIBUTING.md#licences-of-dependencies) |
 | `make build/deb` | The Debian package of the daemon and `vigilctl`, in `target/deb/`. Needs Node.js |
@@ -144,6 +145,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests, `test/unit/desktop`, `test/unit/licenses` and `test/e2e/linux` |
 | Rust Tests (macOS), Rust Tests (Windows) | The same unit, documentation and integration tests |
 | Browser WebExtension Tests | `test/unit/browser-ext` and `test/e2e/browser-ext` |
+| Browser With Daemon And Server | `test/e2e/browser-daemon` |
 | TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `test/unit/web` and `check/browser-ext/package` |
 | Spelling & Markdown | `check/spelling` and `check/markdown` |
 | Swift Package Build | `build/shims/apple`, `build/shims/apple/ios` and `test/unit/shims/apple`, on macOS |

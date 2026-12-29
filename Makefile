@@ -252,6 +252,18 @@ test/e2e/browser-ext/chromium: ## The same in Chromium only (CHROMIUM=path)
 test/e2e/browser-ext/firefox: ## The same in Firefox only (FIREFOX=path)
 	$(SUDO) scripts/e2e/extension.bash firefox "$(FIREFOX)" browser-ext
 
+# SUDO=sudo is as for test/e2e/linux.
+.PHONY: test/e2e/browser-daemon test/e2e/browser-daemon/chromium test/e2e/browser-daemon/firefox
+test/e2e/browser-daemon: test/e2e/browser-daemon/chromium test/e2e/browser-daemon/firefox ## Run the extension in real browsers with the real daemon and server (Linux only, SUDO=sudo)
+
+test/e2e/browser-daemon/chromium: ## The same in Chromium only (CHROMIUM=path)
+	$(CARGO) build -p vigil-server -p vigil-daemon -p vigil-cli
+	$(SUDO) scripts/e2e/browser-daemon.bash "$${CARGO_TARGET_DIR:-target}/debug" chromium "$(CHROMIUM)" browser-ext
+
+test/e2e/browser-daemon/firefox: ## The same in Firefox only (FIREFOX=path)
+	$(CARGO) build -p vigil-server -p vigil-daemon -p vigil-cli
+	$(SUDO) scripts/e2e/browser-daemon.bash "$${CARGO_TARGET_DIR:-target}/debug" firefox "$(FIREFOX)" browser-ext
+
 # With VIGIL_E2E_LOGS=path the logs of a run that failed are kept there.
 .PHONY: test/e2e/android
 test/e2e/android: build/shims/android ## Run the Android app in an emulator (Linux with KVM, needs the SDK's emulator, see scripts/e2e/android.bash)

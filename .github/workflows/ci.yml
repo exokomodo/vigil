@@ -34,6 +34,7 @@ jobs:
       arch: ${{ steps.filter.outputs.arch }}
       rpm: ${{ steps.filter.outputs.rpm }}
       browser_ext: ${{ steps.filter.outputs.browser_ext }}
+      browser_daemon: ${{ steps.filter.outputs.browser_daemon }}
       web: ${{ steps.filter.outputs.web }}
       apple: ${{ steps.filter.outputs.apple }}
       android: ${{ steps.filter.outputs.android }}
@@ -167,6 +168,32 @@ jobs:
       - name: Run the extension in Chromium and Firefox
         if: needs.changes.outputs.browser_ext != 'false'
         run: make test/e2e/browser-ext SUDO="sudo env PATH=$PATH"
+
+  # Not in the job above, which needs no Rust, and not in the first one, which takes the longest.
+  browser-daemon:
+    name: Browser With Daemon And Server
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.browser_daemon != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          rustflags: ""
+
+      - name: Run the extension with the daemon and the server
+        run: |
+          command -v nft >/dev/null || { sudo apt-get update -q; sudo apt-get install -y -q nftables; }
+          make test/e2e/browser-daemon SUDO="sudo env PATH=$PATH"
 
   web:
     name: TypeScript Build & Generated Files
