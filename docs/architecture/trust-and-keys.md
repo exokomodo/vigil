@@ -253,6 +253,7 @@ A checkpoint from before a deletion still fits afterwards, and still finds an en
 
 The server lists entries only when it [deletes the record of a person](./server.md#deleting-a-record). All allies of that person are told
 before and after it. If the log lists a deletion on a day of which no ally was told, ask whoever runs the server.
+Deleting [an ally's account](./server.md#deleting-an-allys-account) removes no entry.
 
 **It does not prove:**
 
@@ -487,6 +488,9 @@ days, so one person who adds a second key of their own cannot use it at once, an
 change in the meantime. A way for a user to leave on their own, slowly and with notice to their moderators, is
 planned in #29. The server already [takes the notices](./server.md#leaving-alone) for it, and the Linux daemon
 [can count and finish it](./platforms.md#leaving-alone-on-linux), but nobody can start it, so it does not exist today.
+
+**An ally cannot [delete their account](./server.md#deleting-an-allys-account)** while a device that is not released trusts their key. After that the server keeps
+the public key, and a device checks old signatures with the keys it has itself.
 
 The device counts these 14 days in the time that the server signs. Whoever runs the server could move that time
 forward, but would still need the signatures.

@@ -7,6 +7,9 @@
 pub mod access_requests;
 pub mod alert_groups;
 pub mod alert_retries;
+pub mod ally_deletion;
+pub mod ally_deletion_alerts;
+pub mod ally_deletion_routes;
 pub mod api;
 pub mod backups;
 pub mod block_suggestions;

@@ -11,11 +11,12 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use vigil_core::{
-    LogCheckpoint, OfflineSecret, RemovalList, RemovalStarter, ServerKeypair, ServerPublicKey,
-    SignedLogCheckpoint,
+    LogCheckpoint, ModeratorKeypair, OfflineSecret, RemovalList, RemovalStarter, ServerKeypair,
+    ServerPublicKey, SignedLogCheckpoint,
 };
+use vigil_server::ally_deletion;
 use vigil_server::db::{
-    CHECKPOINT_INTERVAL_SECS, Database, DbError, NewDevice, Settled, TamperEventRecord,
+    AllySettled, CHECKPOINT_INTERVAL_SECS, Database, DbError, NewDevice, Settled, TamperEventRecord,
 };
 use vigil_server::generate_master_key;
 use vigil_server::holds::{HoldKind, set_as_operator};
@@ -856,4 +857,44 @@ fn a_deletion_that_the_server_carried_out_is_accepted_and_hides_no_other_removal
     for held in [&early, &late] {
         server.refused(held, "entry 8 was removed, and no deletion lists it");
     }
+}
+
+#[test]
+fn deleting_the_account_of_an_ally_removes_no_entry() {
+    let server = Server::with_entries();
+    for id in ["mod_leaves", "mod_stays"] {
+        let key = ModeratorKeypair::generate();
+        server
+            .db
+            .create_moderator(
+                id,
+                &format!("{id}@example.test"),
+                id,
+                &Uuid::new_v4().simple().to_string(),
+                &key.public_key().to_base64url(),
+                key.key_id(),
+                T0,
+            )
+            .expect("moderator");
+        server
+            .db
+            .assign_moderator(id, SAM, "viewer", T0)
+            .expect("assign");
+        server
+            .db
+            .append_audit_log("moderator", id, "MODERATOR_LOGOUT", None, &json!({}), T0)
+            .expect("entry");
+    }
+    server.tamper(&format!("UPDATE devices SET unenrolled_at = {T0}"));
+    let held = server.checkpoint(T0);
+    let deletion = ally_deletion::ask(&server.db, "mod_leaves", RemovalStarter::Person, T0 + 1)
+        .expect("nothing stands in the way");
+    let settled = server
+        .db
+        .settle_ally_deletion(&deletion.id, deletion.due_at)
+        .expect("settle");
+    assert!(matches!(settled, AllySettled::Deleted(_)));
+
+    let summary = server.accepted(&held);
+    assert_eq!(summary["removed_entries"], 0);
 }

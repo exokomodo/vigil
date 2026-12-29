@@ -15,6 +15,7 @@ import { evidenceLines, findingText, unavailableText } from "./findings.js";
 import { runningApprovalsHtml } from "./grant-pickup.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { setupModeratorHolds, setupOwnHolds } from "./holds.js";
+import { setupDeleteAccount, setupLeavingAllies } from "./delete-account.js";
 import { forgetDeletion, setupDeleteRecord, setupModeratorDeletions } from "./delete-record.js";
 import { holdersHtml, setupKeyChecks } from "./key-checks.js";
 import { lastBackupHtml } from "./last-backup.js";
@@ -187,6 +188,9 @@ const deleteRecord = setupDeleteRecord({
     requestSignedOut: (path, init) => apiFetch(path, init, null),
     setStatus: setUserStatus,
 });
+const deleteAccount = setupDeleteAccount({ request: apiFetch, setStatus });
+const modLeavingAllies = setupLeavingAllies("mod-leaving-allies", "mod_leaving_allies", apiFetch);
+const userLeavingAllies = setupLeavingAllies("user-leaving-allies", "user_leaving_allies", userFetch);
 const ownTrends = setupTrends({ request: userFetch, setStatus: setUserStatus });
 const ownHolds = setupOwnHolds({ request: userFetch, setStatus: setUserStatus, confirm: answerConsole.confirm });
 const siteForm = setupSiteForm({ request: apiFetch, setStatus });
@@ -289,6 +293,8 @@ async function loadDashboard(notice) {
         readiness.show(deviceLabels(data.devices), { devices: data.devices, running: data.running_pauses });
         void alertChannels.show(data.moderator_id);
         void modDeletions.showFormer();
+        void deleteAccount.show((id) => users.find((user) => user.id === id)?.display_name || id);
+        void modLeavingAllies.show("/api/v1/mod/leaving-allies");
         void loadLastBackup();
         void organization.show();
         void keyChecks.show().then(pauseDevice.setKeyId);
@@ -377,6 +383,8 @@ function renderModeratorUnavailable() {
     modExcludedSites.showUnavailable();
     modHolds.showUnavailable();
     modDeletions.showUnavailable();
+    deleteAccount.showUnavailable();
+    modLeavingAllies.showUnavailable();
     renderKeyHolders("mod", undefined, KEY_HOLDERS_UNKNOWN);
     renderTimeUse("mod", undefined, "The week of time use is unknown, because the console could not load.");
     byId("devices-tbody").innerHTML = mutedRow(6, "Could not load devices, so it is unknown whether one is paused.");
@@ -1031,6 +1039,7 @@ function renderUserSummary(summary) {
     void excludedSites.show(summary.user_id, label);
     void ownHolds.show(summary.user_id);
     void deleteRecord.show(summary.user_id);
+    void userLeavingAllies.show(`/api/v1/user/${encodeURIComponent(summary.user_id)}/leaving-allies`);
     void ownTrends.show(summary.user_id, label);
     void ownSuggestions.show(summary.user_id);
     renderModeratorViews(summary.moderator_views);
@@ -1090,6 +1099,7 @@ function renderUserUnavailable() {
     excludedSites.showUnavailable();
     ownHolds.showUnavailable();
     void deleteRecord.showUnavailable();
+    userLeavingAllies.showUnavailable();
     ownTrends.showUnavailable();
     ownSuggestions.showUnavailable();
     renderModeratorViews(undefined);
@@ -1441,6 +1451,7 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(ownHolds.setForm, ownHolds.set);
     onSubmit(ownHolds.openForm, ownHolds.open);
     onSubmit(deleteRecord.form, deleteRecord.confirm);
+    onSubmit(deleteAccount.form, deleteAccount.ask);
     onSubmit(byId("mod-checkin-form"), handleModCheckIn);
     onSubmit(byId("user-checkin-form"), handleUserCheckIn);
     byId("mod-checkin-user").addEventListener("change", (e) => {

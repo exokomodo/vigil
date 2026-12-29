@@ -18,6 +18,7 @@ pub const WEEKS_OF_REVIEWS: i64 = 8;
 
 /// A row says that a review of the week was expected from the moderator. `week_end_day` counts from
 /// 1970-01-01 on the user's calendar. A review that was made is never changed or deleted.
+/// Only its private note goes with the account of its writer.
 /// `reminded_at` is when the reminder of a missed week was stored for the moderator's channels.
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS weekly_reviews (
@@ -32,7 +33,16 @@ pub(super) const SCHEMA: &str = "
     ) WITHOUT ROWID;
 
     CREATE TRIGGER IF NOT EXISTS weekly_reviews_made_once
-    BEFORE UPDATE ON weekly_reviews WHEN OLD.reviewed_at IS NOT NULL
+    BEFORE UPDATE ON weekly_reviews
+    WHEN OLD.reviewed_at IS NOT NULL AND NOT (
+        NEW.note IS NULL
+        AND NEW.moderator_id IS OLD.moderator_id
+        AND NEW.user_id IS OLD.user_id
+        AND NEW.week_end_day IS OLD.week_end_day
+        AND NEW.reviewed_at IS OLD.reviewed_at
+        AND NEW.days_with_usage IS OLD.days_with_usage
+        AND NEW.reminded_at IS OLD.reminded_at
+        AND OLD.moderator_id IN (SELECT moderator_id FROM deleted_ally_accounts))
     BEGIN SELECT RAISE(ABORT, 'weekly review was already made'); END;
 
     CREATE TRIGGER IF NOT EXISTS weekly_reviews_kept

@@ -484,3 +484,40 @@ fn the_triggers_from_version_7_get_the_exception_for_a_deletion_and_nothing_else
     assert!(conn.execute_batch("DELETE FROM gaps").is_err());
     assert_eq!(counts(&conn), [1; 7]);
 }
+
+#[test]
+fn version_9_gains_the_deletion_of_accounts_and_keeps_reviews_as_they_were_made() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    old_database(&path, key);
+    drop(Database::open(&path, key).expect("to the current version"));
+    let conn = Connection::open(&path).expect("open");
+    let current = schema(&conn);
+    conn.execute_batch(
+        "DROP TRIGGER closed_accounts_not_changed;
+         DROP TRIGGER closed_accounts_not_assigned;
+         DROP TRIGGER closed_accounts_no_session;
+         DROP TRIGGER closed_accounts_no_recovery;
+         DROP TRIGGER closed_accounts_no_channel;
+         DROP TRIGGER closed_accounts_not_pinned;
+         DROP TRIGGER closed_accounts_keep_nothing;
+         DROP TRIGGER weekly_reviews_made_once;
+         CREATE TRIGGER weekly_reviews_made_once
+         BEFORE UPDATE ON weekly_reviews WHEN OLD.reviewed_at IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'weekly review was already made'); END;
+         DROP TABLE ally_deletion_people;
+         DROP TABLE ally_deletion_told;
+         DROP TABLE ally_deletions;
+         DROP TABLE deleted_ally_accounts;
+         PRAGMA user_version = 9;",
+    )
+    .expect("version 9");
+    drop(conn);
+
+    drop(Database::open(&path, key).expect("upgrade"));
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    assert_eq!(schema(&conn), current);
+    assert_eq!(counts(&conn), [1; 7]);
+}

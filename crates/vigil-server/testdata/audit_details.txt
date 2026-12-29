@@ -16,6 +16,10 @@ ALERT_DELIVERY_FAILED: alert alert_count device_id kind reason severity
 ALERT_DESTINATION_REFUSED: kind reason
 ALERT_GIVEN_UP: alert attempts device_id raised_at severity
 ALERT_SUMMARY_NOT_SENT: alert alert_count attempts delivered severity
+ALLY_ACCOUNT_DELETED: deleted_at deletion_id
+ALLY_DELETION_ASKED: due_at
+ALLY_DELETION_PASSWORD_FAILED: window_secs
+ALLY_DELETION_PASSWORD_LIMITED: window_secs
 ASSIGNMENT_CHANGE_REFUSED: moderator_id reason role
 BLOCK_SUGGESTED: suggestion_id
 BLOCK_SUGGESTION_ANSWERED: status suggestion_id

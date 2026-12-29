@@ -125,8 +125,11 @@ sign-ins and codes 30 days after they ended. A [hold](#what-is-stored-about-you)
 
 The server stores for each ally: name, email address, the password in a form that cannot be read back, the public signing key, when they
 signed in, what they did, on which days they opened a record, whether they reviewed each week, when they last proved that they have their key, and where
-their alerts go. The last one is encrypted, with a key that the server has. Except for ended sign-ins, which go after 30 days, none of it has an end date, and
-**Vigil has no way to delete the account of an ally.**
+their alerts go. The last one is encrypted, with a key that the server has. Except for ended sign-ins, which go after 30 days, none of it has an end date.
+
+**An ally can have their account deleted.** [A lawyer has to look at this before anybody uses it.] It takes 14 days, and it is only possible when nobody needs the ally any more.
+The people they help and the other allies are told. The name, the address, the password, the alerts and the private notes go. What the ally did stays in the
+records of the people they helped, without the name, and so does the public key. A hold can keep parts for longer, and we may not be allowed to tell the ally.
 
 The person they help sees the ally's name, when they opened the record by day, which weeks they reviewed, and when they
 last proved their key. Other allies of that person see the ally's name and role, and what they did for that person.

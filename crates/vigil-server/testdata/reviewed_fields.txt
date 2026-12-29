@@ -46,6 +46,19 @@ column alert_retries.next_attempt_at INTEGER clear
 column alert_retries.raised_at INTEGER clear
 column alert_retries.severity TEXT clear
 column alert_retries.user_id TEXT clear
+column ally_deletion_people.deletion_id TEXT clear
+column ally_deletion_people.moderator_id TEXT clear
+column ally_deletion_people.user_id TEXT clear
+column ally_deletion_told.deletion_id TEXT clear
+column ally_deletion_told.told_at INTEGER clear
+column ally_deletion_told.what TEXT clear
+column ally_deletions.asked_at INTEGER clear
+column ally_deletions.due_at INTEGER clear
+column ally_deletions.ended_at INTEGER clear
+column ally_deletions.id TEXT clear
+column ally_deletions.moderator_id TEXT clear
+column ally_deletions.started_by TEXT clear
+column ally_deletions.state TEXT clear
 column analysis_gaps.device_id TEXT clear
 column analysis_gaps.ended_at INTEGER clear
 column analysis_gaps.ended_by_release INTEGER clear
@@ -105,6 +118,11 @@ column cross_check_findings.id INTEGER clear
 column cross_check_findings.rule TEXT partly
 column cross_check_findings.rules_version INTEGER clear
 column cross_check_findings.started_at INTEGER partly
+column deleted_ally_accounts.asked_at INTEGER clear
+column deleted_ally_accounts.deleted_at INTEGER clear
+column deleted_ally_accounts.id TEXT clear
+column deleted_ally_accounts.moderator_id TEXT clear
+column deleted_ally_accounts.started_by TEXT clear
 column deleted_records.asked_at INTEGER clear
 column deleted_records.deleted_at INTEGER clear
 column deleted_records.id TEXT clear
@@ -524,6 +542,8 @@ field AccessRequestRecord.resolved_by: Option<String>
 field AccessRequestRecord.status: String
 field AccessRequestRecord.user_id: String
 field AccessRequestRecord.user_reason: String
+field AccountDeletionResp.lawyer_note: &'static str
+field AccountDeletionResp.note: &'static str
 field AccountabilityDigest.display_name: String
 field AccountabilityDigest.user_id: String
 field ActiveGrantsApiResponse.grants: Vec<serde_json::Value>
@@ -723,6 +743,7 @@ field DashboardResp.moderator_id: String
 field DayCounters.apps: BTreeMap<String, AppDay>
 field DayCounters.reported: BTreeSet<String>
 field DayCounters.websites: BTreeMap<String, BTreeMap<AppCategory, u64>>
+field DeleteAccountReq.current_password: String
 field DeletedRecordsResp.deleted_at: Vec<u64>
 field DeniedApps.apps: BTreeMap<String, OfApp>
 field DeniedApps.ran_on: Option<(AppId, Process)>
@@ -900,6 +921,7 @@ field HyprlandWindow.address: Option<String>
 field HyprlandWindow.class: Option<String>
 field Identity.device_id: String
 field Identity.server_pk_b64: String
+field InTheWay.user_ids: Vec<String>
 field InterruptStep::Known.0: InterruptPrompt
 field InterruptStep::Unknown.0: String
 field IssueOfflineChallengeRequest.device_id: String
@@ -959,6 +981,7 @@ field KnownSitesNote.payload_sha256: String
 field KnownSitesSummary.helper_hosts_left_out: Vec<String>
 field LearningWeek.lookups: BTreeMap<String, Days>
 field LearningWeek.sites: BTreeMap<String, Days>
+field LeavingAlly.display_name: String
 field LeftAlone.way: Option<String>
 field LeftOut.columns: &'static [&'static str]
 field LeftOut.what: &'static str
@@ -999,7 +1022,7 @@ field ListSources.license: String
 field ListSources.ordinary_sites: Vec<String>
 field ListedLine.check: String
 field ListedLine.id: String
-field ListedLine.user_id: String
+field ListedLine.subject_id: String
 field ListedRequest.grant_id: Option<String>
 field ListedRequest.id: String
 field ListedRequest.requested_scope: String

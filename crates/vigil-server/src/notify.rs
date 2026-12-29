@@ -28,6 +28,7 @@ use uuid::Uuid;
 use vigil_core::{ContentCategory, TamperEventKind, TelemetrySeverity};
 
 use crate::alert_retries::{Attempt, is_retried};
+use crate::ally_deletion_alerts::{ALLY_KINDS, AllyAlert};
 use crate::db::{AlertChannelRecord, Database, SignInChange};
 use crate::destination::{
     CONNECT_TIMEOUT, Destination, DestinationError, DestinationPolicy, HttpEndpoint,
@@ -150,6 +151,14 @@ pub enum NoticeKind {
     RecordDeletionCalledOff,
     /// A record is gone.
     RecordDeleted,
+    /// Somebody asked for the deletion of the account of an ally. For the other allies.
+    AllyDeletionStarted,
+    /// The same, for the ally whose account it is.
+    OwnDeletionStarted,
+    /// The deletion of an account was cancelled or stopped.
+    AllyDeletionCalledOff,
+    /// The account of an ally is gone.
+    AllyAccountDeleted,
 }
 
 impl NoticeKind {
@@ -219,15 +228,19 @@ impl NoticeKind {
             Self::RecordDeletionStarted => "Somebody asked to delete a record",
             Self::RecordDeletionCalledOff => "The deletion of a record was called off",
             Self::RecordDeleted => "A record was deleted",
+            Self::AllyDeletionStarted => "Somebody asked to delete the account of an ally",
+            Self::OwnDeletionStarted => "Somebody asked to delete your account",
+            Self::AllyDeletionCalledOff => "The deletion of the account of an ally was called off",
+            Self::AllyAccountDeleted => "The account of an ally was deleted",
         }
     }
 }
 
 impl AlertKind {
     /// Whether every channel that is switched on gets it, also one that is set to serious alerts only: what is about
-    /// leaving alone, and what is about the deletion of a record.
+    /// leaving alone, and what is about the deletion of a record or of the account of an ally.
     pub(crate) fn goes_to_every_channel(self) -> bool {
-        EXIT_KINDS.contains(&self) || DELETION_KINDS.contains(&self)
+        EXIT_KINDS.contains(&self) || DELETION_KINDS.contains(&self) || ALLY_KINDS.contains(&self)
     }
 
     /// Canonical uppercase identifier, the same as the serialized form.
@@ -272,6 +285,10 @@ impl AlertKind {
             Self::Notice(NoticeKind::SoloExitFinished) => "SOLO_EXIT_FINISHED",
             Self::Notice(NoticeKind::SoloExitWithoutServer) => "SOLO_EXIT_WITHOUT_SERVER",
             Self::Notice(NoticeKind::SoloExitRefused) => "SOLO_EXIT_REFUSED",
+            Self::Notice(NoticeKind::AllyDeletionStarted) => "ALLY_DELETION_STARTED",
+            Self::Notice(NoticeKind::OwnDeletionStarted) => "OWN_DELETION_STARTED",
+            Self::Notice(NoticeKind::AllyDeletionCalledOff) => "ALLY_DELETION_CALLED_OFF",
+            Self::Notice(NoticeKind::AllyAccountDeleted) => "ALLY_ACCOUNT_DELETED",
             Self::Notice(NoticeKind::RecordDeletionStarted) => "RECORD_DELETION_STARTED",
             Self::Notice(NoticeKind::RecordDeletionCalledOff) => "RECORD_DELETION_CALLED_OFF",
             Self::Notice(NoticeKind::RecordDeleted) => "RECORD_DELETED",
@@ -528,6 +545,8 @@ pub enum AlertDetails {
     SoloExit(ExitAlert),
     /// Something about the deletion of a record.
     RecordDeletion(DeletionAlert),
+    /// Something about the deletion of the account of an ally.
+    AllyDeletion(AllyAlert),
     /// The weekly time-use digest. It is the one alert with more text than the sign-in line.
     WeeklyTimeUse {
         /// First day of the week, `YYYY-MM-DD`.
@@ -829,6 +848,7 @@ impl AlertDetails {
             }
             Self::SoloExit(exit) => exit.metadata(),
             Self::RecordDeletion(alert) => alert.metadata(),
+            Self::AllyDeletion(alert) => alert.metadata(),
             Self::Late { .. }
             | Self::LateMissing(_)
             | Self::ModeratorSignIn { .. }
@@ -1032,6 +1052,7 @@ impl AlertDetails {
                 time_between(*found_at, *received_at)
             )),
             Self::RecordDeletion(alert) => Some(alert.text()),
+            Self::AllyDeletion(alert) => Some(alert.text()),
             _ => None,
         }
     }

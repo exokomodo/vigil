@@ -154,6 +154,42 @@ struct ChangePasswordReq {
     new_password: String,
 }
 
+/// Whether `password` is that of the signed-in moderator. A refusal goes to the log, as the first of `actions` after too
+/// many attempts and otherwise as the second.
+pub(crate) async fn check_current_password(
+    state: &Arc<AppState>,
+    moderator: &ModeratorRecord,
+    password: String,
+    [limited, failed]: [&'static str; 2],
+) -> Result<(), ApiError> {
+    let now = state.clock.now_unix_ts();
+    // Shares its counters with sign-in, so that a stolen session gives no further guesses.
+    let outcome = state
+        .password_checker
+        .attempt(
+            state.clock.as_ref(),
+            &moderator.email,
+            password,
+            Some(&moderator.password_hash),
+        )
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    match outcome {
+        SignInOutcome::Accepted => Ok(()),
+        SignInOutcome::Limited => {
+            record_refused_login(state, Some(moderator.clone()), limited, now);
+            Err(too_many_attempts())
+        }
+        // Not 401, which tells the console that the session has ended.
+        SignInOutcome::Refused => {
+            record_refused_login(state, Some(moderator.clone()), failed, now);
+            Err(ApiError::Forbidden(
+                "the current password is not right".to_owned(),
+            ))
+        }
+    }
+}
+
 /// Change the password of the signed-in moderator, and end their other sessions.
 async fn change_password(
     State(state): State<Arc<AppState>>,
@@ -167,42 +203,17 @@ async fn change_password(
             "the new password must differ from the current one".to_owned(),
         ));
     }
+    check_current_password(
+        &state,
+        &moderator,
+        req.current_password,
+        [
+            "MODERATOR_PASSWORD_CHANGE_LIMITED",
+            "MODERATOR_PASSWORD_CHANGE_FAILED",
+        ],
+    )
+    .await?;
     let now = state.clock.now_unix_ts();
-    // Shares its counters with sign-in, so that a stolen session gives no further guesses.
-    let outcome = state
-        .password_checker
-        .attempt(
-            state.clock.as_ref(),
-            &moderator.email,
-            req.current_password,
-            Some(&moderator.password_hash),
-        )
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    match outcome {
-        SignInOutcome::Accepted => {}
-        SignInOutcome::Limited => {
-            record_refused_login(
-                &state,
-                Some(moderator),
-                "MODERATOR_PASSWORD_CHANGE_LIMITED",
-                now,
-            );
-            return Err(too_many_attempts());
-        }
-        // Not 401, which tells the console that the session has ended.
-        SignInOutcome::Refused => {
-            record_refused_login(
-                &state,
-                Some(moderator),
-                "MODERATOR_PASSWORD_CHANGE_FAILED",
-                now,
-            );
-            return Err(ApiError::Forbidden(
-                "the current password is not right".to_owned(),
-            ));
-        }
-    }
     let new_hash = state.password_checker.hash_new(req.new_password).await?;
     let token = extract_header_token(&headers);
     let sessions_ended = state.db.in_transaction(|tx| {

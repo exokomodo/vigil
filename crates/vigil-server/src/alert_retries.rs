@@ -5,11 +5,13 @@
 //! survives a stop of the server.
 //!
 //! Messages about [backups of the server](crate::backups) and reminders of [key check-ups](crate::key_checks)
-//! and [missed weekly reviews](crate::weekly_reviews), and everything about the [deletion of a record](crate::record_deletion_alerts), wait in the same table, for their first attempt too.
+//! and [missed weekly reviews](crate::weekly_reviews), and everything about the [deletion of a record](crate::record_deletion_alerts)
+//! or of the [account of an ally](crate::ally_deletion_alerts), wait in the same table, for their first attempt too.
 
 use vigil_core::TamperEventKind;
 
 use crate::AppState;
+use crate::ally_deletion_alerts::AllyAlert;
 use crate::db::{Database, DbError, DueAlert, LONGEST_RETRY_WAIT_SECS};
 use crate::notify::{
     AlertDetails, AlertDispatcher, AlertKind, AlertMessage, NoticeKind, NotifyError,
@@ -42,7 +44,7 @@ pub const RETRIED_KINDS: [AlertKind; 18] = [
 ];
 
 /// Whether an alert of this kind is sent again to a channel that did not take it: [`RETRIED_KINDS`], and everything about
-/// leaving alone or the deletion of a record.
+/// leaving alone or the deletion of a record or an account.
 pub(crate) fn is_retried(kind: AlertKind) -> bool {
     RETRIED_KINDS.contains(&kind) || kind.goes_to_every_channel()
 }
@@ -231,6 +233,9 @@ fn general_message(
         let on = db.utc_date(due.raised_at)?;
         let alert = DeletionAlert::Deleted { on };
         return Ok(Some((DELETED, AlertDetails::RecordDeletion(alert))));
+    }
+    if let Some(about_ally) = AllyAlert::stored(db, &due.kind, due.raised_at)? {
+        return Ok(Some(about_ally));
     }
     Ok(GENERAL_KINDS
         .iter()
