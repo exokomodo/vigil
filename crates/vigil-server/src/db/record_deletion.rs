@@ -1165,6 +1165,7 @@ mod tests {
         ("list_texts", "the same for everybody"),
         ("log_chain", "hashes of the whole log"),
         ("log_checkpoint", "hashes of the whole log"),
+        ("moderator_invitations", "for somebody who has no account"),
         ("moderator_recovery_codes", "belongs to an ally"),
         ("moderator_sessions", "belongs to an ally"),
         ("moderator_sign_in_changes", "belongs to an ally"),

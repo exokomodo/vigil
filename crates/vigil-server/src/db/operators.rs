@@ -63,7 +63,8 @@ impl WriteTransaction<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::Sqlite`] on failure, also while there is an invitation of theirs, which
+    /// [`Self::end_invitations_of_operator`] ends.
     pub fn delete_operator(&self, name: &str) -> Result<Option<String>, DbError> {
         self.0.execute(
             "DELETE FROM operator_sessions
@@ -101,6 +102,20 @@ impl WriteTransaction<'_> {
             ],
         )?;
         Ok(())
+    }
+
+    /// Whether `raw_token` is an open session of an operator. A route that hands something out asks this in the transaction
+    /// that stores it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn is_operator_session_open(&self, raw_token: &str, now: u64) -> Result<bool, DbError> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM operator_sessions WHERE token_hash = ?1 AND expires_at >= ?2)",
+            params![sha256_hex(raw_token.as_bytes()), to_i64(now)],
+            |r| r.get(0),
+        )?)
     }
 
     /// End every session of an operator. Returns how many there were.

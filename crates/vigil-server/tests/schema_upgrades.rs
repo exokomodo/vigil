@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use serde_json::json;
 use uuid::Uuid;
 use vigil_core::{OfflineSecret, ServerKeypair};
-use vigil_server::db::{Database, DbError, NewDevice, SCHEMA_VERSION};
+use vigil_server::db::{Database, DbError, ModeratorInvitation, NewDevice, SCHEMA_VERSION};
 use vigil_server::generate_master_key;
 
 const T0: u64 = 1_797_600_000;
@@ -599,4 +599,53 @@ fn a_database_from_version_12_can_turn_a_sign_in_off_and_a_lost_table_opens_none
     conn.execute_batch(lose).expect("lost");
     let db = Database::open(&path, key).expect("open");
     assert!(db.in_transaction(|tx| tx.is_sign_in_off("mod_1")).is_err());
+}
+
+#[test]
+fn a_database_from_version_13_gains_invitations_and_keeps_its_accounts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    old_database(&path, key);
+    drop(Database::open(&path, key).expect("to the current version"));
+    let conn = Connection::open(&path).expect("open");
+    let current = schema(&conn);
+    conn.execute_batch(
+        "DROP TABLE moderator_invitations;
+         INSERT INTO operators (id, name, password_hash, created_at) VALUES ('opr_1', 'robin', 'hash', 1);
+         PRAGMA user_version = 13;",
+    )
+    .expect("version 13");
+    let accounts = |conn: &Connection| {
+        ["moderators", "operators"].map(|table| {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .expect("count")
+        })
+    };
+    let before = accounts(&conn);
+    drop(conn);
+
+    let db = Database::open(&path, key).expect("upgrade");
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    assert_eq!(schema(&conn), current);
+    assert_eq!(accounts(&conn), before);
+    let invitation = ModeratorInvitation {
+        id: "inv_1".to_owned(),
+        organization_id: "org_default".to_owned(),
+        created_at: 1,
+        expires_at: 2,
+    };
+    db.in_transaction(|tx| tx.insert_moderator_invitation(&invitation, "secret", "opr_1"))
+        .expect("invitation");
+    assert_eq!(
+        db.open_moderator_invitations(2).expect("open"),
+        [invitation]
+    );
+    // It cannot outlive whoever made it.
+    conn.pragma_update(None, "foreign_keys", true)
+        .expect("foreign keys");
+    assert!(conn.execute("DELETE FROM operators", []).is_err());
 }

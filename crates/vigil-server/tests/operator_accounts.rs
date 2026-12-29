@@ -15,7 +15,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{DeviceKeypair, OfflineSecret, ServerKeypair, sign_device_request};
 use vigil_server::clock::ManualServerClock;
-use vigil_server::db::{Database, DbError, NewDevice};
+use vigil_server::db::{DEFAULT_ORGANIZATION, Database, DbError, ModeratorInvitation, NewDevice};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::operators::{CreateOperatorError, create_operator, remove_operator};
 use vigil_server::{AppState, build_app, generate_master_key};
@@ -26,6 +26,7 @@ const ALLY: &str = "mod_ally";
 const SAM: &str = "usr_sam";
 const DEVICE: &str = "dev_sam";
 const OTHER_ALLY: &str = "mod_other";
+const INVITATIONS: &str = "/api/v1/operator/invitations";
 const LOGIN: &str = "/api/v1/operator/login";
 const LOGOUT: &str = "/api/v1/operator/logout";
 const MODERATORS: &str = "/api/v1/operator/moderators";
@@ -33,7 +34,7 @@ const ORGANIZATIONS: &str = "/api/v1/operator/organizations";
 const STATUS: &str = "/api/v1/operator/status";
 
 /// Routes that need no session, or whose own test shows what they need instead.
-const WITHOUT_SESSION: [&str; 10] = [
+const WITHOUT_SESSION: [&str; 11] = [
     "/api/v1/block-choices",
     "/api/v1/deleted-records/{id}",
     "/api/v1/health",
@@ -42,6 +43,8 @@ const WITHOUT_SESSION: [&str; 10] = [
     "/api/v1/mod/register",
     "/api/v1/profiles",
     "/api/v1/user/login",
+    // `moderator_invitations.rs` sends this one every session.
+    "/api/v1/invitations/accept",
     "/api/v1/enroll",
     "/api/v1/enroll/complete",
 ];
@@ -342,6 +345,8 @@ async fn nobody_elses_credentials_open_an_operator_route() {
     assert_eq!(
         routes,
         [
+            INVITATIONS,
+            "/api/v1/operator/invitations/{invitation_id}",
             LOGIN,
             LOGOUT,
             MODERATORS,
@@ -355,12 +360,33 @@ async fn nobody_elses_credentials_open_an_operator_route() {
     // A complete body, so that the credentials are what is refused.
     let named = json!({ "display_name": "New" });
     let off = json!({ "sign_in_on": false });
+    let invitation = ModeratorInvitation {
+        id: "inv_1".to_owned(),
+        organization_id: DEFAULT_ORGANIZATION.to_owned(),
+        created_at: T0,
+        expires_at: T0 + 86_400,
+    };
+    let operator = h
+        .state
+        .db
+        .get_operator(NAME)
+        .expect("db")
+        .expect("operator");
+    h.state
+        .db
+        .in_transaction(|tx| tx.insert_moderator_invitation(&invitation, &random(), &operator.id))
+        .expect("invitation");
+    let take_back = format!("{INVITATIONS}/inv_1");
+    let nothing = json!({});
     for (method, path, sent) in [
         (Method::GET, STATUS, &named),
         (Method::GET, MODERATORS, &named),
         (Method::PUT, switch.as_str(), &off),
         (Method::POST, LOGOUT, &named),
         (Method::POST, ORGANIZATIONS, &named),
+        (Method::GET, INVITATIONS, &named),
+        (Method::POST, INVITATIONS, &nothing),
+        (Method::DELETE, take_back.as_str(), &nothing),
     ] {
         let body = if method == Method::GET {
             String::new()
@@ -393,6 +419,8 @@ async fn nobody_elses_credentials_open_an_operator_route() {
             .iter()
             .all(|account| account.is_on)
     );
+    let open = h.state.db.open_moderator_invitations(T0).expect("open");
+    assert_eq!(open, [invitation]);
     // An operator's own session counts in the one header only, so another site cannot make a browser send it.
     let token = h.session().await;
     let [_, elsewhere @ ..] = in_every_place(&token);

@@ -32,7 +32,8 @@ struct Harness {
     state: Arc<AppState>,
     app: Router,
     ally: ModeratorKeypair,
-    session: String,
+    /// The header that every request has.
+    credential: (&'static str, String),
 }
 
 fn random() -> String {
@@ -81,7 +82,7 @@ fn harness_with(db: Database) -> Harness {
         app: build_app(Arc::clone(&state)),
         state,
         ally,
-        session,
+        credential: ("Authorization", format!("Bearer {session}")),
     }
 }
 
@@ -94,7 +95,7 @@ impl Harness {
         let request = Request::builder()
             .method("POST")
             .uri(format!("/api/v1/mod/{path}"))
-            .header(header::AUTHORIZATION, format!("Bearer {}", self.session))
+            .header(self.credential.0, &self.credential.1)
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_string()))
             .expect("request");
@@ -153,7 +154,16 @@ fn registration(email: &str, key: &ModeratorKeypair) -> Value {
 
 #[tokio::test]
 async fn a_moderator_cannot_be_registered_with_an_email_or_key_in_use() {
-    let h = harness();
+    let mut h = harness();
+    let token = random();
+    h.state
+        .db
+        .in_transaction(|tx| {
+            tx.insert_organization("org_2", "Riverside")?;
+            tx.insert_organization_setup_token(&token, "org_2", T0, T0 + 600)
+        })
+        .expect("organization");
+    h.credential = ("X-Bootstrap-Token", token);
     h.assert_refused(
         "register",
         &registration("bea@example.test", &h.ally),

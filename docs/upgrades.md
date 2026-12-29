@@ -91,6 +91,11 @@ From schema version 12 on, the server also deletes the [whole record of a person
 released. If that is long ago, the first start after the upgrade begins the 14 days in which the person and their allies are told and the person can keep it.
 [Set a hold](./self-hosting.md#keep-everything-for-a-court-case) before the upgrade for everybody whose record a court case or an investigation is about.
 
+## New moderators need an invitation
+
+From schema version 14 on, a moderator cannot create an account for another one. Whoever runs the server
+[invites them](./self-hosting.md#add-a-second-moderator) instead, and needs an operator account for it. Accounts from before stay as they are.
+
 ## What the tests check
 
 The fixtures of the previous release are in `crates/vigil-server/tests/fixtures/v0.2.0/`. Release 0.2.0 wrote them

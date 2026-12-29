@@ -79,8 +79,13 @@ const TAB_URL_JS: &str = include_str!("../../../web/dist/tab-url.js");
 const REQUEST_PAGE_HTML: &str = include_str!("../../../web/dist/request.html");
 const REQUEST_PAGE_JS: &str = include_str!("../../../web/dist/request-page.js");
 const ORGANIZATION_JS: &str = include_str!("../../../web/dist/organization.js");
+const INVITATION_HTML: &str = include_str!("../../../web/dist/invitation.html");
+const INVITATION_PAGE_JS: &str = include_str!("../../../web/dist/invitation-page.js");
+const ACCEPT_INVITATION_JS: &str = include_str!("../../../web/dist/accept-invitation.js");
+const NEW_ACCOUNT_JS: &str = include_str!("../../../web/dist/new-account.js");
 const OPERATOR_HTML: &str = include_str!("../../../web/dist/operator.html");
 const OPERATOR_JS: &str = include_str!("../../../web/dist/operator.js");
+const OPERATOR_INVITATIONS_JS: &str = include_str!("../../../web/dist/operator-invitations.js");
 const OPERATOR_MODERATORS_JS: &str = include_str!("../../../web/dist/operator-moderators.js");
 const OPERATOR_STATUS_JS: &str = include_str!("../../../web/dist/operator-status.js");
 const REQUEST_DETAILS_JS: &str = include_str!("../../../web/dist/request-details.js");
@@ -148,6 +153,36 @@ pub async fn request_page() -> Response {
         Html(REQUEST_PAGE_HTML),
     )
         .into_response()
+}
+
+/// Serve the page on which an invited moderator creates their account. It is the same for every invitation, because a
+/// browser does not send what is after the `#`.
+pub async fn invitation_page() -> Response {
+    (
+        [(header::CONTENT_SECURITY_POLICY, CONSOLE_CSP)],
+        Html(INVITATION_HTML),
+    )
+        .into_response()
+}
+
+/// Serve the script of the page for an invited moderator.
+pub async fn invitation_page_js() -> Response {
+    script(INVITATION_PAGE_JS)
+}
+
+/// Serve the module that reads the link of an invitation and creates the account.
+pub async fn accept_invitation_js() -> Response {
+    script(ACCEPT_INVITATION_JS)
+}
+
+/// Serve the module that checks what somebody enters for an account of their own.
+pub async fn new_account_js() -> Response {
+    script(NEW_ACCOUNT_JS)
+}
+
+/// Serve the module with which whoever runs the server invites moderators.
+pub async fn operator_invitations_js() -> Response {
+    script(OPERATOR_INVITATIONS_JS)
 }
 
 /// Serve the page for whoever runs the server. It holds nothing until an operator signs in on it.
@@ -671,7 +706,7 @@ pub async fn first_account_js() -> Response {
     script(FIRST_ACCOUNT_JS)
 }
 
-/// Serve the module that registers moderators and gives them a role.
+/// Serve the module that shows who is there for a person and gives moderators a role.
 pub async fn moderators_js() -> Response {
     script(MODERATORS_JS)
 }

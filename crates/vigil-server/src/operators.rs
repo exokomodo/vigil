@@ -92,7 +92,8 @@ pub fn create_operator(
     })?;
     let stored = db.in_transaction(|tx| {
         tx.insert_operator(&id, name, &password_hash, now)?;
-        record_account_change(tx, "OPERATOR_CREATED", &id, now)
+        let details = serde_json::json!({ "operator_id": id });
+        record_account_change(tx, "OPERATOR_CREATED", &details, now)
     });
     if let Err(err) = stored {
         if let Err(left) = std::fs::remove_file(password_file) {
@@ -103,17 +104,20 @@ pub fn create_operator(
     Ok(id)
 }
 
-/// Remove the operator who signs in with `name`, and end their sessions. Returns the ID of the account.
+/// Remove the operator who signs in with `name`, and end their sessions and the invitations that they made and nobody used.
+/// This is also how a lost password is replaced. Returns the ID of the account.
 ///
 /// # Errors
 ///
 /// Returns [`DbError::NotFound`] if there is no such operator, or another [`DbError`] on failure.
 pub fn remove_operator(db: &Database, name: &str, now: u64) -> Result<String, DbError> {
     db.in_transaction(|tx| {
+        let ended = tx.end_invitations_of_operator(name, now)?;
         let id = tx
             .delete_operator(name)?
             .ok_or_else(|| DbError::NotFound("no operator has this name".to_owned()))?;
-        record_account_change(tx, "OPERATOR_REMOVED", &id, now)?;
+        let details = serde_json::json!({ "operator_id": id, "invitations_ended": ended });
+        record_account_change(tx, "OPERATOR_REMOVED", &details, now)?;
         Ok(id)
     })
 }
@@ -122,17 +126,10 @@ pub fn remove_operator(db: &Database, name: &str, now: u64) -> Result<String, Db
 fn record_account_change(
     tx: &crate::db::WriteTransaction<'_>,
     action: &str,
-    operator_id: &str,
+    details: &serde_json::Value,
     now: u64,
 ) -> Result<(), DbError> {
-    tx.append_audit_log(
-        "operator",
-        "vigil-server",
-        action,
-        None,
-        &serde_json::json!({ "operator_id": operator_id }),
-        now,
-    )?;
+    tx.append_audit_log("operator", "vigil-server", action, None, details, now)?;
     Ok(())
 }
 

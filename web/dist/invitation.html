@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Create your account · Vigil</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <h1>Vigil</h1>
+        <p class="subtitle">Create your account</p>
+      </div>
+      <a href="/">Open the console</a>
+    </div>
+  </header>
+
+  <main class="container container-narrow">
+    <div id="invitation-status" class="banner banner-info">
+      <div role="status">Loading…</div>
+      <div role="alert"></div>
+    </div>
+    <noscript><p class="banner banner-error">This page needs JavaScript.</p></noscript>
+
+    <form id="invitation-form" method="post" class="card form-stack" hidden>
+      <h2>Your account as a moderator</h2>
+      <p class="muted">Only you ever know your password and your signing key. Not even the person who sent you the link can see them. The link works once.</p>
+      <label>Your name
+        <input id="invitation-name" name="own_name" type="text" autocomplete="name" maxlength="100" required>
+      </label>
+      <p class="muted field-note">The people you support, the other moderators and whoever runs the server see it.</p>
+      <label>Your public key
+        <input id="invitation-key" name="own_public_key" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+      </label>
+      <p class="muted field-note"><a href="/key-setup" target="_blank" rel="noopener">Create a signing key</a> first, on your own device. It opens in a new tab, so that this page stays open. Its last step shows the public key. Never enter the signing key here.</p>
+      <label>Your email address
+        <input id="invitation-email" name="new_username" type="email" autocomplete="username" maxlength="254" required>
+      </label>
+      <label>A new password, with at least 15 characters
+        <input id="invitation-password" name="new_password" type="password" autocomplete="new-password" minlength="15" required>
+      </label>
+      <label>The same password again
+        <input id="invitation-repeated" name="repeated_password" type="password" autocomplete="new-password" minlength="15" required>
+      </label>
+      <p class="muted field-note">Save the password in a password manager. If you forget it, you need your signing key to set a new one.</p>
+      <button type="submit" class="btn btn-primary">Create My Account</button>
+    </form>
+
+    <section id="invitation-done" class="card" hidden>
+      <h2>What comes next</h2>
+      <p>Send this ID to the moderator who asked for your help. They need it to give you a role. Until then you see nobody.</p>
+      <div class="held-secret"><code id="invitation-moderator"></code></div>
+      <p><a href="/">Sign in to the console</a> with your email address and your new password.</p>
+    </section>
+  </main>
+
+  <script type="module" src="/assets/invitation-page.js"></script>
+</body>
+</html>

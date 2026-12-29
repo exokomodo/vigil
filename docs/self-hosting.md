@@ -598,26 +598,79 @@ The user view needs a sign-in code. This prints one, which works once and for 15
 api "/api/v1/mod/users/$USER_ID/login-code" -X POST | jq -r .login_code
 ```
 
-### Add a second moderator
+### Create an operator account
 
-Do this soon. In the console, use **Other Moderators**: register them, then give them a role for the protected person.
-The rest of this section does the same on the command line. The second moderator creates their own key, as above. Then
-ask for `EMAIL`, `NAME`, `PUBLIC_KEY` and `PASSWORD` again with the
-[first commands for the command line](#register-on-the-command-line), and register them with the first moderator's
-session:
+It is for you, or for whoever looks after the server. It is the only account that can
+[invite moderators](#add-a-second-moderator), and it shows how the server is doing. The command writes the password to a
+new file, which only the server's account and `sudo` can read:
 
-```bash
-ANSWER=$(jq -n '{email: env.EMAIL, display_name: env.NAME, password: env.PASSWORD,
-    signing_pk_b64: env.PUBLIC_KEY}' | api /api/v1/mod/register -d @-)
-unset PASSWORD
-echo "$ANSWER" | jq
+```sh
+sudo -u vigil-server vigil-server create-operator --db /var/lib/vigil-server/vigil.db --name robin \
+  --password-file /var/lib/vigil-server/operator-password
+sudo cat /var/lib/vigil-server/operator-password
 ```
 
-It prints the new account. If it prints an `error` instead, correct what it names and start again with the four
-questions. Then connect the account to the protected person:
+Save the password in a password manager, sign in, and delete the file:
+
+```sh
+sudo rm /var/lib/vigil-server/operator-password
+```
+
+Sign in at `https://vigil.example.org/operator`. The account [shows nobody's records](./architecture/server.md#operator-accounts)
+and cannot be used in the console. It lists the moderators with their email addresses, and can
+[turn off the sign-in of one](#turn-off-a-moderators-sign-in). If the password is lost, run `remove-operator` with the
+same `--db` and `--name`, then create the account again. That also ends the invitations that nobody has used yet.
+**Moderators and users should know** that whoever controls the machine can still
+[open the database](./architecture/private-data.md).
+
+### Add a second moderator
+
+Do this soon. A moderator cannot create an account for somebody else. You invite the person, and they choose their own
+password and signing key.
+
+1. **You need an operator account.** If you have none, [create it](#create-an-operator-account) now.
+2. **You make the invitation.** Sign in at `https://vigil.example.org/operator` and press **Make an Invitation**. Send the link to the
+   person in a message that nobody else can read, because whoever opens it first can use it. It works once, for 7 days. If you sent
+   it to the wrong person, take it back on the same page.
+3. **They open the link** on their own device, create their signing key and choose a password. At the end the page shows their ID,
+   which starts with `mod_`. They send it to the first moderator.
+4. **The first moderator gives them a role** for the protected person, in the console under **Other Moderators**.
+
+Until step 4, the new moderator sees nobody's record.
+
+Steps 2 to 4 work on the command line too. You make the invitation, in the same `bash` terminal as above:
 
 ```bash
-BACKUP_ID=$(echo "$ANSWER" | jq -r .moderator.id)
+read -r -p 'Name of the operator account: ' OPERATOR
+read -r -s -p 'Its password: ' OPERATOR_PASSWORD; echo
+export OPERATOR OPERATOR_PASSWORD
+OPERATOR_TOKEN=$(jq -n '{name: env.OPERATOR, password: env.OPERATOR_PASSWORD}' |
+  curl -sS --fail-with-body "$SERVER/api/v1/operator/login" \
+    -H 'Content-Type: application/json' -d @- | jq -r .token)
+curl -sS --fail-with-body "$SERVER/api/v1/operator/invitations" -d '{}' \
+  -H 'Content-Type: application/json' \
+  -H @<(printf 'Authorization: Bearer %s\n' "$OPERATOR_TOKEN") | jq -r --arg server "$SERVER" '$server + "/invitation#invitation=" + .secret'
+unset OPERATOR_PASSWORD OPERATOR_TOKEN
+```
+
+It prints the link. The invited person opens it in a browser. Without one, they create a key as above, answer the
+[same four questions](#register-on-the-command-line) and run this, with the part of the link after `invitation=`:
+
+```bash
+read -r -s -p 'Invitation: ' INVITATION; echo
+export INVITATION
+jq -n '{secret: env.INVITATION, email: env.EMAIL, display_name: env.NAME, password: env.PASSWORD,
+        signing_pk_b64: env.PUBLIC_KEY}' |
+  curl -sS --fail-with-body "$SERVER/api/v1/invitations/accept" \
+    -H 'Content-Type: application/json' -d @- | jq
+unset INVITATION PASSWORD
+```
+
+If it prints an `error` about the email address, the key or the password, correct it and start again. The invitation still
+works. The first moderator then connects the account to the protected person:
+
+```bash
+read -r -p 'ID of the new moderator: ' BACKUP_ID
 jq -n --arg moderator "$BACKUP_ID" --arg user "$USER_ID" \
   '{moderator_id: $moderator, user_id: $user, role: "backup"}' |
   api /api/v1/mod/assignments -d @- | jq
@@ -652,7 +705,7 @@ vigilctl organization create --server https://vigil.example.org --operator robin
 ```
 
 `--password-file -` reads the password from standard input, for example from a password manager. The setup token works
-once, within 7 days.
+once, within 7 days. **Note the ID of the organization**, which starts with `org_`. You need it to invite more moderators.
 
 Give the token to the first moderator of the organization. They create their account with it in the console, as
 [above](#3-register-the-first-moderator). To do that in a `bash` terminal instead, answer the
@@ -669,8 +722,10 @@ jq -n '{email: env.EMAIL, display_name: env.NAME, password: env.PASSWORD,
 unset SETUP_TOKEN PASSWORD
 ```
 
-They then sign in to the console and add people and moderators of their own. The console shows the name of the
-organization, and any of its moderators can change it there or with `vigilctl organization rename`.
+They then sign in to the console and add people of their own. **You [invite](#add-a-second-moderator) the other moderators of the
+organization**, with its ID in the field under **For an organization that you added**. Without the ID, the person joins the organization
+of the server itself, and the others cannot see them. The console shows its
+moderators the ID and the name, and any of them can change the name there or with `vigilctl organization rename`.
 
 ## 4. Publish the first rules
 
@@ -1326,7 +1381,8 @@ The devices that trust this key obey no other, and the key
 nobody can change the rules. Look for the printed recovery sheet and the password manager entry first. If it is
 really gone:
 
-1. Register a new account with a new key, as above, and assign it to the user.
+1. Create a new account with a new key and another email address, [through an invitation](#add-a-second-moderator). A moderator who still can
+   act for the user gives it a role.
 2. Release each device. Two of its other key holders
    [sign the release](#release-a-device) together.
 3. Set each device up again with an enrollment token from the new account, and name the new key holders.
@@ -1391,26 +1447,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/metrics \
   -H @<(printf 'Authorization: Bearer %s\n' "$(sudo cat /etc/vigil-server/metrics-token)")
 ```
 
-To see the main points on a page instead, create an account for yourself or for whoever looks after the server. The
-command writes the password to a new file, which only the server's account and `sudo` can read:
-
-```sh
-sudo -u vigil-server vigil-server create-operator --db /var/lib/vigil-server/vigil.db --name robin \
-  --password-file /var/lib/vigil-server/operator-password
-sudo cat /var/lib/vigil-server/operator-password
-```
-
-Save the password in a password manager, sign in, and delete the file:
-
-```sh
-sudo rm /var/lib/vigil-server/operator-password
-```
-
-Sign in at `https://vigil.example.org/operator`. The account [shows nobody's records](./architecture/server.md#operator-accounts)
-and cannot be used in the console. It lists the moderators with their email addresses, and can
-[turn off the sign-in of one](#turn-off-a-moderators-sign-in). If the password is lost, run `remove-operator` with the
-same `--db` and `--name`, then create the account again. **Moderators and users should know** that whoever controls the
-machine can still [open the database](./architecture/private-data.md).
+To see the main points on a page instead, sign in at `/operator` with your [operator account](#create-an-operator-account).
 
 In the metrics, look at these first:
 

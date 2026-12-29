@@ -78,6 +78,9 @@ MDM_REQUEST_REFUSED: further_refusals reason
 MDM_TOKEN_UPDATE: device_id has_unlock_token udid
 MODERATOR_ASSIGNED: moderator_id role
 MODERATOR_CHECK_IN_CREATED: check_in_id
+MODERATOR_INVITATION_TAKEN_BACK: invitation_id
+MODERATOR_INVITATION_USED: invitation_id
+MODERATOR_INVITED: expires_at invitation_id
 MODERATOR_LOGIN: expires_at
 MODERATOR_LOGIN_FAILED: window_secs
 MODERATOR_LOGIN_LIMITED: window_secs
@@ -99,7 +102,7 @@ OPERATOR_LOGIN: expires_at
 OPERATOR_LOGIN_FAILED: window_secs
 OPERATOR_LOGIN_LIMITED: window_secs
 OPERATOR_LOGOUT: sessions_ended
-OPERATOR_REMOVED: operator_id
+OPERATOR_REMOVED: invitations_ended operator_id
 POLICY_PUBLISHED: device_id sha256 user_id version
 RECORD_DELETED: entries older_audit_rows older_event_rows removed started_by
 RECORD_DELETION_ASKED: due_at

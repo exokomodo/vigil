@@ -183,20 +183,24 @@ impl Harness {
 }
 
 #[tokio::test]
-async fn an_ally_registers_another_and_gives_them_a_role() {
+async fn an_ally_gives_a_new_one_a_role() {
     let h = harness();
     let user = h.add_person().await;
     let keypair = ModeratorKeypair::generate();
     let key = keypair.public_key();
-    let new = json!({
-        "email": "kim@example.test", "display_name": "Kim",
-        "password": random(), "signing_pk_b64": key.to_base64url(),
-    });
-    let (status, answer) = h.call("nobody", "POST", "register", new.clone()).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
-    let (status, answer) = h.call(ALLY, "POST", "register", new).await;
-    assert_eq!(status, StatusCode::CREATED);
-    let kim = answer["moderator"]["id"].as_str().expect("id").to_owned();
+    let kim = "mod_kim";
+    h.state
+        .db
+        .create_moderator(
+            kim,
+            "kim@example.test",
+            "Kim",
+            &random(),
+            &key.to_base64url(),
+            key.key_id(),
+            T0,
+        )
+        .expect("moderator");
 
     let path = format!("users/{user}/moderators");
     let ally = json!({ "moderator_id": ALLY, "display_name": ALLY, "role": "primary" });

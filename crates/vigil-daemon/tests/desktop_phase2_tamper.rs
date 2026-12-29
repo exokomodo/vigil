@@ -11,6 +11,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use reqwest::{Client, StatusCode};
+use uuid::Uuid;
 use vigil_core::{
     AntiBypassConfig, AntiBypassDetector, AppsConfig, CLASS_IN, CategoriesConfig, Challenge,
     ClockGuard, DnsHeader, DnsMessage, DnsQuestion, DnsRecord, DomainsConfig, EnforcementConfig,
@@ -180,25 +181,25 @@ async fn phase2_desktop_adversarial_tamper_matrix_macos_windows_server_and_ffi()
         .expect("login json");
     let mod_token = login_resp["token"].as_str().expect("token").to_owned();
 
-    // Register a second unassigned moderator to verify authorization on `/api/v1/mdm/profile/{device_id}`.
-    let reg_other = http
-        .post(format!("{base_url}/api/v1/mod/register"))
-        .bearer_auth(&mod_token)
-        .json(&serde_json::json!({
-            "email": "other-mod@exokomodo.test",
-            "display_name": "Unassigned Moderator",
-            "password": "OtherPassword!2026",
-            "signing_pk_b64": other_mod_kp.public_key().to_base64url(),
-        }))
-        .send()
-        .await
-        .expect("register unassigned moderator");
-    assert_eq!(reg_other.status(), StatusCode::CREATED);
+    // A second unassigned moderator, to verify authorization on `/api/v1/mdm/profile/{device_id}`.
+    let other_password = Uuid::new_v4().simple().to_string();
+    state
+        .db
+        .create_moderator(
+            "mod_other",
+            "other-mod@exokomodo.test",
+            "Unassigned Moderator",
+            &other_password,
+            &other_mod_kp.public_key().to_base64url(),
+            other_mod_kp.public_key().key_id(),
+            t0,
+        )
+        .expect("moderator");
     let other_login: serde_json::Value = http
         .post(format!("{base_url}/api/v1/mod/login"))
         .json(&serde_json::json!({
             "email": "other-mod@exokomodo.test",
-            "password": "OtherPassword!2026",
+            "password": other_password,
         }))
         .send()
         .await

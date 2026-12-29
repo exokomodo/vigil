@@ -65,7 +65,7 @@
           </form>
           <details id="first-account" class="details-box">
             <summary>Create your account with a setup token</summary>
-            <p class="muted">This is for the first moderator of a server or an organization. The person who runs the server gives you the setup token. Everybody else is registered by a moderator.</p>
+            <p class="muted">This is for the first moderator of a server or an organization. The person who runs the server gives you the setup token. Everybody else needs an invitation: a link that the same person makes.</p>
             <form id="first-account-form" method="post" class="form-stack">
               <label>Setup token
                 <input id="first-account-token" name="setup_token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required>
@@ -110,6 +110,7 @@
           <div id="mod-session" hidden>
             <div id="mod-organization" hidden>
               <p id="mod-organization-text"></p>
+              <p id="mod-organization-note" class="muted"></p>
               <details id="mod-organization-change" class="details-box">
                 <summary>Change the name of the organization</summary>
                 <form id="organization-form" method="post" class="form-stack">
@@ -313,26 +314,15 @@
 
       <div class="card">
         <h2>Other Moderators</h2>
-        <h3>Register Someone</h3>
-        <p class="muted">Releasing a device takes two people, and a third means that one lost key locks nobody out. The other person first <a href="/key-setup">creates a key</a> on their own device, and sends you only the public key.</p>
-        <p class="muted">Let them type the password here themselves. Whoever knows it can sign in as them, and it cannot be changed yet.</p>
-        <form id="moderator-form" method="post" class="form-stack">
-          <label>Their name
-            <input id="moderator-name" name="moderator_name" type="text" autocomplete="off" maxlength="100" required>
-          </label>
-          <label>Their email address
-            <input id="moderator-email" name="moderator_email" type="email" autocomplete="off" maxlength="254" required>
-          </label>
-          <label>Their public key
-            <input id="moderator-key" name="moderator_public_key" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required>
-          </label>
-          <label>A new password, with at least 15 characters
-            <input id="moderator-password" name="moderator_password" type="password" autocomplete="new-password" minlength="15" required>
-          </label>
-          <button id="moderator-submit-btn" type="submit" class="btn btn-primary" disabled>Register Moderator</button>
-        </form>
+        <h3>Invite Someone</h3>
+        <p class="muted">Releasing a device takes two people, and a third means that one lost key locks nobody out.</p>
+        <p>Ask whoever runs this server for an invitation. They make a link on <a href="/operator">their page</a>. The other person opens it and chooses their own password and signing key, so nobody else ever knows them. Then give them a role below.</p>
+        <details class="details-box">
+          <summary>Nobody has an account for that page yet</summary>
+          <p>Whoever can sign in to the computer that the server runs on makes one there, with <code>vigil-server create-operator</code>. That may be you. <a href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#add-a-second-moderator">How to do it</a></p>
+        </details>
         <h3>Give Someone a Role</h3>
-        <p class="muted">A registered moderator sees nobody's record until they have a role for that person. Ask the person before you give anyone access.</p>
+        <p class="muted">A new moderator sees nobody's record until they have a role for that person. Ask the person before you give anyone access.</p>
         <form id="role-form" method="post" class="form-stack">
           <label>For whom
             <select id="role-person" name="role_person" required>
@@ -343,7 +333,7 @@
           <label>ID of the moderator
             <input id="role-moderator" name="role_moderator" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="mod_...">
           </label>
-          <p class="muted field-note">It is filled in after you register somebody. A moderator sees their own ID at the top of this page when they sign in.</p>
+          <p class="muted field-note">Ask them for it. A moderator sees their own ID at the top of this page when they sign in.</p>
           <label>Role
             <select id="role-choice" name="role">
               <option value="backup">Backup ally: can do everything that you can, except change a primary ally</option>

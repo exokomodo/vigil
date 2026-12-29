@@ -1,0 +1,309 @@
+//! Invitations to an account as a moderator (#39). An operator makes one, and the invited person chooses their own password
+//! and signing key, so that nobody else ever knows them. The new moderator helps nobody until somebody gives them a role.
+//!
+//! The secret is in the link after the `#`, which a browser keeps to itself, so it is in no log, proxy or `Referer`. The page
+//! sends it in the body of one request. `docs/architecture/server.md` has the format of the link.
+
+use std::sync::Arc;
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{delete, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+use vigil_core::ModeratorPublicKey;
+
+use crate::AppState;
+use crate::api::{
+    ApiError, MAX_NAME_CHARS, extract_bearer_token, generate_random_token, refuse_binary_data,
+};
+use crate::db::{DEFAULT_ORGANIZATION, DbError, ModeratorInvitation, ModeratorRecord};
+use crate::login::{SIGN_IN_LIMIT, check_new_password};
+use crate::operators::authenticate_operator;
+use crate::refusals::Refusal;
+
+/// How long an invitation works (7 days).
+const INVITATION_TTL_SECS: u64 = 7 * 86_400;
+
+/// Longest email address, as RFC 5321 allows.
+const MAX_EMAIL_LEN: usize = 254;
+
+pub(crate) fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/v1/operator/invitations", post(create).get(list))
+        .route(
+            "/api/v1/operator/invitations/{invitation_id}",
+            delete(take_back),
+        )
+        .route("/api/v1/invitations/accept", post(accept))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InviteReq {
+    /// Which organization the new moderator joins. Without it, the one of the server itself.
+    organization_id: Option<String>,
+}
+
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Serialize)]
+struct InvitedResp {
+    id: String,
+    /// What the page puts into the link. The database has only its hash.
+    secret: String,
+    /// The start of the link. Null if nobody told the server where people reach it, and then the page uses its own address.
+    public_address: Option<String>,
+    expires_at: u64,
+}
+
+/// Invite a moderator (`POST /api/v1/operator/invitations`).
+async fn create(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<InviteReq>,
+) -> Result<(StatusCode, Json<InvitedResp>), ApiError> {
+    let operator_id = authenticate_operator(&state, &headers)?;
+    // The bootstrap token works only while nobody is registered, so whoever accepts would end it.
+    if state.db.count_moderators()? == 0 {
+        return Err(ApiError::Conflict(
+            "register the first moderator of this server before you invite another".to_owned(),
+        ));
+    }
+    let now = state.clock.now_unix_ts();
+    let secret = generate_random_token();
+    let invitation = ModeratorInvitation {
+        id: format!("inv_{}", Uuid::new_v4().simple()),
+        organization_id: req
+            .organization_id
+            .unwrap_or_else(|| DEFAULT_ORGANIZATION.to_owned()),
+        created_at: now,
+        expires_at: now.saturating_add(INVITATION_TTL_SECS),
+    };
+    let session = extract_bearer_token(&headers).unwrap_or_default();
+    state.db.in_transaction(|tx| {
+        // Asked again here, so that no invitation is left over if the operator is removed at the same moment.
+        if !tx.is_operator_session_open(&session, now)? {
+            return Err(ApiError::Unauthorized(
+                "invalid or expired operator session".to_owned(),
+            ));
+        }
+        tx.insert_moderator_invitation(&invitation, &secret, &operator_id)?;
+        tx.append_audit_log(
+            "operator",
+            &operator_id,
+            "MODERATOR_INVITED",
+            Some(&invitation.organization_id),
+            &serde_json::json!({
+                "invitation_id": invitation.id,
+                "expires_at": invitation.expires_at,
+            }),
+            now,
+        )?;
+        Ok(())
+    })?;
+    Ok((
+        StatusCode::CREATED,
+        Json(InvitedResp {
+            id: invitation.id,
+            secret,
+            public_address: state
+                .public_address
+                .as_ref()
+                .map(|address| address.origin().to_owned()),
+            expires_at: invitation.expires_at,
+        }),
+    ))
+}
+
+/// What an operator sees of an open invitation. It has no organization, because this page never says which ones there are.
+#[derive(Debug, Serialize)]
+struct OpenInvitationItem {
+    id: String,
+    created_at: u64,
+    expires_at: u64,
+}
+
+impl From<ModeratorInvitation> for OpenInvitationItem {
+    fn from(invitation: ModeratorInvitation) -> Self {
+        Self {
+            id: invitation.id,
+            created_at: invitation.created_at,
+            expires_at: invitation.expires_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct OpenInvitationsResp {
+    invitations: Vec<OpenInvitationItem>,
+}
+
+/// List the open invitations of every operator (`GET /api/v1/operator/invitations`).
+async fn list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<OpenInvitationsResp>, ApiError> {
+    authenticate_operator(&state, &headers)?;
+    let open = state
+        .db
+        .open_moderator_invitations(state.clock.now_unix_ts())?;
+    Ok(Json(OpenInvitationsResp {
+        invitations: open.into_iter().map(OpenInvitationItem::from).collect(),
+    }))
+}
+
+/// Take back an open invitation, whichever operator made it (`DELETE /api/v1/operator/invitations/{id}`). Returns it.
+async fn take_back(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(invitation_id): Path<String>,
+) -> Result<Json<OpenInvitationItem>, ApiError> {
+    let operator_id = authenticate_operator(&state, &headers)?;
+    let now = state.clock.now_unix_ts();
+    let ended = state.db.in_transaction(|tx| {
+        let ended = tx
+            .take_back_moderator_invitation(&invitation_id, now)?
+            .ok_or_else(|| DbError::NotFound("no open invitation has this ID".to_owned()))?;
+        tx.append_audit_log(
+            "operator",
+            &operator_id,
+            "MODERATOR_INVITATION_TAKEN_BACK",
+            Some(&ended.organization_id),
+            &serde_json::json!({ "invitation_id": ended.id }),
+            now,
+        )?;
+        Ok::<_, DbError>(ended)
+    })?;
+    Ok(Json(ended.into()))
+}
+
+/// Not `Debug`, so that the secrets it carries cannot be printed.
+#[derive(Deserialize)]
+struct AcceptReq {
+    secret: String,
+    email: String,
+    display_name: String,
+    password: String,
+    signing_pk_b64: String,
+}
+
+#[derive(Debug, Serialize)]
+struct AcceptedResp {
+    /// What the new moderator tells whoever gives them a role.
+    moderator_id: String,
+}
+
+/// The one answer to a secret that is unknown, used, taken back or expired, so that nobody learns which it is.
+fn not_open() -> ApiError {
+    ApiError::Unauthorized(
+        "this invitation does not work; ask whoever runs the server for a new one".to_owned(),
+    )
+}
+
+/// Create the account of an invited moderator (`POST /api/v1/invitations/accept`). Public, because the secret is all that the
+/// caller has. Nothing about the account is looked at before the secret is found to be right. If the account cannot be
+/// created, the invitation stays open.
+async fn accept(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AcceptReq>,
+) -> Result<(StatusCode, Json<AcceptedResp>), ApiError> {
+    let now = state.clock.now_unix_ts();
+    // Counted for each secret, as sign-ins are for each address. It also limits how many email addresses somebody with a
+    // link can try, and how many passwords the server hashes for them.
+    if !state.invitation_limiter.allow(&req.secret, now) {
+        return Err(ApiError::TooManyRequests(format!(
+            "too many attempts with this invitation; try again within {} minutes",
+            SIGN_IN_LIMIT.window_secs / 60
+        )));
+    }
+    if !state.db.is_moderator_invitation(&req.secret, now)? {
+        state
+            .refusals
+            .record(&state.db, &Refusal::Invitation, now)?;
+        return Err(not_open());
+    }
+
+    let email = checked_email(&req.email)?;
+    let display_name = checked_name(&req.display_name)?;
+    check_new_password(&req.password, &email).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let public_key = ModeratorPublicKey::from_base64url(&req.signing_pk_b64)
+        .map_err(|e| ApiError::BadRequest(format!("invalid moderator Ed25519 public key: {e}")))?;
+    let password_hash = state.password_checker.hash_new(req.password).await?;
+
+    let moderator_id = format!("mod_{}", Uuid::new_v4().simple());
+    // Hashing takes a moment, in which the invitation can end.
+    let now = state.clock.now_unix_ts();
+    state.db.in_transaction(|tx| {
+        let invitation = tx
+            .use_moderator_invitation(&req.secret, now)?
+            .ok_or_else(not_open)?;
+        let moderator = ModeratorRecord {
+            id: moderator_id.clone(),
+            email,
+            display_name,
+            password_hash,
+            signing_pk_b64: public_key.to_base64url(),
+            signing_key_id: public_key.key_id().to_owned(),
+            created_at: now,
+            organization_id: invitation.organization_id,
+        };
+        tx.insert_moderator(&moderator).map_err(|err| match err {
+            // It does not say which of the two, or that somebody has an account.
+            DbError::Conflict(_) => ApiError::Conflict(
+                "this email address or this key cannot be used for a new account".to_owned(),
+            ),
+            other => other.into(),
+        })?;
+        tx.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "MODERATOR_REGISTERED",
+            Some(&moderator.id),
+            &serde_json::json!({ "key_id": moderator.signing_key_id }),
+            now,
+        )?;
+        // About the organization, so that its moderators see what became of the invitation.
+        tx.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "MODERATOR_INVITATION_USED",
+            Some(&moderator.organization_id),
+            &serde_json::json!({ "invitation_id": invitation.id }),
+            now,
+        )?;
+        Ok::<_, ApiError>(())
+    })?;
+    Ok((StatusCode::CREATED, Json(AcceptedResp { moderator_id })))
+}
+
+fn checked_email(typed: &str) -> Result<String, ApiError> {
+    let email = typed.trim().to_ascii_lowercase();
+    let has_both_parts = email
+        .rsplit_once('@')
+        .is_some_and(|(name, domain)| !name.is_empty() && !domain.is_empty());
+    if !has_both_parts
+        || email.len() > MAX_EMAIL_LEN
+        || email.contains(|c: char| c.is_whitespace() || c.is_control())
+    {
+        return Err(ApiError::BadRequest(
+            "that is not an email address".to_owned(),
+        ));
+    }
+    refuse_binary_data("email", &email)?;
+    Ok(email)
+}
+
+fn checked_name(typed: &str) -> Result<String, ApiError> {
+    let name = typed.trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_NAME_CHARS
+        || name.chars().any(char::is_control)
+    {
+        return Err(ApiError::BadRequest(format!(
+            "display_name must have 1 to {MAX_NAME_CHARS} characters, all on one line"
+        )));
+    }
+    refuse_binary_data("display_name", name)?;
+    Ok(name.to_owned())
+}

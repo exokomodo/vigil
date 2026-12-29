@@ -415,9 +415,14 @@ inside() {
     -d "$(jq -n --arg pw "${password}" '{email: "mod@example.test", password: $pw}')" | jq -r .token)
   user=$(api mod/users -d '{"display_name": "Sam"}' | jq -r .id)
   vigilctl keygen --out second.key --pub-out second.pub >/dev/null
-  second=$(jq -n --arg pk "$(cat second.pub)" --arg pw "${password}" \
-    '{email: "second@example.test", display_name: "Second", password: $pw, signing_pk_b64: $pk}' |
-    api mod/register -d @- | jq -r .moderator.id)
+  /test/vigil-server --db vigil.db create-operator --name robin --password-file operator-password
+  operator=$(jq -n --rawfile pw operator-password '{name: "robin", password: ($pw | rtrimstr("\n"))}' |
+    curl -fsS "${server}/api/v1/operator/login" -H 'Content-Type: application/json' -d @- | jq -r .token)
+  invitation=$(curl -fsS "${server}/api/v1/operator/invitations" -H "Authorization: Bearer ${operator}" \
+    -H 'Content-Type: application/json' -d '{}' | jq -r .secret)
+  second=$(jq -n --arg pk "$(cat second.pub)" --arg pw "${password}" --arg secret "${invitation}" \
+    '{secret: $secret, email: "second@example.test", display_name: "Second", password: $pw, signing_pk_b64: $pk}' |
+    curl -fsS "${server}/api/v1/invitations/accept" -H 'Content-Type: application/json' -d @- | jq -r .moderator_id)
   jq -n --arg m "${second}" --arg u "${user}" '{moderator_id: $m, user_id: $u, role: "quorum_cosigner"}' |
     api mod/assignments -d @- >/dev/null
   second_token=$(curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: application/json' \

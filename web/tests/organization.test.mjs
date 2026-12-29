@@ -13,6 +13,7 @@ function page(...answers) {
   const controls = {
     box: { hidden: true },
     text: { textContent: "" },
+    note: { textContent: "" },
     change: { hidden: false, open: false },
     input: { value: "" },
     request: async (init) => {
@@ -41,6 +42,17 @@ test("a named organization is shown as text until signing out", async () => {
   section.clear();
   assert.equal(box.hidden, true);
   assert.equal(text.textContent, "");
+});
+
+test("the ID that an invitation needs is shown, but not for the default organization", async () => {
+  const { note, section } = page(RIVERSIDE, { ...DEFAULT, display_name: "Hillside" }, RIVERSIDE);
+  await section.show();
+  assert.match(note.textContent, /org_1/);
+  await section.show();
+  assert.equal(note.textContent, "");
+  await section.show();
+  section.clear();
+  assert.equal(note.textContent, "");
 });
 
 test("an organization that could not be loaded is unknown, and cannot be renamed", async () => {

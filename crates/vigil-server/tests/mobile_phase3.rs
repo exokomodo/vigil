@@ -187,26 +187,24 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
         .expect("login1 json");
     let mod1_token = mod1_login["token"].as_str().expect("token1").to_owned();
 
-    assert_eq!(
-        http.post(format!("{base_url}/api/v1/mod/register"))
-            .bearer_auth(&mod1_token)
-            .json(&serde_json::json!({
-                "email": "mod2@exokomodo.test",
-                "display_name": "Unassigned Moderator",
-                "password": "strong-password-2",
-                "signing_pk_b64": mod2_kp.public_key().to_base64url(),
-            }))
-            .send()
-            .await
-            .expect("reg mod2")
-            .status(),
-        StatusCode::CREATED
-    );
+    let mod2_password = Uuid::new_v4().simple().to_string();
+    state
+        .db
+        .create_moderator(
+            "mod_2",
+            "mod2@exokomodo.test",
+            "Unassigned Moderator",
+            &mod2_password,
+            &mod2_kp.public_key().to_base64url(),
+            mod2_kp.public_key().key_id(),
+            t0,
+        )
+        .expect("moderator");
     let mod2_login: serde_json::Value = http
         .post(format!("{base_url}/api/v1/mod/login"))
         .json(&serde_json::json!({
             "email": "mod2@exokomodo.test",
-            "password": "strong-password-2",
+            "password": mod2_password,
         }))
         .send()
         .await

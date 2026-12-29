@@ -42,6 +42,7 @@ pub mod mdm;
 pub mod mdm_signature;
 pub mod metrics;
 mod moderator_accounts;
+mod moderator_invitations;
 pub mod moderator_password;
 pub mod notify;
 pub mod operators;
@@ -122,6 +123,8 @@ pub struct AppState {
     pub dns_limiter: SharedCounters,
     /// Counters for enrollment attempts from each source address.
     pub enroll_limiter: SharedCounters,
+    /// Counters for attempts to use each invitation.
+    pub invitation_limiter: SharedCounters,
     /// Counters for downloads of the original lists of sites from each source address.
     pub list_text_limiter: SharedCounters,
     /// Email addresses that wait for the code that was sent there.
@@ -187,6 +190,7 @@ impl AppState {
             rate_limiter: RateLimiter::default(),
             dns_limiter: query_limiter(DEFAULT_QUERIES_PER_MINUTE),
             enroll_limiter: SharedCounters::new(api::ENROLL_SOURCE_LIMIT),
+            invitation_limiter: SharedCounters::new(login::SIGN_IN_LIMIT),
             list_text_limiter: SharedCounters::new(list_page::LIST_TEXT_LIMIT),
             email_codes: EmailCodes::default(),
             refusals: RefusalLog::default(),

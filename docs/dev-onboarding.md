@@ -51,7 +51,7 @@ The console is at <http://127.0.0.1:8080/>.
 
 The first start also creates the server's
 [keys](./architecture/trust-and-keys.md#server-key-and-master-key) in `target/dev/vigil.db.keys`. Later starts
-need that file. To begin again, delete both files.
+need that file. To begin again, delete both files, and `operator-password` if you made it below.
 
 ## 3. Create a moderator, a user and a policy
 
@@ -78,15 +78,21 @@ USER_ID=$(curl -fsS $VIGIL/api/v1/mod/users -H "Authorization: Bearer $TOKEN" \
 echo "$USER_ID"
 ```
 
-Releasing a device takes two people, so register a second moderator with a key of their own:
+Releasing a device takes two people, so add a second moderator with a key of their own. An
+[operator](./architecture/server.md#inviting-a-moderator) has to invite them:
 
 ```sh
 ./target/debug/vigilctl keygen --out target/dev/second.key.json --pub-out target/dev/second.pub
-SECOND_ID=$(curl -fsS $VIGIL/api/v1/mod/register -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d "{\"email\":\"second@example.test\",\"display_name\":\"Second Moderator\",
+./target/debug/vigil-server create-operator --db target/dev/vigil.db --name operator \
+  --password-file target/dev/operator-password
+OPERATOR_TOKEN=$(curl -fsS $VIGIL/api/v1/operator/login -H 'Content-Type: application/json' \
+  -d "{\"name\":\"operator\",\"password\":\"$(cat target/dev/operator-password)\"}" | jq -r .token)
+INVITATION=$(curl -fsS $VIGIL/api/v1/operator/invitations -H "Authorization: Bearer $OPERATOR_TOKEN" \
+  -H 'Content-Type: application/json' -d '{}' | jq -r .secret)
+SECOND_ID=$(curl -fsS $VIGIL/api/v1/invitations/accept -H 'Content-Type: application/json' \
+  -d "{\"secret\":\"$INVITATION\",\"email\":\"second@example.test\",\"display_name\":\"Second Moderator\",
        \"password\":\"dev-only-password\",\"signing_pk_b64\":\"$(cat target/dev/second.pub)\"}" \
-  | jq -r .moderator.id)
+  | jq -r .moderator_id)
 curl -fsS $VIGIL/api/v1/mod/assignments -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d "{\"moderator_id\":\"$SECOND_ID\",\"user_id\":\"$USER_ID\",\"role\":\"quorum_cosigner\"}" | jq .
