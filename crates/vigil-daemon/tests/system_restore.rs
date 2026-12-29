@@ -109,7 +109,10 @@ impl Computer {
 fn outcome(report: &RestoreReport, what: &str) -> Option<Outcome> {
     let mut steps = report.steps.iter().filter(|step| step.what == what);
     let found = steps.next().map(|step| step.outcome);
-    assert!(steps.next().is_none(), "{what} is reported twice");
+    assert!(
+        steps.next().is_none(),
+        "a step is reported twice: {report:?}"
+    );
     found
 }
 
