@@ -28,7 +28,7 @@ pub(crate) const CALLED_OFF_TEXT: &str = "Nothing was deleted, and the record st
 pub enum DeletionAlert {
     /// Somebody asked for the deletion.
     Started {
-        /// The person or the operator.
+        /// Who asked.
         by: RemovalStarter,
         /// When.
         asked: String,
@@ -80,6 +80,16 @@ impl DeletionAlert {
 
     pub(crate) fn text(&self) -> String {
         match self {
+            Self::Started {
+                by: RemovalStarter::Schedule,
+                due,
+                ..
+            } => format!(
+                "The last device of a person you help was released from Vigil a year ago or more. So the server will \
+                 delete everything that it has about them, on {due} at the earliest. Until then you can read the record. \
+                 The person can keep it for another year, on their page. If there is a court case or an investigation, or \
+                 you expect one, set a hold in the console or tell whoever runs the server now."
+            ),
             Self::Started { by, asked, due } => format!(
                 "On {asked} somebody asked to delete everything that this server has about a person you help. {} It is \
                  deleted on {due} at the earliest. Until then you can read the record, and the deletion can be \
@@ -94,7 +104,8 @@ impl DeletionAlert {
                 }
             ),
             Self::CalledOff => format!(
-                "{CALLED_OFF_TEXT} For a deletion somebody has to ask again, and then you are told again."
+                "{CALLED_OFF_TEXT} For a deletion somebody has to ask again. If nobody does and no device is \
+                 enrolled, the server starts one after a year. You are told again either way."
             ),
             Self::Deleted { on } => {
                 format!("A record that you had access to was deleted on {on}.")
@@ -106,9 +117,15 @@ impl DeletionAlert {
 /// One email to the person. An ally can have set the address, so it says nothing that an ally may not know.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PersonMail {
-    Started { asked: String, due: String },
+    Started {
+        by: RemovalStarter,
+        asked: String,
+        due: String,
+    },
     CalledOff,
-    Deleted { on: String },
+    Deleted {
+        on: String,
+    },
 }
 
 impl PersonMail {
@@ -127,7 +144,20 @@ impl PersonMail {
 
     pub(crate) fn body(&self) -> String {
         match self {
-            Self::Started { asked, due } => format!(
+            Self::Started {
+                by: RemovalStarter::Schedule,
+                due,
+                ..
+            } => format!(
+                "Your last device was released from Vigil a year ago or more. So the server will delete everything that it has \
+                 about you, on {due} at the earliest. Your allies can see it, and those who have alerts switched on get a \
+                 message.\n\n\
+                 You need not do anything. If you want to have a copy, save it on your page before then.\n\n\
+                 If you want to keep your record for another year, sign in to your page and cancel the deletion. An ally or \
+                 whoever runs the server can make a code for you to sign in.\n\n\
+                 If there is a court case or an investigation, or you expect one, cancel it and ask a lawyer.\n"
+            ),
+            Self::Started { asked, due, .. } => format!(
                 "On {asked} somebody asked on your Vigil page, or with a command on the server, to delete everything \
                  that the server has about you. It is deleted on {due} at the earliest. Your allies can see it, and those \
                  who have alerts switched on get a message.\n\n\
@@ -138,7 +168,8 @@ impl PersonMail {
             ),
             Self::CalledOff => format!(
                 "{CALLED_OFF_TEXT}\n\nIf you still want your record to be deleted, you can ask for it again on your \
-                 page.\n"
+                 page. If nobody does and no device is enrolled, the server starts a deletion after a year, and tells you \
+                 first.\n"
             ),
             Self::Deleted { on } => format!(
                 "Everything that the Vigil server had about you was deleted on {on}. You cannot sign in any more.\n\n\

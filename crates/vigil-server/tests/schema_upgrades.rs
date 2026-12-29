@@ -521,3 +521,57 @@ fn version_9_gains_the_deletion_of_accounts_and_keeps_reviews_as_they_were_made(
     assert_eq!(schema(&conn), current);
     assert_eq!(counts(&conn), [1; 7]);
 }
+
+#[test]
+fn deletions_from_version_11_keep_their_rows_order_and_triggers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    old_database(&path, key);
+    drop(Database::open(&path, key).expect("to the current version"));
+    let conn = Connection::open(&path).expect("open");
+    let current = schema(&conn);
+    let table: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'record_deletions'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("table");
+    let old = table.replace(", 'schedule'", "");
+    assert_ne!(old, table);
+    // The older one is `z`, so an order by ID would be wrong.
+    conn.execute_batch(&format!(
+        "DROP TABLE record_deletions;
+         {old};
+         INSERT INTO record_deletions (rowid, id, user_id, started_by, asked_at, due_at, state, ended_at) VALUES
+             (3, 'z', '{SAM}', 'person', 1, 1209601, 'cancelled', 5),
+             (7, 'a', '{SAM}', 'operator', 9, 1209609, 'waiting', NULL);
+         PRAGMA user_version = 11;"
+    ))
+    .expect("version 11");
+    let rows = |conn: &Connection| -> Vec<(i64, String, String, Option<i64>)> {
+        conn.prepare("SELECT rowid, id, started_by || asked_at || due_at || state, ended_at FROM record_deletions ORDER BY rowid")
+            .expect("prepare")
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows")
+    };
+    let before = rows(&conn);
+    assert_eq!(before.len(), 2);
+    drop(conn);
+
+    drop(Database::open(&path, key).expect("upgrade"));
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    assert_eq!(schema(&conn), current);
+    assert_eq!(rows(&conn), before);
+    // Still nobody starts one before its 14 days are over, or changes one that ended.
+    for refused in [
+        "UPDATE record_deletions SET state = 'running' WHERE id = 'a'",
+        "UPDATE record_deletions SET state = 'waiting' WHERE id = 'z'",
+    ] {
+        assert!(conn.execute_batch(refused).is_err());
+    }
+}

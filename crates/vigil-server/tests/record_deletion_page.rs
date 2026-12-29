@@ -32,7 +32,7 @@ use vigil_server::holds::{HoldKind, set_as_operator};
 use vigil_server::keys::{KeySource, open_database};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::operators::create_operator;
-use vigil_server::record_deletion::{DeletionLists, WAIT_SECS, carry_out};
+use vigil_server::record_deletion::{DeletionLists, KEPT_AFTER_RELEASE_SECS, WAIT_SECS, carry_out};
 use vigil_server::{AppState, build_app, generate_master_key};
 
 const HOUR: u64 = 3_600;
@@ -49,6 +49,7 @@ const OTHER: &str = "mod_other";
 const WRITTEN: [&str; 3] = ["Samantha", "Rainbow", "sam@example.test"];
 
 const STARTED: &str = "somebody asked to delete everything";
+const BY_ITSELF: &str = "was released from Vigil a year ago or more";
 const CALLED_OFF: &str = "Nothing was deleted, and the record stays";
 const DELETED: &str = "A record that you had access to was deleted on";
 
@@ -525,10 +526,15 @@ async fn an_ally_and_the_page_cannot_tell_a_hidden_hold_from_a_cancelled_deletio
             h.run_until(h.now() + HOUR).await;
             told = h.told(CALLED_OFF);
         }
-        let page = h.page().await;
+        let mut page = h.page().await;
         assert_eq!(page["state"], "called_off");
         assert_eq!(page["in_the_way"], json!([]));
-        let ally = h.seen_by_ally().await;
+        let mut ally = h.seen_by_ally().await;
+        // It counts from the message, which everybody got.
+        for answer in [&mut page, &mut ally] {
+            let ends_at = answer["ends_by_itself_at"].take();
+            assert_eq!(ends_at, h.now() + KEPT_AFTER_RELEASE_SECS);
+        }
         let log: Vec<_> = h
             .log_of_ally()
             .into_iter()
@@ -546,6 +552,78 @@ async fn an_ally_and_the_page_cannot_tell_a_hidden_hold_from_a_cancelled_deletio
         all.push((nothing_asked, waiting, ally_waiting, told, page, ally, log));
     }
     assert!(all.iter().all(|seen| *seen == all[0]));
+}
+
+/// The first start with this version finds a record whose time was over long ago, and still waits 14 days.
+#[tokio::test]
+async fn the_server_ends_a_record_by_itself_and_tells_everybody_14_days_before() {
+    let h = harness().await;
+    let ends = T0 + KEPT_AFTER_RELEASE_SECS;
+    assert_eq!(h.page().await["ends_by_itself_at"], ends);
+    assert_eq!(h.seen_by_ally().await["ends_by_itself_at"], ends);
+    h.clock.advance(KEPT_AFTER_RELEASE_SECS - 1);
+    assert!(h.sweep().await);
+    assert_eq!(h.page().await["state"], "none");
+    assert_eq!(h.to.texts().len(), 0);
+    h.clock.advance(400 * DAY);
+    assert!(h.sweep().await);
+    let started = h.now();
+    assert_eq!(h.told(BY_ITSELF), [PRIMARY, VIEWER]);
+    let page = h.page().await;
+    let due = started + WAIT_SECS;
+    let waiting = json!({ "asked_at": started, "asked_by": "schedule", "due_at": due });
+    assert_eq!(page["waiting"], waiting);
+    assert_eq!(page["ends_by_itself_at"], Value::Null);
+    assert_eq!(h.seen_by_ally().await["waiting"], waiting);
+    h.run_until(due - 1).await;
+    assert!(h.sam_exists());
+    assert_eq!(h.to.texts().len(), 0);
+    h.run_until(due).await;
+    assert!(!h.sam_exists());
+    assert_eq!(h.told(DELETED), [PRIMARY, VIEWER]);
+    assert!(h.state.db.get_user(ALEX).expect("read").is_some());
+}
+
+/// Sam keeps the record for another year, or a hold that nobody may tell of stops the deletion. Both look the same, also a year later.
+#[tokio::test]
+async fn a_record_that_was_kept_starts_to_end_again_a_year_later_whatever_the_reason() {
+    let mut all = Vec::new();
+    for has_order in [false, true] {
+        let h = harness().await;
+        if has_order {
+            set_as_operator(&h.state.db, SAM, HoldKind::Order, T0).expect("order");
+        }
+        h.clock.advance(KEPT_AFTER_RELEASE_SECS);
+        assert!(h.sweep().await);
+        assert_eq!(h.told(BY_ITSELF), [PRIMARY, VIEWER]);
+        if !has_order {
+            assert_eq!(h.cancel().await, StatusCode::OK);
+        }
+        let mut told = Vec::new();
+        while told.is_empty() {
+            h.run_until(h.now() + HOUR).await;
+            told = h.told(CALLED_OFF);
+        }
+        assert_eq!(told, [PRIMARY, VIEWER]);
+        let ends = h.now() + KEPT_AFTER_RELEASE_SECS;
+        assert_eq!(h.page().await["ends_by_itself_at"], ends);
+        assert_eq!(h.seen_by_ally().await["ends_by_itself_at"], ends);
+        h.clock.advance(KEPT_AFTER_RELEASE_SECS - 1);
+        assert!(h.sweep().await);
+        assert_eq!(h.to.texts().len(), 0);
+        h.clock.advance(1);
+        assert!(h.sweep().await);
+        assert_eq!(h.told(BY_ITSELF), [PRIMARY, VIEWER]);
+        let log: Vec<_> = h
+            .log_of_ally()
+            .into_iter()
+            .map(|(actor, action, target, _)| (actor, action, target))
+            .filter(|(_, action, _)| action.contains("DELETION"))
+            .collect();
+        assert_eq!(log.len(), 3);
+        all.push(log);
+    }
+    assert_eq!(all[0], all[1]);
 }
 
 #[tokio::test]
@@ -637,6 +715,29 @@ async fn the_person_gets_an_email_at_each_step_and_no_address_stays() {
     let left = fs::read(&h.path).expect("database");
     let address = WRITTEN[2].as_bytes();
     assert!(!left.windows(address.len()).any(|part| part == address));
+}
+
+#[tokio::test]
+async fn the_person_gets_an_email_when_their_record_ends_by_itself() {
+    let (port, inbox) = mail_server().await;
+    let account = json!({
+        "host": "127.0.0.1",
+        "port": port,
+        "from": "vigil@example.test",
+        "starttls": false,
+    });
+    let h = harness_with(MailAccount::parse(&account.to_string()).ok()).await;
+    h.clock.advance(KEPT_AFTER_RELEASE_SECS);
+    assert!(h.sweep().await);
+    for _ in 0..500 {
+        if let Some(mail) = inbox.lock().expect("inbox").pop() {
+            assert!(mail.contains("your record is to be deleted"));
+            assert!(mail.contains("another year"));
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no email");
 }
 
 fn run(db: &Path, args: &[&str]) -> Output {

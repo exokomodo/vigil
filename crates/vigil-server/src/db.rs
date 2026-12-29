@@ -209,7 +209,7 @@ fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
 /// [`UPGRADES`].
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
 /// also be safe on a new database, which starts at version 0 with the current tables.
@@ -228,6 +228,7 @@ const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [
     alert_groups::upgrade,
     ally_deletion::upgrade,
     kept_times::upgrade,
+    record_deletion::allow_schedule,
 ];
 
 /// Why a change to a user's moderator assignments was refused.

@@ -17,7 +17,7 @@ use super::{
     Database, DbError, HmacSha256, PersonAddress, WriteTransaction, from_i64, log_chain, to_i64,
 };
 use crate::holds::HOLD_GRACE_SECS;
-use crate::record_deletion::WAIT_SECS;
+use crate::record_deletion::{KEPT_AFTER_RELEASE_SECS, WAIT_SECS};
 use hmac::{KeyInit as _, Mac as _};
 
 /// A deletion is `running` only inside the transaction that deletes, which ends with its own row. `ended_at` is when it
@@ -33,7 +33,7 @@ pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS record_deletions (
         id          TEXT PRIMARY KEY,
         user_id     TEXT NOT NULL REFERENCES users(id),
-        started_by  TEXT NOT NULL CHECK (started_by IN ('person', 'operator')),
+        started_by  TEXT NOT NULL CHECK (started_by IN ('person', 'operator', 'schedule')),
         asked_at    INTEGER NOT NULL,
         due_at      INTEGER NOT NULL CHECK (due_at >= asked_at + 1209600),
         state       TEXT NOT NULL CHECK (state IN ('waiting', 'cancelled', 'stopped', 'running')),
@@ -102,6 +102,35 @@ const START_GUARD: &str = "
                            OR COALESCE(ended_at, ends_at) > NEW.ended_at - 2592000)))
     BEGIN SELECT RAISE(ABORT, 'this record may not be deleted'); END;
 ";
+
+/// Schema version 12: a deletion can be `schedule`. `SQLite` cannot change a constraint, so the table is made again with its
+/// rows, their order and its triggers. No table refers to it.
+pub(super) fn allow_schedule(tx: &Transaction<'_>) -> Result<(), DbError> {
+    const COPIED: &str = "id, user_id, started_by, asked_at, due_at, state, ended_at";
+
+    let is_old: bool = tx.query_row(
+        "SELECT sql NOT LIKE '%''schedule''%' FROM sqlite_master WHERE type = 'table' AND name = 'record_deletions'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !is_old {
+        return Ok(());
+    }
+    tx.execute_batch(&format!(
+        "CREATE TEMP TABLE earlier_deletions AS SELECT rowid AS number, {COPIED} FROM record_deletions;
+         DROP TABLE record_deletions;"
+    ))?;
+    tx.execute_batch(SCHEMA)?;
+    // It would refuse the rows of deletions that ended, so it is made again after them.
+    tx.execute_batch(&format!(
+        "DROP TRIGGER record_deletions_begin_waiting;
+         INSERT INTO record_deletions (rowid, {COPIED}) SELECT number, {COPIED} FROM earlier_deletions;
+         DROP TABLE earlier_deletions;"
+    ))?;
+    tx.execute_batch(SCHEMA)?;
+    tx.execute_batch(START_GUARD)?;
+    Ok(())
+}
 
 /// Triggers that let nothing go before version 8.
 const REPLACED: [&str; 9] = [
@@ -569,6 +598,40 @@ impl WriteTransaction<'_> {
         Ok(found)
     }
 
+    /// From when on the server starts the deletion of the record of `user_id` by itself: [`KEPT_AFTER_RELEASE_SECS`] after
+    /// their last device was released, or after everybody was told that the last deletion was called off. `None` while a
+    /// device is not released, a deletion waits or nobody was told yet, and for a person who never had a device.
+    ///
+    /// It counts from the message and not from the end of that deletion, which would show whether somebody cancelled it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn record_ends_at(&self, user_id: &str) -> Result<Option<u64>, DbError> {
+        let since: Option<i64> = self.0.query_row(
+            "SELECT CASE
+                 WHEN EXISTS (SELECT 1 FROM unreleased_devices WHERE user_id = ?1)
+                   OR EXISTS (SELECT 1 FROM record_deletions d
+                               WHERE d.user_id = ?1
+                                 AND NOT EXISTS (SELECT 1 FROM record_deletion_told t
+                                                  WHERE t.deletion_id = d.id AND t.what = 'called_off'))
+                 THEN NULL
+                 ELSE (SELECT MAX(unenrolled_at) FROM devices WHERE user_id = ?1) END",
+            [user_id],
+            |r| r.get(0),
+        )?;
+        let Some(released_at) = since else {
+            return Ok(None);
+        };
+        let called_off: Option<i64> = self.0.query_row(
+            "SELECT MAX(told_at) FROM record_deletion_told WHERE user_id = ?1 AND what = 'called_off'",
+            [user_id],
+            |r| r.get(0),
+        )?;
+        let since = from_i64(released_at.max(called_off.unwrap_or(0)));
+        Ok(Some(since.saturating_add(KEPT_AFTER_RELEASE_SECS)))
+    }
+
     /// Store that `started_by` asked for the deletion of the record of `user_id`. It waits for [`WAIT_SECS`].
     ///
     /// # Errors
@@ -757,6 +820,28 @@ impl WriteTransaction<'_> {
 }
 
 impl Database {
+    /// Everybody whose record [ends by itself](WriteTransaction::record_ends_at) by `now`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn people_whose_record_ends(&self, now: u64) -> Result<Vec<String>, DbError> {
+        self.in_transaction(|tx| {
+            let people = tx
+                .0
+                .prepare("SELECT DISTINCT user_id FROM devices WHERE unenrolled_at <= ?1 ORDER BY user_id")?
+                .query_map([to_i64(now.saturating_sub(KEPT_AFTER_RELEASE_SECS))], |r| r.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            let mut ended = Vec::new();
+            for user_id in people {
+                if tx.record_ends_at(&user_id)?.is_some_and(|at| at <= now) {
+                    ended.push(user_id);
+                }
+            }
+            Ok(ended)
+        })
+    }
+
     /// The IDs of all deletions that are waiting, oldest first.
     ///
     /// # Errors

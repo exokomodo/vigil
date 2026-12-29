@@ -19,6 +19,8 @@ export interface Deletion {
   /** Null if the server does not know until when copies of the database are kept. */
   copies_until: number | null;
   in_the_way: string[];
+  /** From when on the server starts a deletion by itself. Missing from a server that does not do that. */
+  ends_by_itself_at?: number | null;
 }
 
 export interface DeletedRecord {
@@ -64,12 +66,27 @@ export function copiesText(until: number | null, format: TimeFormat = {}): strin
 /** What the person reads while a deletion waits. */
 export function waitingText({ waiting, copies_until }: Deletion, format: TimeFormat = {}): string[] {
   if (waiting === null) return [UNKNOWN];
+  if (waiting.asked_by === "schedule") {
+    return [
+      `Your record is deleted on ${localTime(waiting.due_at, format)} at the earliest.`,
+      `The server started this by itself on ${localTime(waiting.asked_at, format)}, because your last device was released a year ago or more. All your allies can see it when they sign in, and those who have alerts switched on get a message. You need not do anything. If you cancel it, your record stays for another year.`,
+      copiesText(copies_until, format),
+    ];
+  }
   const who = waiting.asked_by === "operator" ? "Whoever runs the server asked for this" : "This was asked for on this page";
   return [
     `Your record is deleted on ${localTime(waiting.due_at, format)} at the earliest.`,
     `${who} on ${localTime(waiting.asked_at, format)}. All your allies can see it when they sign in, and those who have alerts switched on get a message. Until then you can cancel it here. A new device ends it too, and so does a hold.`,
     copiesText(copies_until, format),
     "If you did not expect this, cancel it. Your allies make your sign-in codes, so one of them could have done it in your name.",
+  ];
+}
+
+/** Says that a record ends without anybody asking, or nothing if there is no date. */
+export function endsText(at: number | null | undefined, whose: string, format: TimeFormat = {}): string[] {
+  if (at === null || at === undefined) return [];
+  return [
+    `If nobody asks and no device is set up, the server starts the deletion of ${whose} by itself on ${localDay(at, format)} at the earliest. Everybody is told then, and it takes 14 more days. It does not start while something that everybody may see stands in the way, such as a hold of an ally.`,
   ];
 }
 
@@ -128,12 +145,12 @@ export function setupDeleteRecord(page: DeletionConsole) {
       if (deletion.deletion_id !== null) localStorage.setItem(REMEMBERED, deletion.deletion_id);
       const [when, ...rest] = waitingText(deletion);
       const actions = textEl("div", "", "actions");
-      actions.append(button("Cancel the Deletion", cancel, true));
+      actions.append(button(deletion.waiting?.asked_by === "schedule" ? "Keep It for Another Year" : "Cancel the Deletion", cancel, true));
       status.replaceChildren(textEl("p", when, "banner banner-error"), ...rest.map((line) => textEl("p", line)), actions);
       return;
     }
     forgetDeletion();
-    say(deletion.state === "called_off" ? CALLED_OFF : NOTHING_ASKED);
+    say(deletion.state === "called_off" ? CALLED_OFF : NOTHING_ASKED, ...endsText(deletion.ends_by_itself_at, "your record"));
   }
 
   async function show(user: string): Promise<void> {
@@ -312,6 +329,9 @@ const MOD_UNKNOWN = "Not loaded, so it is unknown whether a deletion waits.";
 /** What an ally reads about a deletion that waits. */
 export function allyText(waiting: WaitingDeletion | null, format: TimeFormat = {}): string {
   if (waiting === null) return NONE_WAITS;
+  if (waiting.asked_by === "schedule") {
+    return `The server started the deletion of this record by itself on ${localTime(waiting.asked_at, format)}, because the last device was released a year ago or more. It is deleted on ${localTime(waiting.due_at, format)} at the earliest. Until then you can read it, and the person can keep it for another year.`;
+  }
   const who = waiting.asked_by === "operator" ? "Whoever runs the server" : "Somebody on this person's page";
   return `${who} asked for the deletion of this record on ${localTime(waiting.asked_at, format)}. It is deleted on ${localTime(waiting.due_at, format)} at the earliest. Until then you can read it. If you did not expect this, talk to the person.`;
 }
@@ -327,8 +347,8 @@ export function setupModeratorDeletions(request: Request) {
   const former = find<HTMLDivElement>("mod-deleted-records");
   let latest = 0;
 
-  function say(text: string, className = "muted"): void {
-    status.replaceChildren(textEl("p", text, className));
+  function say(text: string, className = "muted", ...more: string[]): void {
+    status.replaceChildren(textEl("p", text, className), ...more.map((line) => textEl("p", line, "muted")));
   }
 
   async function show(user: string): Promise<void> {
@@ -339,10 +359,12 @@ export function setupModeratorDeletions(request: Request) {
     }
     say("Loading…");
     try {
-      const { waiting } = await request<{ waiting: WaitingDeletion | null }>(
+      const { waiting, ends_by_itself_at } = await request<Pick<Deletion, "waiting" | "ends_by_itself_at">>(
         `/api/v1/mod/users/${encodeURIComponent(user)}/deletion`
       );
-      if (load === latest) say(allyText(waiting), waiting === null ? "muted" : "banner banner-error");
+      if (load === latest) {
+        say(allyText(waiting), waiting === null ? "muted" : "banner banner-error", ...endsText(ends_by_itself_at, "this record"));
+      }
     } catch (err) {
       if (load === latest) say(reportFailure("mod_deletion", err));
     }

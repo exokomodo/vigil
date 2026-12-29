@@ -58,7 +58,12 @@ nothing of it. It is not built, and it will not cover everything. This page has 
 [If Apple devices are managed through this server: commands to the device and its answers, which can hold the list of installed
 apps. No end date.]
 
-"No end date" means that Vigil never deletes it by itself.
+"No end date" means that Vigil does not delete it while you have a device with Vigil.
+
+**One year after your last device was released, the server deletes everything about you by itself.** It takes 14 more days, and your page says so. All your allies can
+see it, those who have alerts switched on get a message, and you get an email if [the server can send any and has your address]. You can keep your record for
+another year with a button on your page. If you never had a device with Vigil, nothing is deleted this way, and you have to ask.
+[A lawyer has to look at this time before anybody uses it.]
 
 Whoever runs the server can change these times for everybody. A shorter time applies after 14 days at the earliest, and your page and your allies' page say so. Your allies
 also get a message if they switched alerts on, and you get an email if [the server can send any and has your address]. Your page says for each list
