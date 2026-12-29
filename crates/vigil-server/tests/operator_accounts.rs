@@ -397,6 +397,7 @@ async fn the_status_is_about_the_server_and_nobody_else() {
             "checks": answer["checks"],
             "last_sweep_at": null,
             "deletions": "unknown",
+            "deletion_list": "unknown",
             "database_bytes": bytes,
             "alerts": { "delivered": 0, "failed": 0, "dropped": 0, "waiting": 0 },
             "last_backup": answer["last_backup"],

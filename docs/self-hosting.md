@@ -207,6 +207,8 @@ Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict
+# The list of deleted records is saved there as well. The dash lets the server start without the directory
+ReadWritePaths=-/var/backups/vigil-server
 ProtectHome=true
 PrivateTmp=true
 
@@ -809,12 +811,13 @@ sites, which can be explicit.
 
 ## 5. Back up
 
-A backup has two parts, kept in different places:
+A backup has three parts. The key file is kept in another place than the others:
 
 | What | How often | Where |
 | --- | --- | --- |
 | The key file, `vigil.db.keys` | Once, and after `replace-lost-keys` | A password manager or a sealed envelope |
 | The database, `vigil.db` | Every day | Another computer, encrypted |
+| The [list of deleted records](./architecture/server.md#the-list-for-backups), `vigil.db.deletions` | With each copy of the database | Beside it. The newest one is enough |
 
 **Never copy `vigil.db` with `cp` while the server runs.** The latest entries are in a second file beside it, and
 would be missing. The script below asks SQLite for a complete copy, checks it, and deletes copies older than 30 days:
@@ -884,7 +887,9 @@ For all of this, the service file has the line `--backup-dir /var/backups/vigil-
 option needs it added, on a line before the last option, with a `\` at the end. Then run `sudo systemctl daemon-reload` and
 `sudo systemctl restart vigil-server`.
 
-The server looks only at the names, sizes and times of the files. If the console does not know of a backup that is there,
+The server looks only at the names, sizes and times of the copies. It also saves the list of deleted records there, so the service
+file needs the line `ReadWritePaths=-/var/backups/vigil-server`. **Add it to an older one** in the same way. Without it, the page of
+the operator says that the list is not with the backups. If the console does not know of a backup that is there,
 `sudo journalctl -u vigil-server | grep backup` says why. **A recent copy can still be one that does not work**, so
 [practise a restore](#6-practise-a-restore).
 
@@ -901,7 +906,10 @@ sudo cat "/var/backups/vigil-server/$LATEST" |
   gpg --symmetric --cipher-algo AES256 --output "$HOME/$LATEST.gpg"
 ```
 
-Copy the `.gpg` file away, for example with `scp`. To open it later, in a directory that only you can read:
+Copy the `.gpg` file away, for example with `scp`, and `/var/backups/vigil-server/vigil.db.deletions` with it. That small file has random IDs
+and dates and no names. Without it, a restore can bring back a record that was deleted. Always keep the newest one.
+
+To open the copy later, in a directory that only you can read:
 
 ```sh
 umask 077
@@ -994,7 +1002,8 @@ sudo unshare --net sh -c '
 ' drill "$DRILL"
 ```
 
-It should print `"status": "ok"`. A copy that does not match its keys is refused instead. Delete the copy:
+It should print `"status": "ok"`. A copy that does not match its keys is refused instead. The log can also say that the list of deletions was
+lost, because the drill has none. Delete the copy:
 
 ```sh
 sudo rm -r "$DRILL"
@@ -1029,6 +1038,16 @@ sudo -u vigil-server vigilctl verify-log --db "$data/vigil.db" \
 sudo rm "$data/vigil-server.pub" "$data/vigil-log-checkpoint.json"
 ```
 
+**Put the newest list of deleted records back**, or a record that was deleted comes back with the backup. On the same computer, the server
+finds it in `/var/backups/vigil-server` by itself. On a new one, take the copy that you keep with the backups, and never one that is
+only as old as the backup:
+
+```bash
+sudo install -m 0600 "${own[@]}" vigil.db.deletions /var/lib/vigil-server/vigil.db.deletions
+```
+
+The server deletes those records again before it answers anybody.
+
 Then start the server:
 
 ```sh
@@ -1042,6 +1061,8 @@ message means that the log was changed or damaged.
 
 Afterwards:
 
+- **Look whether the list was there.** `sudo journalctl -u vigil-server | grep 'list of deletions'` says it if it was lost, and so does the
+  [page of the operator](./architecture/server.md#the-list-for-backups). Then look for a newer one, and restart the server with it.
 - **Expect alerts.** Every device looks silent since the backup until its next heartbeat. The console shows
   [how much of that was the server](./architecture/server.md#server-downtime).
 - **Tell the moderators which day you went back to.** They have to repeat what they did since: published rules,

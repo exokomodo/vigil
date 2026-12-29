@@ -1,0 +1,594 @@
+//! Deleting the record of one person: who may ask, the wait of 14 days, and the list that repeats a deletion after a
+//! backup was restored. [`crate::db`] deletes, and has the triggers that check the conditions on their own.
+//!
+//! **Nothing calls [`ask`] yet.** There is no page, no route and no command, and the scheduler does not call [`settle`]
+//! (#654). A lawyer has to look at this before anybody outside the owner's household uses it.
+//!
+//! An answer never tells of a hold that not everybody may know of. [`ask`] therefore says the same with and without one.
+//! When the 14 days are over, such a hold stops the deletion, and [`Settled::Stopped`] never says why.
+//!
+//! The list is a small file beside the database and another in the folder of the backups, with random IDs and dates and no
+//! names. The database has it as well, so a file that was lost is written again. A database from before a deletion does not
+//! know of it. [`DeletionLists::repeat`] then deletes again, before the server answers anybody.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use vigil_core::{RemovalStarter, ServerKeypair};
+
+use crate::db::{Database, DbError, ListedDeletion, Obstacle, RecordDeletion, Settled};
+use crate::keys::replace_private_file;
+
+/// How long a deletion waits after it was asked for (14 days). A constraint in the database has the same number.
+pub const WAIT_SECS: u64 = 14 * 86_400;
+
+const FORMAT_VERSION: u32 = 1;
+
+/// How long the folder of the backups may take to answer. A network drive that is gone can take for ever, and the server
+/// has to start all the same.
+const BACKUP_LIMIT: Duration = Duration::from_secs(3);
+
+/// Why a deletion was not accepted.
+#[derive(Debug, thiserror::Error)]
+pub enum AskError {
+    /// Conditions that are not met.
+    #[error("the record cannot be deleted now")]
+    Refused(Vec<Obstacle>),
+    /// There is no such person, one is waiting already, or the database failed.
+    #[error(transparent)]
+    Db(#[from] DbError),
+}
+
+/// Ask for the deletion of the record of `user_id`. Nothing is deleted before [`WAIT_SECS`] are over.
+///
+/// `started_by` is the person or the operator. An ally can never ask. The caller has to make sure who asks, and has to ask
+/// about a court case first.
+///
+/// The operator may see every hold, so for them a hidden one is a reason as well. The person gets the same answer with and
+/// without one, because an ally can be the one who reads it.
+///
+/// # Errors
+///
+/// Returns [`AskError::Refused`] with every condition that is not met, or [`AskError::Db`] with [`DbError::NotFound`] if
+/// there is no such person, with [`DbError::Conflict`] if a deletion is waiting already or `started_by` is the schedule,
+/// or with another [`DbError`] on failure.
+pub fn ask(
+    db: &Database,
+    user_id: &str,
+    started_by: RemovalStarter,
+    now: u64,
+) -> Result<RecordDeletion, AskError> {
+    let actor = match started_by {
+        RemovalStarter::Person => ("user", user_id),
+        RemovalStarter::Operator => ("operator", "vigil-server"),
+        RemovalStarter::Schedule => {
+            return Err(
+                DbError::Conflict("no record is deleted on schedule yet".to_owned()).into(),
+            );
+        }
+    };
+    if db.get_user(user_id)?.is_none() {
+        return Err(DbError::NotFound("no such user".to_owned()).into());
+    }
+    db.in_transaction(|tx| {
+        if tx.waiting_record_deletion(user_id)?.is_some() {
+            return Err(DbError::Conflict("a deletion is waiting already".to_owned()).into());
+        }
+        let mut obstacles = tx.deletion_obstacles(user_id, now)?;
+        if started_by == RemovalStarter::Operator
+            && !obstacles.contains(&Obstacle::Hold)
+            && !tx.may_delete_data_of(user_id, now)?
+        {
+            obstacles.push(Obstacle::Hold);
+        }
+        if !obstacles.is_empty() {
+            return Err(AskError::Refused(obstacles));
+        }
+        let deletion = tx.insert_record_deletion(user_id, started_by, now)?;
+        tx.append_audit_log(
+            actor.0,
+            actor.1,
+            "RECORD_DELETION_ASKED",
+            Some(user_id),
+            &serde_json::json!({ "due_at": deletion.due_at }),
+            now,
+        )?;
+        Ok(deletion)
+    })
+}
+
+/// Cancel the waiting deletion of the record of `user_id`, as the person or the operator. The caller has to make sure who
+/// it is.
+///
+/// # Errors
+///
+/// Returns [`DbError::NotFound`] if none is waiting, or another [`DbError`] on failure.
+pub fn cancel(
+    db: &Database,
+    user_id: &str,
+    cancelled_by: RemovalStarter,
+    now: u64,
+) -> Result<(), DbError> {
+    let actor = match cancelled_by {
+        RemovalStarter::Person => ("user", user_id),
+        RemovalStarter::Operator => ("operator", "vigil-server"),
+        RemovalStarter::Schedule => ("system", "vigil-server"),
+    };
+    db.in_transaction(|tx| {
+        let deletion = tx
+            .waiting_record_deletion(user_id)?
+            .ok_or_else(|| DbError::NotFound("no deletion is waiting".to_owned()))?;
+        tx.end_record_deletion(&deletion.id, true, now)?;
+        tx.append_audit_log(
+            actor.0,
+            actor.1,
+            "RECORD_DELETION_CANCELLED",
+            Some(user_id),
+            &serde_json::json!({}),
+            now,
+        )
+    })
+}
+
+/// What [`settle`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SettleReport {
+    /// How many records were deleted.
+    pub deleted: usize,
+    /// How many deletions were stopped, because a condition was no longer met.
+    pub stopped: usize,
+    /// Whether all of it worked. What failed deleted nothing and is tried again the next time.
+    pub all_done: bool,
+}
+
+/// Carry out every deletion whose time has come, stop those whose conditions are no longer met, and save the list.
+///
+/// While the file beside the database cannot be read, nothing is deleted: the server could not write down what it did.
+///
+/// # Errors
+///
+/// Returns [`DbError`] if the waiting deletions cannot be read.
+pub fn settle(
+    db: &Database,
+    keypair: &ServerKeypair,
+    lists: &DeletionLists,
+    now: u64,
+) -> Result<SettleReport, DbError> {
+    let mut report = SettleReport {
+        all_done: true,
+        ..SettleReport::default()
+    };
+    let waiting = db.waiting_record_deletions()?;
+    if !waiting.is_empty() && lists.is_damaged() {
+        tracing::error!(
+            "records wait for their deletion, because the list of deletions cannot be read"
+        );
+        report.all_done = false;
+        return Ok(report);
+    }
+    for id in waiting {
+        match db.settle_record_deletion(&id, keypair, now) {
+            Ok(Settled::Waiting) => {}
+            Ok(Settled::Stopped) => report.stopped += 1,
+            Ok(Settled::Deleted) => {
+                report.deleted += 1;
+                lists.has_news();
+            }
+            Err(err) => {
+                report.all_done = false;
+                tracing::error!(deletion_id = %id, error = %err, "a record was not deleted");
+            }
+        }
+    }
+    report.all_done &= lists.save_news(db);
+    Ok(report)
+}
+
+/// How the list of deletions stands, for whoever runs the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeletionListState {
+    /// Nobody looked yet.
+    Unknown,
+    /// It is beside the database and in the folder of the backups.
+    Complete,
+    /// It is only beside the database, because no folder for backups is named.
+    OnlyBesideDatabase,
+    /// It could not be saved beside the database.
+    NotSaved,
+    /// It could not be read from or saved in the folder of the backups.
+    NotInBackupFolder,
+    /// The file was missing. So a record that was deleted may be back, and nobody knows.
+    Incomplete,
+    /// A deletion in it could not be repeated, so a record that was deleted is back.
+    NotRepeated,
+    /// The file beside the database is there and cannot be read.
+    Damaged,
+}
+
+/// How the file beside the database is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Beside {
+    /// Nobody looked yet.
+    #[default]
+    Unknown,
+    Fine,
+    NotSaved,
+    Damaged,
+}
+
+#[derive(Debug, Default)]
+struct Status {
+    beside: Beside,
+    backup_problem: bool,
+    /// Since when it is known that the file was lost.
+    incomplete_since: Option<u64>,
+    /// Lines that could not be repeated or whose check value is wrong. They stay in the file.
+    left: BTreeMap<String, ListedLine>,
+    /// Whether there is something new to save.
+    has_news: bool,
+    /// Whether the write-ahead log still has to be emptied.
+    wal_is_full: bool,
+}
+
+/// The files with the list of deletions.
+#[derive(Debug)]
+pub struct DeletionLists {
+    beside: PathBuf,
+    in_backups: Option<PathBuf>,
+    /// Set while a thread waits for the folder of the backups, so that a drive that never answers holds up one only.
+    is_waiting: Arc<AtomicBool>,
+    status: Mutex<Status>,
+}
+
+/// One deletion in the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListedLine {
+    id: String,
+    user_id: String,
+    asked_at: u64,
+    deleted_at: u64,
+    started_by: RemovalStarter,
+    check: String,
+}
+
+impl ListedLine {
+    fn new(db: &Database, listed: &ListedDeletion) -> Self {
+        Self {
+            id: listed.id.clone(),
+            user_id: listed.user_id.clone(),
+            asked_at: listed.asked_at,
+            deleted_at: listed.deleted_at,
+            started_by: listed.started_by,
+            check: db.deletion_check(listed),
+        }
+    }
+
+    fn listed(&self) -> ListedDeletion {
+        ListedDeletion {
+            id: self.id.clone(),
+            user_id: self.user_id.clone(),
+            asked_at: self.asked_at,
+            deleted_at: self.deleted_at,
+            started_by: self.started_by,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListFile {
+    version: u32,
+    /// Since when it is known that an earlier file was lost, and that lines can be missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    incomplete_since: Option<u64>,
+    deletions: Vec<ListedLine>,
+}
+
+impl ListFile {
+    /// `None` if there is no file.
+    fn read(path: &Path) -> io::Result<Option<Self>> {
+        let text = match std::fs::read(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        // The error of the parser could quote an ID.
+        serde_json::from_slice::<Self>(&text)
+            .ok()
+            .filter(|file| file.version == FORMAT_VERSION)
+            .map(Some)
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "it is not a list of deletions"))
+    }
+
+    /// Save this list at `path`, together with what only the file there has. So a file that could not be read before, or
+    /// that somebody put back, loses nothing. A file that cannot be read stays as it is.
+    fn merge_into(mut self, path: &Path) -> io::Result<Self> {
+        if let Some(there) = Self::read(path)? {
+            self.incomplete_since = self.incomplete_since.min(there.incomplete_since);
+            for line in there.deletions {
+                if !self.deletions.iter().any(|known| known.id == line.id) {
+                    self.deletions.push(line);
+                }
+            }
+        }
+        let mut text = serde_json::to_string_pretty(&self)?;
+        text.push('\n');
+        replace_private_file(path, &text)?;
+        Ok(self)
+    }
+}
+
+impl DeletionLists {
+    /// The files that belong to the database at `db_path`: the path followed by `.deletions`, and a file of the same name in
+    /// `backup_dir`.
+    #[must_use]
+    pub fn new(db_path: &Path, backup_dir: Option<&Path>) -> Self {
+        let with_ending = |name: &std::ffi::OsStr| {
+            let mut name: OsString = name.to_owned();
+            name.push(".deletions");
+            name
+        };
+        Self {
+            beside: with_ending(db_path.as_os_str()).into(),
+            in_backups: backup_dir
+                .zip(db_path.file_name())
+                .map(|(dir, name)| dir.join(with_ending(name))),
+            is_waiting: Arc::default(),
+            status: Mutex::default(),
+        }
+    }
+
+    fn status(&self) -> std::sync::MutexGuard<'_, Status> {
+        self.status.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How the list stands. The worst problem counts.
+    #[must_use]
+    pub fn state(&self) -> DeletionListState {
+        let status = self.status();
+        if status.beside == Beside::Unknown {
+            DeletionListState::Unknown
+        } else if status.beside == Beside::Damaged {
+            DeletionListState::Damaged
+        } else if !status.left.is_empty() {
+            DeletionListState::NotRepeated
+        } else if status.incomplete_since.is_some() {
+            DeletionListState::Incomplete
+        } else if status.beside == Beside::NotSaved {
+            DeletionListState::NotSaved
+        } else if status.backup_problem {
+            DeletionListState::NotInBackupFolder
+        } else if self.in_backups.is_none() {
+            DeletionListState::OnlyBesideDatabase
+        } else {
+            DeletionListState::Complete
+        }
+    }
+
+    fn is_damaged(&self) -> bool {
+        self.status().beside == Beside::Damaged
+    }
+
+    fn has_news(&self) {
+        let mut status = self.status();
+        status.has_news = true;
+        status.wal_is_full = true;
+    }
+
+    /// Delete again what the list has and the database does not know of, and save the list. Call it before the server
+    /// answers anybody.
+    ///
+    /// What could not be repeated or read is in the log and in [`Self::state`]. The server starts all the same, because a
+    /// server that is off protects nobody.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] if the database cannot say which deletions it knows.
+    pub fn repeat(&self, db: &Database, keypair: &ServerKeypair, now: u64) -> Result<(), DbError> {
+        let beside = ListFile::read(&self.beside);
+        let in_backups = match &self.in_backups {
+            Some(path) => {
+                let path = path.clone();
+                self.ask_backup_folder(move || ListFile::read(&path))
+            }
+            None => Ok(None),
+        };
+        let had_list = db.begin_deletion_list(now)?;
+        let mut status = Status {
+            beside: if beside.is_err() {
+                Beside::Damaged
+            } else {
+                Beside::Fine
+            },
+            backup_problem: in_backups.is_err(),
+            has_news: true,
+            wal_is_full: true,
+            ..Status::default()
+        };
+        for (problem, place) in [
+            (beside.as_ref().err(), "beside the database"),
+            (in_backups.as_ref().err(), "in the folder of the backups"),
+        ] {
+            if let Some(err) = problem {
+                tracing::error!(place, error = %err, "the list of deletions cannot be read, so a deleted record may be back");
+            }
+        }
+
+        let files: Vec<ListFile> = [beside, in_backups]
+            .into_iter()
+            .filter_map(Result::ok)
+            .flatten()
+            .collect();
+        // A file that is whole makes up for one that was started anew.
+        status.incomplete_since = if files.is_empty() {
+            had_list.then_some(now)
+        } else {
+            files
+                .iter()
+                .map(|file| file.incomplete_since)
+                .min()
+                .flatten()
+        };
+        if status.incomplete_since.is_some() {
+            tracing::error!(
+                file = %self.beside.display(),
+                "the list of deletions was lost. If this database is from a backup, records that were deleted since then \
+                 are back, and the server cannot tell"
+            );
+        } else if files.is_empty() && status.beside == Beside::Fine && !status.backup_problem {
+            tracing::info!(file = %self.beside.display(), "started the list of deletions");
+        }
+
+        let mut done: BTreeSet<String> = db.listed_deletions()?.into_iter().map(|l| l.id).collect();
+        for line in files.into_iter().flat_map(|file| file.deletions) {
+            // Both files have it, or the database knows of it.
+            if done.contains(&line.id) || status.left.contains_key(&line.check) {
+                continue;
+            }
+            let listed = line.listed();
+            if !db.is_genuine_deletion(&listed, &line.check) {
+                tracing::error!(
+                    "a line in the list of deletions was not written with the keys of this server, so it was not repeated"
+                );
+                status.left.insert(line.check.clone(), line);
+                continue;
+            }
+            match db.repeat_record_deletion(&listed, keypair, now) {
+                Ok(was_back) => {
+                    if was_back {
+                        tracing::warn!(deletion_id = %line.id, "a deleted record was back, and was deleted again");
+                    }
+                    done.insert(line.id);
+                }
+                Err(err) => {
+                    tracing::error!(deletion_id = %line.id, error = %err, "a deleted record is back and was not deleted again");
+                    status.left.insert(line.check.clone(), line);
+                }
+            }
+        }
+        *self.status() = status;
+        self.save_news(db);
+        Ok(())
+    }
+
+    /// Save the list if there is something new, and empty the write-ahead log, which still has what was deleted. Returns
+    /// whether nothing is left to do. What failed is tried again the next time.
+    fn save_news(&self, db: &Database) -> bool {
+        let mut status = self.status();
+        if status.wal_is_full {
+            match db.empty_write_ahead_log() {
+                Ok(true) => status.wal_is_full = false,
+                Ok(false) => tracing::warn!(
+                    "the write-ahead log still has deleted data, because somebody else reads the database. The server tries again"
+                ),
+                Err(err) => tracing::error!(error = %err, "could not empty the write-ahead log"),
+            }
+        }
+        if status.has_news
+            && let Err(err) = self.save(db, &mut status)
+        {
+            tracing::error!(error = %err, "could not read which deletions the list must have");
+        }
+        !status.wal_is_full && !status.has_news
+    }
+
+    fn save(&self, db: &Database, status: &mut Status) -> Result<(), DbError> {
+        let mut deletions: Vec<ListedLine> = db
+            .listed_deletions()?
+            .iter()
+            .map(|listed| ListedLine::new(db, listed))
+            .collect();
+        let known: Vec<String> = deletions.iter().map(|line| line.id.clone()).collect();
+        deletions.extend(
+            status
+                .left
+                .values()
+                .filter(|line| !known.contains(&line.id))
+                .cloned(),
+        );
+        let file = ListFile {
+            version: FORMAT_VERSION,
+            incomplete_since: status.incomplete_since,
+            deletions,
+        };
+        let mut found = Vec::new();
+        // A file that could not be read at the start is left as it is, and nothing more is deleted.
+        if status.beside != Beside::Damaged {
+            status.beside = match file.clone().merge_into(&self.beside) {
+                Ok(merged) => {
+                    found.push(merged);
+                    Beside::Fine
+                }
+                Err(err) => {
+                    tracing::error!(file = %self.beside.display(), error = %err, "could not save the list of deletions");
+                    Beside::NotSaved
+                }
+            };
+        }
+        if let Some(path) = &self.in_backups {
+            let path = path.clone();
+            let to_merge = file.clone();
+            let was_known = status.backup_problem;
+            status.backup_problem = false;
+            match self.ask_backup_folder(move || to_merge.merge_into(&path)) {
+                Ok(merged) => found.push(merged),
+                Err(err) => {
+                    status.backup_problem = true;
+                    if !was_known {
+                        tracing::error!(
+                            error = %err,
+                            "could not save the list of deletions in the folder of the backups. A backup that is \
+                             restored without it can bring a deleted record back"
+                        );
+                    }
+                }
+            }
+        }
+        let mut has_more = false;
+        for merged in found {
+            has_more |= merged != file;
+            status.incomplete_since = status.incomplete_since.min(merged.incomplete_since);
+            for line in merged.deletions {
+                if !file.deletions.iter().any(|known| known.id == line.id) {
+                    status.left.insert(line.check.clone(), line);
+                }
+            }
+        }
+        // The other file has to get it as well.
+        status.has_news = has_more || status.backup_problem || status.beside == Beside::NotSaved;
+        if has_more {
+            tracing::warn!(
+                "a file with deletions that this server had not read was put back. Restart the server"
+            );
+        }
+        Ok(())
+    }
+
+    /// Run `work` in a thread, and give up after [`BACKUP_LIMIT`].
+    fn ask_backup_folder<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        if self.is_waiting.swap(true, Ordering::AcqRel) {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        let is_waiting = Arc::clone(&self.is_waiting);
+        let (answer, wait) = mpsc::channel();
+        std::thread::spawn(move || {
+            let done = work();
+            is_waiting.store(false, Ordering::Release);
+            // Nobody waits any more if it took too long.
+            let _ = answer.send(done);
+        });
+        wait.recv_timeout(BACKUP_LIMIT)
+            .unwrap_or_else(|_| Err(ErrorKind::TimedOut.into()))
+    }
+}

@@ -101,6 +101,13 @@ column cross_check_findings.id INTEGER clear
 column cross_check_findings.rule TEXT partly
 column cross_check_findings.rules_version INTEGER clear
 column cross_check_findings.started_at INTEGER partly
+column deleted_records.asked_at INTEGER clear
+column deleted_records.deleted_at INTEGER clear
+column deleted_records.id TEXT clear
+column deleted_records.started_by TEXT clear
+column deleted_records.user_id TEXT clear
+column deletion_list.id INTEGER clear
+column deletion_list.started_at INTEGER clear
 column device_contacts.device_id TEXT clear
 column device_contacts.first_at INTEGER clear
 column device_moderator_pins.device_id TEXT clear
@@ -131,6 +138,7 @@ column devices.platform TEXT clear
 column devices.protection_tier TEXT clear
 column devices.unenrolled_at INTEGER clear
 column devices.user_id TEXT clear
+column devices_being_deleted.id TEXT clear
 column enrollment_tokens.consumed_at INTEGER clear
 column enrollment_tokens.expected_tier TEXT clear
 column enrollment_tokens.expires_at INTEGER clear
@@ -313,6 +321,7 @@ column organization_setup_tokens.organization_id TEXT clear
 column organization_setup_tokens.token_hash TEXT clear
 column organizations.display_name TEXT clear
 column organizations.id TEXT clear
+column people_being_deleted.user_id TEXT clear
 column policies.created_at INTEGER clear
 column policies.device_id TEXT clear
 column policies.id TEXT clear
@@ -341,6 +350,13 @@ column quorum_requests.required_approvals INTEGER clear
 column quorum_requests.resolved_at INTEGER clear
 column quorum_requests.status TEXT clear
 column quorum_requests.user_id TEXT clear
+column record_deletions.asked_at INTEGER clear
+column record_deletions.due_at INTEGER clear
+column record_deletions.ended_at INTEGER clear
+column record_deletions.id TEXT clear
+column record_deletions.started_by TEXT clear
+column record_deletions.state TEXT clear
+column record_deletions.user_id TEXT clear
 column record_holds.code_hash TEXT clear
 column record_holds.confirmed_at INTEGER clear
 column record_holds.ended_at INTEGER clear
@@ -428,6 +444,8 @@ column unlock_grants.reason TEXT private
 column unlock_grants.revoked_at INTEGER clear
 column unlock_grants.scope_json TEXT partly
 column unlock_grants.signature_b64 TEXT clear
+column unreleased_devices.id TEXT clear
+column unreleased_devices.user_id TEXT clear
 column usage_events.app_category TEXT private
 column usage_events.app_id TEXT private
 column usage_events.day INTEGER clear
@@ -954,6 +972,9 @@ field ListSourceSummary.licence: String
 field ListSources.help_sites: Vec<String>
 field ListSources.license: String
 field ListSources.ordinary_sites: Vec<String>
+field ListedLine.check: String
+field ListedLine.id: String
+field ListedLine.user_id: String
 field ListedRequest.grant_id: Option<String>
 field ListedRequest.id: String
 field ListedRequest.requested_scope: String

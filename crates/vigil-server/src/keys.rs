@@ -365,6 +365,25 @@ impl Opened {
 
 /// Create a file that only its owner can read. Fails if there is something at `path`, and leaves that as it is.
 pub(crate) fn create_private_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    write_beside(path, contents, |temporary| {
+        let linked = std::fs::hard_link(temporary, path);
+        let removed = std::fs::remove_file(temporary);
+        linked.and(removed)
+    })
+}
+
+/// Write a file that only its owner can read, in place of the one that may be there. Whoever reads it gets the old or the
+/// new contents, also after a power failure.
+pub(crate) fn replace_private_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    write_beside(path, contents, |temporary| std::fs::rename(temporary, path))
+}
+
+/// Write `contents` to a temporary file beside `path`, which `put_in_place` then moves there.
+fn write_beside(
+    path: &Path,
+    contents: &str,
+    put_in_place: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| std::io::Error::from(ErrorKind::InvalidInput))?;
@@ -378,13 +397,15 @@ pub(crate) fn create_private_file(path: &Path, contents: &str) -> std::io::Resul
     let temporary = dir.join(temporary_name);
 
     let mut file = private_options().open(&temporary)?;
-    let linked = file
+    let written = file
         .write_all(contents.as_bytes())
-        .and_then(|()| file.sync_all())
-        .and_then(|()| std::fs::hard_link(&temporary, path));
+        .and_then(|()| file.sync_all());
     drop(file);
-    let removed = std::fs::remove_file(&temporary);
-    linked.and(removed)?;
+    if let Err(err) = written.and_then(|()| put_in_place(&temporary)) {
+        // It is gone already if it was put in place.
+        let _ = std::fs::remove_file(&temporary);
+        return Err(err);
+    }
     sync_directory(dir)
 }
 

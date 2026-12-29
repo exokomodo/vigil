@@ -38,10 +38,6 @@ const SCHEMA: &str = "
 
     CREATE INDEX idx_record_holds_user ON record_holds (user_id);
 
-    CREATE TRIGGER record_holds_kept
-    BEFORE DELETE ON record_holds
-    BEGIN SELECT RAISE(ABORT, 'a hold is ended, never deleted'); END;
-
     CREATE TRIGGER record_holds_end_once
     BEFORE UPDATE ON record_holds
     WHEN OLD.ended_at IS NOT NULL AND NEW.ended_at IS NOT OLD.ended_at
@@ -56,6 +52,14 @@ const SCHEMA: &str = "
     );
 
     CREATE INDEX idx_kept_rows_user ON kept_rows (user_id);
+";
+
+/// Schema version 8 creates it, in place of one without the exception.
+pub(super) const KEPT: &str = "
+    CREATE TRIGGER record_holds_kept
+    BEFORE DELETE ON record_holds
+    WHEN OLD.user_id NOT IN (SELECT user_id FROM people_being_deleted)
+    BEGIN SELECT RAISE(ABORT, 'a hold is ended, never deleted'); END;
 ";
 
 const COLUMNS: &str =

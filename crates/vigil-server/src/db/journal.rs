@@ -23,6 +23,7 @@ pub(super) const SCHEMA: &str = "
     );
 
     CREATE TRIGGER IF NOT EXISTS journal_entries_never_deleted BEFORE DELETE ON journal_entries
+    WHEN OLD.device_id NOT IN (SELECT id FROM devices_being_deleted)
     BEGIN SELECT RAISE(ABORT, 'the device journal is permanent'); END;
 
     CREATE TRIGGER IF NOT EXISTS journal_entries_never_replaced BEFORE INSERT ON journal_entries
@@ -40,6 +41,7 @@ pub(super) const SCHEMA: &str = "
     );
 
     CREATE TRIGGER IF NOT EXISTS gap_journals_never_deleted BEFORE DELETE ON gap_journals
+    WHEN NOT EXISTS (SELECT 1 FROM gaps g JOIN devices_being_deleted d ON d.id = g.device_id WHERE g.id = OLD.gap_id)
     BEGIN SELECT RAISE(ABORT, 'the gap ledger is permanent'); END;
 
     CREATE TRIGGER IF NOT EXISTS gap_journals_never_replaced BEFORE INSERT ON gap_journals

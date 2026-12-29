@@ -24,8 +24,10 @@ version newer than `SCHEMA_VERSION` is refused. Therefore:
 - **Never drop or rewrite rows** in `tamper_events`, `heartbeats`, `audit_log` or `policies` to make a change fit.
   They are the record that people rely on. Heartbeats end only [on schedule](../../docs/architecture/server.md#what-is-deleted-on-schedule).
   A new reader of `heartbeats` has to give the same answer after that, with a case in `tests/end_dates.rs`.
-- **`gaps` and `server_outages` have triggers** that refuse deletes and later changes. Never drop or loosen them. A new
+- **`gaps` and `server_outages` have triggers** that refuse deletes and later changes. Never drop or loosen them. Their one
+  exception is [deleting a whole record](../../docs/architecture/server.md#deleting-a-record), and never while a device is enrolled. A new
   column on `gaps` that is set when a gap opens belongs in `gaps_only_closed_once`.
+- **A new table is in `GOES` or `STAYS`** in `src/db/record_deletion.rs`, or a test fails. One with rows about a person goes with their record.
 
 SQL stays in `src/db.rs` and its submodules in `src/db/`, with values bound through `params!` and never formatted into the statement. Store tokens
 and login codes as hashes only, as `moderator_sessions` does. Secrets that the server has to read back go through
@@ -84,8 +86,8 @@ forgets to check is public**. Every new route needs a decision, made in the hand
   one whose ID a client chooses needs its own `WHEN`.
 - **Rows in `audit_log` and `tamper_events` are only ever inserted**, through `append_audit` and `append_event` in
   `src/db/log_chain.rs`, which link them into the log chain. An `INSERT` anywhere else breaks verification. Do not
-  add an update or delete. A new column of either table is not covered by the chain until `LogRow` in `vigil-core`
-  has it, and that changes the hash format.
+  add an update or delete. Only `src/db/record_deletion.rs` removes rows, with a signed list of them. A new column
+  of either table is not covered by the chain until `LogRow` in `vigil-core` has it, and that changes the hash format.
 - **A rejected claim is itself an event.** When a device claims a release that was not approved, the server
   stores an `UNINSTALL_ATTEMPT` and keeps the dead-man's switch armed. Follow that: record the refusal, do not only
   return an error.

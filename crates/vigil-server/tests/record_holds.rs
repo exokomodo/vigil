@@ -14,7 +14,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{OfflineSecret, ServerKeypair, TelemetrySeverity};
 use vigil_server::clock::ManualServerClock;
-use vigil_server::db::{Database, DbError, NewDevice, NewHeartbeat, SCHEMA_VERSION};
+use vigil_server::db::{Database, DbError, NewDevice, NewHeartbeat};
 use vigil_server::end_dates::delete_on_schedule;
 use vigil_server::holds::{
     CASE_NOTE, EndStatements, HoldKind, LAW_NOTE, OPERATOR_NOTE, confirm_as_operator,
@@ -387,15 +387,15 @@ fn a_lost_table_is_not_replaced_by_an_empty_one() {
 }
 
 #[test]
-fn a_database_of_the_last_schema_gets_the_tables_and_keeps_its_rows() {
+fn a_database_from_before_the_holds_gets_the_tables_and_keeps_its_rows() {
     let h = harness();
     h.record_something();
-    let last = SCHEMA_VERSION - 1;
     h.sql()
-        .execute_batch(&format!(
-            "DROP TABLE record_holds; DROP TABLE kept_rows; PRAGMA user_version = {last};"
-        ))
-        .expect("last schema");
+        .execute_batch(
+            "DROP TRIGGER record_deletions_start_guard; DROP TABLE record_holds; DROP TABLE kept_rows;
+             PRAGMA user_version = 6;",
+        )
+        .expect("schema before the holds");
     let db = Database::open(&h.path, generate_master_key()).expect("upgrade");
     let hold = set_as_operator(&db, SAM, HoldKind::Case, T0).expect("set");
     assert_eq!(h.count("heartbeats"), 6);

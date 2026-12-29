@@ -789,6 +789,8 @@ pub const LEFT_OUT: &[LeftOut] = &[
               accounts of whoever runs it.",
         columns: &[
             "backup_watch.*",
+            "deleted_records.*",
+            "deletion_list.*",
             "devices.organization_id",
             "fetched_list_changes.*",
             "fetched_list_texts.*",
@@ -811,6 +813,12 @@ pub const LEFT_OUT: &[LeftOut] = &[
         why: "A law or a hold can keep data past the day on which it would be deleted, and we may not be allowed to tell \
               you. No copy says whether that is so, and this text is the same in every copy.",
         columns: &["record_holds.*", "kept_rows.*"],
+    },
+    LeftOut {
+        what: "The dates of a deletion of the whole record",
+        why: "The log in the copy says when somebody asked for one, until when it waits, and whether it was cancelled or \
+              stopped.",
+        columns: &["record_deletions.*"],
     },
 ];
 

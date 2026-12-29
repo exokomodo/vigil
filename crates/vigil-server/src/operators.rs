@@ -24,6 +24,7 @@ use crate::list_fetch::{ListFetcher, ListProblem, next_try_at};
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome};
 use crate::metrics::{CheckState, Readiness, readiness};
 use crate::rate_limit::RateLimit;
+use crate::record_deletion::{DeletionListState, DeletionLists};
 
 /// How long an operator stays signed in (12 hours).
 const SESSION_TTL_SECS: u64 = 12 * 3_600;
@@ -315,6 +316,8 @@ struct ServerStatusResp {
     last_sweep_at: Option<u64>,
     /// Whether deleting on schedule works. It fails, and deletes nothing, if the holds cannot be read.
     deletions: CheckState,
+    /// Whether a backup that is restored would bring back a record that was deleted.
+    deletion_list: DeletionListState,
     database_bytes: u64,
     alerts: AlertCounts,
     last_backup: LastBackupResp,
@@ -365,6 +368,10 @@ async fn status(
         checks: readiness(&state),
         last_sweep_at: state.metrics.last_sweep_at(),
         deletions: state.metrics.deletions(),
+        deletion_list: state
+            .deletion_lists
+            .as_ref()
+            .map_or(DeletionListState::Unknown, DeletionLists::state),
         database_bytes: state.db.size_bytes()?,
         alerts: AlertCounts {
             delivered: deliveries.delivered,

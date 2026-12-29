@@ -36,7 +36,8 @@ pub(super) const SCHEMA: &str = "
     BEGIN SELECT RAISE(ABORT, 'weekly review was already made'); END;
 
     CREATE TRIGGER IF NOT EXISTS weekly_reviews_kept
-    BEFORE DELETE ON weekly_reviews WHEN OLD.reviewed_at IS NOT NULL
+    BEFORE DELETE ON weekly_reviews
+    WHEN OLD.reviewed_at IS NOT NULL AND OLD.user_id NOT IN (SELECT user_id FROM people_being_deleted)
     BEGIN SELECT RAISE(ABORT, 'weekly review was already made'); END;
 ";
 

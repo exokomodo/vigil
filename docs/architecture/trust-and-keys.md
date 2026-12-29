@@ -251,8 +251,8 @@ chain names.
 
 A checkpoint from before a deletion still fits afterwards, and still finds an entry that was removed and is not listed.
 
-Nothing in Vigil removes an entry yet (#654). Until something does, a log that lists a deletion was changed by
-somebody.
+The server can [delete the record of a person](./server.md#deleting-a-record), but nothing starts that yet (#654). Until something
+does, a log that lists a deletion was changed by somebody.
 
 **It does not prove:**
 

@@ -21,6 +21,8 @@ pub(super) const SCHEMA: &str = "
         ON set_up_again_marks(device_id) WHERE ended_at IS NULL;
 
     CREATE TRIGGER IF NOT EXISTS set_up_again_marks_never_deleted BEFORE DELETE ON set_up_again_marks
+    WHEN OLD.device_id NOT IN (
+        SELECT d.id FROM devices d JOIN people_being_deleted p ON p.user_id = d.user_id)
     BEGIN SELECT RAISE(ABORT, 'the record of a mark is permanent'); END;
 
     CREATE TRIGGER IF NOT EXISTS set_up_again_marks_never_replaced BEFORE INSERT ON set_up_again_marks

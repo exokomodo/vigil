@@ -11,6 +11,8 @@ export interface ServerStatus {
   checks: Record<string, CheckState>;
   last_sweep_at: number | null;
   deletions: CheckState;
+  /** Whether a backup that is restored would bring back a record that was deleted. */
+  deletion_list: string;
   database_bytes: number;
   alerts: { delivered: number; failed: number; dropped: number; waiting: number };
   // `made_at` is there only with the states "recent" and "old".
@@ -62,6 +64,33 @@ function deletionLine(state: CheckState): StatusLine {
     text: texts[state] ?? "Not known since the server started",
     badge: CHECK_BADGES[state] ?? UNKNOWN,
   };
+}
+
+/** Without this list, a backup that is restored brings deleted records back. */
+function deletionListLine(state: string): StatusLine {
+  const label = "List of deleted records";
+  const bad = (word: string, text: string): StatusLine => ({ label, text, badge: { tone: "bad", word } });
+  const lines: Record<string, StatusLine> = {
+    complete: { label, text: "Saved beside the database and with the backups", badge: { tone: "ok", word: "Saved" } },
+    only_beside_database: {
+      label,
+      text: "Only beside the database. Start the server with --backup-dir to save it with the backups too.",
+      badge: { tone: "warn", word: "One copy" },
+    },
+    not_in_backup_folder: {
+      label,
+      text: "It could not be read or saved in the directory given with --backup-dir. A backup that is restored without it can bring back a deleted record.",
+      badge: { tone: "warn", word: "Not with the backups" },
+    },
+    not_saved: bad("Not saved", "It could not be saved beside the database. The server's log says why."),
+    incomplete: bad(
+      "Lost",
+      "The file was missing when the server started. If the database is from a backup, deleted records may be back. Put the file back and restart the server.",
+    ),
+    not_repeated: bad("A record is back", "A deletion could not be repeated after a backup was restored. The server's log says why."),
+    damaged: bad("Not readable", "The file beside the database cannot be read, so no record is deleted. Put a good copy in its place and restart the server."),
+  };
+  return lines[state] ?? { label, text: "Not known", badge: UNKNOWN };
 }
 
 function sizeText(bytes: number): string {
@@ -145,6 +174,7 @@ export function statusLines(status: ServerStatus, format: TimeFormat = {}): Stat
       text: status.last_sweep_at === null ? "None since the server started" : localTime(status.last_sweep_at, format),
     },
     deletionLine(status.deletions),
+    deletionListLine(status.deletion_list),
     {
       label: "Alerts since the server started",
       text: `${alerts.delivered} delivered, ${lost} not delivered, ${alerts.waiting} waiting`,

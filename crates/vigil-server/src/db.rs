@@ -83,9 +83,11 @@ mod pauses;
 pub(crate) mod policy_history;
 mod readiness;
 pub(crate) mod record_copy;
+mod record_deletion;
 mod record_views;
 
 pub use record_copy::{CopyPage, LeftOut, PrivateNotes};
+pub use record_deletion::{ListedDeletion, Obstacle, RecordDeletion, Settled};
 pub use record_views::{ModeratorViews, RecordKind, VIEW_WINDOW_DAYS};
 
 mod trends;
@@ -193,7 +195,7 @@ fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
 /// [`UPGRADES`].
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
 /// also be safe on a new database, which starts at version 0 with the current tables.
@@ -208,6 +210,7 @@ const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [
     organizations::upgrade,
     end_dates::upgrade,
     holds::upgrade,
+    record_deletion::upgrade,
 ];
 
 /// Why a change to a user's moderator assignments was refused.
@@ -1351,7 +1354,8 @@ impl Database {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA foreign_keys = OFF;
-             PRAGMA synchronous = NORMAL;",
+             PRAGMA synchronous = NORMAL;
+             PRAGMA secure_delete = ON;",
         )?;
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
         // One transaction, so that a step that fails leaves the database as it was.
@@ -1701,6 +1705,7 @@ impl Database {
         tx.execute_batch(moderator_password::SCHEMA)?;
         tx.execute_batch(solo_exits::SCHEMA)?;
         tx.execute_batch(log_chain::SCHEMA)?;
+        tx.execute_batch(record_deletion::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {
             step(&tx)?;

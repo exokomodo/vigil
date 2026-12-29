@@ -23,6 +23,8 @@ Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict
+# The list of deleted records is saved there as well. The dash lets the server start without the directory
+ReadWritePaths=-/var/backups/vigil-server
 ProtectHome=true
 PrivateTmp=true
 

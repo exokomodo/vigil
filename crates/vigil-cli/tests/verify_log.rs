@@ -14,9 +14,12 @@ use vigil_core::{
     LogCheckpoint, OfflineSecret, RemovalList, RemovalStarter, ServerKeypair, ServerPublicKey,
     SignedLogCheckpoint,
 };
-use vigil_server::db::{CHECKPOINT_INTERVAL_SECS, Database, DbError, NewDevice, TamperEventRecord};
+use vigil_server::db::{
+    CHECKPOINT_INTERVAL_SECS, Database, DbError, NewDevice, Settled, TamperEventRecord,
+};
 use vigil_server::generate_master_key;
 use vigil_server::holds::{HoldKind, set_as_operator};
+use vigil_server::record_deletion::ask;
 
 const T0: u64 = 1_797_600_000;
 const SAM: &str = "usr_sam";
@@ -806,5 +809,51 @@ fn a_deletion_that_lists_more_older_rows_than_are_gone_is_refused() {
                 "more entries than a log can have"
             },
         );
+    }
+}
+
+#[test]
+fn a_deletion_that_the_server_carried_out_is_accepted_and_hides_no_other_removal() {
+    const ALEX: &str = "usr_alex";
+    let server = Server::with_entries();
+    server
+        .db
+        .create_user(ALEX, ALEX, None, T0)
+        .expect("other user");
+    for n in 1..=2 {
+        server
+            .db
+            .append_audit_log("user", SAM, "USER_LOGOUT", None, &json!({}), T0 + n)
+            .expect("Sam's entry");
+        server
+            .db
+            .append_audit_log("user", ALEX, "USER_LOGOUT", None, &json!({}), T0 + n)
+            .expect("Alex's entry");
+    }
+    let early = server.checkpoint(T0);
+    server.tamper(&format!("UPDATE devices SET unenrolled_at = {T0}"));
+    let deletion = ask(&server.db, SAM, RemovalStarter::Person, T0 + 1).expect("ask");
+    let done = server
+        .db
+        .settle_record_deletion(&deletion.id, &server.keypair, deletion.due_at)
+        .expect("settle");
+    assert_eq!(done, Settled::Deleted);
+    let late = server
+        .db
+        .latest_log_checkpoint()
+        .expect("read")
+        .expect("signed with the deletion");
+
+    // Three events and two entries of Sam, and that Sam asked.
+    for (held, covered) in [(&early, 5), (&late, 6)] {
+        let summary = server.accepted(held);
+        assert_eq!(summary["removed_entries"], 6);
+        assert_eq!(summary["removed_entries_covered_by_checkpoint"], covered);
+        assert_eq!(summary["deletions"][0]["started_by"], "person");
+    }
+
+    server.take_out(&[8]);
+    for held in [&early, &late] {
+        server.refused(held, "entry 8 was removed, and no deletion lists it");
     }
 }
