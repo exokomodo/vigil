@@ -88,6 +88,7 @@ const INPUTS: &[[&str; 4]] = &[
     ["rules-known-sites-file", "known-sites", "file", "off"],
     ["pause-file", "signed_pause_file", "file", "off"],
     ["pause-reason", "pause_reason", "text", "off"],
+    ["release-file", "signed_release_file", "file", "off"],
     ["release-reason", "release_reason", "text", "off"],
     ["user-login-code", "login_code", "text", "one-time-code"],
     ["user-portal-id", "user_id", "text", "off"],

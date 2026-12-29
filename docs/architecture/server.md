@@ -236,7 +236,7 @@ All routes are registered in `build_router` in `api.rs`.
 
 | Group | Routes | Authentication |
 | --- | --- | --- |
-| Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign`, `/operator`, `/invitation`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
+| Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign`, `/release-sign`, `/operator`, `/invitation`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
 | Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles`, `/api/v1/block-choices` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
 | Whether a record was deleted | `/api/v1/deleted-records/{id}` | None, because the session went with the record. The ID is random, and the answer is [a date](#asking-for-a-deletion) |
 | Licences of the lists of sites | `/lists`, `/lists/gpl-3.0.txt`, `/lists/texts/{sha256}`, `/lists/compiled/{sha256}` | None, because devices get these lists without anybody signing in. Nothing about a user. A list that a moderator uploaded is not found there. The original texts and the lists are limited to 30 downloads an hour together for each source address |
@@ -341,7 +341,7 @@ go only to the server's log, without user content. `tests/rejected_input.rs` che
 | Response | What the policy allows |
 | --- | --- |
 | `/`, `/request/{id}`, `/operator`, `/invitation` | Scripts, styles, images, requests and form submissions, all to this server only. No inline script or style |
-| `/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign` | Their own scripts and styles, and no requests or form submissions |
+| `/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign`, `/release-sign` | Their own scripts and styles, and no requests or form submissions |
 | `/lists` | Its style, and nothing else |
 | Everything else | Nothing |
 
@@ -446,6 +446,32 @@ checks it and asks for a confirmation as for a pasted grant.
 `web/src/sign-pause.ts` makes and signs the pause, and is tested against `sign_grant` in `vigil-core` with
 `crates/vigil-server/testdata/pause_kat.json`. `web/src/signing.ts` and `web/src/signing-page.ts` are what the pages for signing
 share.
+
+### Page for signing a release
+
+`/release-sign` signs the [release of a device](./trust-and-keys.md#signing-a-release), so that a key holder needs no terminal.
+The console opens it from **Release a Device**. Each key holder signs on their own, and hands the saved file to the console.
+
+- **The first key holder** writes the reason on the page and signs a new release.
+- **Every other one** saves the waiting release in the console and chooses that file on the page. The page shows its reason,
+  until when it can be signed and how many signatures it has, and adds theirs.
+- **It says what ends before it asks for the key**, and that nobody can take it back. For a device that
+  [only MDM manages](./trust-and-keys.md#devices-that-only-mdm-manages) it says that the device checks nothing: the server counts
+  the signatures, and the protection ends only when an ally has the management profile removed.
+- **The key stays in the browser**, as on the [page for a pause](#page-for-signing-a-pause): the same content security policy,
+  nothing sent or stored, HTTPS only, a new tab without a link to the console's, and a key in the field for the reason is removed.
+- **Whoever runs the server controls the page.** It is the same key that the other pages for signing ask for, so a changed
+  server gets no chance to take it that those pages do not give already. The console still offers the `vigilctl` commands.
+- **The address has IDs only:** those of the device, the person, the key and the waiting release, with the version of the key
+  holders and the number of signatures needed. So the page shows no name. The console shows the same IDs beside the names.
+- **It refuses** a key other than that of the signed-in moderator, a key that signed already, and a file with another device,
+  another release, other key holders, too few signatures, a time that is over, or a text that is not in the canonical form.
+  It cannot check the signatures of the others, or notice every change in the text. The console compares the text with the
+  release that waits before it sends anything, the server checks the new signature, and the device checks all of them.
+- **If something is unknown, the page is not offered**, for example if the device never reported its key holders.
+
+What is signed is what `vigilctl sign-release` signs, with the same three days. `web/src/sign-release.ts` makes it, and is tested
+against `vigil-core` with `crates/vigil-server/testdata/release_sign_kat.json`.
 
 ### Organizations
 
@@ -806,7 +832,7 @@ one of the signing key. The address is not sent with them. For a signed-in moder
 always the caller's own. The page drops it at sign-out. The field for a signature or recovery code takes only
 text of that shape. Anything else is cleared and not sent, because it could be the signing key. The user's sign-in code is marked
 as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
-takes a signing key (`/key-setup`, `/rules-setup`, `/rules-renew` and `/pause-sign` do), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
+takes a signing key (`/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign` and `/release-sign` do), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
 with a random topic that the page makes, shows once and drops at sign-out, or when a request shows that the session has ended. The settings for a Linux computer
 hold an enrollment token. The link that saves them as a file is made in the page, so the server gets no request for it.
 They are hidden at sign-out, when the dashboard finds that the session has ended, and when the

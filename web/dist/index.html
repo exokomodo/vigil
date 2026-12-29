@@ -675,14 +675,23 @@
           </label>
           <p id="release-problem" class="field-note" hidden></p>
           <div id="release-steps" class="form-stack" hidden>
-            <label>Reason
-              <input id="release-reason" name="release_reason" type="text" autocomplete="off" maxlength="200" required />
+            <p class="muted field-note">You sign with a reason. The person's other allies read it before they sign. The person sees that you asked and when, but not the reason, so tell them yourself. Write nothing private.</p>
+            <div class="actions"><a id="release-sign-link" class="btn" target="_blank" rel="noopener" hidden>Open the Page for Signing</a></div>
+            <p id="release-sign-note" class="muted field-note"></p>
+            <label>Signed release that you saved
+              <input id="release-file" name="signed_release_file" type="file" accept=".json,application/json" autocomplete="off" />
             </label>
-            <p class="muted field-note">The person's other allies read it before they sign. The person sees that you asked and when, but not this reason, so tell them yourself. Write nothing private.</p>
-            <div id="release-command"></div>
-            <label>Signed release
-              <textarea id="release-signed" name="signed_release" rows="6" autocomplete="off" spellcheck="false" required></textarea>
-            </label>
+            <details class="details-box">
+              <summary>Or sign with vigilctl on your own computer</summary>
+              <p>Whoever runs this server controls the page for signing, and could change it to keep your key. If you do not trust them, use this command instead.</p>
+              <label>Reason
+                <input id="release-reason" name="release_reason" type="text" autocomplete="off" maxlength="200" />
+              </label>
+              <div id="release-command"></div>
+              <label>Signed release
+                <textarea id="release-signed" name="signed_release" rows="6" autocomplete="off" spellcheck="false"></textarea>
+              </label>
+            </details>
             <div class="actions"><button type="submit" class="btn btn-primary">Ask for This Release</button></div>
           </div>
         </form>

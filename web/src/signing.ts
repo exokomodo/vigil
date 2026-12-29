@@ -8,6 +8,7 @@ import { KEY_PROBLEMS, KeyTextError, decodeSigningKey, publicHalf, sha256, signW
 /** The prefix of each kind of message, so that a signature of one kind is worth nothing for another. */
 export const POLICY_PREFIX = "exokomodo-vigil:policy:v1\n";
 export const GRANT_PREFIX = "exokomodo-vigil:grant:v1\n";
+export const RELEASE_PREFIX = "exokomodo-vigil:release:v1\n";
 
 /** Canonical JSON (RFC 8785). JavaScript already writes numbers and strings, and sorts keys, as that asks for. */
 export function canonicalJson(value: unknown): string {

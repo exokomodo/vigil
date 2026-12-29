@@ -114,7 +114,7 @@ No client has a way to enter a code yet.
 
 - Each moderator sets up **`ntfy`** or email in the console, under **How Alerts Reach You**. Email needs [a mail account on the server](./docs/self-hosting.md#add-the-protected-person-and-an-alert-channel). **Webhook**, **Matrix**, **Signal** and a mail account of the moderator's own go through `PUT /api/v1/mod/alerts/channels`. Alerts fan out automatically to every assigned moderator (`primary`, `backup`, `quorum_cosigner`, `viewer`).
 - Serve RFC 8484 DoH directly from `vigil-server` at `POST`/`GET /dns-query`, with the default profile.
-- Releasing a device takes signatures from at least two of the key holders it pinned at enrollment, and the device checks them itself. Sign with `vigilctl sign-release` and `vigilctl cosign`. See [Release](./docs/architecture/trust-and-keys.md#release).
+- Releasing a device takes signatures from at least two of the key holders it pinned at enrollment, and the device checks them itself. Sign on a page of the console that cannot send the key, or with `vigilctl sign-release` and `vigilctl cosign`. See [Release](./docs/architecture/trust-and-keys.md#release).
 
 ### 5. Daily Accountability Digest, Starter Profiles & macOS Companion
 
