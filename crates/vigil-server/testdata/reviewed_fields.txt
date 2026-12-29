@@ -537,6 +537,8 @@ field AlertMessage.title: String
 field AlertMessage.user_id: String
 field AllyRequest.mood: String
 field AllyRequest.note: String
+field AllyView.display_name: String
+field AllyView.moderator_id: String
 field AnalysisGap.device_id: String
 field AnalysisGap.state: String
 field AndroidEvent.class: String
@@ -657,6 +659,7 @@ field ClockReading.tamper_metadata: Option<serde_json::Value>
 field CloseOrder.comm_b64: String
 field ComparePolicyReq.policy: Value
 field ComparePolicyResp.other_key_device_ids: Vec<String>
+field ComparisonView.difference: Option<String>
 field CompileListsSummary.categories: Vec<String>
 field CompileListsSummary.help_sites_kept_open: Vec<String>
 field CompileListsSummary.out: String
@@ -712,6 +715,7 @@ field DeniedApps.apps: BTreeMap<String, OfApp>
 field DeniedApps.ran_on: Option<(AppId, Process)>
 field DeviceApps.device_id: String
 field DeviceEnroller.device_id: String
+field DeviceExits.device_id: String
 field DeviceHeaders.device_id: String
 field DeviceHeaders.signature: String
 field DeviceHeaders.timestamp: String
@@ -809,6 +813,7 @@ field ExitReceipt.device_id: String
 field ExitReceipt.exit_id: String
 field ExitReceipt.notice_sha256: String
 field ExitReport.exit_id: String
+field ExitView.exit_id: String
 field FetchSummary.categories_without_sites: Vec<String>
 field FetchSummary.out: String
 field FetchSummary.payload_sha256: String
@@ -935,6 +940,7 @@ field KnownSitesNote.payload_sha256: String
 field KnownSitesSummary.helper_hosts_left_out: Vec<String>
 field LearningWeek.lookups: BTreeMap<String, Days>
 field LearningWeek.sites: BTreeMap<String, Days>
+field LeftAlone.way: Option<String>
 field LeftOut.columns: &'static [&'static str]
 field LeftOut.what: &'static str
 field LeftOut.why: &'static str
@@ -1207,6 +1213,9 @@ field RedeemOfflineCodeRequest.code: String
 field RedeemOfflineCodeRequest.device_id: String
 field RedeemOfflineCodeRequest.offline_secret_b64: String
 field RedeemOfflineCodeResponse.tamper_metadata: serde_json::Value
+field RefusedNotice.exit_id: String
+field RefusedNotice.reason: String
+field RefusedNotice.step: String
 field RegisterModeratorReq.display_name: String
 field RegisterModeratorReq.email: String
 field RegisterModeratorReq.password: String
@@ -1246,6 +1255,8 @@ field SafeSearchProvider.domains: Vec<String>
 field SafeSearchProvider.moderate_cname: Option<String>
 field SafeSearchProvider.strict_cname: String
 field SafeSearchTomlFile.providers: BTreeMap<String, SafeSearchProvider>
+field SeenBy.display_name: String
+field SeenBy.moderator_id: String
 field SeenReq.exit_id: String
 field SeenResp.exit_id: String
 field SendCodeReq.address: String

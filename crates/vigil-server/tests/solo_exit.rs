@@ -23,7 +23,10 @@ use vigil_core::{
 };
 use vigil_server::alert_retries::send_again;
 use vigil_server::clock::{ManualServerClock, ServerClock};
-use vigil_server::db::{AlertChannelRecord, Database, NewDevice, PolicyRecord, TamperEventRecord};
+use vigil_server::db::{
+    AlertChannelRecord, Database, DbError, ModeratorViews, NewDevice, PolicyRecord,
+    QuorumRequestRecord, TamperEventRecord,
+};
 use vigil_server::destination::DestinationPolicy;
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::solo_exit::tell_what_is_due;
@@ -42,6 +45,8 @@ const LAPTOP: &str = "dev_laptop";
 const TABLET: &str = "dev_tablet";
 /// Names that a person gave, which no alert may have.
 const WRITTEN: [&str; 3] = ["Samantha", "Rainbow", "Unicorn"];
+
+const EXITS_OF_SAM: &str = "/api/v1/mod/users/usr_sam/solo-exits";
 
 const STARTED: &str = "A person has started to leave Vigil";
 const STILL_RUNNING: &str = "Three days ago a person started to leave Vigil";
@@ -395,6 +400,64 @@ impl Harness {
         }
         let request = request.body(Body::from(body.to_string())).expect("request");
         self.send(request).await.0
+    }
+
+    async fn get(&self, session: Option<&str>, path: &str) -> Answer {
+        let mut request = Request::get(path);
+        if let Some(session) = session {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {session}"));
+        }
+        self.send(request.body(Body::empty()).expect("request"))
+            .await
+    }
+
+    /// What an ally sees of the exits of the laptop, or null if there is nothing to show.
+    async fn seen_by_an_ally(&self) -> Value {
+        let (status, body) = self.get(Some(ALLY), EXITS_OF_SAM).await;
+        assert_eq!(status, StatusCode::OK);
+        for name in WRITTEN {
+            assert!(
+                !body.to_string().contains(name),
+                "the answer has a name that somebody wrote"
+            );
+        }
+        let devices = body["devices"].as_array().expect("devices");
+        assert!(devices.len() <= 1);
+        devices.first().cloned().unwrap_or_default()
+    }
+
+    /// The state of the latest exit, as an ally sees it.
+    async fn state_for_an_ally(&self) -> String {
+        text(&self.seen_by_an_ally().await["exits"][0]["state"])
+    }
+
+    /// How the heartbeats and the notices compare, and the word for the difference.
+    async fn comparison(&self) -> (String, Value) {
+        let comparison = self.seen_by_an_ally().await["comparison"].clone();
+        (
+            text(&comparison["result"]),
+            comparison["difference"].clone(),
+        )
+    }
+
+    /// An exit that the server accepted as finished after the wait. The device still counts as enrolled.
+    async fn finished(&self) -> Exit {
+        let mut exit = self.started().await;
+        self.clock.advance(13 * DAY);
+        self.accepted(&mut exit, ExitStep::LastDay).await;
+        self.clock.advance(DAY);
+        self.accepted(&mut exit, ExitStep::Finished).await;
+        exit
+    }
+
+    /// The category and severity of what the triage list says about the laptop.
+    async fn triage(&self) -> Vec<(String, String)> {
+        let (_, dashboard) = self.get(Some(ALLY), "/api/v1/mod/dashboard").await;
+        let items = dashboard["triage"].as_array().expect("triage");
+        items
+            .iter()
+            .map(|item| (text(&item["category"]), text(&item["severity"])))
+            .collect()
     }
 
     fn events(&self, kind: &str) -> Vec<TamperEventRecord> {
@@ -1142,4 +1205,285 @@ async fn a_policy_that_cannot_be_read_is_told() {
     assert!(heard[0].contains("cannot read the newest rules"));
     let stored = &h.audited("SOLO_EXIT_NOTICE_STORED")[0];
     assert_eq!(stored["policy_difference"], "unreadable");
+}
+
+#[tokio::test]
+async fn only_an_ally_of_the_person_sees_the_exits() {
+    let h = harness().await;
+    h.started().await;
+    let days_viewed = || {
+        let views = h.state.db.list_moderator_views(SAM, h.now());
+        let views: Vec<ModeratorViews> = views.expect("views");
+        views.iter().map(|ally| ally.days_viewed).sum::<u64>()
+    };
+    let (user, operator) = (random(), random());
+    h.state
+        .db
+        .create_user_session(&user, SAM, T0, T0 + DAY)
+        .expect("session");
+    h.state
+        .db
+        .in_transaction(|tx| {
+            tx.insert_operator("opr_1", "operator", &random(), T0)?;
+            tx.insert_operator_session(&operator, "opr_1", T0, T0 + DAY)
+        })
+        .unwrap_or_else(|_: DbError| panic!("operator"));
+
+    let of_kim = "/api/v1/mod/users/usr_kim/solo-exits";
+    for session in [None, Some(user.as_str()), Some(operator.as_str())] {
+        let answer = h.get(session, EXITS_OF_SAM).await;
+        assert_eq!(answer.0, StatusCode::UNAUTHORIZED);
+        assert!(answer.1["devices"].is_null());
+    }
+    for (session, path) in [
+        (STRANGER, EXITS_OF_SAM),
+        (ALLY, of_kim),
+        (ALLY, "/api/v1/mod/users/usr_nobody/solo-exits"),
+    ] {
+        assert_eq!(h.get(Some(session), path).await.0, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(days_viewed(), 0);
+    // Every role gets the notices, so every role may read them. The person sees that they did.
+    for session in [ALLY, VIEWER] {
+        assert_eq!(h.get(Some(session), EXITS_OF_SAM).await.0, StatusCode::OK);
+    }
+    assert_eq!(days_viewed(), 2);
+    h.clock.advance(1_000 * DAY + 1);
+    let expired = h.get(Some(ALLY), EXITS_OF_SAM).await.0;
+    assert_eq!(expired, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn an_ally_sees_how_far_an_exit_is_and_who_has_seen_it() {
+    let h = harness().await;
+    h.beat(None, Vec::new()).await;
+    assert!(h.seen_by_an_ally().await.is_null());
+    let mut exit = h.started().await;
+    let step = |step: &str, at: u64| json!({ "step": step, "received_at": at, "allies_told": 2 });
+    assert_eq!(
+        h.seen_by_an_ally().await,
+        json!({
+            "device_id": LAPTOP,
+            "exits": [{
+                "exit_id": exit.id,
+                "state": "waiting",
+                "wait_secs": WAIT,
+                "ends_at": T0 + WAIT,
+                "refused_at": null,
+                "steps": [step("declared", T0)],
+                "seen_by": [],
+            }],
+            "exits_not_shown": 0,
+            // No heartbeat has come since.
+            "comparison": { "result": "unknown", "difference": null, "without_server_since": null },
+            "refused_notices": [],
+            "refused_notices_not_shown": 0,
+        })
+    );
+    h.clock.advance(HOUR);
+    assert_eq!(h.see(Some(VIEWER), LAPTOP, &exit.id).await, StatusCode::OK);
+    let entry = h.seen_by_an_ally().await;
+    let seen = json!([{ "moderator_id": VIEWER, "display_name": VIEWER, "seen_at": T0 + HOUR }]);
+    assert_eq!(entry["exits"][0]["seen_by"], seen);
+    assert_eq!(entry["exits"][0]["ends_at"], T0 + WAIT);
+
+    // A last day that comes later is still a whole one.
+    h.clock.advance(13 * DAY);
+    let last_day = h.now();
+    h.accepted(&mut exit, ExitStep::LastDay).await;
+    let entry = h.seen_by_an_ally().await;
+    assert_eq!(entry["exits"][0]["state"], "last_day");
+    assert_eq!(entry["exits"][0]["ends_at"], last_day + DAY);
+    let steps = json!([step("declared", T0), step("last_day", last_day)]);
+    assert_eq!(entry["exits"][0]["steps"], steps);
+
+    let (_, body) = h.get(Some(VIEWER), EXITS_OF_SAM).await;
+    let allies = body["allies"].as_array().expect("allies");
+    let mut ids: Vec<_> = allies.iter().map(|a| text(&a["moderator_id"])).collect();
+    ids.sort();
+    assert_eq!(ids, [ALLY, VIEWER]);
+}
+
+#[tokio::test]
+async fn an_exit_that_the_device_is_silent_about_is_unknown() {
+    let h = harness().await;
+    let mut exit = h.started().await;
+    h.clock.advance(13 * DAY + HOUR - 1);
+    assert_eq!(h.state_for_an_ally().await, "waiting");
+    h.clock.advance(1);
+    assert_eq!(h.state_for_an_ally().await, "last_day_not_reported");
+    h.accepted(&mut exit, ExitStep::LastDay).await;
+    h.clock.advance(8 * DAY + HOUR - 1);
+    assert_eq!(h.state_for_an_ally().await, "last_day");
+    h.clock.advance(1);
+    assert_eq!(h.state_for_an_ally().await, "end_not_reported");
+    h.accepted(&mut exit, ExitStep::Lapsed).await;
+    assert_eq!(h.state_for_an_ally().await, "lapsed");
+}
+
+#[tokio::test]
+async fn earlier_exits_stay_visible() {
+    let h = harness().await;
+    let mut first = h.started().await;
+    h.accepted(&mut first, ExitStep::Cancelled).await;
+    assert_eq!(h.state_for_an_ally().await, "cancelled");
+    h.clock.advance(2 * DAY);
+    let second = h.started().await;
+    let entry = h.seen_by_an_ally().await;
+    let states = |entry: &Value| {
+        let exits = entry["exits"].as_array().expect("exits").iter();
+        exits
+            .map(|exit| (text(&exit["exit_id"]), text(&exit["state"])))
+            .collect::<Vec<_>>()
+    };
+    let expected = [(second.id, "waiting"), (first.id, "cancelled")];
+    assert_eq!(states(&entry), expected.map(|(id, s)| (id, s.to_owned())));
+
+    // Twenty are shown in full, and the rest is counted.
+    let h = harness().await;
+    for _ in 0..21 {
+        let mut exit = h.started().await;
+        h.accepted(&mut exit, ExitStep::Cancelled).await;
+        h.clock.advance(2 * DAY);
+    }
+    let entry = h.seen_by_an_ally().await;
+    assert_eq!(states(&entry).len(), 20);
+    assert_eq!(entry["exits_not_shown"], 1);
+}
+
+#[tokio::test]
+async fn an_ally_sees_where_the_device_and_the_server_differ() {
+    let h = harness().await;
+    let mut hidden = Exit::new(LAPTOP);
+    hidden.next(ExitStep::Declared, T0);
+    h.beat(Some(hidden.report(true)), Vec::new()).await;
+    // There is no exit to show, and still the difference.
+    assert_eq!(h.seen_by_an_ally().await["exits"], json!([]));
+    let differs = |word: &str| ("differs".to_owned(), json!(word));
+    assert_eq!(h.comparison().await, differs("no_notice"));
+
+    let h = harness().await;
+    let exit = h.started().await;
+    h.beat(Some(exit.report(false)), Vec::new()).await;
+    assert_eq!(h.comparison().await, ("agrees".to_owned(), Value::Null));
+    h.beat(Some(exit.report(true)), Vec::new()).await;
+    assert_eq!(h.comparison().await, differs("receipt_missing"));
+    let entry = h.seen_by_an_ally().await;
+    assert_eq!(entry["comparison"]["without_server_since"], T0);
+    h.beat(None, Vec::new()).await;
+    assert_eq!(h.comparison().await, differs("not_reported"));
+    let mut report = exit.report(false);
+    report.exit_id = WRITTEN[0].to_owned();
+    h.beat(Some(report), Vec::new()).await;
+    assert_eq!(h.comparison().await, differs("unreadable"));
+}
+
+#[tokio::test]
+async fn a_device_that_somebody_left_alone_is_never_shown_as_an_ordinary_release() {
+    let h = harness().await;
+    let policy = h.publish(1, &Value::Null);
+    h.use_policy(1, &policy).await;
+    let ready = async || {
+        let (_, body) = h.get(Some(ALLY), "/api/v1/mod/readiness").await;
+        body[0]["ready"].clone()
+    };
+    assert_eq!(ready().await, true);
+    h.state
+        .db
+        .create_quorum_request(&QuorumRequestRecord {
+            id: "quorum_1".to_owned(),
+            device_id: LAPTOP.to_owned(),
+            user_id: SAM.to_owned(),
+            action: "unenroll".to_owned(),
+            reason: String::new(),
+            requested_by: ALLY.to_owned(),
+            required_approvals: 2,
+            status: "approved".to_owned(),
+            grant_id: None,
+            created_at: T0,
+            expires_at: T0 + DAY,
+            resolved_at: Some(T0),
+        })
+        .expect("request");
+
+    let exit = h.finished().await;
+    // Protection may have ended before the device says that it has.
+    h.beat(Some(exit.report(false)), Vec::new()).await;
+    assert_eq!(h.state_of_laptop(), ("healthy".to_owned(), false));
+    assert_eq!(ready().await, false);
+    let left_alone = || ("left_alone".to_owned(), "warn".to_owned());
+    assert!(h.triage().await.contains(&left_alone()));
+
+    h.claim_release(&exit).await;
+    assert!(h.state_of_laptop().1);
+    assert_eq!(h.state_for_an_ally().await, "left_after_the_wait");
+    assert_eq!(h.triage().await, [left_alone()]);
+    let left = json!({ "way": "after_the_wait", "refused_at": null });
+    let (_, dashboard) = h.get(Some(ALLY), "/api/v1/mod/dashboard").await;
+    let (_, devices) = h.get(Some(ALLY), "/api/v1/mod/devices").await;
+    let path = format!("/api/v1/mod/devices/{LAPTOP}");
+    let (_, device) = h.get(Some(ALLY), &path).await;
+    assert_eq!(dashboard["devices"][0]["left_alone"], left);
+    assert_eq!(devices[0]["left_alone"], left);
+    assert_eq!(device["left_alone"], left);
+    // The signatures of the key holders are not why its protection ended.
+    let path = format!("/api/v1/mod/users/{SAM}/key-checks");
+    let (_, checks) = h.get(Some(ALLY), &path).await;
+    assert_eq!(checks["requests"][0]["state"], "lapsed");
+}
+
+#[tokio::test]
+async fn leaving_without_the_server_looks_worse_than_waiting() {
+    let h = harness().await;
+    let mut exit = Exit::new(LAPTOP);
+    h.clock.advance(30 * DAY);
+    h.accepted(&mut exit, ExitStep::Declared).await;
+    h.accepted(&mut exit, ExitStep::Finished).await;
+    h.claim_release(&exit).await;
+    assert_eq!(h.state_for_an_ally().await, "left_without_server");
+    let left = ("left_alone".to_owned(), "high".to_owned());
+    assert_eq!(h.triage().await, [left]);
+}
+
+#[tokio::test]
+async fn a_refused_exit_is_shown_as_refused_and_not_as_left() {
+    let h = harness().await;
+    let mut exit = h.started().await;
+    h.clock.advance(DAY);
+    h.step(&mut exit, ExitStep::Finished).await;
+    let mut unknown = Exit::new(LAPTOP);
+    unknown.next(ExitStep::Declared, T0);
+    h.step(&mut unknown, ExitStep::Finished).await;
+    let entry = h.seen_by_an_ally().await;
+    assert_eq!(entry["exits"].as_array().map(Vec::len), Some(1));
+    assert_eq!(entry["exits"][0]["state"], "refused");
+    assert_eq!(entry["exits"][0]["refused_at"], T0 + DAY);
+    let refused = |id: &str, reason: &str| json!({ "exit_id": id, "step": "finished", "reason": reason, "refused_at": T0 + DAY });
+    let newest = &entry["refused_notices"][0];
+    assert_eq!(*newest, refused(&unknown.id, "unknown_exit"));
+    assert_eq!(entry["refused_notices"][1]["exit_id"], exit.id.as_str());
+    let (_, device) = h
+        .get(Some(ALLY), &format!("/api/v1/mod/devices/{LAPTOP}"))
+        .await;
+    assert!(device["left_alone"]["way"].is_null());
+    assert!(
+        !h.triage()
+            .await
+            .iter()
+            .any(|(kind, _)| kind == "left_alone")
+    );
+}
+
+#[tokio::test]
+async fn a_device_that_key_holders_released_during_the_wait_did_not_leave_alone() {
+    let h = harness().await;
+    h.started().await;
+    let now = h.now();
+    h.state
+        .db
+        .set_device_deadman_state(LAPTOP, "unenrolled", Some(now))
+        .expect("release");
+    assert_eq!(h.state_for_an_ally().await, "released");
+    let released = ("unenrolled".to_owned(), "info".to_owned());
+    assert_eq!(h.triage().await, [released]);
 }

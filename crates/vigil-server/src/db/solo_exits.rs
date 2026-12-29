@@ -1,6 +1,9 @@
 //! Exits of people who leave alone: the notices of each device, who has seen them, and what its heartbeats say.
 
+use std::collections::HashMap;
+
 use rusqlite::{OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
 use vigil_core::{ExitStep, SignedExitMessage};
 
 use super::{Database, DbError, WriteTransaction, from_i64, to_i64};
@@ -57,6 +60,52 @@ pub(super) const SCHEMA: &str = "
         refused_notice_sha256  TEXT
     );
 ";
+
+/// How the exits of the device `d` ended, as JSON of [`LeftAlone`], or `NULL`. One that was finished comes first.
+pub(super) const LEFT_ALONE: &str =
+    "(SELECT json_object('way', x.way, 'refused_at', x.refused_at) FROM solo_exits x
+      WHERE x.device_id = d.id AND (x.way IS NOT NULL OR x.refused_at IS NOT NULL)
+      ORDER BY x.way IS NULL, x.rowid DESC LIMIT 1)";
+
+/// Whether the person of the device `d` left alone, which is no release by the key holders.
+pub(super) const HAS_LEFT_ALONE: &str =
+    "EXISTS (SELECT 1 FROM solo_exits x WHERE x.device_id = d.id AND x.way IS NOT NULL)";
+
+/// What became of the exit of a person who left alone, or said so. Such a device is not one that key holders released.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftAlone {
+    /// `after_the_wait` or `without_server`. `None` if the server accepted no finished exit.
+    pub way: Option<String>,
+    /// When the device said that an exit was finished, and the server did not accept that.
+    pub refused_at: Option<u64>,
+}
+
+/// An ally who said that they have seen an exit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct SeenBy {
+    pub(crate) moderator_id: String,
+    pub(crate) display_name: String,
+    pub(crate) seen_at: u64,
+}
+
+/// A notice that the server refused. The step and the reason are fixed words of the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct RefusedNotice {
+    pub(crate) exit_id: String,
+    pub(crate) step: String,
+    pub(crate) reason: String,
+    pub(crate) refused_at: u64,
+}
+
+/// The notices of a device that the server refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RefusedNotices {
+    /// Newest first.
+    pub(crate) latest: Vec<RefusedNotice>,
+    pub(crate) total: u64,
+    /// For each known exit that the device said was finished when it was not, when it first said so.
+    pub(crate) finished: HashMap<String, u64>,
+}
 
 /// A notice that the server has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +260,105 @@ impl WriteTransaction<'_> {
             )
             .optional()?;
         self.with_notices(exit)
+    }
+
+    /// The exits that the device declared last, newest first, and how many there are in all.
+    pub(crate) fn solo_exits_of(
+        &self,
+        device_id: &str,
+        limit: u32,
+    ) -> Result<(Vec<ExitRecord>, u64), DbError> {
+        let exits = self
+            .0
+            .prepare(&format!(
+                "SELECT {EXIT_COLUMNS} FROM solo_exits WHERE device_id = ?1 ORDER BY rowid DESC LIMIT ?2"
+            ))?
+            .query_map(params![device_id, limit], read_exit)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let exits = exits
+            .into_iter()
+            .filter_map(|exit| self.with_notices(Some(exit)).transpose())
+            .collect::<Result<_, _>>()?;
+        let total = self.0.query_row(
+            "SELECT COUNT(*) FROM solo_exits WHERE device_id = ?1",
+            [device_id],
+            |r| r.get(0),
+        )?;
+        Ok((exits, from_i64(total)))
+    }
+
+    /// The allies who said that they have seen the exit, also those who are no longer assigned.
+    pub(crate) fn exit_seen_by(&self, exit_id: &str) -> Result<Vec<SeenBy>, DbError> {
+        self.0
+            .prepare(
+                "SELECT s.moderator_id, m.display_name, s.seen_at
+                   FROM solo_exit_seen s JOIN moderators m ON m.id = s.moderator_id
+                  WHERE s.exit_id = ?1 ORDER BY s.seen_at, s.moderator_id",
+            )?
+            .query_map([exit_id], |r| {
+                Ok(SeenBy {
+                    moderator_id: r.get(0)?,
+                    display_name: r.get(1)?,
+                    seen_at: from_i64(r.get(2)?),
+                })
+            })?
+            .collect::<Result<_, _>>()
+            .map_err(DbError::from)
+    }
+
+    /// The notices of the device that the server refused, with the `limit` latest ones in full.
+    pub(crate) fn refused_exit_notices(
+        &self,
+        device_id: &str,
+        limit: u32,
+    ) -> Result<RefusedNotices, DbError> {
+        // The audit log has no index for this, so it is only read if there is something to find.
+        let any: bool = self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM solo_exit_reports
+                             WHERE device_id = ?1 AND refused_notice_sha256 IS NOT NULL)",
+            [device_id],
+            |r| r.get(0),
+        )?;
+        if !any {
+            return Ok(RefusedNotices::default());
+        }
+        let latest = self
+            .0
+            .prepare(
+                "SELECT details_json ->> 'exit_id', details_json ->> 'step', details_json ->> 'reason', created_at
+                   FROM audit_log WHERE action = 'SOLO_EXIT_NOTICE_REFUSED' AND target_id = ?1
+                  ORDER BY id DESC LIMIT ?2",
+            )?
+            .query_map(params![device_id, limit], |r| {
+                Ok(RefusedNotice {
+                    exit_id: r.get(0)?,
+                    step: r.get(1)?,
+                    reason: r.get(2)?,
+                    refused_at: from_i64(r.get(3)?),
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        let total = self.0.query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'SOLO_EXIT_NOTICE_REFUSED' AND target_id = ?1",
+            [device_id],
+            |r| r.get(0),
+        )?;
+        let finished = self
+            .0
+            .prepare(
+                "SELECT x.exit_id, MIN(a.created_at)
+                   FROM audit_log a JOIN solo_exits x ON x.exit_id = a.details_json ->> 'exit_id'
+                  WHERE a.action = 'SOLO_EXIT_NOTICE_REFUSED' AND a.target_id = ?1 AND x.device_id = ?1
+                    AND a.details_json ->> 'step' = 'finished'
+                  GROUP BY x.exit_id",
+            )?
+            .query_map([device_id], |r| Ok((r.get(0)?, from_i64(r.get(1)?))))?
+            .collect::<Result<_, _>>()?;
+        Ok(RefusedNotices {
+            latest,
+            total: from_i64(total),
+            finished,
+        })
     }
 
     /// The last step of each exit that the device declared since `since`, oldest first.

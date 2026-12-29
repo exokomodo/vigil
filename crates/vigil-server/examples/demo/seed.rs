@@ -182,6 +182,7 @@ async fn seed_healthy_device(moderator: &Moderator, user_id: &str) -> Result<()>
     let mut device = enroll_and_beat(moderator, user_id, "Work laptop", "linux", tier).await?;
     device.usage = Some(time_in_apps(unix_now())?);
     device.heartbeat(HealthFlags::healthy(), Vec::new()).await?;
+    device.start_leaving().await?;
     device.sync_release(&key_holders(true)?).await?;
     device
         .report(&[

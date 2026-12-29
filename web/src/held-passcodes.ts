@@ -5,14 +5,13 @@
 import { button, textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { createPasscode, type PasscodeKind } from "./passcode.js";
-import { isoTime, localDay, timeTitle } from "./readable.js";
+import { hasLeftAlone, isoTime, type ExitDevice, localDay, timeTitle } from "./readable.js";
 
-interface DeviceItem {
+interface DeviceItem extends ExitDevice {
   id: string;
   user_id: string;
   name: string;
   platform: string;
-  deadman_state: string;
 }
 
 interface UserItem {
@@ -294,7 +293,8 @@ export function setupHeldPasscodes({ request, setStatus }: HeldPasscodesConsole)
     );
     const notes: string[] = [];
     if (device?.deadman_state === "unenrolled") {
-      notes.push("This device was released. Remove the passcode from it, then remove this record.");
+      const ended = hasLeftAlone(device) ? "Somebody left Vigil alone on this device." : "This device was released.";
+      notes.push(`${ended} Remove the passcode from it, then remove this record.`);
     }
     if (!held.holder_may_act) {
       notes.push(

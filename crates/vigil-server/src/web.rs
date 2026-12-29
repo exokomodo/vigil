@@ -84,6 +84,7 @@ const REQUEST_DETAILS_JS: &str = include_str!("../../../web/dist/request-details
 const SERVER_REQUEST_JS: &str = include_str!("../../../web/dist/server-request.js");
 const GRANT_PICKUP_JS: &str = include_str!("../../../web/dist/grant-pickup.js");
 const RUNNING_PAUSES_JS: &str = include_str!("../../../web/dist/running-pauses.js");
+const SOLO_EXITS_JS: &str = include_str!("../../../web/dist/solo-exits.js");
 const ELEMENTS_JS: &str = include_str!("../../../web/dist/elements.js");
 const FAVICON_SVG: &str = include_str!("../../../web/dist/favicon.svg");
 const FINDINGS_JS: &str = include_str!("../../../web/dist/findings.js");
@@ -700,6 +701,11 @@ pub async fn grant_pickup_js() -> Response {
 /// Serve the module that says on a device that a pause or a travel window runs.
 pub async fn running_pauses_js() -> Response {
     script(RUNNING_PAUSES_JS)
+}
+
+/// Serve the module that shows who is leaving alone.
+pub async fn solo_exits_js() -> Response {
+    script(SOLO_EXITS_JS)
 }
 
 /// Serve the module that creates elements from plain text.

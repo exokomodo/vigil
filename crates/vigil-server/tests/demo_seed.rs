@@ -244,6 +244,12 @@ async fn seeded_server_shows_every_state_in_the_console() {
         .expect("offline action");
     assert_eq!(metadata["action_code"], action.code());
 
+    let path = format!("/api/v1/mod/users/{}/solo-exits", seeded.user_id);
+    let leaving = server.get(&path, &token).await;
+    assert_eq!(leaving["devices"].as_array().map(Vec::len), Some(1));
+    assert_eq!(leaving["devices"][0]["exits"][0]["state"], "waiting");
+    assert_eq!(leaving["devices"][0]["comparison"]["result"], "agrees");
+
     let login_code = json!({ "login_code": seeded.login_code });
     let session = server.sign_in("/api/v1/user/login", login_code).await;
     let path = format!("/api/v1/user/{}/summary", seeded.user_id);

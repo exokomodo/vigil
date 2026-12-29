@@ -2,7 +2,7 @@
 // each state has its own words, and what the server did not say is unknown and never "not paused".
 
 import { type PickupReader, type PickupTimes, pickup } from "./grant-pickup.js";
-import { escapeHtml, timeHtml } from "./readable.js";
+import { escapeHtml, type ExitDevice, timeHtml } from "./readable.js";
 
 export interface GivenPause {
   by_name: string;
@@ -28,10 +28,9 @@ export interface RunningPauses {
   unreadable_device_ids: string[];
 }
 
-export interface PausedDevice {
+export interface PausedDevice extends ExitDevice {
   id: string;
   platform: string;
-  deadman_state: string;
   last_heartbeat_at: number | null;
 }
 

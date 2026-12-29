@@ -94,7 +94,9 @@ fn readiness_of(
     Ok(DeviceReadiness {
         ready: policy == PolicyReadiness::Active
             && dns_answering == Some(true)
-            && device.deadman_state == "healthy",
+            && device.deadman_state == "healthy"
+            // The device may go on reporting for a moment after its protection ended.
+            && device.left_alone.as_ref().is_none_or(|left| left.way.is_none()),
         device_id: device.id,
         heartbeat_received,
         policy,
