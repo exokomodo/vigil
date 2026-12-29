@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -192,6 +192,14 @@ fn harness() -> Harness {
         .expect("organization");
     let ours = add_side(&db, DEFAULT_ORGANIZATION, "mod_ours");
     let theirs = add_side(&db, OTHER_ORGANIZATION, "mod_theirs");
+    let conn = Connection::open(&path).expect("open directly");
+    for side in [&ours, &theirs] {
+        conn.execute(
+            "INSERT INTO solo_exits (exit_id, device_id, wait_secs, declared_at) VALUES (?1, ?2, 0, ?3)",
+            params![id_of(side, "ext"), id_of(side, "dev"), T0.cast_signed()],
+        )
+        .expect("exit");
+    }
     let clock = Arc::new(ManualServerClock::new(T0));
     let state = Arc::new(AppState::with_components(
         db,
@@ -352,6 +360,10 @@ fn routes_with_ids() -> Vec<(Method, &'static str, Value)> {
             json!({ "new_device_id": "{dev}" }),
         ),
         ("mod/devices/{dev}/name", json!({ "name": "renamed" })),
+        (
+            "mod/devices/{dev}/solo-exit/seen",
+            json!({ "exit_id": "{ext}" }),
+        ),
         ("mod/devices/{dev}/unenroll-quorum", cosigned.clone()),
         ("mod/devices/{dev}/key-holders", cosigned.clone()),
         ("mod/quorum/{qrm}/approve", cosigned),
@@ -399,8 +411,8 @@ fn routes_with_ids() -> Vec<(Method, &'static str, Value)> {
     routes
 }
 
-const KINDS: [&str; 9] = [
-    "user", "pol", "dev", "req", "qrm", "udid", "sug", "chn", "hld",
+const KINDS: [&str; 10] = [
+    "user", "pol", "dev", "req", "qrm", "udid", "sug", "chn", "hld", "ext",
 ];
 
 fn fill_in(text: &str, id: impl Fn(&str) -> String) -> String {

@@ -381,6 +381,8 @@ pub enum TamperEventKind {
     ClosedSetupReported,
     /// The protection tier of a device is lower than in its last report, so its protection is easier to remove.
     ProtectionTierLowered,
+    /// What a device says about [leaving alone](crate::solo_exit) does not match the notices that the server has.
+    ExitNoticeMismatch,
 }
 
 impl TamperEventKind {
@@ -423,6 +425,7 @@ impl TamperEventKind {
             Self::JournalChainBroken => "JOURNAL_CHAIN_BROKEN",
             Self::ClosedSetupReported => "CLOSED_SETUP_REPORTED",
             Self::ProtectionTierLowered => "PROTECTION_TIER_LOWERED",
+            Self::ExitNoticeMismatch => "EXIT_NOTICE_MISMATCH",
         }
     }
 
@@ -469,7 +472,7 @@ impl TamperEventKind {
             Self::GatewayWitnessMissing | Self::JournalChainBroken => {
                 (false, TelemetrySeverity::HighTamper)
             }
-            Self::ClosedSetupReported | Self::ProtectionTierLowered => {
+            Self::ClosedSetupReported | Self::ProtectionTierLowered | Self::ExitNoticeMismatch => {
                 (false, TelemetrySeverity::Warn)
             }
             Self::CriticalDeadman => (false, TelemetrySeverity::CriticalDeadman),
@@ -1101,6 +1104,7 @@ mod tests {
             TamperEventKind::JournalChainBroken,
             TamperEventKind::ClosedSetupReported,
             TamperEventKind::ProtectionTierLowered,
+            TamperEventKind::ExitNoticeMismatch,
         ] {
             assert!(!kind.report_rule().device_may_report);
         }

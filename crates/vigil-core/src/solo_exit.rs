@@ -173,6 +173,60 @@ pub struct SignedExitMessage {
     pub signature_ed25519: String,
 }
 
+/// What every heartbeat says about the latest exit of the device, so that the server can compare it with the notices that
+/// it has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitReport {
+    /// [`ExitNotice::exit_id`]. Read it only if [`Self::is_well_formed`].
+    pub exit_id: String,
+    /// The step in the latest notice, sent or not.
+    pub last_step: ExitStep,
+    /// Whether the device has no receipt for that notice.
+    pub receipt_missing: bool,
+}
+
+impl ExitReport {
+    /// Whether the ID has the form of an exit ID, and so holds no text that somebody wrote.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        is_exit_id(&self.exit_id)
+    }
+}
+
+impl ExitStep {
+    /// The name in messages.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Declared => "declared",
+            Self::LastDay => "last_day",
+            Self::Finished => "finished",
+            Self::Cancelled => "cancelled",
+            Self::Lapsed => "lapsed",
+        }
+    }
+
+    /// The step with this name.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        [
+            Self::Declared,
+            Self::LastDay,
+            Self::Finished,
+            Self::Cancelled,
+            Self::Lapsed,
+        ]
+        .into_iter()
+        .find(|step| step.as_str() == text)
+    }
+
+    /// Whether the exit goes on after this step.
+    #[must_use]
+    pub const fn is_running(self) -> bool {
+        matches!(self, Self::Declared | Self::LastDay)
+    }
+}
+
 impl ExitNotice {
     /// Lowercase hexadecimal SHA-256 of the canonical notice, without its signature.
     ///
@@ -351,12 +405,16 @@ fn verify<T: DeserializeOwned + Serialize>(
 }
 
 fn check_ids(exit_id: &str, device_id: &str) -> Result<(), SoloExitError> {
-    let random = exit_id.strip_prefix(EXIT_ID_PREFIX);
-    if !random.is_some_and(|random| is_lower_hex(random, 32)) {
+    if !is_exit_id(exit_id) {
         return Err(SoloExitError::InvalidMessage("the exit ID is malformed"));
     }
     validate_device_id(device_id)
         .map_err(|_| SoloExitError::InvalidMessage("the device ID is malformed"))
+}
+
+fn is_exit_id(text: &str) -> bool {
+    text.strip_prefix(EXIT_ID_PREFIX)
+        .is_some_and(|random| is_lower_hex(random, 32))
 }
 
 fn is_lower_hex(text: &str, len: usize) -> bool {
@@ -393,6 +451,21 @@ mod tests {
             received_at: 1_797_532_805,
             allies_told: 2,
         }
+    }
+
+    #[test]
+    fn the_name_of_a_step_is_the_one_in_messages() {
+        for step in [
+            ExitStep::Declared,
+            ExitStep::LastDay,
+            ExitStep::Finished,
+            ExitStep::Cancelled,
+            ExitStep::Lapsed,
+        ] {
+            assert_eq!(serde_json::json!(step), step.as_str());
+            assert_eq!(ExitStep::parse(step.as_str()), Some(step));
+        }
+        assert_eq!(ExitStep::parse("started"), None);
     }
 
     #[test]

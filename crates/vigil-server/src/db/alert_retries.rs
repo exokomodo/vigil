@@ -5,6 +5,7 @@ use vigil_core::{TamperEventKind, TelemetrySeverity};
 
 use super::{Database, DbError, WriteTransaction, channel_takes, from_i64, to_i64};
 use crate::notify::{ABOUT_NOTHING, AlertKind, AlertMessage, NoticeKind, SEVERAL_DEVICES};
+use crate::solo_exit_alerts::EXIT_KINDS;
 
 /// Longest wait between two attempts, also if the destination asks for a longer one.
 pub const LONGEST_RETRY_WAIT_SECS: u64 = 3_600;
@@ -178,9 +179,9 @@ impl WriteTransaction<'_> {
 
 impl Database {
     /// Record that `channel_id` is about to get `alert` for the first time, and return the row. An earlier
-    /// alert about the same silence of a device is replaced. For a request to get in touch, a new device and a
-    /// hold, the row is there already, from [`Self::insert_asked_check_in`], [`Self::log_enrollment`] and
-    /// [`WriteTransaction::mark_hold_told`].
+    /// alert about the same silence of a device is replaced. For a request to get in touch, a new device, a
+    /// hold and an exit, the row is there already, from [`Self::insert_asked_check_in`], [`Self::log_enrollment`],
+    /// [`WriteTransaction::mark_hold_told`] and `WriteTransaction::queue_for_every_ally`.
     ///
     /// # Errors
     ///
@@ -206,7 +207,7 @@ impl Database {
                     params![channel_id, alert.user_id, kind, SEVERAL_DEVICES, alert.device_id],
                 )?;
             }
-            if STORED_BEFORE.contains(&alert.kind)
+            if (STORED_BEFORE.contains(&alert.kind) || EXIT_KINDS.contains(&alert.kind))
                 && let Some(id) = tx.stored_alert_retry(channel_id, alert)?
             {
                 return Ok(id);

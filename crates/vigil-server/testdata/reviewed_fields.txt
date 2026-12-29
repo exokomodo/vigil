@@ -377,6 +377,34 @@ column set_up_again_marks.id INTEGER clear
 column set_up_again_marks.marked_at INTEGER clear
 column set_up_again_marks.marked_by TEXT clear
 column set_up_again_marks.new_device_id TEXT clear
+column solo_exit_notices.allies_told INTEGER clear
+column solo_exit_notices.exit_id TEXT clear
+column solo_exit_notices.id INTEGER clear
+column solo_exit_notices.notice_sha256 TEXT clear
+column solo_exit_notices.payload_jcs TEXT clear
+column solo_exit_notices.received_at INTEGER clear
+column solo_exit_notices.signature_b64 TEXT clear
+column solo_exit_notices.step TEXT clear
+column solo_exit_reports.device_id TEXT clear
+column solo_exit_reports.difference TEXT clear
+column solo_exit_reports.exit_id TEXT clear
+column solo_exit_reports.last_step TEXT clear
+column solo_exit_reports.least_wait_secs INTEGER clear
+column solo_exit_reports.refused_notice_sha256 TEXT clear
+column solo_exit_reports.told_at INTEGER clear
+column solo_exit_reports.without_server_since INTEGER clear
+column solo_exit_seen.exit_id TEXT clear
+column solo_exit_seen.moderator_id TEXT clear
+column solo_exit_seen.seen_at INTEGER clear
+column solo_exits.declared_at INTEGER clear
+column solo_exits.device_id TEXT clear
+column solo_exits.exit_id TEXT clear
+column solo_exits.half_time_told_at INTEGER clear
+column solo_exits.overdue_told_at INTEGER clear
+column solo_exits.refused_at INTEGER clear
+column solo_exits.repeated_at INTEGER clear
+column solo_exits.wait_secs INTEGER clear
+column solo_exits.way TEXT clear
 column tamper_events.chain_number INTEGER clear
 column tamper_events.device_id TEXT clear
 column tamper_events.entry_hash TEXT clear
@@ -762,6 +790,7 @@ field ExitNotice.previous_sha256: Option<String>
 field ExitReceipt.device_id: String
 field ExitReceipt.exit_id: String
 field ExitReceipt.notice_sha256: String
+field ExitReport.exit_id: String
 field FetchSummary.categories_without_sites: Vec<String>
 field FetchSummary.out: String
 field FetchSummary.payload_sha256: String
@@ -1196,6 +1225,8 @@ field SafeSearchProvider.domains: Vec<String>
 field SafeSearchProvider.moderate_cname: Option<String>
 field SafeSearchProvider.strict_cname: String
 field SafeSearchTomlFile.providers: BTreeMap<String, SafeSearchProvider>
+field SeenReq.exit_id: String
+field SeenResp.exit_id: String
 field SendCodeReq.address: String
 field ServerEmailConfig.to: String
 field ServerStatusResp.version: &'static str

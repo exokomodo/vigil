@@ -70,6 +70,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `cross_check.rs`, `db/cross_check.rs` | [Cross-checks](#cross-checks) of a device's signals, and the findings they store |
 | `pauses.rs`, `db/pauses.rs` | [How long](#pauses-and-travel-windows) grants and offline codes applied, for the digest and the gaps, and [which run now](#what-runs-on-a-device) |
 | `notify.rs` | Alert channels and delivery |
+| `solo_exit.rs`, `solo_exit_alerts.rs`, `db/solo_exits.rs` | [Leaving alone](#leaving-alone): notices, receipts, and what the allies are told |
 | `alert_retries.rs`, `db/alert_retries.rs` | [Alerts that are sent again](#alerts-that-are-sent-again) |
 | `alert_groups.rs`, `db/alert_groups.rs` | [Counts of repeated alerts](#repeated-alerts), and the messages that say how many there were |
 | `backups.rs`, `db/backup_watch.rs` | [Age of the last backup](#age-of-the-last-backup), and the messages [when backups stop](#when-backups-stop) |
@@ -164,6 +165,9 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `quorum_approvals` | The signatures for those requests |
 | `device_release_holders` | The [release key holders](./trust-and-keys.md#who-can-release-a-device) that each device last reported |
 | `device_release_handovers` | The release that each device was last handed, and when, until its next heartbeat. A [late report](./trust-and-keys.md#what-the-server-records) is checked against it |
+| `solo_exits`, `solo_exit_notices` | [Exits](#leaving-alone) that a device declared, and each notice as the device signed it, with when it arrived and how many allies it was put out to |
+| `solo_exit_seen` | Which ally said when that they have seen an exit |
+| `solo_exit_reports` | What the last heartbeat of a device said about an exit, how that differs from the notices, and when the allies were told |
 | `check_ins` | Notes and moods posted by the user or a moderator |
 | `check_in_asks` | For a check-in that [asks an ally to get in touch](./protocol.md#asking-an-ally-to-get-in-touch): the device, and when the button was pressed |
 | `block_suggestions` | [What a user asks to have blocked](#suggesting-what-to-block): the choice, a note, and the answer with its reason |
@@ -225,7 +229,7 @@ All routes are registered in `build_router` in `api.rs`.
 | Sites that the user's rules leave out of content analysis | `/api/v1/user/{user_id}/excluded-sites` | User session. Not a device request, because a device has the policy. See [Sites left out of content analysis](#sites-left-out-of-content-analysis) |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token, in the body. [Limited per source address](#device-and-enrollment-limits) |
-| Device | `/api/v1/heartbeat`, `/events`, `/journal`, `/policy/latest`, `/grants/active`, `/release/sync`, `/access-requests`, `/category-lists/{sha256}` | Signed device request. [Limited per device](#device-and-enrollment-limits) |
+| Device | `/api/v1/heartbeat`, `/events`, `/journal`, `/policy/latest`, `/grants/active`, `/release/sync`, `/access-requests`, `/solo-exit`, `/category-lists/{sha256}` | Signed device request. [Limited per device](#device-and-enrollment-limits) |
 
 Device routes other than enrollment also have aliases under `/api/v1/device/`. The names match, except
 that `/access-requests` becomes `/device/requests`.
@@ -805,7 +809,7 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 
 | Assignment | Routes |
 | --- | --- |
-| Any role, including `viewer` | Read [one access request](#the-page-for-one-request), the digest, usage, the week of time use, gaps, check-ins, suggestions of what to block, who holds passcodes, [who else is assigned](#who-is-there-for-a-user), [whether protection works](#whether-protection-works), when each key was last proven, a device and its release key holders, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
+| Any role, including `viewer` | Read [one access request](#the-page-for-one-request), the digest, usage, the week of time use, gaps, check-ins, suggestions of what to block, who holds passcodes, [who else is assigned](#who-is-there-for-a-user), [whether protection works](#whether-protection-works), when each key was last proven, a device and its release key holders, and an MDM device with its command queue. Say that they [have seen an exit](#what-the-allies-are-told). The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
 | `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, upload [category lists](#category-lists), issue grants, open and sign [releases and changes of the key holders](./trust-and-keys.md#release), resolve access requests, generate offline codes, post check-ins, answer suggestions of what to block, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
 | None | None of the above. A route for one user or device returns 403, the one for a single access request 404, and the lists leave that user out |
 
@@ -1431,7 +1435,7 @@ One refused event does not affect the others or the heartbeat:
 | Report | Stored as | Audit entry |
 | --- | --- | --- |
 | A kind that only the server records | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, with the reported kind in its metadata | `EVENT_KIND_REJECTED` |
-| `CLEAN_UNENROLL` without a release that [supports it](./trust-and-keys.md#what-the-server-records) | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` | `CLEAN_UNENROLL_REJECTED` |
+| `CLEAN_UNENROLL` without a release that [supports it](./trust-and-keys.md#what-the-server-records) or a [finished exit](#a-finished-exit) | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` | `CLEAN_UNENROLL_REJECTED` |
 | A kind that this server does not know | The kind as received, at `HIGH_TAMPER` or above, with `unknown_kind: true` and what was reported in its metadata | None |
 | An ID that the device already used for a different event | Its own kind, at `WARN` or above, under an ID from the server | `EVENT_ID_CONFLICT` |
 | An exact repeat of an earlier event | Nothing new, and no second alert | None |
@@ -1565,6 +1569,103 @@ What an ally can still find out:
 
 What is not covered: the kept rows have no page, a backup made before a hold does not have it, and backups
 [run out](../self-hosting.md#keep-everything-for-a-court-case). Signing out and changing a role delete sessions at once, also during a hold.
+
+## Leaving alone
+
+`solo_exit.rs` takes the [notices](./protocol.md#leaving-alone) of a device whose person leaves alone. **No client sends them
+yet, and no page shows them** ([#29](https://github.com/exokomodo/vigil/issues/29)). The device counts the wait. The server
+cannot start, confirm or cancel an exit, and neither can an ally. It decides what its own record calls a proper exit.
+
+For a new notice, the server stores the notice, an audit entry (`SOLO_EXIT_NOTICE_STORED`) and a row for each alert in one
+transaction. Only then does it sign the receipt. `allies_told` is the number of allies with a channel that is switched on.
+
+### Which notices are refused
+
+The signature, the device and the form are checked first. After that, a notice that does not follow from what the server
+has is a 409 with one of these words:
+
+| Word | Meaning |
+| --- | --- |
+| `unknown_exit` | The server has no notice of this exit |
+| `older_notice` | It has a later one than this, or than the one that this continues from. A copy of an older state of the device does this |
+| `exit_ended` | The exit was cancelled, has lapsed or is finished |
+| `another_exit` | Another exit of the device runs or was finished, or the ID belongs to another device |
+| `declared_recently` | The last declaration arrived less than 24 hours ago |
+| `wait_too_short`, `wait_changed` | The wait is shorter than [every policy allows](#which-wait-is-long-enough) that the device can have, or not the declared one |
+| `broken_chain` | It does not name the notice before it, or a step is left out |
+| `too_early` | `last_day` more than 24 hours before the end, or `finished` before the end, by the server's clock |
+| `too_late` | The time to confirm was over, and the device was heard from after that |
+| `refused_before` | The device said earlier that this exit was finished, when it could not be |
+
+Each refused notice gets one `SOLO_EXIT_NOTICE_REFUSED` in the audit log, one event and one alert, however often it is sent.
+The event is an `EXIT_NOTICE_MISMATCH` at `WARN`. For `declared_recently` there is only the audit entry, because a device that
+was offline can do that honestly. If it goes on with that exit, its heartbeats show it.
+
+### Which wait is long enough
+
+The device counts [the days in the policy](./protocol.md#wait-before-leaving-alone) that it has, which may not be the newest. So
+a declaration is held against the policies that the device can have had:
+
+- **The one that it last reported,** by version and digest in the last accepted heartbeat. Version 0 there means no policy, so 14 days.
+- **Every newer one published for it,** because it may have fetched one since. The shortest wait among all of these is enough.
+- **Only the newest,** if the device never sent a heartbeat, or the server does not have or cannot read the policy that it reported.
+
+A device that named the exit in a heartbeat before the notice arrived is also held to what was enough at that time, because the
+wait is fixed when it is declared.
+
+If the newest policy asks for more days than the declaration has, or cannot be read, the declaration is accepted. The alert
+`SOLO_EXIT_STARTED` then says so, and so does `SOLO_EXIT_NOTICE_STORED` with `policy_difference` (`asks_for_more` or `unreadable`) and
+`policy_wait_secs`. A policy that is published during the wait changes nothing.
+
+### A finished exit
+
+`finished` is accepted in one of two ways, by what the server itself saw:
+
+- **`after_the_wait`:** `last_day` was accepted, the declared wait has passed since the declaration arrived, and 24 hours have
+  passed since `last_day` arrived. The device was not heard from later than 7 days and an hour after that.
+- **`without_server`:** the server had no heartbeat for 30 days, or the heartbeats said for 30 days that the same receipt was
+  missing. If this holds, the record says so even if the wait has passed.
+
+Anything else is an attempt to remove Vigil: an `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, the state `tamper_suspected` and the alert
+`SOLO_EXIT_REFUSED`. **The device stays enrolled,** and the dead-man's switch stays armed. An exit that was finished too early
+or too late does not count later either.
+
+The device is released when its `CLEAN_UNENROLL` arrives and the latest exit in the server's record is finished. The event is
+stored with the server's own words about the way, at `INFO`, or at `WARN` for `without_server`. A device that never sends it
+goes missing like any other.
+
+### Comparison with the heartbeats
+
+Every accepted heartbeat is compared with the notices. A difference is an `EXIT_NOTICE_MISMATCH` at `WARN` and an alert, at once
+and again every 3 days while it stands. A device cannot send this event itself.
+
+| Difference | Meaning |
+| --- | --- |
+| `no_notice` | The device speaks of an exit that the server has no notice of |
+| `older_exit` | It speaks of an earlier exit than the latest |
+| `another_step` | Both know the exit, but not the same last step |
+| `receipt_missing` | The device has no receipt for its last notice |
+| `not_reported` | An exit runs, and the heartbeat does not mention it |
+| `unreadable` | The ID is not one. It is not stored |
+
+### What the allies are told
+
+These alerts go to every ally in any role, on every channel that is switched on, and are
+[sent again](#alerts-that-are-sent-again) if a channel does not take them. They have IDs and times in UTC, and no names.
+
+| Alert | When |
+| --- | --- |
+| `SOLO_EXIT_STARTED` | The declaration arrived. Says how often that happened in 30 days, what became of the earlier ones, and if the newest policy asks for a longer wait |
+| `SOLO_EXIT_STILL_RUNNING` | Once, 3 days later, if no ally said that they have seen it |
+| `SOLO_EXIT_HALF_TIME` | Half of the wait has passed by the server's clock, also if the device is silent |
+| `SOLO_EXIT_LAST_DAY` | `last_day` arrived |
+| `SOLO_EXIT_NOT_REPORTED` | `last_day` is later than the device's grace |
+| `SOLO_EXIT_CANCELLED`, `SOLO_EXIT_LAPSED` | The notice of that arrived. Protection goes on |
+| `SOLO_EXIT_FINISHED`, `SOLO_EXIT_WITHOUT_SERVER` | `finished` was accepted |
+| `SOLO_EXIT_REFUSED` | `finished` was not accepted. The only one at `HIGH_TAMPER`, the others are `WARN` |
+
+`POST /api/v1/mod/devices/{id}/solo-exit/seen` with an `exit_id` records that an ally has seen the exit (`SOLO_EXIT_SEEN`). Every
+role may do it, because every role gets the alerts. It changes nothing about the wait.
 
 ## Dead-man's switch
 
@@ -1817,7 +1918,8 @@ Each sweep reads the last 48 hours of signals, or the number of hours that the r
 ## Alerts
 
 `AlertDispatcher::dispatch_for_user` in `notify.rs` sends an alert to every enabled channel of every
-moderator assigned to the user, in any role, if the alert meets the channel's `min_severity`.
+moderator assigned to the user, in any role, if the alert meets the channel's `min_severity`. Alerts about
+[leaving alone](#leaving-alone) go to every enabled channel, whatever its `min_severity` is.
 
 | Channel | Delivery | `config`, with optional fields in brackets |
 | --- | --- | --- |
@@ -1899,11 +2001,11 @@ which moderator ID. No other alert has a link. An alert never carries a name, an
 the reason and scope of an access request and the note and mood of a check-in. The [weekly time-use digest](#weekly-time-use-digest) is the
 one exception. Its body holds the whole summary: hours by category, unusual days, limits, silent periods, pauses and
 findings with their evidence. A moderator asks for it by setting a channel to `INFO`. The body of an alert about new rules, a new
-device, devices to check or a device marked as set up again also has what its `metadata` says.
+device, devices to check, a device marked as set up again or leaving alone also has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `ASKED_TO_GET_IN_TOUCH`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `MODERATOR_SIGN_IN_CHANGED`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `MODERATOR_SIGN_IN_CHANGED`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, the ten that begin with [`SOLO_EXIT_`](#what-the-allies-are-told), `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console. The same goes for
 `KEY_CHECK_DUE`, which only the holder of the key gets, for `WEEKLY_REVIEW_MISSED`, which only the moderator who missed the week gets, and for the two [about backups](#when-backups-stop).
@@ -1917,6 +2019,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Several missing devices that are marked as set up again | `devices`: for each its `device_id`, `elapsed_sec` and `set_up_again` as above. Its body names each |
 | [Hold](#holds) set, renewed or ending soon | `days_left`, null if it has no end date |
 | Device marked as set up again | `moderator_id`, `new_device_id` |
+| [Leaving alone](#what-the-allies-are-told) | `ends_at_the_earliest` in UTC, `declared_in_30_days`, `policy_days`, `days_left`, `waited_days` or `difference`, whichever the kind has |
 | Moderator sign-in | `moderator_id`, `change`, `changed_at` |
 | Sequence problem | `incoming_seq`, `last_heartbeat_seq` |
 | Release that was [reported late](./trust-and-keys.md#what-the-server-records) | `reported_late`, `handed_over_at` |
@@ -1985,7 +2088,8 @@ Each delivery runs in a background task. The request or sweep that raised the al
 - a release or a change of key holders that was asked for, a signed release, and changed key holders,
 - new rules that loosen something, or may do so,
 - a request to get in touch, and a new device,
-- a [changed sign-in](#who-is-told) of a moderator.
+- a [changed sign-in](#who-is-told) of a moderator,
+- everything about [leaving alone](#what-the-allies-are-told).
 
 Messages [about backups](#when-backups-stop) and [reminders of key check-ups](./trust-and-keys.md#reminders-of-a-check-up) or of [missed reviews](#reminder-of-a-missed-review) wait
 there too, but keep their text. The rules are:

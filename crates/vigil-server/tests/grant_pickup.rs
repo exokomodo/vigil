@@ -259,6 +259,7 @@ impl Harness {
             events,
             usage: None,
             one_use_grants: None,
+            solo_exit: None,
         };
         let body = serde_json::to_vec(&sign_heartbeat(payload, keypair).expect("sign"));
         let body = body.expect("body");

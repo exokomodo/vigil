@@ -201,6 +201,7 @@ fn payload(seq: u64, events: Vec<TelemetryEvent>) -> HeartbeatPayload {
         events,
         usage: None,
         one_use_grants: None,
+        solo_exit: None,
     }
 }
 

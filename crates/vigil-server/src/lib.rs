@@ -55,6 +55,8 @@ mod renewals;
 pub mod reported;
 mod request_page;
 pub mod set_up_again;
+pub mod solo_exit;
+pub mod solo_exit_alerts;
 mod tier_falls;
 pub mod time_use;
 pub mod trends;

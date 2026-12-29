@@ -124,6 +124,7 @@ impl Harness {
             events: Vec::new(),
             usage: None,
             one_use_grants: None,
+            solo_exit: None,
         };
         let signed = sign_heartbeat(payload, &self.keypair).expect("sign");
         serde_json::to_vec(&signed).expect("body")

@@ -573,6 +573,7 @@ impl Device {
             events,
             usage: self.usage.clone(),
             one_use_grants: None,
+            solo_exit: None,
         };
         let body = serde_json::to_vec(&sign_heartbeat(payload, &self.keypair)?)?;
         Ok(self.signed(Method::POST, HEARTBEAT_PATH, body))

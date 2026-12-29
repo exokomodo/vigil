@@ -252,7 +252,8 @@ refuses a policy outside the bounds, which only a tool other than `vigilctl` can
 
 `exit_wait_days` is an optional whole number at the top of the policy. It says how many days a person waits before they can
 [leave alone](#leaving-alone). **It has no effect yet**, because no client lets anybody leave alone. `vigilctl sign-policy`,
-the comparison of two policies and the console say so too.
+the comparison of two policies and the console say so too. The server already [checks declarations](./server.md#which-wait-is-long-enough)
+against it.
 
 | Value | Signing and storing | What a device counts |
 | --- | --- | --- |
@@ -628,6 +629,7 @@ signed twice: once as a heartbeat payload and once as a device request.
 | `events` | Tamper and audit events since the last heartbeat |
 | `usage` | Optional: [time spent in apps](#usage), and limit events. The Linux daemon and the Android app send it |
 | `one_use_grants` | Optional: [whether grants for one use were used](#uses-of-grants). The Linux daemon and the Android app send it |
+| `solo_exit` | Optional: [how far the latest exit of a person who leaves alone is](#what-a-heartbeat-says-about-an-exit). No client sends it yet |
 
 ### Events
 
@@ -640,7 +642,7 @@ applies `TamperEventKind::report_rule` to what it receives:
 | `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CATEGORIES_CHECKED`, `APP_LIMITS_ENFORCED`, `DENIED_APP_OPENED`, `APPS_BLOCKED`, `UNNAMED_CONNECTIONS`, `CLEAN_UNENROLL` |
 | `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `BROWSER_NOT_COVERED`, `CATEGORY_NOT_BLOCKED`, `APP_LIMIT_NOT_ENFORCED`, `APP_NOT_BLOCKED`, `USAGE_NOT_MEASURED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
 | `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `OTHER_PROFILE_FOUND`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `DENIED_APP_NOT_CLOSED`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
-| Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING`, `JOURNAL_CHAIN_BROKEN`, `CLOSED_SETUP_REPORTED`, `PROTECTION_TIER_LOWERED` |
+| Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING`, `JOURNAL_CHAIN_BROKEN`, `CLOSED_SETUP_REPORTED`, `PROTECTION_TIER_LOWERED`, `EXIT_NOTICE_MISMATCH` |
 
 A lower severity is raised to the one in the table, and a higher one is kept. An event ID has to be unique
 for the device. Sending the same event again under its ID is safe, and is how a client should retry. Metadata must
@@ -1147,9 +1149,9 @@ release. Devices never see it. The server and `vigilctl` both need a version tha
 
 ## Leaving alone
 
-**Nothing uses this yet.** No client can start an exit, and the server has no route for the messages. The policy can already
-set [the wait](#wait-before-leaving-alone), without any effect. A person cannot leave alone today. What is here is the part
-in `vigil-core` that later steps of [#29](https://github.com/exokomodo/vigil/issues/29) build on.
+**A person cannot leave alone today.** No client can start an exit. What is here is the part in `vigil-core` and what
+[the server does with the notices](./server.md#leaving-alone), which reads [the wait](#wait-before-leaving-alone) in the
+policy. Later steps of [#29](https://github.com/exokomodo/vigil/issues/29) build on it.
 
 A person starts the wait on the device and confirms at the end on the device. The device counts. The server cannot start,
 confirm or cancel an exit. It only confirms that it has a notice and has put it out to the allies.
@@ -1172,6 +1174,26 @@ Both messages travel as a `SignedExitMessage` with `payload_jcs` and `signature_
 
 There is no field for a reason, because an ally would read it. Signed examples of every step are in `solo_exit_kat.json`,
 next to the source in `crates/vigil-core`.
+
+### Sending the notices
+
+A device sends each notice to `POST /api/v1/solo-exit` (or `/api/v1/device/solo-exit`) as a
+[signed request](#device-request-signing) with the `SignedExitMessage` as its body. The answer has the signed `receipt`
+and `server_unix_ts`. [server.md](./server.md#leaving-alone) says what the server accepts.
+
+- **A device sends the notices in their order,** each one until it has the receipt for it. The server refuses a notice that
+  names one that it does not have.
+- **The same notice sent again gets the same receipt,** with the first `received_at`, as long as the server has no later one.
+- **A refusal is a 409 and is not signed.** A device must not take it as a cancelled exit, because then a server could hold a
+  person.
+- **After `finished` has its receipt,** the device sends a `CLEAN_UNENROLL` event with the `mechanism` `solo_exit` and the
+  `exit_id`. That event releases the device on the server.
+
+### What a heartbeat says about an exit
+
+`solo_exit` (`ExitReport`) has the `exit_id`, the `last_step` in the latest notice, sent or not, and `receipt_missing`. A
+device sends it for its latest exit, also after that ended, if the server says `reads_solo_exits`. It sends a new notice
+before the next heartbeat. The server [compares](./server.md#comparison-with-the-heartbeats) both.
 
 ### How the wait is counted
 
@@ -1230,7 +1252,7 @@ journal that does not verify is refused with 409 and nothing in it is stored. Wh
 ## Server time anchor
 
 The heartbeat response (`HeartbeatResponse`) contains `server_unix_ts`, `latest_policy_version`,
-`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_extension_reports`, `reads_browser_versions`, `reads_category_reports`, `reads_limit_reports`, `reads_grant_uses`, `reads_ally_requests`, `reads_denied_app_reports`, `reads_unnamed_connections`, sometimes `next_heartbeat_sec`, and a server signature over the device ID, time and policy
+`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_extension_reports`, `reads_browser_versions`, `reads_category_reports`, `reads_limit_reports`, `reads_grant_uses`, `reads_ally_requests`, `reads_denied_app_reports`, `reads_unnamed_connections`, `reads_solo_exits`, sometimes `next_heartbeat_sec`, and a server signature over the device ID, time and policy
 version. The enrollment response carries the same kind of signature.
 
 `next_heartbeat_sec` is the server's wish for [a sooner heartbeat](./server.md#dead-mans-switch). The signature of the

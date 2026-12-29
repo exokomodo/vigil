@@ -58,6 +58,8 @@ depend on a private column is something that #38 would have to undo.
 - **Accounts.** Names and emails of moderators and users, and who is assigned to whom.
 - **Holds.** That there is one, its kind and who set it. Without that the server could delete what it has to keep. The operator
   also sees those that are [hidden from allies](./server.md#hidden-holds).
+- **Leaving alone.** That a person [is leaving](./server.md#leaving-alone), how far it is, and which ally has seen it. The server has
+  to tell the allies and to check the wait. A notice has no field for a reason.
 - **The audit log**, which has identifiers and no content. [`audit_details.txt`](../../crates/vigil-server/testdata/audit_details.txt)
   lists what each entry may have. Entries of earlier versions stay as they were written. Before that list, those
   about a check-in of the user had the mood.

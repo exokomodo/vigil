@@ -20,7 +20,7 @@ ASSIGNMENT_CHANGE_REFUSED: moderator_id reason role
 BLOCK_SUGGESTED: suggestion_id
 BLOCK_SUGGESTION_ANSWERED: status suggestion_id
 CATEGORY_LIST_UPLOADED: entries sha256
-CLEAN_UNENROLL: handed_over_at release_id reported_late
+CLEAN_UNENROLL: exit_id handed_over_at mechanism release_id reported_late way
 CLEAN_UNENROLL_REJECTED: event_id reason reported_kind
 CONTENT_REPORT_REJECTED: event_id
 CRITICAL_DEADMAN: elapsed_sec heartbeat_grace_sec last_heartbeat_at last_heartbeat_seq previous_state server_down_sec
@@ -96,6 +96,9 @@ RECORD_VIEWED: kind
 RELEASED_DEVICE_REFUSED: further_refusals
 RELEASE_KEYS_REPORTED: expected key_ids threshold version
 SERVER_KEYS_REPLACED: signing_pk_b64 stranded_device_ids unusable_alert_channel_ids
+SOLO_EXIT_NOTICE_REFUSED: exit_id reason step
+SOLO_EXIT_NOTICE_STORED: allies_told exit_id policy_difference policy_wait_secs step wait_secs way
+SOLO_EXIT_SEEN: exit_id
 UNENROLL_QUORUM_APPROVED: counted_approvers lapsed_approvers quorum_id required_approvals
 UNENROLL_QUORUM_NOT_COMPLETED: counted_approvers lapsed_approvers quorum_id required_approvals
 UNENROLL_QUORUM_REQUESTED: device_id required_approvals

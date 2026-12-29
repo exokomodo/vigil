@@ -19,6 +19,7 @@ mod grant_pickups;
 mod grant_uses;
 mod release;
 mod set_up_again;
+mod solo_exits;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -40,8 +41,9 @@ use vigil_core::{
 
 use crate::gaps::{GapPage, SilenceSummary};
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
-use crate::notify::constant_time_str_eq;
+use crate::notify::{AlertMessage, constant_time_str_eq};
 use crate::pauses::PauseSummary;
+use crate::solo_exit_alerts::EXIT_KINDS;
 
 mod held_passcodes;
 mod holds;
@@ -96,6 +98,9 @@ pub use unlisted_sites::{
     HiddenPicturesRules, UnlistedSitesRules, UnlistedSitesStatus, version_enforces_unlisted_sites,
 };
 
+pub(crate) use solo_exits::{
+    ExitRecord, PolicyForWait, ReportRecord, ReportedPolicy, StoredNotice, ToldOnce,
+};
 pub use usage::{
     DueWeeklyDigest, MAX_UNCATEGORIZED_APPS, TimeUseDay, UncategorizedApp, UsageDevice, UsageQuery,
     UsageSummary, WEEKLY_DIGEST_GIVE_UP_SECS, WEEKLY_DIGEST_RETRY_SECS, WeeklyTimeUse,
@@ -722,6 +727,11 @@ impl AlertChannelRecord {
     /// Whether this channel gets alerts of `severity`.
     pub(crate) fn takes(&self, severity: TelemetrySeverity) -> bool {
         channel_takes(self.enabled, &self.min_severity, severity)
+    }
+
+    /// Whether this channel gets `alert`. What is about leaving alone goes to every channel that is switched on.
+    pub(crate) fn takes_alert(&self, alert: &AlertMessage) -> bool {
+        self.takes(alert.severity) || (self.enabled && EXIT_KINDS.contains(&alert.kind))
     }
 }
 
@@ -1689,6 +1699,7 @@ impl Database {
         tx.execute_batch(unlisted_sites::SCHEMA)?;
         tx.execute_batch(end_dates::SCHEMA)?;
         tx.execute_batch(moderator_password::SCHEMA)?;
+        tx.execute_batch(solo_exits::SCHEMA)?;
         tx.execute_batch(log_chain::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {

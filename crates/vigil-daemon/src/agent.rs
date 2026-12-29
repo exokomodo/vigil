@@ -2557,6 +2557,12 @@ impl DaemonAgent {
         Ok(true)
     }
 
+    /// The server may have been replaced by one that refuses what the last one took.
+    const fn forget_what_the_server_reads(&mut self) {
+        self.server_usage_version = 0;
+        self.server_reads_grant_uses = false;
+    }
+
     /// Execute one full signed heartbeat cycle:
     /// 1. Check monotonic clock integrity & reconcile `nftables` drift.
     /// 2. Queue DNS telemetry behind the events that wait already, and save.
@@ -2618,14 +2624,13 @@ impl DaemonAgent {
             events: batch.events.clone(),
             usage: usage.clone(),
             one_use_grants: one_use_grants.clone(),
+            solo_exit: None,
         };
 
         let answer = match self.post_heartbeat(payload, wall_unix_ts).await {
             Ok(response) => response,
             Err(failure) => {
-                // The server may have been replaced by one that refuses these.
-                self.server_usage_version = 0;
-                self.server_reads_grant_uses = false;
+                self.forget_what_the_server_reads();
                 if !failure.maybe_recorded {
                     self.heartbeat_seq = seq - 1;
                     self.save(false);

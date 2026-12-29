@@ -237,6 +237,7 @@ const EVENT_KIND_LABELS: Record<string, string> = {
   JOURNAL_CHAIN_BROKEN: "Offline journal did not verify",
   CLOSED_SETUP_REPORTED: "Heard from after its setup was closed",
   PROTECTION_TIER_LOWERED: "Protection can, or may, be removed more easily than before",
+  EXIT_NOTICE_MISMATCH: "The device and the server do not agree about somebody leaving",
 };
 
 const SCOPE_LABELS: Record<string, string> = {
