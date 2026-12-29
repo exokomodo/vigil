@@ -203,6 +203,9 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
         /** The apps that Vigil keeps closed, or `null` if that is not known. For a thread that may wait. */
         fun closedApps(context: Context): List<String>? = appBlocks(context.applicationContext).closed()
 
+        /** What the ally sees about the blocked apps, by the last check. For any thread. */
+        fun appBlockStatus(): VigilAppBlockStatus = appBlocks?.status ?: VigilAppBlockStatus.UNKNOWN
+
         private fun logWarning(message: String) {
             Log.w("VigilClient", message)
         }
@@ -328,7 +331,7 @@ internal class VigilAndroidFacts(private val context: Context) : VigilDeviceFact
     fun health(dnsAnswers: Boolean?) = VigilMeasuredHealth(
         tunnelRunning = VigilVpnService.isTunnelRunning(),
         lockedDown = measured { VigilVpnService.isLockedDown() },
-        deviceOwnerLocks = measured { VigilDeviceAdminReceiver.areTier2LocksInPlace(context) },
+        locks = measured { VigilDeviceAdminReceiver.measureTier2Locks(context) },
         dnsAnswers = dnsAnswers,
     )
 

@@ -9,43 +9,138 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VigilStatusTest {
+    private val states = listOf(true, false, null)
+
+    /** With [filterLock] as the lock on the VPN and [otherLock] as one of the others. */
     private fun health(
         tunnel: Boolean? = true,
         lockedDown: Boolean? = true,
-        locks: Boolean? = true,
+        filterLock: Boolean? = true,
+        otherLock: Boolean? = true,
         dns: Boolean? = true,
-    ) = VigilMeasuredHealth(tunnel, lockedDown, locks, dns)
+    ) = VigilMeasuredHealth(
+        tunnel,
+        lockedDown,
+        VigilMeasuredLocks(true, mapOf(R.string.lock_filter to filterLock, R.string.lock_users to otherLock)),
+        dns,
+    )
+
+    private fun withLocks(locks: VigilMeasuredLocks?) = VigilMeasuredHealth(true, true, locks, true)
+
+    private fun protection(health: VigilMeasuredHealth, hasPolicy: Boolean = true) =
+        protectionOf(isSetUp = true, isReleased = false, health, hasPolicy)
+
+    /** What the screen names for [health], with the steps. */
+    private fun assertGaps(
+        health: VigilMeasuredHealth,
+        missing: List<Int> = emptyList(),
+        unknown: List<Int> = emptyList(),
+        steps: List<Int>,
+        hasPolicy: Boolean = true,
+    ) {
+        val gaps = gapsOf(health, hasPolicy)
+        assertEquals(missing, gaps.missing)
+        assertEquals(unknown, gaps.unknown)
+        assertEquals(steps, gaps.steps)
+    }
 
     @Test
-    fun `it says protected only when each part was measured and is in place`() {
-        assertEquals(VigilProtection.PROTECTED, protectionOf(isSetUp = true, health(), hasPolicy = true))
-        val missing = listOf(health(tunnel = false), health(lockedDown = false), health(locks = false))
-        for (health in missing) {
-            assertEquals(VigilProtection.NOT_PROTECTED, protectionOf(isSetUp = true, health, hasPolicy = true))
+    fun `the screen says what the heartbeat says, and names a part whenever something is wrong`() {
+        val locks = listOf(null, VigilMeasuredLocks(false, emptyMap())) + states.flatMap { one ->
+            states.map { VigilMeasuredLocks(true, mapOf(R.string.lock_filter to one, R.string.lock_users to it)) }
         }
-        assertEquals(VigilProtection.NOT_PROTECTED, protectionOf(isSetUp = true, health(), hasPolicy = false))
-        val unknown = listOf(health(tunnel = null), health(lockedDown = null), health(locks = null))
-        for (health in unknown) {
-            assertEquals(VigilProtection.UNKNOWN, protectionOf(isSetUp = true, health, hasPolicy = true))
+        for (tunnel in states) for (lockedDown in states) for (lock in locks) for (hasPolicy in listOf(true, false)) {
+            val health = VigilMeasuredHealth(tunnel, lockedDown, lock, null)
+            val flags = health.toFlags(hasPolicy)
+            val reported = listOf("network_filter_active", "device_owner_or_mdm_active").map(flags::opt)
+            val expected = when {
+                false in reported -> VigilProtection.NOT_PROTECTED
+                null in reported -> VigilProtection.UNKNOWN
+                else -> VigilProtection.PROTECTED
+            }
+            assertEquals(expected, protection(health, hasPolicy))
+            val gaps = gapsOf(health, hasPolicy)
+            assertEquals(expected == VigilProtection.NOT_PROTECTED, gaps.missing.isNotEmpty())
+            assertEquals(expected == VigilProtection.PROTECTED, (gaps.missing + gaps.unknown).isEmpty())
+            assertEquals(expected == VigilProtection.PROTECTED, gaps.steps.isEmpty())
+            assertTrue(gaps.missing.intersect(gaps.unknown.toSet()).isEmpty())
         }
     }
 
     @Test
-    fun `what is known to be missing wins over what is unknown`() {
-        val health = health(lockedDown = null, locks = false)
-        assertEquals(VigilProtection.NOT_PROTECTED, protectionOf(isSetUp = true, health, hasPolicy = true))
+    fun `each missing part is named with its own step`() {
+        assertGaps(health(tunnel = false), listOf(R.string.part_filter), steps = listOf(R.string.step_filter))
+        assertGaps(health(), listOf(R.string.part_rules), steps = listOf(R.string.step_rules), hasPolicy = false)
+        val filterLock = listOf(R.string.lock_filter)
+        assertGaps(health(lockedDown = false), filterLock, steps = listOf(R.string.step_locks))
+        assertGaps(health(filterLock = false), filterLock, steps = listOf(R.string.step_locks))
+        assertGaps(health(otherLock = false), listOf(R.string.lock_users), steps = listOf(R.string.step_locks))
+        assertGaps(
+            withLocks(VigilMeasuredLocks(false, emptyMap())),
+            listOf(R.string.part_manager),
+            steps = listOf(R.string.step_manager),
+        )
+    }
+
+    @Test
+    fun `each part that Android does not tell about is named as not known`() {
+        val steps = listOf(R.string.step_unknown)
+        assertGaps(health(tunnel = null), unknown = listOf(R.string.part_filter), steps = steps)
+        assertGaps(health(lockedDown = null), unknown = listOf(R.string.lock_filter), steps = steps)
+        assertGaps(health(filterLock = null), unknown = listOf(R.string.lock_filter), steps = steps)
+        assertGaps(health(otherLock = null), unknown = listOf(R.string.lock_users), steps = steps)
+        assertGaps(withLocks(null), unknown = listOf(R.string.part_manager), steps = steps)
+    }
+
+    @Test
+    fun `a filter that does not run is not taken for a missing lock`() {
+        // Android's answer about the lock comes from the service, and there is none.
+        val stopped = health(tunnel = false, lockedDown = false)
+        assertGaps(stopped, listOf(R.string.part_filter), steps = listOf(R.string.step_filter))
+        assertGaps(
+            health(tunnel = false, lockedDown = false, filterLock = false, otherLock = null),
+            listOf(R.string.part_filter, R.string.lock_filter),
+            listOf(R.string.lock_users),
+            listOf(R.string.step_filter, R.string.step_locks, R.string.step_unknown),
+        )
+    }
+
+    @Test
+    fun `without the right to manage the phone only a new setup helps the filter and the locks`() {
+        val health = VigilMeasuredHealth(true, false, VigilMeasuredLocks(false, emptyMap()), true)
+        assertGaps(health, listOf(R.string.part_manager, R.string.lock_filter), steps = listOf(R.string.step_manager))
+        val stopped = VigilMeasuredHealth(false, false, VigilMeasuredLocks(false, emptyMap()), true)
+        assertGaps(stopped, listOf(R.string.part_filter, R.string.part_manager), steps = listOf(R.string.step_manager))
     }
 
     @Test
     fun `a DNS server that does not answer takes away no protection`() {
         for (dns in listOf(false, null)) {
-            assertEquals(VigilProtection.PROTECTED, protectionOf(isSetUp = true, health(dns = dns), hasPolicy = true))
+            assertEquals(VigilProtection.PROTECTED, protection(health(dns = dns)))
         }
     }
 
     @Test
     fun `a phone that was never set up is not protected, whatever else is measured`() {
-        assertEquals(VigilProtection.NOT_SET_UP, protectionOf(isSetUp = false, health(), hasPolicy = true))
+        assertEquals(VigilProtection.NOT_SET_UP, protectionOf(isSetUp = false, isReleased = false, health(), true))
+    }
+
+    @Test
+    fun `a released phone does not say that its locks come back`() {
+        assertEquals(VigilProtection.ENDING, protectionOf(isSetUp = true, isReleased = true, health(otherLock = false), true))
+    }
+
+    @Test
+    fun `apps that can be opened and apps nobody knows about are named, and nothing else`() {
+        fun text(apps: VigilAppBlockStatus, protection: VigilProtection = VigilProtection.PROTECTED, rules: Boolean = true) =
+            appsTextOf(protection, rules, apps)
+        assertEquals(R.string.status_apps_open, text(VigilAppBlockStatus.NOT_BLOCKED))
+        assertEquals(R.string.status_apps_unknown, text(VigilAppBlockStatus.UNKNOWN))
+        assertNull(text(VigilAppBlockStatus.IN_PLACE))
+        assertNull(text(VigilAppBlockStatus.NO_RULES))
+        assertNull(text(VigilAppBlockStatus.UNKNOWN, rules = false))
+        assertNull(text(VigilAppBlockStatus.UNKNOWN, VigilProtection.ENDING))
+        assertNull(text(VigilAppBlockStatus.UNKNOWN, VigilProtection.NOT_SET_UP))
     }
 
     @Test

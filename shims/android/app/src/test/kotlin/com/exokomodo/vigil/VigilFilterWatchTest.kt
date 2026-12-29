@@ -3,6 +3,7 @@
 package com.exokomodo.vigil
 
 import com.exokomodo.vigil.VigilFilterState.NOT_SET_UP
+import com.exokomodo.vigil.VigilFilterState.NO_RULES
 import com.exokomodo.vigil.VigilFilterState.STARTING
 import com.exokomodo.vigil.VigilFilterState.STUCK
 import com.exokomodo.vigil.VigilFilterState.WORKING
@@ -13,11 +14,13 @@ import org.junit.Test
 class VigilFilterWatchTest {
     private var now = 50_000L
     private var carries: Boolean? = true
+    private var lacksRules = false
     private var due: Pair<Long, () -> Unit>? = null
     private val shown = mutableListOf<VigilFilterState>()
     private val watch = VigilFilterWatch(
         { now },
         { carries },
+        { lacksRules },
         { ms, task ->
             assertNull("two checks are waiting", due)
             due = now + ms to task
@@ -69,6 +72,20 @@ class VigilFilterWatchTest {
         carries = true
         pass(5_000)
         assertEquals(listOf(STARTING, STUCK, WORKING), shown)
+    }
+
+    @Test
+    fun `missing rules are named as the reason, after the same moment, for as long as they are`() {
+        carries = false
+        lacksRules = true
+        watch.check()
+        pass(4_000)
+        assertEquals(emptyList<VigilFilterState>(), shown)
+        pass(200_000)
+        assertEquals(listOf(NO_RULES), shown)
+        lacksRules = false
+        pass(5_000)
+        assertEquals(listOf(NO_RULES, STUCK), shown)
     }
 
     @Test

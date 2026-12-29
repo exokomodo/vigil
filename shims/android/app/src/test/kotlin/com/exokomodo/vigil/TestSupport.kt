@@ -181,7 +181,7 @@ internal class TestFacts : VigilDeviceFacts {
     var monotonic = 1_000L
     var wall = Kat.now
     var bootName = "4"
-    var measured = VigilMeasuredHealth(tunnelRunning = true, lockedDown = true, deviceOwnerLocks = true, dnsAnswers = true)
+    var measured = VigilMeasuredHealth(tunnelRunning = true, lockedDown = true, locks = VigilMeasuredLocks(true, emptyMap()), dnsAnswers = true)
 
     fun pass(secs: Long) {
         monotonic += secs

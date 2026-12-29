@@ -5,9 +5,9 @@ use std::ffi::c_char;
 
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    AndroidUsage, AppBlockReport, AppBlocks, AppLimitReport, BudgetNotice, GrantUses, GrantsNow,
-    PhoneApp, PhoneNow, PhoneRoles, PolicyBundle, TamperEventKind, TelemetrySeverity, UnlockGrant,
-    needs_usage,
+    AndroidUsage, AppBlockReport, AppBlockStatus, AppBlocks, AppLimitReport, BudgetNotice,
+    GrantUses, GrantsNow, PhoneApp, PhoneNow, PhoneRoles, PolicyBundle, TamperEventKind,
+    TelemetrySeverity, UnlockGrant, needs_usage,
 };
 
 use crate::offline::OpeningNow;
@@ -88,6 +88,8 @@ struct CheckAppsResponse {
     notices: Vec<BudgetNotice>,
     /// Check again after this many seconds in which the phone was awake.
     check_budgets_in_secs: Option<u64>,
+    /// How the apps stand by the last report, for the person who uses the phone.
+    status: AppBlockStatus,
 }
 
 #[derive(Debug, Serialize)]
@@ -127,6 +129,7 @@ fn handle_check(req: CheckAppsRequest) -> CheckAppsResponse {
     };
     let steps = state.check(&req.policy, now, &req.apps, &req.roles, is_first, req.acted);
     CheckAppsResponse {
+        status: state.status(&req.policy),
         state,
         suspend: steps.suspend,
         open: steps.open,
@@ -210,12 +213,14 @@ mod tests {
         let first = check(&json!({}))["data"].take();
         assert_eq!(first["suspend"], json!([GAME]));
         assert_eq!(first["tamper_kind"], Value::Null);
+        assert_eq!(first["status"], "unknown");
         let suspended = json!([{ "name": GAME, "state": "suspended", "system": false }]);
         let acted = json!({ "state": first["state"], "apps": suspended, "acted": true });
         let second = check(&acted)["data"].take();
         assert_eq!(second["suspend"], json!([]));
         assert_eq!(second["tamper_kind"], "APPS_BLOCKED");
         assert_eq!(second["tamper_severity"], "INFO");
+        assert_eq!(second["status"], "in_place");
         assert_eq!(
             second["tamper_metadata"],
             json!({ "policy_version": policy().policy_version, "blocked": ["named"], "not_blocked": [] })

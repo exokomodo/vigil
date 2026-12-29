@@ -39,6 +39,7 @@ internal object VigilFilterNotice {
     private fun watch(app: Context): VigilFilterWatch = watch ?: VigilFilterWatch(
         SystemClock::elapsedRealtime,
         { if (VigilVpnService.carriesTraffic()) true else false.takeIf { VigilDeviceAdminReceiver.isAlwaysOnVpn(app) } },
+        { VigilVpnService.isTunnelRunning() && VigilRuntimeState.policy() == null },
         { ms, task -> main.postDelayed(task, ms) },
         { show(app, it) },
     ).also { watch = it }
@@ -49,6 +50,7 @@ internal object VigilFilterNotice {
             VigilFilterState.WORKING, VigilFilterState.NOT_SET_UP -> return notifications.cancel(ID)
             VigilFilterState.STARTING -> R.string.filter_starting_notice
             VigilFilterState.STUCK -> R.string.filter_stuck
+            VigilFilterState.NO_RULES -> R.string.filter_no_rules
         }
         allowNotifications(app)
         notifications.createNotificationChannel(

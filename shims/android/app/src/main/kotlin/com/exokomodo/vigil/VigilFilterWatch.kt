@@ -14,6 +14,9 @@ internal enum class VigilFilterState {
     /** Nothing has got out for minutes. */
     STUCK,
 
+    /** Nothing gets out, because the filter runs without rules from the ally. */
+    NO_RULES,
+
     /** Vigil is not set up to filter this phone. */
     NOT_SET_UP,
 }
@@ -23,6 +26,8 @@ internal class VigilFilterWatch(
     private val monotonicMs: () -> Long,
     /** Whether the filter carries traffic. `null` if it is not set up. */
     private val carriesTraffic: () -> Boolean?,
+    /** Whether the filter runs and only has no rules. */
+    private val lacksRules: () -> Boolean,
     /** Runs a task after so many milliseconds. */
     private val later: (Long, () -> Unit) -> Unit,
     /** Is told of each state that is new, and always of the first one, because a notice can be left from before. */
@@ -39,7 +44,12 @@ internal class VigilFilterWatch(
             failingSince = null
             return if (carries == true) VigilFilterState.WORKING else VigilFilterState.NOT_SET_UP
         }
-        return if (failingForMs() < STUCK_AFTER_MS) VigilFilterState.STARTING else VigilFilterState.STUCK
+        val failingForMs = failingForMs()
+        return when {
+            lacksRules() -> VigilFilterState.NO_RULES
+            failingForMs < STUCK_AFTER_MS -> VigilFilterState.STARTING
+            else -> VigilFilterState.STUCK
+        }
     }
 
     /** Look now, and again until the filter works. */
@@ -47,7 +57,7 @@ internal class VigilFilterWatch(
     fun check() {
         val state = state()
         // Each start takes a moment, and nobody needs a notice for that.
-        val tooSoon = state == VigilFilterState.STARTING && failingForMs() < SHOWN_AFTER_MS
+        val tooSoon = failingSince != null && failingForMs() < SHOWN_AFTER_MS
         if (state != shown && !tooSoon) {
             shown = state
             show(state)
