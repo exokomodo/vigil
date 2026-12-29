@@ -49,6 +49,8 @@ export function setupDeleteAccount(page) {
     const box = find("account-deletion-box");
     const status = find("account-deletion");
     const form = find("account-delete-form");
+    // Read-only, and never sent. It tells a password manager which entry to use.
+    const account = find("account-delete-account");
     const password = find("account-delete-password");
     const noCase = find("account-delete-no-case");
     let latest = 0;
@@ -80,10 +82,11 @@ export function setupDeleteAccount(page) {
         status.replaceChildren(state, ...notes);
         form.hidden = false;
     }
-    /** Load it again, with the names of the people whom the ally helps. */
-    async function show(names = nameOf) {
+    /** Load it again, with the names of the people whom the ally helps and the email address of the ally's own account. */
+    async function show(names = nameOf, email = account.value) {
         const load = ++latest;
         nameOf = names;
+        account.value = email;
         try {
             const deletion = await page.request(PATH);
             if (load === latest)
@@ -131,6 +134,7 @@ export function setupDeleteAccount(page) {
     function showUnavailable() {
         latest++;
         clearForm();
+        account.value = "";
         box.open = false;
         nameOf = String;
         status.replaceChildren(textEl("p", UNKNOWN, "muted"));

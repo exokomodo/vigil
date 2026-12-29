@@ -94,6 +94,8 @@ export function setupDeleteAccount(page: AccountConsole) {
   const box = find<HTMLDetailsElement>("account-deletion-box");
   const status = find<HTMLDivElement>("account-deletion");
   const form = find<HTMLFormElement>("account-delete-form");
+  // Read-only, and never sent. It tells a password manager which entry to use.
+  const account = find<HTMLInputElement>("account-delete-account");
   const password = find<HTMLInputElement>("account-delete-password");
   const noCase = find<HTMLInputElement>("account-delete-no-case");
   let latest = 0;
@@ -128,10 +130,11 @@ export function setupDeleteAccount(page: AccountConsole) {
     form.hidden = false;
   }
 
-  /** Load it again, with the names of the people whom the ally helps. */
-  async function show(names: (userId: string) => string = nameOf): Promise<void> {
+  /** Load it again, with the names of the people whom the ally helps and the email address of the ally's own account. */
+  async function show(names: (userId: string) => string = nameOf, email: string = account.value): Promise<void> {
     const load = ++latest;
     nameOf = names;
+    account.value = email;
     try {
       const deletion = await page.request<AccountDeletion>(PATH);
       if (load === latest) render(deletion);
@@ -180,6 +183,7 @@ export function setupDeleteAccount(page: AccountConsole) {
   function showUnavailable(): void {
     latest++;
     clearForm();
+    account.value = "";
     box.open = false;
     nameOf = String;
     status.replaceChildren(textEl("p", UNKNOWN, "muted"));

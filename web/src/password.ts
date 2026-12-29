@@ -54,14 +54,23 @@ export function setupPasswords(page: PasswordConsole) {
   const startForm = find<HTMLFormElement>("recover-start-form");
   const finishForm = find<HTMLFormElement>("recover-form");
   const commandBox = find("recover-command");
+  const recoverEmail = find<HTMLInputElement>("recover-email");
+  // Read-only, and never sent. They tell a password manager which entry to update.
+  const changeAccount = find<HTMLInputElement>("password-account");
+  const recoverAccount = find<HTMLInputElement>("recover-account");
   const value = (id: string): string => find<HTMLInputElement>(id).value;
 
   let challenge: string | null = null;
+  let account = "";
+  recoverEmail.addEventListener("input", () => {
+    recoverAccount.value = recoverEmail.value.trim();
+  });
 
   function clear(): void {
     challenge = null;
     commandBox.replaceChildren();
     for (const form of [changeForm, startForm, finishForm]) form.reset();
+    changeAccount.value = account;
     changeBox.open = false;
     recoverBox.open = false;
   }
@@ -126,7 +135,7 @@ export function setupPasswords(page: PasswordConsole) {
 
   async function start(): Promise<void> {
     try {
-      const body = JSON.stringify({ email: value("recover-email").trim() });
+      const body = JSON.stringify({ email: recoverEmail.value.trim() });
       const init = { method: "POST", body };
       const path = "/api/v1/mod/recover/challenge";
       showCommand((await page.publicRequest<{ challenge: string }>(path, init)).challenge);
@@ -152,7 +161,7 @@ export function setupPasswords(page: PasswordConsole) {
       page.setStatus(problem, true);
       return;
     }
-    const email = value("recover-email").trim();
+    const email = recoverEmail.value.trim();
     if (proof.kind === "code" && email === "") {
       page.setStatus("Enter the email address of your account as well.", true);
       return;
@@ -184,8 +193,14 @@ export function setupPasswords(page: PasswordConsole) {
     changeForm,
     startForm,
     finishForm,
-    // Nothing typed here outlives a sign-in or a sign-out.
+    // The email address of the signed-in account.
+    showAccount(email: string): void {
+      account = email;
+      changeAccount.value = email;
+    },
+    // Nothing here outlives a sign-in or a sign-out.
     showFor(signedIn: boolean): void {
+      account = "";
       clear();
       recoverBox.hidden = signedIn;
     },

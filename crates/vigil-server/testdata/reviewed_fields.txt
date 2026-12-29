@@ -747,6 +747,7 @@ field DaemonState.server_pk_b64: String
 field DaemonState.unknown_sites_reported: Option<PictureStates>
 field DaemonState.unreadable_grants: BTreeSet<String>
 field DaemonState.user_id: Option<String>
+field DashboardResp.moderator_email: String
 field DashboardResp.moderator_id: String
 field DayCounters.apps: BTreeMap<String, AppDay>
 field DayCounters.reported: BTreeSet<String>

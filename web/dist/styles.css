@@ -232,6 +232,7 @@ input, select, textarea {
   font-weight: 400;
   line-height: 1.4;
 }
+input[readonly] { background: var(--color-bg); }
 ::placeholder { color: var(--color-text-secondary); opacity: 1; }
 
 .actions { display: flex; gap: 0.75rem; flex-wrap: wrap; }

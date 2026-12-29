@@ -248,6 +248,8 @@ interface SilenceSummary {
 
 interface DashboardResponse {
   moderator_id: string;
+  // Of the signed-in account. Missing from a server that does not know it.
+  moderator_email?: string;
   users?: UserSummaryItem[];
   devices: DeviceSummary[];
   release_keys?: ReleaseKeys[];
@@ -616,7 +618,9 @@ async function loadDashboard(notice?: string): Promise<void> {
     readiness.show(deviceLabels(data.devices), { devices: data.devices, running: data.running_pauses });
     void alertChannels.show(data.moderator_id);
     void modDeletions.showFormer();
-    void deleteAccount.show((id) => users.find((user) => user.id === id)?.display_name || id);
+    const ownEmail = data.moderator_email ?? "";
+    passwords.showAccount(ownEmail);
+    void deleteAccount.show((id) => users.find((user) => user.id === id)?.display_name || id, ownEmail);
     void modLeavingAllies.show("/api/v1/mod/leaving-allies");
     void loadLastBackup();
     void organization.show();
