@@ -511,8 +511,8 @@ impl<'a> SystemRestore<'a> {
                 RESOLV_CONF,
                 Outcome::NotRestored,
                 "it is the link from before, but the program that writes the file behind it still names 127.0.0.1, where \
-                 Vigil answered. Unless another resolver runs there, change that setting. If none is named here, look at the \
-                 settings of resolvconf and of the DHCP client. Then restart the network",
+                 Vigil answered. Unless another resolver runs there, change that setting. If none is named here, look at \
+                 the settings of that program. Then restart the network",
             )
         };
 
