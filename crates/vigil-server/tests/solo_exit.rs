@@ -24,8 +24,8 @@ use vigil_core::{
 use vigil_server::alert_retries::send_again;
 use vigil_server::clock::{ManualServerClock, ServerClock};
 use vigil_server::db::{
-    AlertChannelRecord, Database, DbError, ModeratorViews, NewDevice, PolicyRecord,
-    QuorumRequestRecord, TamperEventRecord,
+    AlertChannelRecord, AllyInvitation, Database, DbError, Inviter, ModeratorViews, NewDevice,
+    PolicyRecord, QuorumRequestRecord, TamperEventRecord,
 };
 use vigil_server::destination::DestinationPolicy;
 use vigil_server::notify::AlertDispatcher;
@@ -391,6 +391,29 @@ impl Harness {
         let path = format!("/api/v1/mod/devices/{device}/solo-exit/seen");
         self.moderator_post(session, &path, &json!({ "exit_id": exit_id }))
             .await
+    }
+
+    /// `moderator` accepts an invitation that Sam made.
+    fn bring_in_by_the_person(&self, moderator: &str) {
+        let (now, session, secret) = (self.now(), random(), random());
+        let db = &self.state.db;
+        db.create_user_session(&session, SAM, now, now + DAY)
+            .expect("session");
+        let invitation = AllyInvitation {
+            id: "inv_1".to_owned(),
+            user_id: SAM.to_owned(),
+            invited_by: Inviter::Person,
+            invited_name: "Pat".to_owned(),
+            role: "viewer".to_owned(),
+            created_at: now,
+            expires_at: now + DAY,
+        };
+        db.in_transaction(|tx| {
+            tx.insert_invitation_of_person(&invitation, &secret, &session)?;
+            let used = tx.use_moderator_invitation(&secret, now)?.expect("open");
+            tx.give_invited_role(moderator, &used.role.expect("role"), now)
+        })
+        .expect("accepted");
     }
 
     async fn moderator_post(&self, session: Option<&str>, path: &str, body: &Value) -> StatusCode {
@@ -971,6 +994,34 @@ async fn only_an_ally_of_the_person_can_say_that_they_have_seen_it() {
     assert_eq!(unknown, StatusCode::NOT_FOUND);
     assert_eq!(h.audited("SOLO_EXIT_SEEN").len(), 0);
     assert_heard(&h.due_after(3 * DAY).await, &[STILL_RUNNING]);
+}
+
+/// The person could have made the account themselves, so it must not keep the others from hearing.
+#[tokio::test]
+async fn somebody_whom_only_the_person_invited_is_no_ally_who_was_told_or_has_seen_it() {
+    let h = harness().await;
+    h.bring_in_by_the_person(STRANGER);
+    let mut exit = Exit::new(LAPTOP);
+    let receipt = h.accepted(&mut exit, ExitStep::Declared).await;
+    assert_eq!(receipt.allies_told, 2);
+    // They still hear of it.
+    assert!(h.to.texts().iter().any(|(channel, _)| channel == STRANGER));
+
+    let seen = h.see(Some(STRANGER), LAPTOP, &exit.id).await;
+    assert_eq!(seen, StatusCode::FORBIDDEN);
+    assert_eq!(h.audited("SOLO_EXIT_SEEN").len(), 0);
+    let (_, shown) = h.get(Some(ALLY), EXITS_OF_SAM).await;
+    assert_eq!(shown["allies"].as_array().expect("allies").len(), 2);
+
+    h.clock.advance(3 * DAY);
+    tell_what_is_due(&h.state).await.expect("sweep");
+    h.state.dispatcher.idle().await;
+    let again = h.to.texts();
+    assert!(
+        again
+            .iter()
+            .any(|(to, text)| to == ALLY && text.contains(STILL_RUNNING))
+    );
 }
 
 #[tokio::test]

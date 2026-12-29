@@ -203,7 +203,7 @@ async fn an_ally_gives_a_new_one_a_role() {
         .expect("moderator");
 
     let path = format!("users/{user}/moderators");
-    let ally = json!({ "moderator_id": ALLY, "display_name": ALLY, "role": "primary" });
+    let ally = json!({ "moderator_id": ALLY, "display_name": ALLY, "role": "primary", "awaits_approval": false });
     // An account alone gives access to nobody.
     assert_eq!(h.get(ALLY, &path).await, (StatusCode::OK, json!([ally])));
 
@@ -213,7 +213,7 @@ async fn an_ally_gives_a_new_one_a_role() {
     let (status, _) = h.call(ALLY, "POST", "assignments", role).await;
     assert_eq!(status, StatusCode::CREATED);
     let (_, listed) = h.get(ALLY, &path).await;
-    let kim = json!({ "moderator_id": kim, "display_name": "Kim", "role": "backup" });
+    let kim = json!({ "moderator_id": kim, "display_name": "Kim", "role": "backup", "awaits_approval": false });
     let listed = listed.as_array().expect("list");
     assert!(listed.len() == 2 && listed.contains(&ally) && listed.contains(&kim));
 }

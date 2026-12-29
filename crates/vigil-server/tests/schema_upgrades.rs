@@ -8,7 +8,7 @@ use serde_json::json;
 use uuid::Uuid;
 use vigil_core::{OfflineSecret, ServerKeypair};
 use vigil_server::db::{
-    Database, DbError, ModeratorInvitation, NewDevice, SCHEMA_VERSION, sha256_hex,
+    Database, DbError, Inviter, ModeratorInvitation, NewDevice, SCHEMA_VERSION, sha256_hex,
 };
 use vigil_server::generate_master_key;
 
@@ -699,4 +699,58 @@ fn an_open_invitation_from_version_14_still_works_and_leads_to_nobody() {
     let used = db.in_transaction(|tx| tx.use_moderator_invitation(secret, 2));
     let used = used.expect("db").expect("open");
     assert_eq!((used.id.as_str(), used.role), ("inv_1", None));
+}
+
+#[test]
+fn an_open_invitation_from_version_15_still_leads_to_its_person() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    drop(Database::open(&path, key).expect("to the current version"));
+    let conn = Connection::open(&path).expect("open");
+    let secret = "secret";
+    conn.execute_batch(&format!(
+        "DROP TABLE unapproved_allies;
+         DROP TABLE moderator_invitations;
+         CREATE TABLE moderator_invitations (
+             id               TEXT PRIMARY KEY,
+             token_hash       TEXT NOT NULL UNIQUE,
+             organization_id  TEXT NOT NULL REFERENCES organizations(id),
+             operator_id      TEXT REFERENCES operators(id),
+             created_at       INTEGER NOT NULL,
+             expires_at       INTEGER NOT NULL
+         );
+         ALTER TABLE moderator_invitations ADD COLUMN user_id TEXT REFERENCES users(id);
+         ALTER TABLE moderator_invitations ADD COLUMN invited_by TEXT REFERENCES moderators(id);
+         ALTER TABLE moderator_invitations ADD COLUMN invited_name TEXT;
+         ALTER TABLE moderator_invitations ADD COLUMN role TEXT CHECK (
+             (user_id IS NULL) = (role IS NULL)
+             AND (user_id IS NULL) = (invited_by IS NULL)
+             AND (user_id IS NULL) = (invited_name IS NULL)
+             AND (user_id IS NULL OR operator_id IS NULL)
+         );
+         INSERT INTO users (id, display_name, status, created_at, organization_id) VALUES ('usr_1', 'Sam', 'active', 1, 'org_default');
+         INSERT INTO moderators (id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at, organization_id)
+             VALUES ('mod_1', 'a@example.test', 'Pat', 'hash', 'pk', 'key', 1, 'org_default');
+         INSERT INTO moderator_assignments (moderator_id, user_id, role, created_at) VALUES ('mod_1', 'usr_1', 'primary', 1);
+         INSERT INTO moderator_invitations VALUES
+             ('inv_1', '{}', 'org_default', NULL, 1, 2, 'usr_1', 'mod_1', 'Kim', 'backup');
+         PRAGMA user_version = 15;",
+        sha256_hex(secret.as_bytes())
+    ))
+    .expect("version 15");
+    drop(conn);
+
+    let db = Database::open(&path, key).expect("upgrade");
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    let used = db.in_transaction(|tx| tx.use_moderator_invitation(secret, 2));
+    let role = used.expect("db").expect("open").role.expect("role");
+    assert_eq!(role.invited_by, Inviter::Ally("mod_1".to_owned()));
+    assert_eq!(
+        (role.user_id.as_str(), role.role.as_str()),
+        ("usr_1", "backup")
+    );
+    // Nobody who was there before waits for anything.
+    assert!(!db.is_unapproved_account("mod_1").expect("db"));
 }

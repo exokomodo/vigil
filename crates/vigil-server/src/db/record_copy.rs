@@ -142,7 +142,8 @@ const PARTS: &[Part] = &[
     },
     Part {
         name: "allies",
-        from: "moderator_assignments a",
+        from: "moderator_assignments a
+               LEFT JOIN unapproved_allies n ON n.moderator_id = a.moderator_id AND n.user_id = a.user_id",
         condition: "a.user_id = ?1",
         key: &["a.created_at", "a.moderator_id"],
         fields: &[
@@ -150,6 +151,10 @@ const PARTS: &[Part] = &[
             plain("name", ally!("a.moderator_id")),
             plain("role", "a.role"),
             plain("since_at", "a.created_at"),
+            flag(
+                "awaits_approval",
+                "n.moderator_id IS NOT NULL",
+            ),
         ],
     },
     Part {
@@ -161,6 +166,7 @@ const PARTS: &[Part] = &[
             plain("id", "i.id"),
             plain("name", "i.invited_name"),
             plain("role", "i.role"),
+            flag("invited_by_you", "i.invited_by IS NULL"),
             plain("invited_by", ally!("i.invited_by")),
             plain("made_at", "i.created_at"),
             plain("expires_at", "i.expires_at"),
@@ -739,6 +745,7 @@ pub const LEFT_OUT: &[LeftOut] = &[
             "moderator_sessions.*",
             "moderator_sign_in_changes.proof_hash",
             "moderator_invitations.token_hash",
+            "moderator_invitations.user_session",
             "enrollment_tokens.*",
             "mdm_enrollment_secrets.*",
             "mdm_signing_certificates.*",

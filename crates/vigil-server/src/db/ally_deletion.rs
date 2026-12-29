@@ -238,13 +238,16 @@ const OBSTACLES: [(AllyObstacle, &str); 6] = [
             AND NOT EXISTS (SELECT 1 FROM moderators o
                              WHERE o.organization_id = m.organization_id AND o.id <> m.id
                                AND o.id NOT IN (SELECT moderator_id FROM deleted_ally_accounts)
-                               AND o.id NOT IN (SELECT moderator_id FROM moderator_sign_in_off))
+                               AND o.id NOT IN (SELECT moderator_id FROM moderator_sign_in_off)
+                               AND o.id NOT IN (SELECT moderator_id FROM unapproved_allies))
          UNION ALL
          SELECT a.user_id FROM moderator_assignments a
           WHERE a.moderator_id = ?1
             AND NOT EXISTS (SELECT 1 FROM moderator_assignments o
                              WHERE o.user_id = a.user_id AND o.moderator_id <> ?1
-                               AND o.moderator_id NOT IN (SELECT moderator_id FROM moderator_sign_in_off))",
+                               AND o.moderator_id NOT IN (SELECT moderator_id FROM moderator_sign_in_off)
+                               AND o.moderator_id NOT IN (
+                                   SELECT moderator_id FROM unapproved_allies WHERE user_id = a.user_id))",
     ),
     (
         AllyObstacle::OnlyAlerts,
@@ -253,7 +256,9 @@ const OBSTACLES: [(AllyObstacle, &str); 6] = [
             AND a.user_id IN (SELECT user_id FROM unreleased_devices)
             AND EXISTS (SELECT 1 FROM alert_channels c WHERE c.moderator_id = ?1 AND c.enabled = 1)
             AND NOT EXISTS (SELECT 1 FROM moderator_assignments o JOIN alert_channels c ON c.moderator_id = o.moderator_id
-                             WHERE o.user_id = a.user_id AND o.moderator_id <> ?1 AND c.enabled = 1)",
+                             WHERE o.user_id = a.user_id AND o.moderator_id <> ?1 AND c.enabled = 1
+                               AND o.moderator_id NOT IN (
+                                   SELECT moderator_id FROM unapproved_allies WHERE user_id = a.user_id))",
     ),
 ];
 
@@ -361,7 +366,7 @@ const KEPT: [&str; 5] = [
 
 /// What goes with the account, after it was closed. `?1` is the ally and `?2` the ID of their key. A table comes before
 /// those that it refers to.
-const GOES: [&str; 13] = [
+const GOES: [&str; 14] = [
     "UPDATE weekly_reviews SET note = NULL WHERE moderator_id = ?1 AND note IS NOT NULL AND ?2 = ?2",
     "DELETE FROM alert_retries WHERE channel_id IN (SELECT id FROM alert_channels WHERE moderator_id = ?1) AND ?2 = ?2",
     "DELETE FROM alert_channels WHERE moderator_id = ?1 AND ?2 = ?2",
@@ -374,6 +379,7 @@ const GOES: [&str; 13] = [
     "DELETE FROM key_check_reminders WHERE moderator_key_id = ?2 AND ?1 = ?1",
     "DELETE FROM deletion_notices WHERE moderator_id = ?1 AND ?2 = ?2",
     "DELETE FROM moderator_invitations WHERE invited_by = ?1 AND ?2 = ?2",
+    "DELETE FROM unapproved_allies WHERE moderator_id = ?1 AND ?2 = ?2",
     "DELETE FROM moderator_assignments WHERE moderator_id = ?1 AND ?2 = ?2",
 ];
 

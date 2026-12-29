@@ -605,6 +605,20 @@ async fn a_released_device_needs_nobody_and_a_silent_one_still_does() {
     assert_eq!(h.in_the_way().await.len(), 0);
 }
 
+/// The person could have made that account themselves.
+#[tokio::test]
+async fn somebody_whom_only_the_person_invited_does_not_replace_the_last_ally() {
+    let h = harness().await;
+    assert_eq!(h.in_the_way().await.len(), 0);
+    h.run(&format!(
+        "UPDATE moderator_assignments SET role = 'viewer';
+         INSERT INTO unapproved_allies (moderator_id, user_id) VALUES ('{STAYS}', '{SAM}')"
+    ));
+    assert_eq!(h.in_the_way().await, ["last_ally", "only_alerts"]);
+    h.run("DELETE FROM unapproved_allies");
+    assert_eq!(h.in_the_way().await.len(), 0);
+}
+
 #[tokio::test]
 async fn the_last_ally_of_a_group_stays_as_long_as_it_has_people() {
     let h = harness().await;

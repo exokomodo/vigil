@@ -20,7 +20,7 @@ use vigil_core::{
 
 use crate::AppState;
 use crate::api::{
-    ApiError, authenticate_device_request, authenticate_moderator, device_form,
+    ApiError, NOT_APPROVED, authenticate_device_request, authenticate_moderator, device_form,
     ensure_moderator_assigned, find_device, new_event_id, refuse_released_device, send_alerts,
 };
 use crate::db::{
@@ -815,7 +815,8 @@ struct SeenResp {
 }
 
 /// An ally says that they have seen the notices. It changes nothing about the wait. Every role may do it, because every
-/// role gets the notices.
+/// role gets the notices. Only somebody whom the person invited and nobody approved may not: the others are told again if
+/// nobody has seen it, and the person could have invited themselves.
 async fn mod_seen(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -827,6 +828,9 @@ async fn mod_seen(
     ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
     let now = state.clock.now_unix_ts();
     state.db.in_transaction(|tx| {
+        if tx.awaits_approval(&moderator.id, &device.user_id)? {
+            return Err(ApiError::Forbidden(NOT_APPROVED.to_owned()));
+        }
         let exit = tx
             .solo_exit(&req.exit_id)?
             .filter(|exit| exit.device_id == device.id)

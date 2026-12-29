@@ -448,6 +448,7 @@ async fn a_copy_has_everything_of_one_person_and_no_secret() {
         ]
     );
     assert_eq!(copy["allies"][0]["name"], "Pat");
+    assert_eq!(copy["allies"][0]["awaits_approval"], false);
     assert_eq!(
         copy["ally_sign_in_changes"],
         [json!({ "ally": "Pat", "kind": "recovery_code_created", "changed_at": T0 })]

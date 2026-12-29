@@ -329,6 +329,7 @@ column moderator_invitations.organization_id TEXT clear
 column moderator_invitations.role TEXT clear
 column moderator_invitations.token_hash TEXT clear
 column moderator_invitations.user_id TEXT clear
+column moderator_invitations.user_session TEXT clear
 column moderator_recovery_codes.change_id INTEGER clear
 column moderator_recovery_codes.code_hash TEXT clear
 column moderator_recovery_codes.expires_at INTEGER clear
@@ -481,6 +482,8 @@ column tamper_events.prev_hash TEXT clear
 column tamper_events.received_at INTEGER clear
 column tamper_events.seq INTEGER clear
 column tamper_events.severity TEXT clear
+column unapproved_allies.moderator_id TEXT clear
+column unapproved_allies.user_id TEXT clear
 column unlock_grants.created_at INTEGER clear
 column unlock_grants.device_id TEXT clear
 column unlock_grants.expires_at INTEGER clear
@@ -592,7 +595,7 @@ field AlertMessage.metadata: serde_json::Value
 field AlertMessage.title: String
 field AlertMessage.user_id: String
 field AllyInvitationItem.id: String
-field AllyInvitationItem.invited_by: String
+field AllyInvitationItem.invited_by: Option<String>
 field AllyInvitationItem.invited_name: String
 field AllyInvitationItem.role: String
 field AllyOfUser.display_name: String
@@ -967,6 +970,7 @@ field InterruptStep::Known.0: InterruptPrompt
 field InterruptStep::Unknown.0: String
 field InviteAllyReq.invited_name: String
 field InviteAllyReq.role: String
+field InviteForMyselfReq.invited_name: String
 field InviteReq.organization_id: Option<String>
 field InvitedResp.id: String
 field InvitedResp.public_address: Option<String>

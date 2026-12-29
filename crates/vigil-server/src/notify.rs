@@ -153,6 +153,8 @@ pub enum NoticeKind {
     RecordDeletionCalledOff,
     /// A record is gone.
     RecordDeleted,
+    /// Somebody whom a person invited themselves came, and waits for the approval of a primary ally.
+    AllyAwaitsApproval,
     /// Somebody asked for the deletion of the account of an ally. For the other allies.
     AllyDeletionStarted,
     /// The same, for the ally whose account it is.
@@ -242,6 +244,9 @@ impl NoticeKind {
             Self::RecordDeletionStarted => "Somebody asked to delete a record",
             Self::RecordDeletionCalledOff => "The deletion of a record was called off",
             Self::RecordDeleted => "A record was deleted",
+            Self::AllyAwaitsApproval => {
+                "Somebody new can see a record, and waits for a primary ally to approve them"
+            }
             Self::AllyDeletionStarted => "Somebody asked to delete the account of an ally",
             Self::OwnDeletionStarted => "Somebody asked to delete your account",
             Self::AllyDeletionCalledOff => "The deletion of the account of an ally was called off",
@@ -259,13 +264,14 @@ impl NoticeKind {
 impl AlertKind {
     /// Whether every channel that is switched on gets it, also one that is set to serious alerts only: what is about
     /// leaving alone, the deletion of a record or of the account of an ally, a sign-in that was turned off
-    /// or on, and how long data is kept.
+    /// or on, how long data is kept, and an ally whom the person brought themselves.
     pub(crate) fn goes_to_every_channel(self) -> bool {
         EXIT_KINDS.contains(&self)
             || DELETION_KINDS.contains(&self)
             || ALLY_KINDS.contains(&self)
             || SWITCH_KINDS.contains(&self)
             || END_DATE_KINDS.contains(&self)
+            || matches!(self, Self::Notice(NoticeKind::AllyAwaitsApproval))
     }
 
     /// Canonical uppercase identifier, the same as the serialized form.
@@ -310,6 +316,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::SoloExitFinished) => "SOLO_EXIT_FINISHED",
             Self::Notice(NoticeKind::SoloExitWithoutServer) => "SOLO_EXIT_WITHOUT_SERVER",
             Self::Notice(NoticeKind::SoloExitRefused) => "SOLO_EXIT_REFUSED",
+            Self::Notice(NoticeKind::AllyAwaitsApproval) => "ALLY_AWAITS_APPROVAL",
             Self::Notice(NoticeKind::AllyDeletionStarted) => "ALLY_DELETION_STARTED",
             Self::Notice(NoticeKind::OwnDeletionStarted) => "OWN_DELETION_STARTED",
             Self::Notice(NoticeKind::AllyDeletionCalledOff) => "ALLY_DELETION_CALLED_OFF",
@@ -580,6 +587,8 @@ pub enum AlertDetails {
     AllyDeletion(AllyAlert),
     /// Whoever runs the server turned the sign-in of an ally off or on.
     SignInSwitch(SwitchAlert),
+    /// Somebody whom the person invited themselves came.
+    AllyAwaitsApproval,
     /// Something about how long data is kept, in the whole text of [`crate::end_date_alerts`].
     EndDates(String),
     /// The weekly time-use digest. It is the one alert with more text than the sign-in line.
@@ -888,6 +897,7 @@ impl AlertDetails {
             Self::SignInSwitch(alert) => alert.metadata(),
             Self::Late { .. }
             | Self::LateMissing(_)
+            | Self::AllyAwaitsApproval
             | Self::ModeratorSignIn { .. }
             | Self::LateModeratorSignIn => self.more_metadata(),
             Self::NotSentOneByOne { count } => serde_json::json!({ "alert_count": count }),
@@ -1091,6 +1101,7 @@ impl AlertDetails {
             Self::RecordDeletion(alert) => Some(alert.text()),
             Self::AllyDeletion(alert) => Some(alert.text()),
             Self::SignInSwitch(alert) => Some(alert.text()),
+            Self::AllyAwaitsApproval => Some(NEW_ALLY_TEXT.to_owned()),
             Self::EndDates(text) => Some(text.clone()),
             _ => None,
         }
@@ -1172,6 +1183,11 @@ fn sign_in_text(moderator_id: &str, change: SignInChange) -> String {
         "Moderator {moderator_id} {what}.{codes} If you did not expect this, ask them in person or by phone."
     )
 }
+
+/// What the alert about an ally whom the person brought themselves says. It names nobody.
+const NEW_ALLY_TEXT: &str = "A person whom you help invited somebody themselves, who has an account now. They can see this person's record and get \
+     alerts, and can change and release nothing until a primary ally approves them in the console. Nobody can tell from here \
+     who they are, or that they are not the person under another email address. So talk to both before you approve anyone.";
 
 /// What the alert about a new device says.
 fn enrolled_text(platform: &str, moderator_id: &str, is_first: bool) -> String {
@@ -2963,6 +2979,7 @@ mod tests {
             AlertKind::Notice(NoticeKind::ReleaseKeysChanged),
             AlertKind::Notice(NoticeKind::UnfinishedSetupClosed),
             AlertKind::Notice(NoticeKind::DeviceEnrolled),
+            AlertKind::Notice(NoticeKind::AllyAwaitsApproval),
             AlertKind::Notice(NoticeKind::DeviceMarkedSetUpAgain),
             AlertKind::Notice(NoticeKind::MarkedDeviceReported),
             AlertKind::Notice(NoticeKind::ChannelTest),

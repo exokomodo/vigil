@@ -94,7 +94,8 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `key_checks.rs`, `db/key_checks.rs` | [Key check-ups](#key-check-up-routes): challenges, answers and who holds which key |
 | `operators.rs`, `db/operators.rs` | [Accounts of the people who run the server](#operator-accounts), and what they see |
 | `moderator_accounts.rs`, `sign_in_switch_alerts.rs`, `db/moderator_accounts.rs` | [The moderators' accounts for the operator](#turning-off-a-moderators-sign-in): the list, turning a sign-in off and on, and who is told |
-| `moderator_invitations.rs`, `ally_invitations.rs`, `db/moderator_invitations.rs` | [Invitations](#inviting-a-moderator) to an account as a moderator, from an operator or [from an ally](#an-ally-invites-another-one) |
+| `moderator_invitations.rs`, `ally_invitations.rs`, `db/moderator_invitations.rs` | [Invitations](#inviting-a-moderator) to an account as a moderator, from an operator, [from an ally](#an-ally-invites-another-one) or [from the person](#a-person-invites-somebody-themselves) |
+| `db/ally_approvals.rs` | Which allies a person brought themselves and [nobody has approved yet](#a-person-invites-somebody-themselves) |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
 | `mdm.rs` | Apple MDM check-in and commands |
 | `mdm_signature.rs` | Verification of the `Mdm-Signature` CMS signature on Apple MDM requests |
@@ -129,6 +130,7 @@ Step 13 is `upgrade` in `db/moderator_accounts.rs`, which creates the table of t
 the `CREATE` statements either: without it nobody can sign in, and an empty one in its place would let everybody in.
 Step 14 is `upgrade` in `db/moderator_invitations.rs`, which creates the table of [invitations](#inviting-a-moderator).
 Step 15 is `upgrade_for_allies` in the same file, which adds the person, the ally, the name and the role of an [invitation from an ally](#an-ally-invites-another-one).
+Step 16 is `upgrade_for_people` in the same file. It makes the table again with its rows, so that [a person can invite somebody](#a-person-invites-somebody-themselves), and creates `unapproved_allies`.
 The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
@@ -212,7 +214,8 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `usage_status` | When each device last reported usage, and how much of it was refused |
 | `operators` | [Operator accounts](#operator-accounts): name and Argon2id password hash |
 | `operator_sessions` | SHA-256 hashes of their session tokens, with expiry |
-| `moderator_invitations` | Hashes of the secrets of open [invitations](#inviting-a-moderator), each with its organization, its expiry and the operator who made it. One [from an ally](#an-ally-invites-another-one) has the person, the ally, the role and the name of the invited one in place of the operator |
+| `moderator_invitations` | Hashes of the secrets of open [invitations](#inviting-a-moderator), each with its organization, its expiry and the operator who made it. One [from an ally](#an-ally-invites-another-one) has the person, the ally, the role and the name of the invited one in place of the operator. One [from the person](#a-person-invites-somebody-themselves) has the hash of the session token in which they made it in place of the ally |
+| `unapproved_allies` | Accounts that [a person invited themselves](#a-person-invites-somebody-themselves) and that no primary ally has approved. The person is empty once their record is deleted. A trigger refuses every role but `viewer` for them |
 | `key_check_challenges` | The open [key check-up](./trust-and-keys.md#key-check-ups) of each moderator, at most one. Answering it removes it |
 | `key_proofs` | When each signing key was last proven, by key ID |
 | `key_check_reminders` | How many [reminders](./trust-and-keys.md#reminders-of-a-check-up) the holder of each key got since it was last proven, and when the last one was |
@@ -259,6 +262,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User's suggestions | `GET` and `POST /api/v1/user/{user_id}/block-suggestions` | User session. Not a device request, because a person suggests. See [Suggesting what to block](#suggesting-what-to-block) |
 | [Holds](#holds) | `GET` and `POST /api/v1/user/{user_id}/holds`, `POST /api/v1/user/{user_id}/holds/private` | User session. Not a device request, because a person decides |
 | [Deletion of the user's record](#asking-for-a-deletion) | `GET` and `POST /api/v1/user/{user_id}/deletion`, `POST /api/v1/user/{user_id}/deletion/cancel` | User session. Not a device request, because only the person decides |
+| Inviting an ally | `POST /api/v1/user/{user_id}/invitations`, `DELETE /api/v1/user/{user_id}/invitations/{invitation_id}` | User session. Not a device request, because its key does not say who asks. See [A person invites somebody themselves](#a-person-invites-somebody-themselves) |
 | Allies who leave | `/api/v1/user/{user_id}/leaving-allies` | User session. Not a device request, because it is for the person. See [Deleting an ally's account](#deleting-an-allys-account) |
 | Time by day and week, and own goals | `GET /api/v1/user/{user_id}/trends`, `POST /api/v1/user/{user_id}/goals`, `DELETE /api/v1/user/{user_id}/goals/{goal_id}` | User session. Not a device request, because goals are for the person only. See [Trends and goals](#trends-and-goals) |
 | What changed in the user's rules | `/api/v1/user/{user_id}/policy-changes` | User session. Not a device request, for the same reason as the gaps. See [What each version changed](#what-each-version-changed) |
@@ -874,7 +878,7 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 
 | Assignment | Routes |
 | --- | --- |
-| Any role, including `viewer` | Read [one access request](#the-page-for-one-request), the digest, usage, the week of time use, gaps, check-ins, suggestions of what to block, who holds passcodes, [who else is assigned](#who-is-there-for-a-user), [whether protection works](#whether-protection-works), when each key was last proven, a device and its release key holders, and an MDM device with its command queue. Say that they [have seen an exit](#what-the-allies-are-told). The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
+| Any role, including `viewer` | Read [one access request](#the-page-for-one-request), the digest, usage, the week of time use, gaps, check-ins, suggestions of what to block, who holds passcodes, [who else is assigned](#who-is-there-for-a-user), [whether protection works](#whether-protection-works), when each key was last proven, a device and its release key holders, and an MDM device with its command queue. Say that they [have seen an exit](#what-the-allies-are-told), unless they [wait for approval](#a-person-invites-somebody-themselves). The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
 | `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, upload [category lists](#category-lists), issue grants, open and sign [releases and changes of the key holders](./trust-and-keys.md#release), resolve access requests, generate offline codes, post check-ins, answer suggestions of what to block, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
 | None | None of the above. A route for one user or device returns 403, the one for a single access request 404, and the lists leave that user out |
 
@@ -938,7 +942,8 @@ the console say so before the policy is signed and published.
 
 #### Who is there for a user
 
-`GET /api/v1/mod/users/{user_id}/moderators` returns the ID, name and role of everyone who is assigned to the user. The
+`GET /api/v1/mod/users/{user_id}/moderators` returns the ID, name and role of everyone who is assigned to the user, and in
+`awaits_approval` whether [the user brought them and nobody has approved them yet](#a-person-invites-somebody-themselves). The
 console shows it beside the form that gives somebody a role. It has no email addresses.
 
 #### Whether protection works
@@ -1243,7 +1248,7 @@ planned in #39.
 
 ### Inviting a moderator
 
-An operator adds moderators, apart from the first of a server or an organization. A primary ally can also [invite somebody for one person](#an-ally-invites-another-one).
+An operator adds moderators, apart from the first of a server or an organization. A primary ally can also [invite somebody for one person](#an-ally-invites-another-one), and so can [that person](#a-person-invites-somebody-themselves).
 The operator does it at `/operator`, under **Invite a moderator**, and send the link to the person. The invited person opens it, and chooses their own password
 and [signing key](./trust-and-keys.md#moderator-signing-key). Nobody else ever knows them. The new moderator sees nobody's record until
 somebody [gives them a role](./trust-and-keys.md#assignment-rules).
@@ -1253,7 +1258,7 @@ somebody [gives them a role](./trust-and-keys.md#assignment-rules).
 | `POST /api/v1/operator/invitations` | Makes an invitation. `organization_id` is optional, and without it the person joins `org_default`. Returns `id`, `secret`, `expires_at` and `public_address`, the start of the link if `--public-address` is set. 409 while the server has no moderator, because the bootstrap token works only until there is one |
 | `GET /api/v1/operator/invitations` | The open ones of operators: `id`, `created_at` and `expires_at`. No secret, and not which organization |
 | `DELETE /api/v1/operator/invitations/{invitation_id}` | Takes one back. 404 if it is not open |
-| `POST /api/v1/invitations/accept` | For the invited person: `secret`, `email`, `display_name`, `password` and `signing_pk_b64`. Returns the `moderator_id`, and in `has_role` whether an ally made the invitation |
+| `POST /api/v1/invitations/accept` | For the invited person: `secret`, `email`, `display_name`, `password` and `signing_pk_b64`. Returns the `moderator_id`, in `has_role` whether an ally or a person made the invitation, and in `awaits_approval` whether [a person did](#a-person-invites-somebody-themselves) |
 
 **The link is `https://vigil.example.org/invitation#invitation=<secret>`.** A browser never sends what is after the `#`, so the secret is in no
 server log, proxy or referrer. The page takes it out of the address at once, keeps it only in memory and sends it in the body of one request. The server
@@ -1287,7 +1292,7 @@ the 401 are the same. The difference is that accepting also gives the role, for 
 | Route | What it does |
 | --- | --- |
 | `POST /api/v1/mod/users/{user_id}/invitations` | `role` and `invited_name`, which the ally types. Returns the same as the route for an operator. 409 while a [deletion of the record](#deleting-a-record) waits |
-| `GET /api/v1/mod/users/{user_id}/invitations` | The open ones for this person, of all their primary allies: `id`, `invited_name`, `role`, the name of the ally in `invited_by`, `created_at` and `expires_at` |
+| `GET /api/v1/mod/users/{user_id}/invitations` | The open ones for this person, of all their primary allies: `id`, `invited_name`, `role`, the name of the ally in `invited_by`, `created_at` and `expires_at`. `invited_by` is null for one [that the person made](#a-person-invites-somebody-themselves) |
 | `DELETE /api/v1/mod/users/{user_id}/invitations/{invitation_id}` | Takes one back, and returns its `id`. 404 if it is not open |
 
 - **Only a primary ally of the person** makes, sees and takes back these. Every other role gets a 403. A primary can give [every role](./trust-and-keys.md#assignment-rules),
@@ -1304,6 +1309,55 @@ the 401 are the same. The difference is that accepting also gives the role, for 
   attempts to create an account in a day.
 - **The log** has the same three actions, about the person, and `MODERATOR_ASSIGNED` for the role. It has the role and never the name. The name is deleted with the invitation,
   and is in the [copy of the record](#a-copy-of-the-record) while that is open.
+
+#### A person invites somebody themselves
+
+A person does it on their page, under **Who Helps You**. The link, the page, the 401 and the week are the same. **Whoever comes can watch, and nothing else
+until a primary ally of the person approves them.** A release always needs somebody other than the person, and the server cannot tell
+whether an account belongs to somebody else or to the person under another email address.
+
+| Route | What it does |
+| --- | --- |
+| `POST /api/v1/user/{user_id}/invitations` | `invited_name` and nothing else. There is no role to choose, and a body with one is refused. Returns the same as the route for an operator. 409 while a [deletion of the record](#deleting-a-record) waits, if no primary ally can sign in, or if three are open or waiting |
+| `DELETE /api/v1/user/{user_id}/invitations/{invitation_id}` | Takes one back that the person made, and returns its `id`. 404 for any other |
+
+Until the approval:
+
+- The new ally has the role `viewer` and a row in `unapproved_allies`. Every check for an acting role therefore refuses them as it refuses every viewer: rules,
+  pauses, releases, codes, enrollment tokens and MDM commands. A device pins the key of whoever made its enrollment token, and
+  the server names only the keys of acting allies as key holders, so **no device comes to trust their key**. A trigger refuses to give them an acting role in any other way.
+- What every role may do, and what counts allies of any role, asks for the row as well. They cannot say that they [have seen an exit](#what-the-allies-are-told),
+  they do not count in `allies_told`, and another ally cannot [delete their account](#deleting-an-allys-account) because this one is there. They cannot add a
+  person or rename the organization, which otherwise needs no role.
+- They see the record as a viewer does, and get the same alerts. That begins when they accept, and an approval does not change it.
+- It has no end. Without an approval they only watch, for as long as it takes.
+
+The approval:
+
+- **A primary ally of the person approves** by giving them a role with `POST /api/v1/mod/assignments`, as for anybody else. The role can also be `viewer`: they
+  then go on watching and no longer wait. Everyone else gets a 403, also an ally with another acting role.
+- **The other allies are told** when somebody comes, with `ALLY_AWAITS_APPROVAL` on every channel that is switched on, whatever its `min_severity` is. It names nobody, and
+  asks them to talk to both before they approve. Another one who waits is not told. The console shows primary allies who waits, and the open invitations.
+- **The log** has `MODERATOR_INVITED`, `MODERATOR_INVITATION_TAKEN_BACK` and `MODERATOR_ASSIGNED` with the person as the one who did it, `MODERATOR_INVITATION_USED` with the new
+  account, and `MODERATOR_APPROVED` with the ally.
+
+**The invitation ends** when it is used, after 7 days, or when the person or a primary ally takes it back, and with everything that ends the access or the
+record of the person:
+
+- The session in which they made it ends: they sign out, here or everywhere, it expires, or it came from a login code of an ally who loses the acting role. The row
+  refers to the session, so whatever deletes the session deletes the invitation.
+- Somebody asks to delete the record.
+- No primary ally who can sign in is left. It works again if one comes back before it expires.
+
+**The first ally** of a person does not come this way. Nobody could approve them, and if the first one counted at once, a person could be their own ally. A person without a primary ally who can sign in gets a
+409. Whoever has the machine gives them one with [`assign-primary`](./trust-and-keys.md#a-user-without-a-moderator).
+
+**Limits.** A person can make 10 a day. Open ones and allies who wait are at most three together, so that nobody can fill the list that a primary ally has to look at. All links of a
+person together allow 20 attempts to create an account in a day, as those of an ally do.
+
+**What a person gains with a second account of their own.** No approval, no release and no code. They learn what a viewer learns: their own record, and what their allies see and are told of
+it. They can also ask a primary ally to approve it. Nothing in Vigil shows that two accounts belong to one human, so the ally has to know who it is.
+No route takes an assignment away, so an ally whom nobody approves goes on watching.
 
 ### Turning off a moderator's sign-in
 
@@ -1802,7 +1856,7 @@ What is not covered: the kept rows have no page, a backup made before a hold doe
 cannot start, confirm or cancel an exit, and neither can an ally. It decides what its own record calls a proper exit.
 
 For a new notice, the server stores the notice, an audit entry (`SOLO_EXIT_NOTICE_STORED`) and a row for each alert in one
-transaction. Only then does it sign the receipt. `allies_told` is the number of allies with a channel that is switched on.
+transaction. Only then does it sign the receipt. `allies_told` is the number of allies with a channel that is switched on, without those who [wait for approval](#a-person-invites-somebody-themselves).
 
 ### Which notices are refused
 
@@ -1890,7 +1944,8 @@ These alerts go to every ally in any role, on every channel that is switched on,
 | `SOLO_EXIT_REFUSED` | `finished` was not accepted. The only one at `HIGH_TAMPER`, the others are `WARN` |
 
 `POST /api/v1/mod/devices/{id}/solo-exit/seen` with an `exit_id` records that an ally has seen the exit (`SOLO_EXIT_SEEN`). Every
-role may do it, because every role gets the alerts. It changes nothing about the wait.
+role may do it, because every role gets the alerts. It changes nothing about the wait. Only an ally who [waits for approval](#a-person-invites-somebody-themselves) gets
+a 403, because the person could have made that account themselves, and the others would then not be told again.
 
 ### What the allies see
 
@@ -2072,8 +2127,8 @@ An ally who goes must not weaken anybody's protection. So the account stays as l
 | `key_trusted`: a device that is not released obeys the ally's key or needs it for a release, or a change that would add it is open | The [key holders are changed](./trust-and-keys.md#changing-the-key-holders) on that device and it reports so, or it is released. A silent device counts |
 | `keys_unknown`: a device of somebody they help never reported its keys | It reports them, or is released |
 | `keeps_passcode`: the ally keeps a passcode or is to take one over | [The passcode is handed over](#held-passcodes) |
-| `last_ally`: nobody else who [can sign in](#turning-off-a-moderators-sign-in) is left for a person, or for the people of the organization | Somebody else becomes an ally |
-| `only_alerts`: nobody else who helps a person with a device has an alert channel that is switched on | Another ally switches one on |
+| `last_ally`: nobody else who [can sign in](#turning-off-a-moderators-sign-in) is left for a person, or for the people of the organization. One who [waits for approval](#a-person-invites-somebody-themselves) does not count | Somebody else becomes an ally |
+| `only_alerts`: nobody else who helps a person with a device has an alert channel that is switched on. One who [waits for approval](#a-person-invites-somebody-themselves) does not count | Another ally switches one on |
 | `hold`: a [hold](#holds) that the ally may see is on, or ended less than 30 days ago | It ends |
 
 - **The conditions are checked at the request, at every sweep and in the transaction that deletes.** One that comes back stops the deletion. Triggers
@@ -2487,7 +2542,7 @@ device, devices to check, a device marked as set up again, leaving alone, the de
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `ASKED_TO_GET_IN_TOUCH`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `MODERATOR_SIGN_IN_CHANGED`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, `RECORD_DELETION_STARTED`, `RECORD_DELETION_CALLED_OFF`, `RECORD_DELETED`, the four about [the account of an ally](#who-is-told-that-an-ally-leaves), the four about [a sign-in that was turned off or on](#turning-off-a-moderators-sign-in), `END_DATES_SHORTER`, `END_DATES_STAY`, the ten that begin with [`SOLO_EXIT_`](#what-the-allies-are-told), `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, [`ALLY_AWAITS_APPROVAL`](#a-person-invites-somebody-themselves), `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `MODERATOR_SIGN_IN_CHANGED`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, `RECORD_DELETION_STARTED`, `RECORD_DELETION_CALLED_OFF`, `RECORD_DELETED`, the four about [the account of an ally](#who-is-told-that-an-ally-leaves), the four about [a sign-in that was turned off or on](#turning-off-a-moderators-sign-in), `END_DATES_SHORTER`, `END_DATES_STAY`, the ten that begin with [`SOLO_EXIT_`](#what-the-allies-are-told), `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console. The same goes for
 `KEY_CHECK_DUE`, which only the holder of the key gets, for `WEEKLY_REVIEW_MISSED`, which only the moderator who missed the week gets, and for the two [about backups](#when-backups-stop).

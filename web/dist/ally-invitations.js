@@ -1,10 +1,13 @@
-// Invitations from a primary ally: makes the link for somebody who is to help one person, and takes it back.
+// Invitations to help one person, from a primary ally or from the person: makes the link, and takes it back.
 import { invitationLink } from "./accept-invitation.js";
 import { button, textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { localTime, roleLabel } from "./readable.js";
 function pathOf(personId) {
     return `/api/v1/mod/users/${encodeURIComponent(personId)}/invitations`;
+}
+function ownPathOf(userId) {
+    return `/api/v1/user/${encodeURIComponent(userId)}/invitations`;
 }
 /** Makes an invitation. Its secret is in no later answer. Returns null if none was made. */
 export async function inviteAlly(person, name, role, page) {
@@ -24,16 +27,35 @@ export async function inviteAlly(person, name, role, page) {
         return null;
     }
 }
+/** Makes an invitation of the person themselves. There is no role to choose. Returns null if none was made. */
+export async function inviteForMyself(userId, name, page) {
+    const invitedName = name.trim();
+    if (userId === null || invitedName === "") {
+        page.setStatus("Sign in with a code from your ally, and enter the name of the one you invite.", true);
+        return null;
+    }
+    try {
+        return await page.request(ownPathOf(userId), {
+            method: "POST",
+            body: JSON.stringify({ invited_name: invitedName }),
+        });
+    }
+    catch (err) {
+        page.setStatus(reportFailure("invite_own_ally", err), true);
+        return null;
+    }
+}
 /** Returns whether the invitation was taken back. */
-export async function takeBackAlly(personId, invitation, page) {
+export async function takeBackAlly(personId, invitation, page, isOwn = false) {
     const question = `Take back the invitation for ${invitation.invited_name}?\n\nThe link stops working. You can make a new one at any time.`;
     if (!page.confirm(question))
         return false;
     try {
-        await page.request(`${pathOf(personId)}/${encodeURIComponent(invitation.id)}`, { method: "DELETE" });
+        const path = isOwn ? ownPathOf(personId) : pathOf(personId);
+        await page.request(`${path}/${encodeURIComponent(invitation.id)}`, { method: "DELETE" });
     }
     catch (err) {
-        page.setStatus(reportFailure("take_back_ally_invitation", err), true);
+        page.setStatus(reportFailure(isOwn ? "take_back_own_invitation" : "take_back_ally_invitation", err), true);
         return false;
     }
     page.setStatus(`Took back the invitation for ${invitation.invited_name}. The link does not work any more`);
@@ -76,7 +98,9 @@ export function setupAllyInvitations(page) {
     function row(personId, invitation) {
         const line = textEl("div", "", "card-row held-row");
         const who = document.createElement("div");
-        who.append(textEl("strong", invitation.invited_name), textEl("div", `${roleLabel(invitation.role)}. Invited by ${invitation.invited_by}. Works until ${localTime(invitation.expires_at)}`, "muted"));
+        who.append(textEl("strong", invitation.invited_name), textEl("div", invitation.invited_by === null
+            ? `Invited by the person themselves. Can only watch until a primary ally approves them. Works until ${localTime(invitation.expires_at)}`
+            : `${roleLabel(invitation.role)}. Invited by ${invitation.invited_by}. Works until ${localTime(invitation.expires_at)}`, "muted"));
         const end = button("Take Back", async () => {
             const startedIn = session;
             const taken = await takeBackAlly(personId, invitation, thisSession());
@@ -174,4 +198,69 @@ export function setupAllyInvitations(page) {
         void load();
     });
     return { inviteForm, show, showUnavailable, clear, submitInvitation };
+}
+/** The card of the person themselves. `ownAlliesHtml` draws the list with its buttons. */
+export function setupOwnInvitations(page) {
+    const form = find("user-invite-form");
+    const name = find("user-invite-name");
+    const submit = find("user-invite-btn");
+    const made = find("user-invited");
+    const link = find("user-invited-link");
+    const list = find("user-allies");
+    let userId = null;
+    /** The link does not stay on the page for the next person who signs in. */
+    function forgetLink() {
+        made.hidden = true;
+        link.textContent = "";
+    }
+    function show(user) {
+        if (user !== userId) {
+            forgetLink();
+            form.reset();
+        }
+        userId = user;
+        submit.disabled = false;
+    }
+    function showUnavailable() {
+        userId = null;
+        forgetLink();
+        form.reset();
+        submit.disabled = true;
+    }
+    // The link is shown once. The server has only a hash of its secret.
+    async function submitInvitation() {
+        const startedFor = userId;
+        forgetLink();
+        submit.disabled = true;
+        const invitedName = name.value.trim();
+        const invited = await inviteForMyself(startedFor, invitedName, page);
+        if (startedFor !== userId)
+            return;
+        submit.disabled = userId === null;
+        if (startedFor === null || invited === null)
+            return;
+        link.textContent = invitationLink(invited.public_address ?? location.origin, invited.secret);
+        find("user-invited-name").textContent = invitedName;
+        find("user-invited-until").textContent = localTime(invited.expires_at);
+        made.hidden = false;
+        name.value = "";
+        await page.reload(startedFor, `Made an invitation for ${invitedName}. The link is under Who Helps You`);
+    }
+    list.addEventListener("click", (ev) => {
+        const pressed = ev.target instanceof Element ? ev.target.closest("[data-own-invitation]") : null;
+        const startedFor = userId;
+        if (!pressed || pressed.disabled || startedFor === null)
+            return;
+        const { ownInvitation = "", invitedName = "" } = pressed.dataset;
+        pressed.disabled = true;
+        void takeBackAlly(startedFor, { id: ownInvitation, invited_name: invitedName }, page, true).then(async (taken) => {
+            pressed.disabled = false;
+            if (!taken || startedFor !== userId)
+                return;
+            // The link on the page may be the one that stopped working.
+            forgetLink();
+            await page.reload(startedFor, `Took back the invitation for ${invitedName}. The link does not work any more`);
+        });
+    });
+    return { form, show, showUnavailable, submitInvitation };
 }

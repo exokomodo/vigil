@@ -78,7 +78,7 @@ pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
 pub use moderator_accounts::ModeratorAccount;
 pub use moderator_invitations::{
-    AllyInvitation, InvitationTerms, InvitedRole, ModeratorInvitation,
+    AllyInvitation, InvitationTerms, InvitedRole, Inviter, MAX_UNAPPROVED, ModeratorInvitation,
 };
 pub use moderator_password::{
     EndedAccess, ModeratorSignInChange, RecoveryCodeState, SignInChange, UnannouncedChange,
@@ -98,6 +98,7 @@ pub(crate) mod record_copy;
 mod record_deletion;
 mod record_views;
 
+mod ally_approvals;
 pub(crate) mod ally_deletion;
 
 pub use ally_deletion::{
@@ -216,7 +217,7 @@ fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
 /// [`UPGRADES`].
-pub const SCHEMA_VERSION: u32 = 15;
+pub const SCHEMA_VERSION: u32 = 16;
 
 /// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
 /// also be safe on a new database, which starts at version 0 with the current tables.
@@ -239,6 +240,7 @@ const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [
     moderator_accounts::upgrade,
     moderator_invitations::upgrade,
     moderator_invitations::upgrade_for_allies,
+    moderator_invitations::upgrade_for_people,
 ];
 
 /// Why a change to a user's moderator assignments was refused.
@@ -251,6 +253,10 @@ pub enum AssignmentRefusal {
     /// Someone other than a primary tried to appoint a primary while the user has one.
     #[error("only a primary moderator may make another moderator primary")]
     GrantPrimary,
+
+    /// Someone other than a primary tried to approve an ally whom the user invited themselves.
+    #[error("only a primary moderator may decide about somebody whom the user invited themselves")]
+    ApproveAlly,
 
     /// Nobody would be left who may act for the user.
     #[error("the user would have no moderator who may act for them")]
@@ -316,6 +322,10 @@ pub struct AssignedUserRecord {
     pub created_at: u64,
     /// Moderator's assignment role for this user (`primary | backup | quorum_cosigner | viewer`).
     pub role: String,
+    /// Whether the user invited this moderator themselves and no primary has approved them yet.
+    pub awaits_approval: bool,
+    /// How many other moderators of the user wait for that.
+    pub others_await_approval: u64,
 }
 
 /// Stored moderator-to-user assignment row (`moderator_assignments`).
@@ -2370,8 +2380,23 @@ impl Database {
                 "no moderator has the ID in moderator_id".to_owned(),
             ));
         }
+        if ally_approvals::is_unapproved_for(&tx, moderator_id, user_id)?
+            && !current
+                .iter()
+                .any(|a| a.moderator_id == caller_id && a.role == "primary")
+        {
+            return Err(AssignmentRefusal::ApproveAlly.into());
+        }
+        let was_waiting = ally_approvals::settle(&tx, moderator_id, user_id)?;
+        if was_waiting {
+            ally_approvals::log_approval(&tx, caller_id, moderator_id, user_id, now)?;
+        }
         let assignment = upsert_assignment(&tx, moderator_id, user_id, role, now)?;
-        if !is_acting_role(role) && current.iter().any(|a| a.moderator_id == moderator_id) {
+        // Whoever waited until now never could make a code.
+        if !is_acting_role(role)
+            && !was_waiting
+            && current.iter().any(|a| a.moderator_id == moderator_id)
+        {
             user_sign_in::end_access_from_codes(&tx, caller_id, moderator_id, user_id, now)?;
         }
         if role != "primary" {
@@ -2420,6 +2445,7 @@ impl Database {
                 "user {user_id} already has a moderator who may act for them"
             )));
         }
+        ally_approvals::settle(&tx, moderator_id, user_id)?;
         let assignment = upsert_assignment(&tx, moderator_id, user_id, "primary", now)?;
         tx.commit()?;
         Ok(assignment)
@@ -4237,7 +4263,9 @@ impl Database {
     ) -> Result<Vec<AssignedUserRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
-            "SELECT u.id, u.display_name, u.email, u.status, u.created_at, ma.role
+            "SELECT u.id, u.display_name, u.email, u.status, u.created_at, ma.role,
+                    EXISTS (SELECT 1 FROM unapproved_allies n WHERE n.user_id = u.id AND n.moderator_id = ?1),
+                    (SELECT COUNT(*) FROM unapproved_allies n WHERE n.user_id = u.id AND n.moderator_id <> ?1)
              FROM users u
              JOIN moderator_assignments ma ON ma.user_id = u.id
              WHERE ma.moderator_id = ?1
@@ -4251,6 +4279,8 @@ impl Database {
                 status: r.get(3)?,
                 created_at: from_i64(r.get(4)?),
                 role: r.get(5)?,
+                awaits_approval: r.get(6)?,
+                others_await_approval: from_i64(r.get(7)?),
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)

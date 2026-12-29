@@ -75,7 +75,8 @@ async function submit(): Promise<void> {
   form.hidden = true;
   byId<HTMLElement>("invitation-moderator").textContent = accepted.moderator_id;
   byId<HTMLElement>("invitation-no-role").hidden = accepted.has_role;
-  byId<HTMLElement>("invitation-has-role").hidden = !accepted.has_role;
+  byId<HTMLElement>("invitation-has-role").hidden = !accepted.has_role || accepted.awaits_approval;
+  byId<HTMLElement>("invitation-awaits-approval").hidden = !accepted.awaits_approval;
   done.hidden = false;
 }
 

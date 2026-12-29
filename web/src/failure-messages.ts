@@ -140,6 +140,7 @@ const WORDINGS = {
     unsure: "the name of your organization was changed",
     byStatus: {
       400: "The name of your organization was not changed. Use at most 100 characters, and no picture or file.",
+      403: "The name of your organization was not changed. A primary ally has to approve you first.",
     },
   },
   change_password: {
@@ -528,7 +529,10 @@ const WORDINGS = {
     failed: "This person was not added.",
     view: "mod",
     unsure: "this person was added",
-    byStatus: { 400: "This person was not added. Enter a name of at most 100 characters." },
+    byStatus: {
+      400: "This person was not added. Enter a name of at most 100 characters.",
+      403: "This person was not added. A primary ally has to approve you first.",
+    },
   },
   add_device: {
     failed: "No settings for a device were made.",
@@ -576,6 +580,27 @@ const WORDINGS = {
       409: "No invitation was made, because somebody asked to delete the record of this person.",
     },
   },
+  invite_own_ally: {
+    failed: "No invitation was made.",
+    view: "user",
+    secret: true,
+    noAnswer:
+      "The Vigil server did not answer, so there may be an invitation whose link nobody has. Nobody can use that one. Check your internet connection, load this page again to take it back, then make another.",
+    byStatus: {
+      400: "No invitation was made. Enter a name with at most 100 characters.",
+      409: "No invitation was made. Three are open or wait for approval already, or your record is about to be deleted, or no primary ally of yours can sign in. Talk to your ally.",
+      429: "No invitation was made, because you made too many. Try again tomorrow.",
+    },
+  },
+  take_back_own_invitation: {
+    failed: "The invitation was not taken back.",
+    view: "user",
+    noAnswer:
+      "The Vigil server did not answer, so it is not known whether the invitation was taken back. Check your internet connection, then load this page again.",
+    byStatus: {
+      404: "The invitation was not taken back, because it is not open any more. If you did not expect that, load this page again and see who helps you.",
+    },
+  },
   load_ally_invitations: {
     failed: "It is not known which invitations are open, because they could not be loaded.",
     view: "mod",
@@ -595,7 +620,7 @@ const WORDINGS = {
     view: "mod",
     unsure: "the role was changed",
     byStatus: {
-      403: "The role was not changed. Only a primary ally can add or change a primary ally, and a read-only viewer cannot change roles.",
+      403: "The role was not changed. Only a primary ally can add or change a primary ally, or approve somebody whom the person invited. A read-only viewer cannot change roles.",
       404: "The role was not changed. There is no moderator with that ID. They see it when they sign in.",
       409: "The role was not changed, because nobody would be left who can act for this person.",
     },

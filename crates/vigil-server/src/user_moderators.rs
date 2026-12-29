@@ -24,6 +24,8 @@ struct AssignedModerator {
     moderator_id: String,
     display_name: String,
     role: String,
+    /// Whether the user invited them, and no primary ally has approved them yet.
+    awaits_approval: bool,
 }
 
 async fn mod_list_moderators(
@@ -33,11 +35,13 @@ async fn mod_list_moderators(
 ) -> Result<Json<Vec<AssignedModerator>>, ApiError> {
     let caller = authenticate_moderator(&state, &headers)?;
     ensure_moderator_assigned(&state, &caller.id, &user_id)?;
+    let unapproved = state.db.unapproved_allies_of(&user_id)?;
     let moderators = state
         .db
         .assigned_keys(&user_id)?
         .into_iter()
         .map(|m| AssignedModerator {
+            awaits_approval: unapproved.contains(&m.assignment.moderator_id),
             moderator_id: m.assignment.moderator_id,
             display_name: m.display_name,
             role: m.assignment.role,

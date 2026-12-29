@@ -387,9 +387,18 @@ fn the_server_command_gives_a_primary_only_to_a_user_nobody_can_act_for() {
     }
     assert_eq!(db.list_audit_log(10).expect("audit").len(), 0);
 
+    // Whoever has the machine also decides about somebody whom the person invited.
+    rusqlite::Connection::open(&path)
+        .expect("open directly")
+        .execute(
+            "INSERT INTO unapproved_allies (moderator_id, user_id) VALUES (?1, ?2)",
+            [PRIMARY, SAM],
+        )
+        .expect("mark");
     let output = assign_primary(&path, SAM, PRIMARY);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(role_of(&db, PRIMARY).as_deref(), Some("primary"));
+    assert!(!db.is_unapproved_account(PRIMARY).expect("db"));
     let audit = db.list_audit_log(10).expect("audit");
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].actor_type, "operator");
