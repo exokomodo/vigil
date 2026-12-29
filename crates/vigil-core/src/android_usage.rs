@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::antibypass::{TamperEventKind, TelemetrySeverity};
+use crate::app_uses::{DeniedUse, Opening};
 use crate::day_counts::{CountedAt, DayCounts, Spent};
 use crate::policy::{AppLimit, LimitUsage};
 use crate::process_names::AppNames;
@@ -190,6 +191,45 @@ enum Power {
     Off,
 }
 
+/// Counts the time that passed, asleep too, whatever the clock of the phone is set to.
+///
+/// Nobody can tell how long a phone was off until the server says what time it is. Until then only the time since the start
+/// counts, so a wait between two uses can take longer, and never less.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct SteadyClock {
+    ms: u64,
+    /// Its time and trusted time when the server had last confirmed that, both in milliseconds.
+    confirmed: Option<(u64, u64)>,
+    /// Whether the phone was off since then.
+    is_behind: bool,
+}
+
+impl SteadyClock {
+    fn advance(&mut self, last: Option<AndroidReading>, now: &AndroidReading) {
+        let Some(last) = last else {
+            return;
+        };
+        let passed = now.monotonic_ms.checked_sub(last.monotonic_ms);
+        let passed = passed.filter(|_| now.boot_count == last.boot_count);
+        self.is_behind |= passed.is_none();
+        self.ms += passed.unwrap_or(now.monotonic_ms);
+        if !now.clock_confirmed {
+            return;
+        }
+        let trusted = now.trusted_now.saturating_mul(1_000);
+        if let Some((ms, at)) = self.confirmed.filter(|_| self.is_behind) {
+            self.ms = self.ms.max(ms.saturating_add(trusted.saturating_sub(at)));
+        }
+        self.is_behind = false;
+        self.confirmed = Some((self.ms, trusted));
+    }
+
+    const fn secs(self) -> u64 {
+        self.ms / 1_000
+    }
+}
+
 /// What an Android phone measured and the server has not confirmed, and what is needed to go on from there.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -215,6 +255,9 @@ pub struct AndroidUsage {
     days: DayCounts,
     /// Since when, by trusted time, Android has given no events although there is access.
     unreadable_since: Option<u64>,
+    clock: SteadyClock,
+    /// What the clock said at the reading before.
+    clock_before: SteadyClock,
 }
 
 impl AndroidUsage {
@@ -265,6 +308,8 @@ impl AndroidUsage {
         events: Option<&[AndroidEvent]>,
     ) -> Option<UsageProblemReport> {
         let had_no_access = self.lacks_access();
+        self.clock_before = self.clock;
+        self.clock.advance(self.last, &reading);
         let problem = match (access, events) {
             (Some(true), Some(_)) => None,
             (Some(false), _) if self.had_access => Some(UsageProblemReason::AccessRemoved),
@@ -286,6 +331,8 @@ impl AndroidUsage {
             let (from, until) = (last.trusted_now, reading.trusted_now);
             self.days
                 .add(from, until, Spent::Hidden, reading.counted_at());
+            self.days
+                .hide_uses(self.clock_before.secs(), self.clock.secs());
         }
 
         match (self.counted_until(&reading), events) {
@@ -295,6 +342,7 @@ impl AndroidUsage {
             }
             (Some(from), _) => {
                 self.lose_track();
+                self.end_uses_of_another_start(&reading);
                 self.count(from, reading.wall_ms, &reading);
             }
         }
@@ -327,6 +375,39 @@ impl AndroidUsage {
             return None;
         }
         self.days.used(limit)
+    }
+
+    /// What decides whether `app` may be open now by all rules of `limit` about its use, and when it is held against them.
+    /// `None` if nobody knows.
+    pub(crate) fn usage_for(
+        &self,
+        limit: &AppLimit,
+        app: &str,
+        denied: &[DeniedUse],
+    ) -> Option<(LimitUsage, Opening)> {
+        let used = self.used_today(limit)?;
+        let opening = self.days.opening(limit, app, denied, self.clock.secs());
+        let used = LimitUsage {
+            opens_today: opening.opens_before,
+            last_session_ended_at: opening.last_ended_at,
+            ..used
+        };
+        Some((used, opening))
+    }
+
+    /// The seconds until a use of an app that `limit` covers can be over, if one left the screen.
+    pub(crate) fn next_end(&self, limit: &AppLimit) -> Option<u64> {
+        self.days.next_end(limit)
+    }
+
+    /// The seconds since an unknown moment, by a clock that nobody can set.
+    pub(crate) const fn steady_now(&self) -> u64 {
+        self.clock.secs()
+    }
+
+    /// Forget what is about uses of another day.
+    pub(crate) fn tidy(&self, denied: &mut Vec<DeniedUse>) {
+        self.days.tidy(denied);
     }
 
     /// Whether the last reading failed and budgets still go by what was counted before.
@@ -379,6 +460,7 @@ impl AndroidUsage {
         if from > now {
             // The clock was set back while the phone was off. The events do not say what happened when.
             self.lose_track();
+            self.end_uses_of_another_start(reading);
             self.count(from, now, reading);
             return;
         }
@@ -411,6 +493,12 @@ impl AndroidUsage {
                 at = event.time_ms;
             }
             self.apply(event);
+            if event.time_ms >= from {
+                // An app that was opened and closed within a second was opened too.
+                let on_screen = self.on_screen();
+                self.days
+                    .see(&on_screen, self.steady_at(event.time_ms, reading));
+            }
             if event.event_type == DEVICE_SHUTDOWN && event.time_ms <= from {
                 // Android dates a shutdown to when it last stored events. The phone ran after that, because it was
                 // read, and nobody knows for how long.
@@ -427,6 +515,14 @@ impl AndroidUsage {
         self.count(at, now, reading);
     }
 
+    /// What the steady clock said at a moment of Android's wall clock since the last reading.
+    fn steady_at(&self, at_ms: u64, reading: &AndroidReading) -> u64 {
+        let ms = self.clock.ms;
+        ms.saturating_sub(reading.wall_ms.saturating_sub(at_ms))
+            .max(self.clock_before.ms)
+            / 1_000
+    }
+
     /// The phone came on at `boot`, and nothing was open.
     fn start_up(&mut self, at: &mut u64, boot: u64, reading: &AndroidReading) {
         if self.power != Power::Off {
@@ -439,6 +535,16 @@ impl AndroidUsage {
         }
         self.lose_track();
         self.resumed = Some(Vec::new());
+        self.days.end_uses();
+    }
+
+    fn end_uses_of_another_start(&mut self, reading: &AndroidReading) {
+        if self
+            .last
+            .is_some_and(|last| last.boot_count != reading.boot_count)
+        {
+            self.days.end_uses();
+        }
     }
 
     fn lose_track(&mut self) {
@@ -527,6 +633,8 @@ impl AndroidUsage {
             let from = until - u64::from(secs);
             let spent = Spent::In(&on_screen);
             self.days.add(from, until, spent, reading.counted_at());
+            self.days.pass(&on_screen, u64::from(secs));
+            self.days.see(&on_screen, self.steady_at(until_ms, reading));
         }
         let offset = reading.utc_offset_min;
         let open = self.resumed.as_ref().map(|resumed| resumed.last());
@@ -1026,6 +1134,273 @@ mod tests {
         for apps in [&["org.game"][..], &["org.b"], &["org.game", "org.b"]] {
             assert_eq!(used_of(&phone, apps), 5 * MIN);
         }
+    }
+
+    /// Opens today of an app, and for how many seconds a use of it has been over.
+    fn opens_of(phone: &Phone, name: &str) -> (u32, Option<u64>) {
+        let limit: AppLimit = serde_json::from_value(serde_json::json!({
+            "id": "some", "apps": [name], "max_opens_per_day": 9, "cool_down_minutes": 9,
+        }))
+        .expect("a limit");
+        // As another app of the limit would see it.
+        let found = phone.usage.usage_for(&limit, "org.none", &[]);
+        let (used, opening) = found.expect("it is known");
+        let ended = used.last_session_ended_at;
+        (used.opens_today, ended.map(|ended| opening.at - ended))
+    }
+
+    /// The home screen is open, and then the game for a minute.
+    fn playing() -> Phone {
+        let mut phone = Phone::new();
+        phone.open("org.home");
+        phone.pass(MIN);
+        replace(&mut phone, "org.home", "org.game");
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(opens_of(&phone, "org.game"), (1, None));
+        phone
+    }
+
+    /// `ActivityRecord` in Android pauses what is covered, opens the other and stops the first one later.
+    fn replace(phone: &mut Phone, before: &str, app: &str) {
+        phone.event(ACTIVITY_PAUSED, before, "Main");
+        phone.open(app);
+        phone.pass(1);
+        phone.event(ACTIVITY_STOPPED, before, "Main");
+    }
+
+    #[test]
+    fn coming_back_after_a_minute_elsewhere_is_another_open() {
+        for (away, opens) in [(50, 1), (70, 2)] {
+            let mut phone = playing();
+            replace(&mut phone, "org.game", "org.home");
+            phone.pass(away);
+            phone.read();
+            let ended = opens_of(&phone, "org.game").1;
+            assert!(ended.is_some_and(|secs| secs.abs_diff(away) <= 1));
+            replace(&mut phone, "org.home", "org.game");
+            phone.pass(MIN);
+            phone.read();
+            assert_eq!(opens_of(&phone, "org.game").0, opens, "{away}");
+        }
+        // Also one that is shorter than a second.
+        let mut phone = Phone::new();
+        phone.open("org.home");
+        phone.pass(MIN);
+        phone.event(ACTIVITY_PAUSED, "org.home", "Main");
+        phone.open("org.game");
+        phone.close("org.game");
+        phone.open("org.home");
+        phone.pass(2 * MIN);
+        phone.read();
+        assert_eq!(opens_of(&phone, "org.game"), (1, Some(2 * MIN)));
+    }
+
+    #[test]
+    fn the_screen_going_off_and_on_is_no_open_however_long_it_takes() {
+        // Android pauses and stops the app before or after it says that the screen is off.
+        for stops_first in [true, false] {
+            let mut phone = playing();
+            for off in [5, 3 * 60 * MIN] {
+                if stops_first {
+                    phone.close("org.game");
+                }
+                phone.event(SCREEN_NON_INTERACTIVE, "android", "");
+                if !stops_first {
+                    phone.close("org.game");
+                }
+                phone.pass(off);
+                phone.read();
+                phone.event(SCREEN_INTERACTIVE, "android", "");
+                // The lock screen is no activity.
+                phone.pass(2 * MIN);
+                phone.read();
+                phone.open("org.game");
+                phone.pass(MIN);
+                phone.read();
+                assert_eq!(opens_of(&phone, "org.game"), (1, None));
+            }
+            phone.close("org.game");
+            phone.event(SCREEN_NON_INTERACTIVE, "android", "");
+            phone.pass(60 * MIN);
+            phone.event(SCREEN_INTERACTIVE, "android", "");
+            phone.open("org.home");
+            phone.pass(2 * MIN);
+            phone.read();
+            let expected = (1, Some(62 * MIN));
+            assert_eq!(
+                opens_of(&phone, "org.game"),
+                expected,
+                "it ended when it was last seen"
+            );
+        }
+    }
+
+    #[test]
+    fn neither_a_rotation_nor_a_page_or_a_dialog_is_an_open() {
+        let game = "org.game";
+        let mut phone = playing();
+        // `relaunchActivityLocked` makes the activity anew. It can also be stopped for that.
+        phone.event(ACTIVITY_PAUSED, game, "Main");
+        phone.event(ACTIVITY_RESUMED, game, "Main");
+        phone.pass(MIN);
+        phone.close(game);
+        phone.event(ACTIVITY_RESUMED, game, "Main");
+        phone.pass(MIN);
+        // Another page of the app, and back.
+        phone.event(ACTIVITY_PAUSED, game, "Main");
+        phone.event(ACTIVITY_RESUMED, game, "Settings");
+        phone.pass(1);
+        phone.event(ACTIVITY_STOPPED, game, "Main");
+        phone.pass(5 * MIN);
+        phone.event(ACTIVITY_PAUSED, game, "Settings");
+        phone.event(ACTIVITY_RESUMED, game, "Main");
+        phone.event(ACTIVITY_STOPPED, game, "Settings");
+        phone.pass(MIN);
+        // The dialog for a permission. The app behind it is paused and not stopped.
+        phone.event(ACTIVITY_PAUSED, game, "Main");
+        phone.open("com.android.permissioncontroller");
+        phone.pass(5 * MIN);
+        phone.close("com.android.permissioncontroller");
+        phone.event(ACTIVITY_RESUMED, game, "Main");
+        phone.pass(MIN);
+        // A page of the settings covers all of it.
+        replace(&mut phone, game, "com.android.settings");
+        phone.pass(40);
+        replace(&mut phone, "com.android.settings", game);
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(opens_of(&phone, game), (1, None));
+    }
+
+    #[test]
+    fn an_app_beside_another_is_no_new_open_whichever_is_used() {
+        let mut phone = playing();
+        phone.open("org.b");
+        phone.pass(5 * MIN);
+        // A tap on the other half resumes it again, or says nothing at all.
+        phone.open("org.game");
+        phone.pass(5 * MIN);
+        phone.open("org.b");
+        phone.pass(5 * MIN);
+        // A small window above the other app: paused, and later stopped.
+        phone.event(ACTIVITY_PAUSED, "org.game", "Main");
+        phone.pass(5 * MIN);
+        phone.read();
+        assert_eq!(opens_of(&phone, "org.game"), (1, None));
+        assert_eq!(opens_of(&phone, "org.b"), (1, None));
+        phone.event(ACTIVITY_STOPPED, "org.game", "Main");
+        phone.pass(2 * MIN);
+        phone.read();
+        assert_eq!(opens_of(&phone, "org.game"), (1, Some(2 * MIN)));
+    }
+
+    #[test]
+    fn a_restart_ends_a_use_and_the_time_off_counts_only_once_the_server_says_so() {
+        for has_shutdown in [true, false] {
+            let mut phone = playing();
+            if has_shutdown {
+                phone.event(DEVICE_SHUTDOWN, "android", "");
+            }
+            phone.now.clock_confirmed = false;
+            phone.pass(60 * MIN);
+            phone.restart(20);
+            phone.pass(40);
+            phone.read();
+            let (opens, ended) = opens_of(&phone, "org.game");
+            assert_eq!(opens, 1);
+            assert!(ended.is_some_and(|secs| secs <= MIN), "{ended:?}");
+            // The clock of the phone says that a day passed.
+            phone.now.trusted_now += 86_400;
+            phone.pass(MIN);
+            phone.read();
+            assert!(
+                opens_of(&phone, "org.game")
+                    .1
+                    .is_some_and(|secs| secs <= 2 * MIN)
+            );
+            phone.now.trusted_now -= 86_400;
+            phone.now.clock_confirmed = true;
+            phone.pass(MIN);
+            phone.read();
+            assert_eq!(opens_of(&phone, "org.game"), (1, Some(63 * MIN)));
+            replace(&mut phone, "org.home", "org.game");
+            phone.pass(1);
+            phone.read();
+            assert_eq!(opens_of(&phone, "org.game").0, 2);
+        }
+    }
+
+    #[test]
+    fn a_changed_clock_neither_shortens_a_wait_nor_forgets_an_open() {
+        for by_secs in [-86_400, -30, 7_200, 86_400] {
+            for is_confirmed in [true, false] {
+                let mut phone = playing();
+                replace(&mut phone, "org.game", "org.home");
+                phone.pass(5 * MIN);
+                phone.read();
+                phone.now.clock_confirmed = is_confirmed;
+                phone.set_clock(by_secs);
+                if !is_confirmed {
+                    phone.now.trusted_now = phone.now.trusted_now.saturating_add_signed(by_secs);
+                }
+                phone.pass(MIN);
+                phone.read();
+                let (opens, ended) = opens_of(&phone, "org.game");
+                assert_eq!(opens, 1, "{by_secs}");
+                assert_eq!(ended, Some(6 * MIN), "{by_secs}");
+            }
+        }
+    }
+
+    #[test]
+    fn time_without_access_counts_as_one_open_of_each_app_that_ended_just_now() {
+        let mut phone = playing();
+        phone.access = Some(false);
+        phone.pass(10 * MIN);
+        phone.read();
+        phone.pass(5 * MIN);
+        phone.access = Some(true);
+        phone.read();
+        assert_eq!(opens_of(&phone, "org.game"), (2, Some(5 * MIN)));
+        assert_eq!(opens_of(&phone, "org.b"), (1, Some(5 * MIN)));
+    }
+
+    #[test]
+    fn a_failed_reading_ends_no_use() {
+        let mut phone = playing();
+        phone.pass(30);
+        phone.usage.collect(phone.now, Some(true), None);
+        phone.pass(30);
+        phone.open("org.game");
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(opens_of(&phone, "org.game"), (1, None));
+    }
+
+    #[test]
+    fn an_app_that_goes_on_past_midnight_is_one_open_of_the_new_day() {
+        let mut phone = at_eleven();
+        phone.pass(60 * MIN);
+        phone.read();
+        assert_eq!(opens_of(&phone, "org.game"), (1, None));
+
+        // Not one that nobody saw again, and no wait goes on from the day before.
+        let mut phone = at_eleven();
+        phone.close("org.game");
+        phone.event(SCREEN_NON_INTERACTIVE, "android", "");
+        phone.pass(8 * 60 * MIN);
+        phone.read();
+        assert_eq!(opens_of(&phone, "org.game"), (0, None));
+        phone.event(SCREEN_INTERACTIVE, "android", "");
+        phone.open("org.home");
+        phone.pass(2 * MIN);
+        phone.read();
+        assert_eq!(opens_of(&phone, "org.game"), (0, None));
+        phone.open("org.game");
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(opens_of(&phone, "org.game"), (1, None));
     }
 
     #[test]

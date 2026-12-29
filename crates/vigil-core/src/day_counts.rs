@@ -1,4 +1,4 @@
-//! Seconds in apps on the local day that daily budgets are held against.
+//! Seconds in apps, and their uses, on the local day that daily budgets are held against.
 //!
 //! Only time that the server confirmed since the app started begins a new day. Until then the counters of the saved day go
 //! on, and what is counted meanwhile is also kept by itself, by the days of the device's own clock. So neither a restart nor
@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::app_time::local_midnight;
+use crate::app_uses::{AppUses, DeniedUse, Opening};
 use crate::clock::DEFAULT_MAX_WALL_DRIFT_SECS;
 use crate::policy::{AppLimit, LimitUsage};
 use crate::process_names::AppNames;
@@ -66,16 +67,35 @@ struct Counters {
     /// Seconds that count against every budget, because the user stopped the measuring.
     #[serde(default)]
     hidden: u64,
+    #[serde(default)]
+    uses: AppUses,
 }
 
 impl Counters {
+    /// What a new day begins with.
+    fn next_day(&self) -> Self {
+        Self {
+            uses: self.uses.next_day(),
+            ..Self::default()
+        }
+    }
+
+    fn know(&mut self, app: &AppId, category: AppCategory) {
+        let entry = self.apps.entry(app.as_str().to_owned());
+        entry.or_insert(AppSecs { category, secs: 0 }).category = category;
+    }
+
+    fn covers(&self, limit: &AppLimit, name: &str) -> bool {
+        self.apps
+            .get(name)
+            .is_some_and(|app| limit.applies_to(name, &[app.category.as_str()], AppNames::Whole))
+    }
+
     fn add(&mut self, secs: u64, spent: Spent<'_>) {
         match spent {
             Spent::In(on_screen) => {
                 for (app, category) in on_screen {
-                    let entry = self.apps.entry(app.as_str().to_owned());
-                    let category = *category;
-                    entry.or_insert(AppSecs { category, secs: 0 }).category = category;
+                    self.know(app, *category);
                 }
                 self.add_to(on_screen.keys().map(AppId::as_str).collect(), secs);
             }
@@ -101,11 +121,7 @@ impl Counters {
 
     /// Seconds in which at least one app that `limit` covers was on the screen.
     fn used(&self, limit: &AppLimit) -> u64 {
-        let covers = |name: &str| {
-            self.apps.get(name).is_some_and(|app| {
-                limit.applies_to(name, &[app.category.as_str()], AppNames::Whole)
-            })
-        };
+        let covers = |name: &str| self.covers(limit, name);
         let alone = self.apps.iter().filter(|(name, _)| covers(name));
         let shared = self.shared.iter();
         let shared = shared.filter(|shared| shared.names.iter().any(|name| covers(name)));
@@ -209,7 +225,7 @@ impl DayCounts {
         self.lost &= self.day.is_none();
         self.day = Some(day);
         self.utc_offset_min = utc_offset_min;
-        self.today = Counters::default();
+        self.today = self.today.next_day();
     }
 
     /// Add the time between two moments of trusted time, of which `at` is not before the last.
@@ -255,16 +271,75 @@ impl DayCounts {
             Some(last) => (last.day < day).then_some(midnight),
         };
         if let Some(began) = began {
+            let latest = self.since.last().map_or(&self.today, |last| &last.counters);
+            let counters = latest.next_day();
             self.since.push(Since {
                 began,
                 day,
-                counters: Counters::default(),
+                counters,
             });
         }
         self.today.add(secs, spent);
         for since in &mut self.since {
             since.counters.add(secs, spent);
         }
+    }
+
+    fn all(&mut self) -> impl Iterator<Item = &mut Counters> {
+        let since = self.since.iter_mut().map(|since| &mut since.counters);
+        std::iter::once(&mut self.today).chain(since)
+    }
+
+    /// These apps can be seen at `at`, by the steady clock.
+    pub(crate) fn see(&mut self, on_screen: &BTreeMap<AppId, AppCategory>, at: u64) {
+        for counters in self.all() {
+            for (app, category) in on_screen {
+                counters.know(app, *category);
+                counters.uses.see(app.as_str(), at);
+            }
+        }
+    }
+
+    /// These apps, and no others, were on the screen for `secs`. To call after the time was added, which can begin a day.
+    pub(crate) fn pass(&mut self, on_screen: &BTreeMap<AppId, AppCategory>, secs: u64) {
+        for counters in self.all() {
+            let is_seen = |name: &str| on_screen.keys().any(|app| app.as_str() == name);
+            counters.uses.pass(secs, is_seen);
+        }
+    }
+
+    /// The phone was off, so every use is over.
+    pub(crate) fn end_uses(&mut self) {
+        self.all().for_each(|counters| counters.uses.end_all());
+    }
+
+    /// The user stopped the measuring at some moment between these, by the steady clock.
+    pub(crate) fn hide_uses(&mut self, from: u64, until: u64) {
+        self.all()
+            .for_each(|counters| counters.uses.hide(from, until));
+    }
+
+    /// What the opens and the wait of `limit` are held against for `app`.
+    pub(crate) fn opening(
+        &self,
+        limit: &AppLimit,
+        app: &str,
+        denied: &[DeniedUse],
+        now: u64,
+    ) -> Opening {
+        let covers = |name: &str| self.today.covers(limit, name);
+        self.today.uses.opening(app, covers, denied, now)
+    }
+
+    /// The seconds until a use of an app that `limit` covers can be over.
+    pub(crate) fn next_end(&self, limit: &AppLimit) -> Option<u64> {
+        let covers = |name: &str| self.today.covers(limit, name);
+        self.today.uses.next_end(covers)
+    }
+
+    /// Forget what is about uses of another day.
+    pub(crate) fn tidy(&self, denied: &mut Vec<DeniedUse>) {
+        self.today.uses.tidy(denied);
     }
 
     /// What was used of `limit` today, by apps alone. `None` if that is not known.

@@ -26,7 +26,7 @@ struct ListAppsToCheckRequest {
 #[derive(Debug, Serialize)]
 struct ListAppsToCheckResponse {
     names: BTreeSet<String>,
-    /// Whether the policy has a daily budget, so that the check needs `usage`.
+    /// Whether the policy has a daily budget, a number of opens or a cool-down, so that the check needs `usage`.
     needs_usage: bool,
 }
 

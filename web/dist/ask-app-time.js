@@ -27,7 +27,7 @@ function closesApps(summary, known, device) {
         return false;
     return device.deadman_state === "missing" ? null : true;
 }
-const PHONE_LIMITS = "A phone closes only apps that your rules name and gambling apps on Vigil's list, and only during a curfew, in the blocked hours of a strict limit or once its minutes a day are used up. It does not enforce opens a day or a break between uses, and does not count websites.";
+const PHONE_LIMITS = "A phone closes only apps that your rules name and gambling apps on Vigil's list, and only during a curfew, in the blocked hours of a strict limit or once its minutes or its opens a day are used up, and during a break between uses. It does not count websites.";
 /** What a phone last reported about the apps that it has to block, or null if that is unknown for the rules in force. */
 function phoneBlocks(summary, known, device) {
     const report = summary.app_blocks?.find(({ device_id }) => device_id === device.id)?.report;

@@ -373,9 +373,10 @@ char *vigil_ffi_list_apps_to_check(const char *request_json);
  * clock_confirmed is that of the clock. utc_offset_min is by how many minutes local time is ahead of UTC at trusted_now.
  * Leave it out if Android does not say. Without one of the two, nobody knows what hour it is: an app with blocked hours
  * is not opened then, and from the second such check in a row on it is suspended.
- * Leave out usage if time in apps could not be read. A strict daily budget then counts as used up from the second such check on.
+ * Leave out usage if time in apps could not be read. A strict limit on use then counts as reached from the second such check on.
  * reads_limit_reports is from the last answer of vigil_ffi_verify_heartbeat_answer. Queue data.limit_report like the event.
- * Show data.notices of an answer without acted: { kind, minutes_left, closes }, with kind "ends_soon" or "used_up".
+ * Show data.notices of an answer without acted: { kind, minutes_left, closes }, with kind "ends_soon" or
+ * "used_up" for a daily budget, "last_open" or "too_many_opens" for opens a day, and "too_soon" for a cool-down.
  * Also check again after data.check_budgets_in_secs seconds in which the phone was awake.
  * Request JSON: { policy, grants?, grant_uses?, offline_opening?, trusted_now, clock_tampered?, clock_confirmed?, utc_offset_min?, usage?, reads_limit_reports?, state?, apps, roles, acted? }
  * Response data: { state, suspend, open, grant_to_begin, check_again_in_secs, check_budgets_in_secs, notices, limit_report: { tamper_kind, tamper_severity, tamper_metadata }, tamper_kind, tamper_severity, tamper_metadata }

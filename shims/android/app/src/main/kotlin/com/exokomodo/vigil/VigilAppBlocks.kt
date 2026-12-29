@@ -43,9 +43,9 @@ internal class VigilAppBlocks(
     private val phone: VigilPhoneApps,
     private val beginGrantUse: (id: String) -> Boolean,
     private val events: VigilEventQueue,
-    /** Counts the time in apps and returns the state of [VigilUsage]. Called only for a policy with daily budgets. */
+    /** Counts the time in apps and returns the state of [VigilUsage]. Called only for a policy with limits on use. */
     private val usage: (VigilRuntimeState.Snapshot) -> JSONObject? = { null },
-    /** Shows a notice about a daily budget. */
+    /** Shows a notice about a limit on use. */
     private val tell: (JSONObject) -> Unit = {},
     /** Has [check] called again after some seconds in which the phone was awake, instead of when it was due. `null` ends that. */
     private val checkBudgetsIn: (Long?) -> Unit = {},

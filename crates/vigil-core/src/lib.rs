@@ -12,6 +12,7 @@ pub mod app_limits;
 mod app_list;
 pub mod app_requests;
 pub mod app_time;
+mod app_uses;
 pub mod block_choices;
 pub mod blocklist;
 pub mod browsers;

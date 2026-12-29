@@ -181,7 +181,7 @@ blocked [only in those hours](./architecture/platforms.md#blocked-hours-on-andro
   you name it. The console then says "Not blocked". [Platforms](./architecture/platforms.md#blocked-apps-on-android) lists them.
 - An hour's grant for the app opens it, and Vigil blocks it again afterwards. While the phone sleeps, that can be about 9 minutes late.
 - "None now" in the console means that no app on the list and none that you named is installed, that a grant opens it, or that it is
-  outside its blocked hours. It does not mean that there is no
+  outside its blocked hours, or that no limit on its use is reached. It does not mean that there is no
   betting app on the phone.
 
 ---

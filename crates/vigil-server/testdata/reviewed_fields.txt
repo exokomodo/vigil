@@ -616,6 +616,7 @@ field AppBlockSteps.open: Vec<String>
 field AppBlockSteps.suspend: Vec<String>
 field AppBlocks.ours: BTreeSet<String>
 field AppBlocks.told: BTreeMap<String, Told>
+field AppBlocks.told_opens: BTreeMap<String, ToldOpen>
 field AppDay.categories: Vec<String>
 field AppDay.denied_by: Option<String>
 field AppDay.overridden: BTreeSet<String>
@@ -633,6 +634,7 @@ field AppSchedule.timezone: String
 field AppSurfaceContext.app_category: Option<String>
 field AppSurfaceContext.app_id: String
 field AppSurfaceContext.domain_if_known: Option<String>
+field AppUse.app: Option<String>
 field AppsConfig.deny: Vec<String>
 field AskedSite.host: String
 field AskedSite.reason: String
@@ -784,6 +786,7 @@ field DeleteAccountReq.current_password: String
 field DeletedRecordsResp.deleted_at: Vec<u64>
 field DeniedApps.apps: BTreeMap<String, OfApp>
 field DeniedApps.ran_on: Option<(AppId, Process)>
+field DeniedUse.app: String
 field DeviceApps.device_id: String
 field DeviceEnroller.device_id: String
 field DeviceExits.device_id: String
