@@ -81,7 +81,7 @@ It does not prove these, which only a real phone shows:
 - Mobile data, changes of the network, networks with IPv6, and enough traffic to see how fast it is.
 - Another version than Android 14, and a restart of the phone.
 
-The image is a small one that Google makes for tests. The phone is told to trust a certificate authority that is made for the run. The two names are `example.com` and `example.net`, so the test needs the internet.
+The image is a small one that Google makes for tests. It has no app for the settings, so the test installs an empty one that says it is. The phone is told to trust a certificate authority that is made for the run. The two names are `example.com` and `example.net`, so the test needs the internet.
 
 ## Protection tiers
 
@@ -1541,7 +1541,8 @@ decided in `crates/vigil-core/src/app_blocks.rs`:
   screen that Vigil knows. Without them the user could lose the phone, or help that they need. If the policy blocks one of them anyway,
   the phone reports it as not blocked, so the ally sees that the rule has no effect.
   A user can therefore keep an app open by making it the home screen or a keyboard, if the app offers that. That is reported too.
-- **If Android does not say which apps those are**, nothing new is suspended, and what was suspended stays so. That is reported.
+- **If Android does not say which apps those are**, nothing new is suspended, and what was suspended stays so. On a phone that does not say which
+  app is its settings, for example, no app gets blocked, and the ally reads "Not blocked" for each kind of rule that applies then.
 - **If something else makes a suspended app usable again**, Vigil suspends it again at the next check and reports that. An
   app that was removed and installed again counts as that too, unless a check came in between.
 - **Vigil lifts only its own suspensions**, when the policy no longer blocks the app. Android keeps those of other apps apart.

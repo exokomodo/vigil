@@ -298,10 +298,19 @@ class VigilAppBlocksTest {
 
     @Test
     fun `without an answer about a role nothing is suspended`() {
-        phone.roles.remove("keyboards")
-        assertEquals(listOf("APP_NOT_BLOCKED [] [gambling,named]"), run())
-        assertTrue(phone.isOpen(BET))
-        assertNoNames()
+        val all = phone.roles.toMap()
+        val reports = all.keys.flatMap { role ->
+            phone.roles.putAll(all)
+            phone.roles.remove(role)
+            val sent = run()
+            assertTrue(role, phone.isOpen(BET))
+            assertTrue(role, phone.isOpen(GAME))
+            assertNoNames()
+            sent
+        }
+        assertEquals("told once", listOf("APP_NOT_BLOCKED [] [gambling,named]"), reports)
+        phone.roles.putAll(all)
+        assertEquals(listOf("APPS_BLOCKED [gambling,named] []"), run())
     }
 
     @Test
