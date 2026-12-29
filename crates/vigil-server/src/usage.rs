@@ -15,7 +15,7 @@ use crate::api::{
     ApiError, authenticate_moderator, authenticate_user_access, enforce_user_rate_limit,
     ensure_moderator_assigned, record_view,
 };
-use crate::db::{DbError, RecordKind, UsageQuery, UsageSummary};
+use crate::db::{DbError, KeptData, RecordKind, UsageQuery, UsageSummary};
 use crate::rate_limit::RateLimit;
 
 /// Days that usage is kept if the operator does not say.
@@ -37,7 +37,15 @@ pub(crate) fn store_reported(
     now: u64,
 ) -> Option<u32> {
     if let Some(received) = received {
-        let period = UsagePeriod::until(now, state.usage_retention_days);
+        let days = match state.days_kept(KeptData::TimeInApps) {
+            // Without an end, more is stored than the operator wants to keep, and it goes with everything else.
+            Ok(days) => days.unwrap_or(state.usage_retention_days),
+            Err(err) => {
+                tracing::error!(device_id, error = %err, "storing usage failed");
+                return None;
+            }
+        };
+        let period = UsagePeriod::until(now, days);
         let (report, refused) = read_usage_report(received, period);
         let stored = state
             .db
@@ -57,11 +65,13 @@ pub(crate) fn store_reported(
 ///
 /// Returns [`DbError`] on failure.
 pub fn prune_usage(state: &AppState) -> Result<usize, DbError> {
+    let Some(days) = state.days_kept(KeptData::TimeInApps)? else {
+        return Ok(0);
+    };
     let now = state.clock.now_unix_ts();
-    state.db.delete_usage_before(
-        local_day(now, 0) - i64::from(state.usage_retention_days),
-        now,
-    )
+    state
+        .db
+        .delete_usage_before(local_day(now, 0) - i64::from(days), now)
 }
 
 #[derive(Debug, Default, Deserialize)]

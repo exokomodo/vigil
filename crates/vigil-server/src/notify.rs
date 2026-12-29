@@ -34,6 +34,7 @@ use crate::destination::{
     CONNECT_TIMEOUT, Destination, DestinationError, DestinationPolicy, HttpEndpoint,
 };
 use crate::email_alerts::{MailAccount, SERVER_EMAIL, read_config};
+use crate::end_date_alerts::END_DATE_KINDS;
 use crate::record_deletion_alerts::{DELETION_KINDS, DeletionAlert};
 use crate::solo_exit_alerts::{EXIT_KINDS, ExitAlert};
 
@@ -159,6 +160,10 @@ pub enum NoticeKind {
     AllyDeletionCalledOff,
     /// The account of an ally is gone.
     AllyAccountDeleted,
+    /// Data will be kept for a shorter time.
+    EndDatesShorter,
+    /// A shorter time that was announced does not come.
+    EndDatesStay,
 }
 
 impl NoticeKind {
@@ -232,15 +237,20 @@ impl NoticeKind {
             Self::OwnDeletionStarted => "Somebody asked to delete your account",
             Self::AllyDeletionCalledOff => "The deletion of the account of an ally was called off",
             Self::AllyAccountDeleted => "The account of an ally was deleted",
+            Self::EndDatesShorter => "Older data will be deleted on the Vigil server",
+            Self::EndDatesStay => "Older data is not deleted earlier after all",
         }
     }
 }
 
 impl AlertKind {
     /// Whether every channel that is switched on gets it, also one that is set to serious alerts only: what is about
-    /// leaving alone, and what is about the deletion of a record or of the account of an ally.
+    /// leaving alone, the deletion of a record or of the account of an ally, and how long data is kept.
     pub(crate) fn goes_to_every_channel(self) -> bool {
-        EXIT_KINDS.contains(&self) || DELETION_KINDS.contains(&self) || ALLY_KINDS.contains(&self)
+        EXIT_KINDS.contains(&self)
+            || DELETION_KINDS.contains(&self)
+            || ALLY_KINDS.contains(&self)
+            || END_DATE_KINDS.contains(&self)
     }
 
     /// Canonical uppercase identifier, the same as the serialized form.
@@ -292,6 +302,8 @@ impl AlertKind {
             Self::Notice(NoticeKind::RecordDeletionStarted) => "RECORD_DELETION_STARTED",
             Self::Notice(NoticeKind::RecordDeletionCalledOff) => "RECORD_DELETION_CALLED_OFF",
             Self::Notice(NoticeKind::RecordDeleted) => "RECORD_DELETED",
+            Self::Notice(NoticeKind::EndDatesShorter) => "END_DATES_SHORTER",
+            Self::Notice(NoticeKind::EndDatesStay) => "END_DATES_STAY",
             Self::Notice(NoticeKind::ModeratorSignInChanged) => "MODERATOR_SIGN_IN_CHANGED",
         }
     }
@@ -547,6 +559,8 @@ pub enum AlertDetails {
     RecordDeletion(DeletionAlert),
     /// Something about the deletion of the account of an ally.
     AllyDeletion(AllyAlert),
+    /// Something about how long data is kept, in the whole text of [`crate::end_date_alerts`].
+    EndDates(String),
     /// The weekly time-use digest. It is the one alert with more text than the sign-in line.
     WeeklyTimeUse {
         /// First day of the week, `YYYY-MM-DD`.
@@ -753,6 +767,7 @@ impl AlertDetails {
             | Self::WeeklyReviewMissed
             | Self::BackupsStopped
             | Self::BackupsRunAgain
+            | Self::EndDates(_)
             | Self::HoldEnded => serde_json::json!({}),
             Self::HoldOn { days_left } => serde_json::json!({ "days_left": days_left }),
             Self::HoldEndsSoon { days_left } => serde_json::json!({ "days_left": days_left }),
@@ -1053,6 +1068,7 @@ impl AlertDetails {
             )),
             Self::RecordDeletion(alert) => Some(alert.text()),
             Self::AllyDeletion(alert) => Some(alert.text()),
+            Self::EndDates(text) => Some(text.clone()),
             _ => None,
         }
     }

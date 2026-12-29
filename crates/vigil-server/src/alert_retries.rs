@@ -6,13 +6,16 @@
 //!
 //! Messages about [backups of the server](crate::backups) and reminders of [key check-ups](crate::key_checks)
 //! and [missed weekly reviews](crate::weekly_reviews), and everything about the [deletion of a record](crate::record_deletion_alerts)
-//! or of the [account of an ally](crate::ally_deletion_alerts), wait in the same table, for their first attempt too.
+//! or of the [account of an ally](crate::ally_deletion_alerts), and about [how long data is kept](crate::end_date_alerts), wait
+//! in the same table, for their first attempt too.
 
 use vigil_core::TamperEventKind;
 
 use crate::AppState;
 use crate::ally_deletion_alerts::AllyAlert;
 use crate::db::{Database, DbError, DueAlert, LONGEST_RETRY_WAIT_SECS};
+use crate::end_date_alerts::{SHORTER, STAY, STAY_TEXT};
+use crate::end_dates::shorter_times_text;
 use crate::notify::{
     AlertDetails, AlertDispatcher, AlertKind, AlertMessage, NoticeKind, NotifyError,
     SEVERAL_DEVICES,
@@ -44,7 +47,7 @@ pub const RETRIED_KINDS: [AlertKind; 18] = [
 ];
 
 /// Whether an alert of this kind is sent again to a channel that did not take it: [`RETRIED_KINDS`], and everything about
-/// leaving alone or the deletion of a record or an account.
+/// leaving alone, the deletion of a record or an account, or how long data is kept.
 pub(crate) fn is_retried(kind: AlertKind) -> bool {
     RETRIED_KINDS.contains(&kind) || kind.goes_to_every_channel()
 }
@@ -154,7 +157,17 @@ impl Attempt {
 pub fn send_again(state: &AppState) -> Result<(), DbError> {
     let now = state.clock.now_unix_ts();
     for due in state.db.claim_alert_retries(now)? {
-        let general = general_message(&state.db, &due)?;
+        let general = if due.kind == SHORTER.as_str() {
+            let times = state.db.kept_times(now)?;
+            let Some(text) = shorter_times_text(state, &times)? else {
+                // It was taken back in the meantime, which has a message of its own.
+                state.db.finish_alert_retry(due.id)?;
+                continue;
+            };
+            Some((SHORTER, AlertDetails::EndDates(text)))
+        } else {
+            general_message(&state.db, &due)?
+        };
         let about_backups = general.as_ref().is_some_and(|(_, details)| {
             matches!(
                 details,
@@ -236,6 +249,9 @@ fn general_message(
     }
     if let Some(about_ally) = AllyAlert::stored(db, &due.kind, due.raised_at)? {
         return Ok(Some(about_ally));
+    }
+    if due.kind == STAY.as_str() {
+        return Ok(Some((STAY, AlertDetails::EndDates(STAY_TEXT.to_owned()))));
     }
     Ok(GENERAL_KINDS
         .iter()

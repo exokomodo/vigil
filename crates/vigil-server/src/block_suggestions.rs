@@ -9,6 +9,7 @@ use std::sync::Arc;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -17,8 +18,8 @@ use vigil_core::BlockChoices;
 
 use crate::AppState;
 use crate::api::{
-    ApiError, USER_SUMMARY_LIMIT, authenticate_moderator, authenticate_this_user,
-    enforce_user_rate_limit, ensure_may_still_act, ensure_moderator_assigned,
+    ApiError, DELETED_BEFORE, USER_SUMMARY_LIMIT, authenticate_moderator, authenticate_this_user,
+    deleted_before, enforce_user_rate_limit, ensure_may_still_act, ensure_moderator_assigned,
     ensure_moderator_signing_role, record_view, refuse_binary_data,
 };
 use crate::db::{BlockSuggestionRecord, RecordKind};
@@ -113,7 +114,7 @@ async fn user_list_suggestions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(user_id): Path<String>,
-) -> Result<Json<Vec<BlockSuggestionRecord>>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     authenticate_this_user(&state, &headers, &user_id)?;
     enforce_user_rate_limit(
         &state,
@@ -130,7 +131,8 @@ async fn user_list_suggestions(
         &serde_json::json!({}),
         state.clock.now_unix_ts(),
     )?;
-    Ok(Json(suggestions))
+    let before = deleted_before([state.db.entries_deleted(&user_id)?.suggestions]);
+    Ok(([(DELETED_BEFORE, before)], Json(suggestions)))
 }
 
 async fn user_suggest(
@@ -184,7 +186,7 @@ async fn mod_list_suggestions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(user_id): Path<String>,
-) -> Result<Json<Vec<BlockSuggestionRecord>>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
     let suggestions = state.db.list_block_suggestions(&user_id, LIST_LIMIT)?;
@@ -194,7 +196,8 @@ async fn mod_list_suggestions(
         Some(&user_id),
         RecordKind::BlockSuggestions,
     )?;
-    Ok(Json(suggestions))
+    let before = deleted_before([state.db.entries_deleted(&user_id)?.suggestions]);
+    Ok(([(DELETED_BEFORE, before)], Json(suggestions)))
 }
 
 async fn mod_answer_suggestion(

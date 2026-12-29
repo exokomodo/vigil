@@ -204,6 +204,7 @@ const GOES: &[(&str, &str)] = &[
     ("gateway_witness", OF_DEVICE),
     ("heartbeat_schedules", OF_DEVICE),
     ("heartbeat_deletions", OF_DEVICE),
+    ("entry_deletions", OF_USER),
     ("heartbeats", OF_DEVICE),
     ("device_contacts", OF_DEVICE),
     ("device_moderator_pins", OF_DEVICE),
@@ -244,7 +245,7 @@ const FROM_EARLY_VERSIONS: &str = "offline_release_codes";
 /// An entry of another person or their device is never one of them, whatever it names. IDs that a client chose count only
 /// for the one action that they belong to, and of the details only what the server looked up itself. Otherwise somebody
 /// could word an entry about themselves so that it goes with the record of another person.
-const ENTRIES: &str = "
+pub(super) const ENTRIES: &str = "
     SELECT id, chain_number FROM audit_log
      WHERE CASE actor_type
                WHEN 'user' THEN actor_id = ?1
@@ -422,23 +423,24 @@ fn read_deletion(row: &Row<'_>) -> rusqlite::Result<RecordDeletion> {
     })
 }
 
-/// Take the entries about `user_id` out of the log, and keep the place of each in the chain.
-fn remove_log_entries(
+/// A row of the log: its ID, and its number in the chain unless it is from before that.
+pub(super) type LoggedRow = (rusqlite::types::Value, Option<i64>);
+
+/// Take rows out of `audit_log` and `tamper_events`, and keep the place of each in the chain.
+///
+/// The caller writes the list to the log and signs a checkpoint in the same transaction.
+pub(super) fn take_out_of_log(
     tx: &Transaction<'_>,
-    user_id: &str,
+    audit_rows: &[LoggedRow],
+    event_rows: &[LoggedRow],
     started_by: RemovalStarter,
 ) -> Result<RemovalList, DbError> {
-    let events = format!("SELECT id, chain_number FROM tamper_events WHERE {OF_DEVICE}");
     let mut numbers = BTreeSet::new();
     let mut older = [0; 2];
-    for (n, (table, query)) in [("audit_log", ENTRIES), ("tamper_events", &events)]
+    for (n, (table, rows)) in [("audit_log", audit_rows), ("tamper_events", event_rows)]
         .into_iter()
         .enumerate()
     {
-        let rows = tx
-            .prepare(query)?
-            .query_map([user_id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<Vec<(rusqlite::types::Value, Option<i64>)>, _>>()?;
         let mut keep = tx.prepare(&format!(
             "INSERT INTO removed_log_entries (chain_number, prev_hash, entry_hash)
              SELECT chain_number, prev_hash, entry_hash FROM {table} WHERE id = ?1"
@@ -446,15 +448,30 @@ fn remove_log_entries(
         let mut remove = tx.prepare(&format!("DELETE FROM {table} WHERE id = ?1"))?;
         for (id, number) in rows {
             if let Some(number) = number {
-                keep.execute([&id])?;
-                numbers.insert(from_i64(number));
+                keep.execute([id])?;
+                numbers.insert(from_i64(*number));
             } else {
                 older[n] += 1;
             }
-            remove.execute([&id])?;
+            remove.execute([id])?;
         }
     }
     Ok(RemovalList::new(&numbers, older[0], older[1], started_by))
+}
+
+/// Take the entries about `user_id` out of the log.
+fn remove_log_entries(
+    tx: &Transaction<'_>,
+    user_id: &str,
+    started_by: RemovalStarter,
+) -> Result<RemovalList, DbError> {
+    let rows = |query: &str| {
+        tx.prepare(query)?
+            .query_map([user_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<LoggedRow>, _>>()
+    };
+    let events = format!("SELECT id, chain_number FROM tamper_events WHERE {OF_DEVICE}");
+    take_out_of_log(tx, &rows(ENTRIES)?, &rows(&events)?, started_by)
 }
 
 /// Delete everything about the person of a waiting deletion, as of `deleted_at`. The triggers check the conditions as well,
@@ -1034,6 +1051,7 @@ mod tests {
         ("key_check_challenges", "belongs to an ally"),
         ("key_check_reminders", "belongs to an ally"),
         ("key_proofs", "belongs to an ally"),
+        ("kept_times", "about the server"),
         ("list_source_failures", "the same for everybody"),
         ("list_sources", "the same for everybody"),
         ("list_texts", "the same for everybody"),

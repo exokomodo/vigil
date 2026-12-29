@@ -170,6 +170,9 @@ column enrollment_tokens.expires_at INTEGER clear
 column enrollment_tokens.moderator_id TEXT clear
 column enrollment_tokens.token_hash TEXT clear
 column enrollment_tokens.user_id TEXT clear
+column entry_deletions.deleted_before INTEGER clear
+column entry_deletions.kind TEXT clear
+column entry_deletions.user_id TEXT clear
 column fetched_list_changes.changes_json TEXT clear
 column fetched_list_changes.list_sha256 TEXT clear
 column fetched_list_texts.list_sha256 TEXT clear
@@ -248,6 +251,11 @@ column kept_rows.kept_at INTEGER clear
 column kept_rows.row_json TEXT private
 column kept_rows.source TEXT clear
 column kept_rows.user_id TEXT clear
+column kept_times.announced_at INTEGER clear
+column kept_times.data TEXT clear
+column kept_times.days INTEGER clear
+column kept_times.last_cutoff INTEGER clear
+column kept_times.next_days INTEGER clear
 column key_check_challenges.challenge_id TEXT clear
 column key_check_challenges.expires_at INTEGER clear
 column key_check_challenges.issued_at INTEGER clear
@@ -804,6 +812,7 @@ field EnrollmentTokenRecord.expected_tier: String
 field EnrollmentTokenRecord.moderator_id: String
 field EnrollmentTokenRecord.token_hash: String
 field EnrollmentTokenRecord.user_id: String
+field EntriesDeleted.user_id: String
 field EvaluateBlocklistRequest.deny_categories: Vec<String>
 field EvaluateBlocklistRequest.domain: String
 field EvaluateBlocklistRequest.expected_sha256: Option<String>

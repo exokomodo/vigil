@@ -17,7 +17,10 @@ use vigil_server::deadman::spawn_deadman_scheduler;
 use vigil_server::destination::{Destination, DestinationPolicy};
 use vigil_server::dns_gateway::DEFAULT_QUERIES_PER_MINUTE;
 use vigil_server::email_alerts::{MAIL_ACCOUNT_ENV, MailAccount};
-use vigil_server::end_dates::{DEFAULT_HEARTBEAT_RETENTION_DAYS, MIN_HEARTBEAT_RETENTION_DAYS};
+use vigil_server::end_dates::{
+    DEFAULT_ENTRY_RETENTION_DAYS, DEFAULT_HEARTBEAT_RETENTION_DAYS, MIN_ENTRY_RETENTION_DAYS,
+    MIN_HEARTBEAT_RETENTION_DAYS,
+};
 use vigil_server::holds::{
     EndStatements, Hold, HoldKind, HoldSetter, confirm_as_operator, end_as_operator,
     list_as_operator, set_as_operator,
@@ -115,6 +118,17 @@ struct Args {
         value_parser = clap::value_parser!(u32).range(i64::from(MIN_HEARTBEAT_RETENTION_DAYS)..=3650)
     )]
     heartbeat_retention_days: u32,
+
+    /// Days that events, check-ins, answered requests and suggestions, and most log entries are kept, from 180 to 3650.
+    /// Older ones are deleted. For this and the two options before, a shorter time applies 14 days after the start with it,
+    /// and everybody is told.
+    #[arg(
+        long,
+        value_name = "DAYS",
+        default_value_t = DEFAULT_ENTRY_RETENTION_DAYS,
+        value_parser = clap::value_parser!(u32).range(i64::from(MIN_ENTRY_RETENTION_DAYS)..=3650)
+    )]
+    entry_retention_days: u32,
 
     /// File of rules that compare the signals of a device, in the shape of
     /// `data/cross-check-rules.toml`. Without it, the rules built into the server apply.
@@ -586,6 +600,19 @@ fn print_bootstrap_token(token: &str) {
     );
 }
 
+/// The setup token of the operator, or a new one with its text to print.
+fn bootstrap_token(file: Option<&Path>) -> Result<(BootstrapToken, Option<String>), String> {
+    let supplied = BootstrapToken::from_operator(std::env::var_os(BOOTSTRAP_TOKEN_ENV), file)
+        .map_err(|err| err.to_string())?;
+    Ok(supplied.map_or_else(
+        || {
+            let (token, text) = BootstrapToken::generate();
+            (token, Some(text))
+        },
+        |token| (token, None),
+    ))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -618,7 +645,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_server_keypair(server_keypair)
         .with_dns_queries_per_minute(args.dns_queries_per_minute)
         .with_usage_retention_days(args.usage_retention_days)
-        .with_heartbeat_retention_days(args.heartbeat_retention_days);
+        .with_heartbeat_retention_days(args.heartbeat_retention_days)
+        .with_entry_retention_days(args.entry_retention_days);
     if let Some(token) = MetricsToken::from_operator(
         std::env::var_os(METRICS_TOKEN_ENV),
         args.metrics_token_file.as_deref(),
@@ -646,16 +674,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_mail_account(mail_account);
     let mut generated_token = None;
     if state.db.count_moderators()? == 0 {
-        let supplied = BootstrapToken::from_operator(
-            std::env::var_os(BOOTSTRAP_TOKEN_ENV),
-            args.bootstrap_token_file.as_deref(),
-        )
-        .map_err(|err| err.to_string())?;
-        let token = supplied.unwrap_or_else(|| {
-            let (token, text) = BootstrapToken::generate();
-            generated_token = Some(text);
-            token
-        });
+        let token;
+        (token, generated_token) = bootstrap_token(args.bootstrap_token_file.as_deref())?;
         state = state.with_bootstrap_token(token);
     }
     let state = Arc::new(state);

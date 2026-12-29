@@ -79,6 +79,14 @@ Its firewall rules stay in the kernel. Download the new daemon before you begin.
 
 The old entry of each device stays and is reported as missing every 24 hours. Nothing can end that yet (#594).
 
+## Data that gets an end date
+
+From schema version 11 on, the server deletes events, check-ins, answered requests and suggestions, and most log entries after a year. Earlier versions kept them for
+good. The first start after the upgrade deletes none of them. It tells every person and every ally, and the times apply after 14 days in which the server
+ran. Until then heartbeats and time in apps are not deleted either. [Choose longer times](./self-hosting.md#how-long-data-is-kept) before that if you want to keep more.
+
+Use a `vigilctl` of the same release for `verify-log`: an older one reports a broken log once entries have ended.
+
 ## What the tests check
 
 The fixtures of the previous release are in `crates/vigil-server/tests/fixtures/v0.2.0/`. Release 0.2.0 wrote them

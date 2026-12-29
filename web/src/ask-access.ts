@@ -1,6 +1,7 @@
 // The part of the user view in which someone asks their ally for access to a site and sees what became of
 // earlier requests. The server decides who is asking from the session.
 
+import { deletedEntriesHtml, emptyListText, type EntriesDeleted } from "./end-dates.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { type GrantedAccess, oneUseText, pickup, scopeCode } from "./grant-pickup.js";
 import { compareWithAsked } from "./grant-text.js";
@@ -49,6 +50,7 @@ export interface OwnSummary {
   user_id: string;
   devices: OwnDevice[];
   recent_requests: AnsweredRequest[];
+  entries_deleted?: EntriesDeleted;
 }
 
 export interface AskConsole {
@@ -149,10 +151,19 @@ function approvalHtml(request: AnsweredRequest, devices: OwnDevice[], nowSecs: n
   return `${differenceHtml(request, request.granted)}<p><span class="badge ${tone}">${label}</span> ${until} ${timeHtml(expires_at)}. ${escapeHtml([oneUseText(request.granted, nowSecs, { endsAt: request.use_ends_at }), text].filter(Boolean).join(" "))}</p>`;
 }
 
-export function requestsHtml(requests: AnsweredRequest[], devices: OwnDevice[], nowSecs: number): string {
-  if (requests.length === 0) return `<p class="muted">You have not asked for anything yet.</p>`;
+export function requestsHtml(
+  requests: AnsweredRequest[],
+  devices: OwnDevice[],
+  nowSecs: number,
+  deleted?: EntriesDeleted
+): string {
+  const ended = deletedEntriesHtml("access_requests", deleted);
+  if (requests.length === 0) {
+    const text = emptyListText("You have not asked for anything yet.", [deleted?.access_requests]);
+    return `<p class="muted">${escapeHtml(text)}</p>${ended}`;
+  }
   const label = deviceLabels(devices);
-  return requests
+  const rows = requests
     .map((request) => {
       const answered =
         request.resolved_at === null ? "" : ` · Answered ${timeHtml(request.resolved_at)}`;
@@ -171,6 +182,7 @@ export function requestsHtml(requests: AnsweredRequest[], devices: OwnDevice[], 
       </div>`;
     })
     .join("");
+  return rows + ended;
 }
 
 export interface AskedRequest {
@@ -253,7 +265,12 @@ export function setupAskAccess(page: AskConsole) {
   function show(summary: OwnSummary): void {
     userId = summary.user_id;
     setDevices(usableDevices(summary.devices), "No device to ask for");
-    list.innerHTML = requestsHtml(summary.recent_requests, summary.devices, Date.now() / 1000);
+    list.innerHTML = requestsHtml(
+      summary.recent_requests,
+      summary.devices,
+      Date.now() / 1000,
+      summary.entries_deleted
+    );
   }
 
   function showUnavailable(): void {

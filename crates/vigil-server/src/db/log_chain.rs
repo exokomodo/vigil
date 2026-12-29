@@ -13,7 +13,7 @@ use super::{Database, DbError, TamperEventRecord, audit_details, from_i64, to_i6
 pub const CHECKPOINT_INTERVAL_SECS: u64 = 3_600;
 
 /// The place in the chain of each entry whose row a deletion removed. `vigilctl verify-log` reads it, and
-/// only [`super::record_deletion`] writes it.
+/// only `take_out_of_log` in [`super::record_deletion`] writes it.
 ///
 /// It does not say which table the row was in, because the gaps in the chain do not say that either.
 pub(super) const SCHEMA: &str = "

@@ -147,7 +147,11 @@ test("each request shows its state in words", () => {
   assert.match(show({ status: "approved", ...answered }), /Answered <time[^]*badge-ok">Approved</);
   assert.match(show({ status: "denied", ...answered }), /badge-bad">Denied</);
   assert.match(show({ status: "constructor" }), /badge-bad">constructor</);
-  assert.match(requestsHtml([], [LAPTOP], NOW), /not asked for anything yet/);
+  assert.match(requestsHtml([], [LAPTOP], NOW, { access_requests: { before: null } }), /not asked for anything yet/);
+  const ended = requestsHtml([], [LAPTOP], NOW, { access_requests: { before: NOW } });
+  assert.doesNotMatch(ended, /not asked for anything/);
+  assert.match(ended, /Requests from before .* are no longer shown/);
+  assert.match(requestsHtml([], [LAPTOP], NOW), /unknown/);
 });
 
 test("an approval says whether the device has it, in words for the user", () => {

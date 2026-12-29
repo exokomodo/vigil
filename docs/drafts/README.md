@@ -12,7 +12,7 @@
 **Text in square brackets is missing.** Somebody has to decide it or fill it in. Nothing in brackets may be guessed, and a
 text with brackets in it is not ready to use.
 
-**The facts come from the code as it is on 2026-12-27.** Their homes are [what the operator can
+**The facts come from the code as it is on 2026-12-29.** Their homes are [what the operator can
 read](../architecture/private-data.md), [what the server stores](../architecture/server.md#data-model), [who can do
 what](../architecture/trust-and-keys.md#what-each-party-can-do) and [what works](../architecture/features.md). When one of
 those changes, these texts have to change too. Check them again before anybody uses them.

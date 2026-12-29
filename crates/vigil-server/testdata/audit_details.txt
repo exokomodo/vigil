@@ -1,7 +1,7 @@
 # What the details of an audit entry may have, by action. An action that is not here has no details.
 #
-# Everyone assigned to a user reads these entries, they are never deleted, and they stay readable for the operator (#38).
-# So a value is an ID, a number, a time, or from a fixed list. It is never what somebody wrote, chose to share about
+# Everyone assigned to a user reads these entries, some of them stay as long as the record, and the operator can read
+# them (#38). So a value is an ID, a number, a time, or from a fixed list. It is never what somebody wrote, chose to share about
 # themselves, visited or used. `src/db/audit_details.rs` checks the names, and a reviewer has to check the values.
 ACCESS_REQUEST_APPROVED: device_id grant_id
 ACCESS_REQUEST_DENIED: device_id
@@ -31,6 +31,9 @@ CRITICAL_DEADMAN: elapsed_sec heartbeat_grace_sec last_heartbeat_at last_heartbe
 DEVICE_ENROLLED: pinned_moderator_id pinned_moderator_key_id platform protection_tier user_id
 DEVICE_MARKED_SET_UP_AGAIN: new_device_id
 DEVICE_REQUEST_LIMITED: further_refusals
+END_DATE_CHANGED: data days
+END_DATE_CHANGE_ANNOUNCED: data days from_at
+END_DATE_CHANGE_DROPPED: data days
 ENROLLMENT_REFUSED: further_refusals reason
 ENROLLMENT_TOKEN_CREATED: expected_tier expires_at
 EVENT_ID_CONFLICT: event_id kind

@@ -532,27 +532,47 @@ async fn every_heartbeat_is_in_the_copy_once_also_when_some_come_or_go_meanwhile
 async fn what_was_deleted_is_named_with_its_dates_or_is_unknown() {
     let h = harness();
     let rows = h.copy().await.remove("deleted_on_schedule").expect("part");
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 9);
     assert_eq!(rows[0]["is_known"], true);
     assert_eq!(rows[0]["before_at"], Value::Null);
+    let kinds = [
+        "events",
+        "check_ins",
+        "access_requests",
+        "suggestions",
+        "log_entries",
+    ];
+    for (row, what) in rows[1..6].iter().zip(kinds) {
+        assert_eq!(
+            *row,
+            json!({ "what": what, "is_known": true, "before_at": null })
+        );
+    }
     assert_eq!(
-        rows[1],
-        json!({ "what": "time_in_apps", "before_day": "2026-09-21" })
+        rows[6],
+        json!({ "what": "time_in_apps", "is_known": true, "before_day": null })
     );
     assert_eq!(
-        rows[2],
+        rows[7],
         json!({ "what": "sign_ins", "before_at": T0 - 30 * DAY })
     );
     assert_eq!(
-        rows[3],
+        rows[8],
         json!({ "what": "use_times", "before_at": T0 - DAY })
     );
 
     h.sql()
-        .execute("DELETE FROM heartbeat_deletions", [])
+        .execute_batch(&format!(
+            "DELETE FROM heartbeat_deletions;
+             DELETE FROM entry_deletions WHERE kind = 'events';
+             UPDATE entry_deletions SET deleted_before = {T0};"
+        ))
         .expect("forget");
     let rows = h.copy().await.remove("deleted_on_schedule").expect("part");
     assert_eq!(rows[0]["is_known"], false);
+    assert_eq!(rows[1]["is_known"], false);
+    assert_eq!(rows[2]["before_at"], T0);
+    assert_eq!(rows[6]["before_day"], "2026-12-20");
 }
 
 #[tokio::test]

@@ -33,12 +33,13 @@ use crate::closed_setups;
 use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AppBlockStatus,
-    AssignedUserRecord, AssignmentRefusal, AuditLogRecord, BrowserCoverage, CategoryCoverage,
-    CheckInRecord, DbError, DeviceApps, DeviceEnroller, DeviceEventOutcome, DeviceRecord,
-    LimitEnforcement, ModeratorAssignment, ModeratorRecord, ModeratorSignInChange, ModeratorViews,
-    NewDevice, NewHeartbeat, PolicyRecord, RecordKind, RefusedGrant, TamperEventRecord, TriageItem,
-    UnlistedSitesStatus, UnlockGrantRecord, UnnamedConnectionsStatus, UserRecord, WindowSummary,
-    WriteTransaction, is_acting_role, version_enforces_unlisted_sites,
+    AssignedUserRecord, AssignmentRefusal, BrowserCoverage, CategoryCoverage, CheckInRecord,
+    DbError, Deleted, DeviceApps, DeviceEnroller, DeviceEventOutcome, DeviceRecord, EntriesDeleted,
+    KeptTime, LimitEnforcement, ModeratorAssignment, ModeratorRecord, ModeratorSignInChange,
+    ModeratorViews, NewDevice, NewHeartbeat, PolicyRecord, RecordKind, RefusedGrant,
+    TamperEventRecord, TriageItem, UnlistedSitesStatus, UnlockGrantRecord,
+    UnnamedConnectionsStatus, UserRecord, WindowSummary, WriteTransaction, is_acting_role,
+    version_enforces_unlisted_sites,
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::DestinationError;
@@ -1202,6 +1203,10 @@ struct DashboardResp {
     events_not_shown: u64,
     /// Those of them at `HIGH_TAMPER` or above.
     severe_events_not_shown: u64,
+    /// How long data is kept, and which shorter time waits.
+    kept_times: Vec<KeptTime>,
+    /// What ended on schedule, for each user.
+    entries_deleted: Vec<EntriesDeleted>,
     triage: Vec<TriageItem>,
     digests: Vec<AccountabilityDigest>,
     /// Who can release each device that is still enrolled.
@@ -1269,6 +1274,8 @@ async fn mod_dashboard(
     let rules_to_renew = rules_to_renew(&state.db, &users, &devices, now)?;
     let sign_in_changes = state.db.list_sign_in_changes_for_moderator(&moderator.id)?;
 
+    let kept_times = state.db.kept_times(now)?;
+    let entries_deleted = entries_deleted_of(&state, &users)?;
     record_view(&state, &moderator.id, None, RecordKind::Overview)?;
     Ok(Json(DashboardResp {
         moderator_id: moderator.id,
@@ -1281,6 +1288,8 @@ async fn mod_dashboard(
         recent_events: events.shown,
         events_not_shown: events.not_shown,
         severe_events_not_shown: events.severe_not_shown,
+        kept_times,
+        entries_deleted,
         triage,
         digests,
         release_keys,
@@ -1398,7 +1407,7 @@ async fn mod_list_user_check_ins(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(user_id): Path<String>,
-) -> Result<Json<Vec<CheckInRecord>>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
     let _user = state
@@ -1406,8 +1415,12 @@ async fn mod_list_user_check_ins(
         .get_user(&user_id)?
         .ok_or_else(|| ApiError::NotFound(format!("user {user_id} not found")))?;
     let check_ins = state.db.list_check_ins_for_user(&user_id, 50)?;
+    let deleted = state.db.entries_deleted(&user_id)?.check_ins;
     record_view(&state, &moderator.id, Some(&user_id), RecordKind::CheckIns)?;
-    Ok(Json(check_ins))
+    Ok((
+        [(DELETED_BEFORE, deleted_before([deleted]))],
+        Json(check_ins),
+    ))
 }
 
 async fn mod_create_check_in(
@@ -1725,6 +1738,32 @@ async fn mod_offline_code(
     }))
 }
 
+/// Says up to when entries of a list ended on schedule.
+pub(crate) const DELETED_BEFORE: &str = "x-deleted-before";
+
+/// The value of [`DELETED_BEFORE`] for a list about these people: the latest date of any of them, `none` if nothing ended,
+/// or `unknown` if the server does not know that of one of them.
+pub(crate) fn deleted_before(dates: impl IntoIterator<Item = Option<Deleted>>) -> String {
+    let mut latest = None;
+    for deleted in dates {
+        let Some(Deleted { before }) = deleted else {
+            return "unknown".to_owned();
+        };
+        latest = latest.max(before);
+    }
+    latest.map_or_else(|| "none".to_owned(), |before| before.to_string())
+}
+
+fn entries_deleted_of(
+    state: &AppState,
+    users: &[AssignedUserRecord],
+) -> Result<Vec<EntriesDeleted>, ApiError> {
+    users
+        .iter()
+        .map(|user| Ok(state.db.entries_deleted(&user.id)?))
+        .collect()
+}
+
 struct VisibleEvents {
     shown: Vec<TamperEventRecord>,
     not_shown: u64,
@@ -1757,6 +1796,8 @@ async fn mod_list_events(
 ) -> Result<impl IntoResponse, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
     let events = visible_events(&state, &moderator.id, 200)?;
+    let users = state.db.list_users_for_moderator(&moderator.id)?;
+    let deleted = entries_deleted_of(&state, &users)?;
     record_view(&state, &moderator.id, None, RecordKind::Events)?;
     Ok((
         [
@@ -1764,6 +1805,10 @@ async fn mod_list_events(
             (
                 "x-severe-events-not-shown",
                 events.severe_not_shown.to_string(),
+            ),
+            (
+                DELETED_BEFORE,
+                deleted_before(deleted.iter().map(|user| user.events)),
             ),
         ],
         Json(events.shown),
@@ -1773,11 +1818,14 @@ async fn mod_list_events(
 async fn mod_list_audit(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Json<Vec<AuditLogRecord>>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
     let entries = state.db.list_audit_log_for_moderator(&moderator.id, 200)?;
+    let users = state.db.list_users_for_moderator(&moderator.id)?;
+    let deleted = entries_deleted_of(&state, &users)?;
     record_view(&state, &moderator.id, None, RecordKind::Audit)?;
-    Ok(Json(entries))
+    let before = deleted_before(deleted.iter().map(|user| user.log_entries));
+    Ok(([(DELETED_BEFORE, before)], Json(entries)))
 }
 
 const fn default_true() -> bool {
@@ -2038,6 +2086,10 @@ struct UserSummaryResp {
     active_policy_version: Option<u64>,
     active_policy_summary: Option<serde_json::Value>,
     recent_requests: Vec<OwnRequestItem>,
+    /// How long data is kept, and which shorter time waits.
+    kept_times: Vec<KeptTime>,
+    /// What ended on schedule.
+    entries_deleted: EntriesDeleted,
     clean_streak_days: Option<u64>,
     protection_score: Option<u8>,
     window: WindowSummary,
@@ -2359,6 +2411,8 @@ async fn user_summary(
         active_policy_version,
         active_policy_summary,
         recent_requests,
+        kept_times: state.db.kept_times(now)?,
+        entries_deleted: state.db.entries_deleted(&user_id)?,
         clean_streak_days: digest.clean_streak_days,
         protection_score: digest.protection_score,
         window: digest.window,

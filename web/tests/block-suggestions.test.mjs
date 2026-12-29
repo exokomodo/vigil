@@ -200,7 +200,9 @@ test("the user sees the state and the reason, and text cannot add markup", () =>
   assert.match(show({ ...answered, status: "done" }), /badge-ok">Marked as added</);
   assert.match(show({ status: "constructor" }), /badge-bad">constructor</);
   assert.match(show({ choice_id: "<gone>" }), /&lt;gone&gt;/);
-  assert.match(ownSuggestionsHtml([]), /not suggested anything yet/);
+  assert.match(ownSuggestionsHtml([], { suggestions: { before: null } }), /not suggested anything yet/);
+  assert.doesNotMatch(ownSuggestionsHtml([], { suggestions: { before: 1 } }), /not suggested anything/);
+  assert.match(ownSuggestionsHtml([]), /unknown/);
   assert.match(choiceOptionsHtml([IMAGES]), /<option value="image-search">Image search</);
 });
 

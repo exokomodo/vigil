@@ -929,6 +929,24 @@ Once, at the beginning, the moderator also saves the server's public key:
 curl -fsS https://vigil.example.org/api/v1/health | jq -r .server_pk_b64 > vigil-server.pub
 ```
 
+### How long data is kept
+
+| Option | Data | Days if you do not say | At least |
+| --- | --- | --- | --- |
+| `--usage-retention-days` | Time in apps | 90 | 1 |
+| `--heartbeat-retention-days` | Heartbeats, the regular reports of a device | 90 | 30 |
+| `--entry-retention-days` | Events, check-ins, answered requests and suggestions, and most log entries | 365 | 180 |
+
+[Some of it stays longer](./architecture/server.md#what-is-deleted-on-schedule), and silent periods have no end.
+
+- **A shorter time applies 14 days after the server started with it**, and everybody on the server is told. To take it back, start the server with the
+  earlier number before that. Then nothing is deleted earlier, and everybody is told that too.
+- **After an update from a version that kept events and check-ins for good**, this happens by itself. Nothing older is deleted in the first 14 days. If
+  you want to keep more, choose a longer time before that. What is deleted cannot be brought back.
+- **Is there a court case or an investigation, or do you expect one?** [Set a hold](#keep-everything-for-a-court-case) first.
+- Copies in backups stay until the backup is deleted.
+- No lawyer has checked these times ([#690](https://github.com/exokomodo/vigil/issues/690)). A law can require longer or shorter ones.
+
 ### Keep everything for a court case
 
 If there is a court case or an investigation about a person on this server, or you expect one, **delete nothing and ask a lawyer**.
@@ -1515,8 +1533,7 @@ Wait. If you did not cause it, somebody is guessing. That does not
 
 ### The disk is full
 
-`df -h` shows it. The server keeps its records for good, except for [what it deletes on schedule](./architecture/server.md#what-is-deleted-on-schedule), such as
-heartbeats after 90 days. `--heartbeat-retention-days` changes that number, to 30 at least. The [lists of sites](#lists-that-the-server-fetches) are in the database and in
+`df -h` shows it. Most of it are heartbeats, which the server [deletes on schedule](#how-long-data-is-kept) after 90 days. The [lists of sites](#lists-that-the-server-fetches) are in the database and in
 every backup. Move old backups to another computer or give the server more space. Do not delete anything in `/var/lib/vigil-server`.
 
 ### Something looks like a security problem

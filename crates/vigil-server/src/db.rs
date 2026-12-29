@@ -47,9 +47,11 @@ use crate::pauses::PauseSummary;
 mod held_passcodes;
 mod holds;
 mod journal;
+mod kept_times;
 mod key_checks;
 mod log_chain;
 mod moderator_password;
+mod old_entries;
 mod operators;
 mod organizations;
 
@@ -67,6 +69,8 @@ pub use fetched_lists::{FetchedList, StoredSource, StoredText};
 pub use grant_pickups::RefusedGrant;
 pub use grant_uses::ReportedUse;
 pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
+pub(crate) use kept_times::TimeChange;
+pub use kept_times::{Deleted, EntriesDeleted, EntryKind, KeptData, KeptTime, NextTime};
 pub use key_checks::{AssignedKey, OpenKeyCheck};
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
@@ -205,7 +209,7 @@ fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
 /// [`UPGRADES`].
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
 /// also be safe on a new database, which starts at version 0 with the current tables.
@@ -223,6 +227,7 @@ const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [
     record_deletion::upgrade,
     alert_groups::upgrade,
     ally_deletion::upgrade,
+    kept_times::upgrade,
 ];
 
 /// Why a change to a user's moderator assignments was refused.
@@ -4419,11 +4424,9 @@ impl Database {
         &self,
         devices: &[DeviceRecord],
     ) -> Result<Vec<BrowserCoverage>, DbError> {
-        let kinds = [
-            TamperEventKind::BrowserNotCovered,
-            TamperEventKind::BrowsersCovered,
-        ];
-        let reports = self.latest_reports(devices, kinds)?.into_iter();
+        let reports = self
+            .latest_reports(devices, old_entries::STATE_REPORTS[0])?
+            .into_iter();
         Ok(reports
             .map(|latest| {
                 let report: Option<BrowserReport> =
@@ -4459,11 +4462,9 @@ impl Database {
         &self,
         devices: &[DeviceRecord],
     ) -> Result<Vec<CategoryCoverage>, DbError> {
-        let kinds = [
-            TamperEventKind::CategoryNotBlocked,
-            TamperEventKind::CategoriesChecked,
-        ];
-        let reports = self.latest_reports(devices, kinds)?.into_iter();
+        let reports = self
+            .latest_reports(devices, old_entries::STATE_REPORTS[1])?
+            .into_iter();
         reports
             .map(|latest| {
                 let report: Option<CategoryReport> =
@@ -4496,11 +4497,9 @@ impl Database {
         &self,
         devices: &[DeviceRecord],
     ) -> Result<Vec<LimitEnforcement>, DbError> {
-        let kinds = [
-            TamperEventKind::AppLimitNotEnforced,
-            TamperEventKind::AppLimitsEnforced,
-        ];
-        let reports = self.latest_reports(devices, kinds)?.into_iter();
+        let reports = self
+            .latest_reports(devices, old_entries::STATE_REPORTS[2])?
+            .into_iter();
         Ok(reports
             .map(|latest| LimitEnforcement {
                 report: AppLimitReport::from_metadata(&latest.kind, &latest.metadata_json),
@@ -4522,8 +4521,9 @@ impl Database {
         &self,
         devices: &[DeviceRecord],
     ) -> Result<Vec<UnnamedConnectionsStatus>, DbError> {
-        let kind = TamperEventKind::UnnamedConnections;
-        let reports = self.latest_reports(devices, [kind, kind])?.into_iter();
+        let reports = self
+            .latest_reports(devices, old_entries::STATE_REPORTS[3])?
+            .into_iter();
         Ok(reports
             .map(|latest| UnnamedConnectionsStatus {
                 report: serde_json::from_str(&latest.metadata_json).ok(),
@@ -4541,8 +4541,9 @@ impl Database {
     /// # Panics
     /// Panics if the internal `SQLite` mutex is poisoned.
     pub fn app_blocks(&self, devices: &[DeviceRecord]) -> Result<Vec<AppBlockStatus>, DbError> {
-        let kinds = [TamperEventKind::AppNotBlocked, TamperEventKind::AppsBlocked];
-        let reports = self.latest_reports(devices, kinds)?.into_iter();
+        let reports = self
+            .latest_reports(devices, old_entries::STATE_REPORTS[4])?
+            .into_iter();
         Ok(reports
             .map(|latest| AppBlockStatus {
                 report: AppBlockReport::from_metadata(&latest.kind, &latest.metadata_json),
@@ -4600,12 +4601,15 @@ impl Database {
             .filter(|d| d.last_heartbeat_at.is_some())
             .map(|d| d.enrolled_at)
             .min();
-        let clean_streak_days = first_enrolled_at.map(|start_anchor| {
-            let streak_since = events
-                .latest_severe_at
-                .map_or(start_anchor, |ts| start_anchor.max(ts));
-            now_ts.saturating_sub(streak_since) / 86_400
-        });
+        // Nobody knows what was among the events that ended, so the days before are not counted as clean.
+        let events_deleted = self.entries_deleted(user_id)?.events;
+        let clean_streak_days = first_enrolled_at
+            .zip(events_deleted)
+            .map(|(start, deleted)| {
+                let since = [events.latest_severe_at, deleted.before];
+                let streak_since = since.into_iter().flatten().fold(start, u64::max);
+                now_ts.saturating_sub(streak_since) / 86_400
+            });
         let protection_score =
             first_enrolled_at.map(|_| compute_protection_score(&active_devices, high_tamper_count));
         let mut root_rights = BTreeMap::new();

@@ -128,7 +128,7 @@ impl WriteTransaction<'_> {
 
     /// Store that `channel_id` lacks a message about `user_id` and no device.
     /// [`send_again`](crate::alert_retries::send_again) makes the first attempt too.
-    pub(super) fn queue_first_attempt(
+    pub(crate) fn queue_first_attempt(
         &self,
         channel_id: &str,
         user_id: &str,

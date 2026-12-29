@@ -13,7 +13,7 @@ people who help them ("allies"). Take your time. Ask about whatever is not clear
 - Your allies see when your devices were silent, how much time you spent in which kind of app, and what you write in Vigil.
 - **Whoever runs the server can read nearly all of that too.** It is not locked away from them today.
 - **You cannot end it alone today.** Two people have to sign before a device is let go.
-- **Most records have no end date.** You can have all of it deleted, but only after two people let every device go, and after 14 more days.
+- **Many records have no end date**, and the others are kept for up to a year. You can have all of it deleted, but only after two people let every device go, and after 14 more days.
 - Vigil does not catch everything, and it is not a treatment.
 
 If one of these is not right for you, do not join.
@@ -130,7 +130,9 @@ of it. They may ask why. They may not make you wait for a better reason. Vigil c
 - **Sometimes nothing is deleted, also not on time.** You, an ally or whoever runs the server can stop the deletion, for example because of a court case.
   You can do that without your allies being told. Whoever runs the server sees it, also if they are your ally. A law can stop a deletion too, and
   it is possible that nobody may tell you.
-- **Everything else has no end date**: silent periods, events, check-ins, requests, rules and the log. Vigil keeps some of it so that nobody
+- Events, check-ins, answered requests and most of the log are deleted after one year, unless whoever runs the server chose another number. If they
+  choose a shorter time, it applies after 14 days, and your page says so.
+- **Everything else has no end date**: silent periods, rules, weekly reviews, and the part of the log about releases and allies. Vigil keeps some of it so that nobody
   can hide something later.
 - **Letting a device go deletes nothing on the server.**
 - **You can save a copy of your record** from your page at any time. It says what it leaves out. Your allies can see in the log that you made one.
