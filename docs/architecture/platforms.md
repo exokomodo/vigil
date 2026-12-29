@@ -527,6 +527,12 @@ name of a process. So a rule for `gnome-calculator` also means a process that is
 `gnome-calculato` goes on working. `AppNames::means` in `crates/vigil-core/src/process_names.rs` decides this for `apps.deny`,
 limits, curfews and `allow_app` grants. A shorter name has to be the same.
 
+- **What an app ID cannot hold becomes `_`** (`app_id_text`): a space, a letter with an accent, and a dot with nothing before or
+  after it. So Mullvad Browser, whose process `mullvadbrowser.real` is cut after the dot, is `mullvadbrowser_` in reports about time. A
+  rule for `mullvadbrowser.real` means it.
+- **If no letter from A to Z and no digit is left**, as with a name that is all in another script, the app goes by its Flatpak ID or its class
+  where those say more, and otherwise by the ID `unnamed-app` (`UNNAMED_APP_ID`). Its time counts as `uncategorized`. Several apps can have that
+  ID, so nobody can ask for a grant for it.
 - **Programs whose names begin with the same 15 bytes are one app** to Vigil, because nothing that it reads tells them apart. A
   rule or a grant for one of them applies to them all.
 - **If one of them is a program that Vigil never closes, none is closed.** When it is in front, the ally hears `refused`. If it has a name
@@ -2477,7 +2483,7 @@ for browsers: it does what was signed. `standard` and `focus` name none, so ther
   [How the daemon knows an app](#names-of-apps-on-linux) is the same on X11, Hyprland, sway, KDE Plasma and GNOME.
 - **Only the window of Tor Browser and of Ecosia outside Flatpak is asked to close**, because their processes have names like those of Firefox
   and Chrome, which must stay open. If the window stays, the ally hears that it was not closed. In a Flatpak package the ID decides.
-- **What stays open:** a browser that is not in the list, or that runs under a name which the daemon does not match, and that can
+- **What stays open:** a browser that is not in the list, or that runs under a name which is not in the rules, and that can
   depend on the package it comes from; Opera, whose settings help but do not cover
   it; and a browser that has settings which are missing or changed, that is too old, or that is a Snap or Flatpak package. Vigil
   reports the browsers of the list where it [finds them](#browsers-that-are-not-covered), and says nothing about others.

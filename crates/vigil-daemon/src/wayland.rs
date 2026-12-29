@@ -143,7 +143,7 @@ fn ask_hyprland(stream: &mut (impl Read + Write)) -> io::Result<Option<FocusedWi
     if json.trim_ascii() == b"{}" {
         return Ok(None);
     }
-    let window: HyprlandWindow = serde_json::from_slice(&json)?;
+    let window: HyprlandWindow = serde_json::from_str(&String::from_utf8_lossy(&json))?;
     // It becomes part of a command, so nothing but a number passes.
     let handle = window.address.filter(|address| {
         let digits = address.strip_prefix("0x").unwrap_or_default();
@@ -178,7 +178,9 @@ fn ask_sway(stream: &mut (impl Read + Write)) -> io::Result<Option<FocusedWindow
         inside.into_iter().find_map(find)
     }
     const GET_TREE: u32 = 4;
-    let focused = find(serde_json::from_slice(&ask_i3(stream, GET_TREE, "")?)?);
+    let tree = ask_i3(stream, GET_TREE, "")?;
+    // The class of a window can hold bytes that are not text.
+    let focused = find(serde_json::from_str(&String::from_utf8_lossy(&tree))?);
     // An empty workspace can have the focus as well.
     let Some(window) = focused.filter(|node| node.kind.ends_with("con")) else {
         return Ok(None);
@@ -439,6 +441,9 @@ mod tests {
             let found = ask(&answer).expect("answer");
             assert_eq!(found, Some(window(42, None, None)), "{address}");
         }
+        let mut script = Script::new(b"{\"pid\": 42, \"class\": \"a\xff\"}");
+        let found = ask_hyprland(&mut script).expect("a class that is not all text");
+        assert_eq!(found, Some(window(42, Some("a\u{fffd}"), None)));
         assert_eq!(ask("{}\n").expect("answer"), None);
         for bad in ["", "unknown request", r#"{"pid": -1}"#, r#"{"class": "a"}"#] {
             assert!(ask(bad).is_err(), "{bad}");
