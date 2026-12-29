@@ -18,6 +18,7 @@ use crate::content::{ContentAnalysisState, ReportedAnalysisState};
 use crate::crypto::CryptoError;
 use crate::jcs::to_canonical_string;
 use crate::policy::ProtectionTier;
+use crate::solo_exit::ExitReport;
 use crate::usage::UsageReport;
 
 /// Domain separation prefix for signed device heartbeats.
@@ -336,6 +337,11 @@ pub struct HeartbeatPayload {
     /// answer had [`HeartbeatResponse::reads_grant_uses`], because an older server refuses the whole heartbeat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub one_use_grants: Option<BTreeMap<String, Option<u64>>>,
+    /// The latest [exit](crate::solo_exit) of this device, running or ended, or `None` if there was none. Left out unless
+    /// the server's last answer had [`HeartbeatResponse::reads_solo_exits`], because an older server refuses the whole
+    /// heartbeat. A device that holds a receipt knows that the server reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solo_exit: Option<ExitReport>,
 }
 
 /// Most grants that are read from [`HeartbeatPayload::one_use_grants`].
@@ -397,6 +403,10 @@ pub struct HeartbeatResponse {
     /// The same for `UNNAMED_CONNECTIONS`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_unnamed_connections: bool,
+    /// Whether the server takes exit notices and reads [`HeartbeatPayload::solo_exit`]. An older one refuses a heartbeat
+    /// that has it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_solo_exits: bool,
     /// Seconds after which the server would like the next heartbeat, because somebody waits for an answer
     /// to a request. A device only uses it through [`next_heartbeat_wait`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -703,6 +713,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::solo_exit::ExitStep;
 
     #[test]
     fn only_a_refused_heartbeat_frees_its_number() {
@@ -741,6 +752,7 @@ mod tests {
             events: Vec::new(),
             usage: None,
             one_use_grants: None,
+            solo_exit: None,
         };
 
         let mut signed = sign_heartbeat(payload, &dev_kp).expect("sign heartbeat");
@@ -898,6 +910,7 @@ mod tests {
                 events: Vec::new(),
                 usage,
                 one_use_grants,
+                solo_exit: None,
             };
             let sent = serde_json::to_string(&sign_heartbeat(payload, &keypair).expect("sign"));
             let old: OldSignedHeartbeat =
@@ -911,6 +924,50 @@ mod tests {
         assert!(accepted_by_old_server(None, None));
         assert!(!accepted_by_old_server(Some(UsageReport::default()), None));
         assert!(!accepted_by_old_server(None, Some(BTreeMap::new())));
+    }
+
+    #[test]
+    fn a_running_exit_is_signed_with_the_heartbeat_and_adds_nothing_without_one() {
+        const WITHOUT: &str = r#"{"active_policy_sha256":"","active_policy_version":0,"client_version":"0.3.0","counters_since_last":{"dns_blocked":0,"dns_total":0,"tls_sni_blocked":0,"tls_sni_total":0},"device_id":"dev_1","device_unix_ts":1,"events":[],"health_flags":{},"monotonic_uptime_sec":1,"os_version":"6.12","platform":"linux","protection_tier":"TIER_1_STANDARD","seq":1}"#;
+        const FIELD: &str = r#""solo_exit":{"exit_id":"exit_00112233445566778899aabbccddeeff","last_step":"declared","receipt_missing":true}"#;
+        let keypair = DeviceKeypair::from_secret_bytes(&KAT_DEVICE_SEED);
+        let mut payload: HeartbeatPayload = serde_json::from_str(WITHOUT).expect("older heartbeat");
+        assert_eq!(payload.solo_exit, None);
+        let without = to_canonical_string(&payload).expect("canonical");
+        assert!(!without.contains("solo_exit"));
+
+        let report = ExitReport {
+            exit_id: "exit_00112233445566778899aabbccddeeff".to_owned(),
+            last_step: ExitStep::Declared,
+            receipt_missing: true,
+        };
+        assert!(report.is_well_formed());
+        payload.solo_exit = Some(report.clone());
+        let signed = sign_heartbeat(payload, &keypair).expect("sign");
+        let sent = to_canonical_string(&signed).expect("canonical");
+        assert!(sent.contains(FIELD), "{sent}");
+        let read: SignedHeartbeat = serde_json::from_str(&sent).expect("read");
+        assert_eq!(read, signed);
+        verify_heartbeat(&read, keypair.public_key()).expect("verify");
+        let received = ExitReport {
+            receipt_missing: false,
+            ..report
+        };
+        for changed in [None, Some(received)] {
+            let mut other = read.clone();
+            other.payload.solo_exit = changed;
+            assert!(verify_heartbeat(&other, keypair.public_key()).is_err());
+        }
+
+        let old: OldSignedHeartbeat = serde_json::from_str(&sent).expect("an old server reads it");
+        let message = build_heartbeat_signing_message(&old.payload).expect("message");
+        let by_old = keypair
+            .public_key()
+            .verify_raw(&message, &old.signature_ed25519);
+        assert!(
+            by_old.is_err(),
+            "so it is sent only to a server that reads it"
+        );
     }
 
     #[test]
@@ -933,6 +990,7 @@ mod tests {
             events: Vec::new(),
             usage: None,
             one_use_grants: None,
+            solo_exit: None,
         };
         let without = to_canonical_string(&payload).expect("canonical");
         assert!(!without.contains("one_use_grants"));
@@ -972,16 +1030,20 @@ mod tests {
         assert!(!answer.reads_unnamed_connections);
         assert!(!unset.contains("reads_denied_app_reports"));
         assert!(!unset.contains("reads_unnamed_connections"));
+        assert!(!answer.reads_solo_exits);
+        assert!(!unset.contains("reads_solo_exits"));
 
         answer.reads_grant_uses = true;
         answer.reads_ally_requests = true;
         answer.reads_denied_app_reports = true;
         answer.reads_unnamed_connections = true;
+        answer.reads_solo_exits = true;
         let sent = serde_json::to_string(&answer).expect("json");
         assert!(sent.contains(r#""reads_grant_uses":true"#));
         assert!(sent.contains(r#""reads_ally_requests":true"#));
         assert!(sent.contains(r#""reads_denied_app_reports":true"#));
         assert!(sent.contains(r#""reads_unnamed_connections":true"#));
+        assert!(sent.contains(r#""reads_solo_exits":true"#));
         serde_json::from_str::<OldHeartbeatResponse>(&sent).expect("an old device reads it");
     }
 

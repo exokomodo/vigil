@@ -485,7 +485,8 @@ released.** The console and the user's own page say so.
 The one holder can only add others, with a signature from each. After that the device accepts no release for 14
 days, so one person who adds a second key of their own cannot use it at once, and the moderators and the user see the
 change in the meantime. A way for a user to leave on their own, slowly and with notice to their moderators, is
-planned in #29. It does not exist today.
+planned in #29. The server already [takes the notices](./server.md#leaving-alone) for it, but no client sends them, so it does
+not exist today.
 
 The device counts these 14 days in the time that the server signs. Whoever runs the server could move that time
 forward, but would still need the signatures.

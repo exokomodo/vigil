@@ -238,6 +238,7 @@ async fn enforces_device_signatures_monotonic_seq_and_moderator_assignments() {
             events: Vec::new(),
             usage: None,
             one_use_grants: None,
+            solo_exit: None,
         };
         sign_heartbeat(payload, &dev_kp).expect("sign hb")
     };

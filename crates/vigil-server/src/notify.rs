@@ -27,12 +27,13 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{TamperEventKind, TelemetrySeverity};
 
-use crate::alert_retries::{Attempt, RETRIED_KINDS};
+use crate::alert_retries::{Attempt, is_retried};
 use crate::db::{AlertChannelRecord, Database, SignInChange};
 use crate::destination::{
     CONNECT_TIMEOUT, Destination, DestinationError, DestinationPolicy, HttpEndpoint,
 };
 use crate::email_alerts::{MailAccount, SERVER_EMAIL, read_config};
+use crate::solo_exit_alerts::{EXIT_KINDS, ExitAlert};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -122,6 +123,26 @@ pub enum NoticeKind {
     HoldEndsSoon,
     /// Such a hold ended.
     HoldEnded,
+    /// A person started to leave alone.
+    SoloExitStarted,
+    /// The same once more, because no ally said that they have seen it.
+    SoloExitStillRunning,
+    /// Half of the wait is over.
+    SoloExitHalfTime,
+    /// The last day of the wait runs.
+    SoloExitLastDay,
+    /// The last day should have begun, and the device did not say so.
+    SoloExitNotReported,
+    /// The person cancelled on the device.
+    SoloExitCancelled,
+    /// Nobody confirmed in time.
+    SoloExitLapsed,
+    /// The person left after the wait.
+    SoloExitFinished,
+    /// The person left without the server.
+    SoloExitWithoutServer,
+    /// A device reported a finished exit that the server does not accept.
+    SoloExitRefused,
 }
 
 impl NoticeKind {
@@ -164,6 +185,30 @@ impl NoticeKind {
             Self::HoldRenewed => "A hold on a record was renewed",
             Self::HoldEndsSoon => "A hold on a record ends soon",
             Self::HoldEnded => "A hold on a record ended",
+            Self::SoloExitStarted => "Somebody started to leave Vigil on a device",
+            Self::SoloExitStillRunning => {
+                "Somebody is leaving Vigil on a device, and no ally has seen it"
+            }
+            Self::SoloExitHalfTime => {
+                "Somebody is leaving Vigil on a device. Half of the wait is over"
+            }
+            Self::SoloExitLastDay => {
+                "Somebody is leaving Vigil on a device. The last day has begun"
+            }
+            Self::SoloExitNotReported => {
+                "Somebody is leaving Vigil on a device, and it did not report the last day"
+            }
+            Self::SoloExitCancelled => "Somebody cancelled leaving Vigil on a device",
+            Self::SoloExitLapsed => {
+                "Somebody did not use the wait to leave Vigil. Protection goes on"
+            }
+            Self::SoloExitFinished => "Somebody left Vigil on a device. Its protection has ended",
+            Self::SoloExitWithoutServer => {
+                "Somebody left Vigil on a device without the server. Its protection has ended"
+            }
+            Self::SoloExitRefused => {
+                "A device says that somebody left Vigil, but the server does not accept it"
+            }
         }
     }
 }
@@ -201,6 +246,16 @@ impl AlertKind {
             Self::Notice(NoticeKind::HoldRenewed) => "HOLD_RENEWED",
             Self::Notice(NoticeKind::HoldEndsSoon) => "HOLD_ENDS_SOON",
             Self::Notice(NoticeKind::HoldEnded) => "HOLD_ENDED",
+            Self::Notice(NoticeKind::SoloExitStarted) => "SOLO_EXIT_STARTED",
+            Self::Notice(NoticeKind::SoloExitStillRunning) => "SOLO_EXIT_STILL_RUNNING",
+            Self::Notice(NoticeKind::SoloExitHalfTime) => "SOLO_EXIT_HALF_TIME",
+            Self::Notice(NoticeKind::SoloExitLastDay) => "SOLO_EXIT_LAST_DAY",
+            Self::Notice(NoticeKind::SoloExitNotReported) => "SOLO_EXIT_NOT_REPORTED",
+            Self::Notice(NoticeKind::SoloExitCancelled) => "SOLO_EXIT_CANCELLED",
+            Self::Notice(NoticeKind::SoloExitLapsed) => "SOLO_EXIT_LAPSED",
+            Self::Notice(NoticeKind::SoloExitFinished) => "SOLO_EXIT_FINISHED",
+            Self::Notice(NoticeKind::SoloExitWithoutServer) => "SOLO_EXIT_WITHOUT_SERVER",
+            Self::Notice(NoticeKind::SoloExitRefused) => "SOLO_EXIT_REFUSED",
             Self::Notice(NoticeKind::ModeratorSignInChanged) => "MODERATOR_SIGN_IN_CHANGED",
         }
     }
@@ -235,6 +290,9 @@ const fn event_headline(kind: TamperEventKind) -> &'static str {
         }
         Kind::ProtectionTierLowered => {
             "The protection of a device can, or may, be removed more easily than before"
+        }
+        Kind::ExitNoticeMismatch => {
+            "A device and the server do not agree about somebody leaving Vigil"
         }
         Kind::ClosedSetupReported => "A device whose setup was closed is reporting after all",
         Kind::UninstallAttempt => "An attempt to remove Vigil, or a release that was refused",
@@ -437,6 +495,8 @@ pub enum AlertDetails {
     },
     /// A hold ended.
     HoldEnded,
+    /// Something about a person who leaves alone.
+    SoloExit(ExitAlert),
     /// The weekly time-use digest. It is the one alert with more text than the sign-in line.
     WeeklyTimeUse {
         /// First day of the week, `YYYY-MM-DD`.
@@ -651,6 +711,7 @@ impl AlertDetails {
             Self::Repeated { count, from, to } => {
                 serde_json::json!({ "repeated": count, "from": from, "to": to })
             }
+            Self::SoloExit(exit) => exit.metadata(),
             Self::Late { .. }
             | Self::LateMissing(_)
             | Self::ModeratorSignIn { .. }
@@ -811,8 +872,8 @@ impl AlertDetails {
         format!("{text} {LAW}")
     }
 
-    /// What an alert about devices set up again, several silent devices or a changed sign-in says before the line about
-    /// the console.
+    /// What an alert about devices set up again, several silent devices, a changed sign-in or leaving alone says
+    /// before the line about the console.
     fn text_before_sign_in(&self) -> Option<String> {
         match self {
             Self::MissedHeartbeat { set_up_again, .. } => {
@@ -843,6 +904,7 @@ impl AlertDetails {
                 change,
                 ..
             } => Some(sign_in_text(moderator_id, *change)),
+            Self::SoloExit(exit) => Some(exit.text()),
             _ => None,
         }
     }
@@ -2128,14 +2190,16 @@ impl AlertDispatcher {
     }
 
     /// Dispatch `alert` to every registered notifier whose `min_severity <= alert.severity`, all at the
-    /// same time. Delivery errors are logged and returned.
+    /// same time. What is about leaving alone goes to every one. Delivery errors are logged and returned.
     #[allow(clippy::missing_panics_doc)]
     pub async fn dispatch(&self, alert: &AlertMessage) -> Vec<(String, String)> {
         let targets: Vec<Arc<dyn Notifier>> = {
             let guard = self.sinks.lock().expect("dispatcher lock");
             guard
                 .iter()
-                .filter(|(min_sev, _)| alert.severity >= *min_sev)
+                .filter(|(min_sev, _)| {
+                    alert.severity >= *min_sev || EXIT_KINDS.contains(&alert.kind)
+                })
                 .map(|(_, n)| Arc::clone(n))
                 .collect()
         };
@@ -2303,7 +2367,7 @@ impl AlertDispatcher {
         for moderator_id in moderator_ids {
             match db.list_alert_channels(moderator_id) {
                 Ok(channels) => {
-                    found.extend(channels.into_iter().filter(|c| c.takes(alert.severity)));
+                    found.extend(channels.into_iter().filter(|c| c.takes_alert(alert)));
                 }
                 Err(err) => {
                     tracing::error!(
@@ -2367,7 +2431,7 @@ impl AlertDispatcher {
     ) -> Result<JoinHandle<Result<(), NotifyError>>, &'static str> {
         let key = LaneKey::new(&channel.id, alert, origin);
         // A kind in the key means that the server raised the alert itself.
-        let attempt = (key.kind.is_some() && RETRIED_KINDS.contains(&alert.kind))
+        let attempt = (key.kind.is_some() && is_retried(alert.kind))
             .then(|| Attempt::first(db, &channel.id, alert))
             .flatten();
         self.start_attempt(key, db, channel, alert, attempt)

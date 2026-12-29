@@ -150,6 +150,7 @@ fn heartbeat(key: &DeviceKeypair, device: &str, seq: u64, now: u64) -> Request<B
         events: Vec::new(),
         usage: None,
         one_use_grants: None,
+        solo_exit: None,
     };
     let body = serde_json::to_vec(&sign_heartbeat(payload, key).expect("sign")).expect("body");
     signed(key, device, ("POST", "/api/v1/heartbeat"), now, body)

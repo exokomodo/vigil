@@ -387,6 +387,52 @@ const PARTS: &[Part] = &[
         ],
     },
     Part {
+        name: "leaving_alone",
+        from: "solo_exit_notices n JOIN solo_exits x ON x.exit_id = n.exit_id",
+        condition: of_device!("x.device_id"),
+        key: &["n.id"],
+        fields: &[
+            plain("id", "n.exit_id"),
+            plain("device_id", "x.device_id"),
+            plain("step", "n.step"),
+            plain("received_at", "n.received_at"),
+            plain("allies_told", "n.allies_told"),
+            plain("wait_sec", "x.wait_secs"),
+            plain("way", "x.way"),
+            plain("started_at", "x.declared_at"),
+            plain("refused_at", "x.refused_at"),
+            plain("half_time_told_at", "x.half_time_told_at"),
+            plain("not_reported_told_at", "x.overdue_told_at"),
+            plain("told_again_at", "x.repeated_at"),
+        ],
+    },
+    Part {
+        name: "leaving_alone_seen",
+        from: "solo_exit_seen s JOIN solo_exits x ON x.exit_id = s.exit_id",
+        condition: of_device!("x.device_id"),
+        key: &["s.seen_at", "s.exit_id", "s.moderator_id"],
+        fields: &[
+            plain("id", "s.exit_id"),
+            plain("ally", ally!("s.moderator_id")),
+            plain("seen_at", "s.seen_at"),
+        ],
+    },
+    Part {
+        name: "leaving_alone_last_report",
+        from: "solo_exit_reports p",
+        condition: of_device!("p.device_id"),
+        key: &["p.device_id"],
+        fields: &[
+            plain("device_id", "p.device_id"),
+            plain("id", "p.exit_id"),
+            plain("step", "p.last_step"),
+            plain("without_server_since_at", "p.without_server_since"),
+            plain("least_wait_sec", "p.least_wait_secs"),
+            plain("difference", "p.difference"),
+            plain("told_at", "p.told_at"),
+        ],
+    },
+    Part {
         name: "grants",
         from: "unlock_grants g
                LEFT JOIN grant_pickups p ON p.grant_id = g.id
@@ -672,6 +718,10 @@ pub const LEFT_OUT: &[LeftOut] = &[
             "quorum_approvals.moderator_key_id",
             "quorum_approvals.grant_payload_jcs",
             "quorum_approvals.signature_b64",
+            "solo_exit_notices.notice_sha256",
+            "solo_exit_notices.payload_jcs",
+            "solo_exit_notices.signature_b64",
+            "solo_exit_reports.refused_notice_sha256",
             "mdm_enrollments.topic",
             "mdm_enrollments.push_magic",
             "mdm_enrollments.push_token_b64",
@@ -1042,6 +1092,8 @@ mod tests {
                 "cross_check_findings.id",
                 "set_up_again_marks.id",
                 "moderator_sign_in_changes.id",
+                "solo_exits.exit_id",
+                "solo_exit_notices.id",
                 "heartbeat_deletions.deleted_before",
             ]
             .contains(&column)

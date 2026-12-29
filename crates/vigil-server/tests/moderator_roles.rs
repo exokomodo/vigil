@@ -785,6 +785,12 @@ fn remaining_calls() -> Vec<Call> {
             "mod/excluded-sites/check",
             json!({ "sites": [] }),
         ),
+        // Every role may use it. `solo_exit.rs` tests who may not.
+        call(
+            Method::POST,
+            format!("mod/devices/{DEVICE}/solo-exit/seen"),
+            json!({ "exit_id": "" }),
+        ),
         call(Method::POST, &passcode, Value::Null),
         call(Method::DELETE, &passcode, Value::Null),
         call(Method::POST, format!("{passcode}/confirm"), Value::Null),

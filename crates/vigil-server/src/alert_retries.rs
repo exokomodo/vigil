@@ -15,6 +15,7 @@ use crate::notify::{
     AlertDetails, AlertDispatcher, AlertKind, AlertMessage, NoticeKind, NotifyError,
     SEVERAL_DEVICES,
 };
+use crate::solo_exit_alerts::EXIT_KINDS;
 
 /// The kinds that are sent again. Others either come again by themselves, are about something that a device
 /// reported, or only wait for somebody in the console.
@@ -38,6 +39,12 @@ pub const RETRIED_KINDS: [AlertKind; 18] = [
     AlertKind::Notice(NoticeKind::HoldEnded),
     SIGN_IN_CHANGED,
 ];
+
+/// Whether an alert of this kind is sent again to a channel that did not take it: [`RETRIED_KINDS`], and everything about
+/// leaving alone.
+pub(crate) fn is_retried(kind: AlertKind) -> bool {
+    RETRIED_KINDS.contains(&kind) || EXIT_KINDS.contains(&kind)
+}
 
 const KEY_CHECK_DUE: AlertKind = AlertKind::Notice(NoticeKind::KeyCheckDue);
 const REVIEW_MISSED: AlertKind = AlertKind::Notice(NoticeKind::WeeklyReviewMissed);
@@ -155,9 +162,10 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
             state.db.finish_alert_retry(due.id)?;
             continue;
         }
-        let known = general
-            .map(|(kind, _)| *kind)
-            .or_else(|| RETRIED_KINDS.into_iter().find(|k| k.as_str() == due.kind));
+        let known = general.map(|(kind, _)| *kind).or_else(|| {
+            let mut retried = RETRIED_KINDS.into_iter().chain(EXIT_KINDS);
+            retried.find(|k| k.as_str() == due.kind)
+        });
         let Some(kind) = known else {
             // Only a newer version can have stored it. The row stays until the attempts are used up.
             tracing::error!(
@@ -181,7 +189,7 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
         };
         let channel = channels
             .into_iter()
-            .find(|c| c.id == due.channel_id && c.takes(alert.severity));
+            .find(|c| c.id == due.channel_id && c.takes_alert(&alert));
         if let Some(channel) = channel {
             match is_still_right(&state.db, kind, &channel.moderator_id, due.raised_at, now) {
                 Ok(true) => {}

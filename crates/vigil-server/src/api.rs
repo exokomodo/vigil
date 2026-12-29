@@ -68,6 +68,7 @@ use crate::renewals::{RulesToRenew, rules_to_renew};
 use crate::reported::{HeartbeatError, ReportedEvent, UnknownEvent, read_heartbeat};
 use crate::request_page::{OwnRequestItem, RunningApproval};
 use crate::set_up_again;
+use crate::solo_exit;
 use crate::tier_falls;
 use crate::web;
 use crate::{time_use, usage};
@@ -474,6 +475,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::organizations::routes())
         .merge(crate::record_copy::routes())
         .merge(release::routes())
+        .merge(crate::solo_exit::routes())
         .merge(crate::readiness::routes())
         .merge(crate::request_page::routes())
         .merge(crate::user_moderators::routes())
@@ -2191,7 +2193,7 @@ fn device_report(route: MethodRouter<Arc<AppState>>) -> MethodRouter<Arc<AppStat
 }
 
 /// `route` with a body of at most [`DEVICE_FORM_BODY_LIMIT`].
-fn device_form(route: MethodRouter<Arc<AppState>>) -> MethodRouter<Arc<AppState>> {
+pub(crate) fn device_form(route: MethodRouter<Arc<AppState>>) -> MethodRouter<Arc<AppState>> {
     route.layer(DefaultBodyLimit::max(DEVICE_FORM_BODY_LIMIT))
 }
 
@@ -2851,15 +2853,17 @@ async fn device_heartbeat(
         if let Some(uses) = &payload.one_use_grants {
             tx.record_grant_uses(&device.id, uses, now)?;
         }
+        let exit_differs = solo_exit::compare(tx, &device, payload.solo_exit.as_ref(), now)?;
         let alerts = ingest_device_events(tx, &device, payload.seq, &events, now)?;
-        Ok(Some((alerts, tier_fall)))
+        Ok(Some((alerts, tier_fall, exit_differs)))
     })?;
-    let Some((alerts, tier_fall)) = accepted else {
+    let Some((alerts, tier_fall, exit_differs)) = accepted else {
         return Err(refuse_heartbeat(&state, &device.id, payload.seq, now).await?);
     };
     state.metrics.record_heartbeat();
     send_reported_alerts(&state, &device.user_id, &alerts).await;
     send_alerts(&state, &device.user_id, tier_fall.as_slice()).await;
+    send_alerts(&state, &device.user_id, exit_differs.as_slice()).await;
     let usage_schema_version = usage::store_reported(&state, &device.id, usage, now);
 
     let next_heartbeat_sec = state
@@ -2890,6 +2894,7 @@ async fn device_heartbeat(
         reads_ally_requests: true,
         reads_denied_app_reports: true,
         reads_unnamed_connections: true,
+        reads_solo_exits: true,
         next_heartbeat_sec,
         answer_sig_ed25519: None,
     };
@@ -3330,6 +3335,7 @@ fn ingest_device_event(
     let release_claim = event.kind == TamperEventKind::CleanUnenroll;
 
     let mut release = None;
+    let mut left_alone = None;
     let mut rejection = None;
     if !event.kind.report_rule().device_may_report {
         rejection = Some(("server_only_event_kind", "EVENT_KIND_REJECTED"));
@@ -3337,6 +3343,10 @@ fn ingest_device_event(
         release = supporting_release(tx, &device.id, reported, now)?;
         if let Some(release) = &release {
             mark_late_release(&mut event.metadata, release);
+        } else if let Some(exit) = solo_exit::finished_exit(tx, &device.id, reported)? {
+            event.severity = exit.severity;
+            event.metadata = exit.metadata.clone();
+            left_alone = Some(exit.metadata);
         } else {
             rejection = Some((
                 "clean_unenroll_without_valid_release",
@@ -3365,7 +3375,7 @@ fn ingest_device_event(
         match tx.record_device_event(&device_event_record(device, seq, &event, now))? {
             DeviceEventOutcome::Stored => {}
             // Earlier versions could store the report of a release without marking the device released.
-            DeviceEventOutcome::Repeated if release.is_some() => {}
+            DeviceEventOutcome::Repeated if release.is_some() || left_alone.is_some() => {}
             DeviceEventOutcome::Repeated => return Ok(None),
             DeviceEventOutcome::Conflict => {
                 event = id_conflict_event(&event);
@@ -3397,21 +3407,18 @@ fn ingest_device_event(
         )?;
     }
 
-    if let Some(release) = &release {
+    let release_details = release.as_ref().map(|release| {
         let mut details = serde_json::json!({ "release_id": release.id });
         mark_late_release(&mut details, release);
-        tx.set_device_deadman_state(&device.id, "unenrolled", Some(now))?;
-        tx.append_audit_log(
-            "device",
-            &device.id,
-            "CLEAN_UNENROLL",
-            Some(&device.id),
-            &details,
-            now,
-        )?;
+        details
+    });
+    if let Some(details) = release_details.or_else(|| left_alone.clone()) {
+        record_release(tx, &device.id, &details, now)?;
     }
 
-    let alerts = event.severity >= TelemetrySeverity::Warn || release.is_some();
+    // The allies were told that the person left alone when the notice of that came.
+    let alerts =
+        left_alone.is_none() && (event.severity >= TelemetrySeverity::Warn || release.is_some());
     let details = release.and_then(|release| release.handed_over_at).map_or(
         AlertDetails::None,
         |handed_over_at| AlertDetails::LateRelease {
@@ -3429,6 +3436,24 @@ fn ingest_device_event(
             &details,
         )
     }))
+}
+
+/// Mark a device as released by the event that is stored in the same transaction.
+fn record_release(
+    tx: &WriteTransaction<'_>,
+    device_id: &str,
+    details: &serde_json::Value,
+    now: u64,
+) -> Result<(), DbError> {
+    tx.set_device_deadman_state(device_id, "unenrolled", Some(now))?;
+    tx.append_audit_log(
+        "device",
+        device_id,
+        "CLEAN_UNENROLL",
+        Some(device_id),
+        details,
+        now,
+    )
 }
 
 /// The grant that a device says it did not apply, if `event` is such a report and says which one.

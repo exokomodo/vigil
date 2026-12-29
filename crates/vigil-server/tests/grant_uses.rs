@@ -171,6 +171,7 @@ impl Harness {
                     .map(|(id, ends_at)| ((*id).to_owned(), *ends_at));
                 uses.collect::<BTreeMap<_, _>>()
             }),
+            solo_exit: None,
         };
         sign_heartbeat(payload, self.key(device_id)).expect("sign")
     }
