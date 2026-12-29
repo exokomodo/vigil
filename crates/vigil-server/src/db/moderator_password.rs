@@ -3,7 +3,7 @@
 use rusqlite::{OptionalExtension as _, params};
 use serde::Serialize;
 
-use crate::moderator_password::RECOVERY_CODE_WAIT_SECS;
+use crate::moderator_password::{RECOVERY_CODE_WAIT_SECS, SIGN_IN_IS_OFF};
 
 use super::{Database, DbError, ModeratorRecord, WriteTransaction, from_i64, sha256_hex, to_i64};
 
@@ -52,6 +52,10 @@ pub enum SignInChange {
     RecoveryCodeCreated,
     /// Somebody set a new password with such a code.
     RecoveredWithCode,
+    /// Whoever runs the server turned the sign-in off.
+    TurnedOff,
+    /// Whoever runs the server turned it on again.
+    TurnedOn,
 }
 
 impl SignInChange {
@@ -63,6 +67,8 @@ impl SignInChange {
             Self::RecoveredWithKey => "recovered_with_key",
             Self::RecoveryCodeCreated => "recovery_code_created",
             Self::RecoveredWithCode => "recovered_with_code",
+            Self::TurnedOff => "turned_off",
+            Self::TurnedOn => "turned_on",
         }
     }
 
@@ -72,6 +78,8 @@ impl SignInChange {
             Self::RecoveredWithKey,
             Self::RecoveryCodeCreated,
             Self::RecoveredWithCode,
+            Self::TurnedOff,
+            Self::TurnedOn,
         ]
         .into_iter()
         .find(|change| change.as_str() == text)
@@ -119,14 +127,17 @@ impl WriteTransaction<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Conflict`] if the password is no longer the one in `moderator`, or
-    /// [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::Conflict`] if the password is no longer the one in `moderator` or the sign-in is
+    /// turned off, or [`DbError::Sqlite`] on failure.
     pub fn replace_moderator_password(
         &self,
         moderator: &ModeratorRecord,
         new_hash: &str,
         keep_token: Option<&str>,
     ) -> Result<usize, DbError> {
+        if self.is_sign_in_off(&moderator.id)? {
+            return Err(DbError::Conflict(SIGN_IN_IS_OFF.to_owned()));
+        }
         let replaced = self.0.execute(
             "UPDATE moderators SET password_hash = ?3 WHERE id = ?1 AND password_hash = ?2",
             params![moderator.id, moderator.password_hash, new_hash],
@@ -248,7 +259,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::NotFound`] if there is no such moderator, or [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::NotFound`] if there is no such moderator, [`DbError::Conflict`] if their sign-in is
+    /// turned off, or [`DbError::Sqlite`] on failure.
     pub fn create_recovery_code(
         &self,
         email: &str,
@@ -260,6 +272,11 @@ impl Database {
             .get_moderator_by_email(email)?
             .ok_or_else(|| DbError::NotFound("no moderator has this email address".to_owned()))?;
         self.in_transaction(|tx| {
+            if tx.is_sign_in_off(&moderator.id)? {
+                return Err(DbError::Conflict(
+                    "the sign-in of this moderator is turned off. Turn it on first".to_owned(),
+                ));
+            }
             let change = SignInChange::RecoveryCodeCreated;
             let change_id = tx.record_sign_in_change(&moderator.id, change, now)?;
             tx.0.execute(
@@ -374,7 +391,8 @@ impl Database {
         self.list_sign_in_changes(COLLEAGUES, moderator_id)
     }
 
-    /// The latest changes of the moderators that the query `whose` selects with `id` as `?1`.
+    /// The latest changes of the moderators that the query `whose` selects with `id` as `?1`. One that turned off a
+    /// sign-in that is still off comes first, so that later ones cannot push it out.
     fn list_sign_in_changes(
         &self,
         whose: &'static str,
@@ -385,7 +403,7 @@ impl Database {
             "SELECT m.display_name, c.change_kind, c.changed_at
                FROM moderator_sign_in_changes c JOIN moderators m ON m.id = c.moderator_id
               WHERE c.moderator_id IN ({whose})
-              ORDER BY c.id DESC LIMIT ?2"
+              ORDER BY c.id IN (SELECT change_id FROM moderator_sign_in_off) DESC, c.id DESC LIMIT ?2"
         ))?;
         let rows = stmt.query_map(params![id, CHANGES_SHOWN], |r| {
             Ok(ModeratorSignInChange {

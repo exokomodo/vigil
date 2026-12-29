@@ -333,6 +333,8 @@ column moderator_sign_in_changes.changed_at INTEGER clear
 column moderator_sign_in_changes.id INTEGER clear
 column moderator_sign_in_changes.moderator_id TEXT clear
 column moderator_sign_in_changes.proof_hash TEXT clear
+column moderator_sign_in_off.change_id INTEGER clear
+column moderator_sign_in_off.moderator_id TEXT clear
 column moderators.created_at INTEGER clear
 column moderators.display_name TEXT clear
 column moderators.email TEXT clear
@@ -1125,6 +1127,9 @@ field MobileConfigOptions.filter_extension_bundle_id: String
 field MobileConfigOptions.organization: String
 field MobileConfigOptions.server_url: String
 field MobileConfigOptions.team_identifier: String
+field ModeratorAccountItem.display_name: String
+field ModeratorAccountItem.email: String
+field ModeratorAccountItem.moderator_id: String
 field ModeratorAssignment.moderator_id: String
 field ModeratorAssignment.role: String
 field ModeratorAssignment.user_id: String

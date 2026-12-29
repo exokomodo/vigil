@@ -1,9 +1,10 @@
-//! Accounts for the people who run the server, and the only thing they can see: how the server is doing. They can also
-//! add an organization, in `organizations.rs`, but not look into one.
+//! Accounts for the people who run the server, and how the server is doing. They can also add an organization, in
+//! `organizations.rs`, but not look into one, and turn the sign-in of a moderator off and on, in `moderator_accounts.rs`.
 //!
 //! An operator is not a moderator (#39). Their accounts and sessions are in tables of their own, so a route for
 //! moderators, users or devices cannot accept an operator's session even if it forgets a check, and the other way
-//! round. No route here may show anything about a user, name a moderator, assign anybody or change a password.
+//! round. No route for operators may show anything about a user or say whom a moderator helps, assign anybody or change
+//! a password.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

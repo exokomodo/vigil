@@ -28,6 +28,7 @@ const DEVICE: &str = "dev_sam";
 const OTHER_ALLY: &str = "mod_other";
 const LOGIN: &str = "/api/v1/operator/login";
 const LOGOUT: &str = "/api/v1/operator/logout";
+const MODERATORS: &str = "/api/v1/operator/moderators";
 const ORGANIZATIONS: &str = "/api/v1/operator/organizations";
 const STATUS: &str = "/api/v1/operator/status";
 
@@ -338,19 +339,33 @@ async fn nobody_elses_credentials_open_an_operator_route() {
         .into_iter()
         .filter(|route| route.starts_with("/api/v1/operator/"))
         .collect();
-    assert_eq!(routes, [LOGIN, LOGOUT, ORGANIZATIONS, STATUS]);
+    assert_eq!(
+        routes,
+        [
+            LOGIN,
+            LOGOUT,
+            MODERATORS,
+            "/api/v1/operator/moderators/{moderator_id}/sign-in",
+            ORGANIZATIONS,
+            STATUS
+        ]
+    );
+    let switch = format!("{MODERATORS}/{ALLY}/sign-in");
 
     // A complete body, so that the credentials are what is refused.
     let named = json!({ "display_name": "New" });
-    for (method, path) in [
-        (Method::GET, STATUS),
-        (Method::POST, LOGOUT),
-        (Method::POST, ORGANIZATIONS),
+    let off = json!({ "sign_in_on": false });
+    for (method, path, sent) in [
+        (Method::GET, STATUS, &named),
+        (Method::GET, MODERATORS, &named),
+        (Method::PUT, switch.as_str(), &off),
+        (Method::POST, LOGOUT, &named),
+        (Method::POST, ORGANIZATIONS, &named),
     ] {
         let body = if method == Method::GET {
             String::new()
         } else {
-            named.to_string()
+            sent.to_string()
         };
         let signature = sign_device_request(&h.device, method.as_str(), path, T0, body.as_bytes());
         let device = vec![
@@ -365,10 +380,19 @@ async fn nobody_elses_credentials_open_an_operator_route() {
             in_every_place(&h.password).to_vec(),
             device,
         ] {
-            let (status, _) = h.send(&method, path, &headers, &named).await;
+            let (status, _) = h.send(&method, path, &headers, sent).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
         }
     }
+    // Also the moderator's own session, which the loop used for their own account.
+    assert!(
+        h.state
+            .db
+            .moderator_accounts()
+            .expect("accounts")
+            .iter()
+            .all(|account| account.is_on)
+    );
     // An operator's own session counts in the one header only, so another site cannot make a browser send it.
     let token = h.session().await;
     let [_, elsewhere @ ..] = in_every_place(&token);

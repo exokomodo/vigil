@@ -160,7 +160,7 @@ Only a moderator with an acting role for a user may add or change that user's as
 1. A `primary` keeps that role until they give it up themselves.
 2. Only a `primary` may make someone else `primary`. If the user has no `primary`, any moderator with an
    acting role may.
-3. At least one moderator must keep an acting role.
+3. At least one moderator must keep an acting role. One whose [sign-in is turned off](./server.md#turning-off-a-moderators-sign-in) does not count.
 
 To hand over, a `primary` makes the other moderator `primary` and then changes their own role.
 `check_assignment_change` in `crates/vigil-server/src/db.rs` applies the rules in the transaction that

@@ -6,8 +6,8 @@
 //!
 //! Messages about [backups of the server](crate::backups) and reminders of [key check-ups](crate::key_checks)
 //! and [missed weekly reviews](crate::weekly_reviews), and everything about the [deletion of a record](crate::record_deletion_alerts)
-//! or of the [account of an ally](crate::ally_deletion_alerts), and about [how long data is kept](crate::end_date_alerts), wait
-//! in the same table, for their first attempt too.
+//! or of the [account of an ally](crate::ally_deletion_alerts), and about [how long data is kept](crate::end_date_alerts), and that
+//! a [sign-in was turned off or on](crate::sign_in_switch_alerts), wait in the same table, for their first attempt too.
 
 use vigil_core::TamperEventKind;
 
@@ -21,6 +21,7 @@ use crate::notify::{
     SEVERAL_DEVICES,
 };
 use crate::record_deletion_alerts::{CALLED_OFF, DELETED, DELETION_KINDS, DeletionAlert, STARTED};
+use crate::sign_in_switch_alerts::SwitchAlert;
 use crate::solo_exit_alerts::EXIT_KINDS;
 
 /// The kinds that are sent again. Others either come again by themselves, are about something that a device
@@ -47,7 +48,7 @@ pub const RETRIED_KINDS: [AlertKind; 18] = [
 ];
 
 /// Whether an alert of this kind is sent again to a channel that did not take it: [`RETRIED_KINDS`], and everything about
-/// leaving alone, the deletion of a record or an account, or how long data is kept.
+/// leaving alone, the deletion of a record or an account, a sign-in that was turned off or on, or how long data is kept.
 pub(crate) fn is_retried(kind: AlertKind) -> bool {
     RETRIED_KINDS.contains(&kind) || kind.goes_to_every_channel()
 }
@@ -249,6 +250,9 @@ fn general_message(
     }
     if let Some(about_ally) = AllyAlert::stored(db, &due.kind, due.raised_at)? {
         return Ok(Some(about_ally));
+    }
+    if let Some(switched) = SwitchAlert::stored(db, &due.kind, due.raised_at)? {
+        return Ok(Some(switched));
     }
     if due.kind == STAY.as_str() {
         return Ok(Some((STAY, AlertDetails::EndDates(STAY_TEXT.to_owned()))));

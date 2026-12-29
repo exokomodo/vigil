@@ -384,7 +384,7 @@ pub(crate) fn mail(
     // No reason is logged, because one can quote the address.
     let Ok(notifier) = account.notifier(address) else {
         tracing::warn!(
-            "an email about deleting data was not sent, because the address of the person cannot be used"
+            "an email was not sent, because the address of the person or the ally cannot be used"
         );
         return;
     };
@@ -400,7 +400,7 @@ pub(crate) fn mail(
             }
         }
         tracing::warn!(
-            "an email about deleting data was not sent, because the mail server did not take it"
+            "an email to a person or an ally was not sent, because the mail server did not take it"
         );
     });
 }

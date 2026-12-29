@@ -20,6 +20,16 @@ const CHANGES = {
         badge: "badge-bad",
         label: "Account recovered with a code",
     },
+    turned_off: {
+        text: "was kept from signing in by whoever runs the server. They still get alerts, but can approve nothing until it is turned on again.",
+        badge: "badge-bad",
+        label: "Sign-in turned off",
+    },
+    turned_on: {
+        text: "was allowed to sign in again by whoever runs the server.",
+        badge: "badge-warn",
+        label: "Sign-in turned on",
+    },
 };
 export function describeSignInChange(kind) {
     return ((Object.hasOwn(CHANGES, kind) ? CHANGES[kind] : undefined) ?? {

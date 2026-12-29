@@ -12,7 +12,7 @@ const PARTS = {
     person: ["You"],
     allies: ["Your allies", "Those who can see your record now."],
     former_allies: ["Allies whose account was deleted", "What they did is in this record, without their name."],
-    ally_sign_in_changes: ["Changes to how your allies sign in", "New passwords and recovery codes of those who can see your record now."],
+    ally_sign_in_changes: ["Changes to how your allies sign in", "New passwords, recovery codes and sign-ins turned off, of those who can see your record now."],
     devices: ["Your devices"],
     devices_set_up_again: ["Devices that were set up again"],
     held_passcodes: ["Passcodes that an ally holds", "Who holds which kind. The server does not have the passcodes."],

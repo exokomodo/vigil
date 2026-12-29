@@ -3,7 +3,7 @@
 **Today the operator can read nearly everything that the server stores.** The operator is whoever runs the machine,
 or can open the database file or a backup of it. Only offline secrets and the settings of alert channels are encrypted,
 and [with a key that the server has](./trust-and-keys.md#server-key-and-master-key).
-An [operator account](./server.md#operator-accounts) shows none of it, and takes nothing away from whoever has the machine.
+An [operator account](./server.md#operator-accounts) shows none of it but the names and email addresses of the moderators, and takes nothing away from whoever has the machine.
 
 [#38](https://github.com/exokomodo/vigil/issues/38) plans to change that: devices and browsers would lock private data so that only the user and
 their moderators can open it. **None of it is built.** This page is the plan for what will be locked and what will
@@ -55,7 +55,8 @@ depend on a private column is something that #38 would have to undo.
 
 - **That something happened, and when.** Heartbeats, silences, severity and the kinds of events stay clear. Without
   them the server could not notice that a device went dark, or tell anybody.
-- **Accounts.** Names and emails of moderators and users, and who is assigned to whom.
+- **Accounts.** Names and emails of moderators and users, and who is assigned to whom. The [page of the operator](./server.md#turning-off-a-moderators-sign-in)
+  shows those of moderators and whether each can sign in, and never who is assigned to whom.
 - **Holds.** That there is one, its kind and who set it. Without that the server could delete what it has to keep. The operator
   also sees those that are [hidden from allies](./server.md#hidden-holds).
 - **End dates.** How long data is kept, and up to which day [entries of a person were deleted](./server.md#what-is-deleted-on-schedule).

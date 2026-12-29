@@ -81,6 +81,7 @@ const REQUEST_PAGE_JS: &str = include_str!("../../../web/dist/request-page.js");
 const ORGANIZATION_JS: &str = include_str!("../../../web/dist/organization.js");
 const OPERATOR_HTML: &str = include_str!("../../../web/dist/operator.html");
 const OPERATOR_JS: &str = include_str!("../../../web/dist/operator.js");
+const OPERATOR_MODERATORS_JS: &str = include_str!("../../../web/dist/operator-moderators.js");
 const OPERATOR_STATUS_JS: &str = include_str!("../../../web/dist/operator-status.js");
 const REQUEST_DETAILS_JS: &str = include_str!("../../../web/dist/request-details.js");
 const SERVER_REQUEST_JS: &str = include_str!("../../../web/dist/server-request.js");
@@ -161,6 +162,11 @@ pub async fn operator_page() -> Response {
 /// Serve the script of the page for whoever runs the server.
 pub async fn operator_js() -> Response {
     script(OPERATOR_JS)
+}
+
+/// Serve the module with which whoever runs the server turns a sign-in off and on.
+pub async fn operator_moderators_js() -> Response {
+    script(OPERATOR_MODERATORS_JS)
 }
 
 /// Serve the module that words the state of the server.

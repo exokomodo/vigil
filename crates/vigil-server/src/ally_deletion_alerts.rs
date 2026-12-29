@@ -87,7 +87,8 @@ impl AllyAlert {
             ),
             Self::OwnStarted { asked, due } => format!(
                 "On {asked} somebody asked to delete your Vigil account: you in the console, or whoever runs the server \
-                 with a command. It is deleted on {due} at the earliest. If you do not want that, sign in and cancel it. \
+                 with a command. It is deleted on {due} at the earliest. If you do not want that, sign in and cancel it, or \
+                 ask whoever runs the server if you cannot sign in. \
                  If it was neither of you, change your password too, and tell whoever runs the server."
             ),
             Self::CalledOff => CALLED_OFF_TEXT.to_owned(),
