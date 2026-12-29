@@ -36,6 +36,7 @@ use crate::destination::{
 use crate::email_alerts::{MailAccount, SERVER_EMAIL, read_config};
 use crate::end_date_alerts::END_DATE_KINDS;
 use crate::record_deletion_alerts::{DELETION_KINDS, DeletionAlert};
+use crate::sign_in_switch_alerts::{SWITCH_KINDS, SwitchAlert};
 use crate::solo_exit_alerts::{EXIT_KINDS, ExitAlert};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -160,6 +161,14 @@ pub enum NoticeKind {
     AllyDeletionCalledOff,
     /// The account of an ally is gone.
     AllyAccountDeleted,
+    /// Whoever runs the server turned off the sign-in of an ally. For the other allies.
+    AllySignInTurnedOff,
+    /// The same, for the ally whose sign-in it is.
+    OwnSignInTurnedOff,
+    /// The sign-in of an ally was turned on again. For the other allies.
+    AllySignInTurnedOn,
+    /// The same, for the ally whose sign-in it is.
+    OwnSignInTurnedOn,
     /// Data will be kept for a shorter time.
     EndDatesShorter,
     /// A shorter time that was announced does not come.
@@ -237,6 +246,10 @@ impl NoticeKind {
             Self::OwnDeletionStarted => "Somebody asked to delete your account",
             Self::AllyDeletionCalledOff => "The deletion of the account of an ally was called off",
             Self::AllyAccountDeleted => "The account of an ally was deleted",
+            Self::AllySignInTurnedOff => "The sign-in of an ally was turned off",
+            Self::OwnSignInTurnedOff => "Your sign-in was turned off",
+            Self::AllySignInTurnedOn => "The sign-in of an ally was turned on again",
+            Self::OwnSignInTurnedOn => "Your sign-in was turned on again",
             Self::EndDatesShorter => "Older data will be deleted on the Vigil server",
             Self::EndDatesStay => "Older data is not deleted earlier after all",
         }
@@ -245,11 +258,13 @@ impl NoticeKind {
 
 impl AlertKind {
     /// Whether every channel that is switched on gets it, also one that is set to serious alerts only: what is about
-    /// leaving alone, the deletion of a record or of the account of an ally, and how long data is kept.
+    /// leaving alone, the deletion of a record or of the account of an ally, a sign-in that was turned off
+    /// or on, and how long data is kept.
     pub(crate) fn goes_to_every_channel(self) -> bool {
         EXIT_KINDS.contains(&self)
             || DELETION_KINDS.contains(&self)
             || ALLY_KINDS.contains(&self)
+            || SWITCH_KINDS.contains(&self)
             || END_DATE_KINDS.contains(&self)
     }
 
@@ -299,6 +314,10 @@ impl AlertKind {
             Self::Notice(NoticeKind::OwnDeletionStarted) => "OWN_DELETION_STARTED",
             Self::Notice(NoticeKind::AllyDeletionCalledOff) => "ALLY_DELETION_CALLED_OFF",
             Self::Notice(NoticeKind::AllyAccountDeleted) => "ALLY_ACCOUNT_DELETED",
+            Self::Notice(NoticeKind::AllySignInTurnedOff) => "ALLY_SIGN_IN_TURNED_OFF",
+            Self::Notice(NoticeKind::OwnSignInTurnedOff) => "OWN_SIGN_IN_TURNED_OFF",
+            Self::Notice(NoticeKind::AllySignInTurnedOn) => "ALLY_SIGN_IN_TURNED_ON",
+            Self::Notice(NoticeKind::OwnSignInTurnedOn) => "OWN_SIGN_IN_TURNED_ON",
             Self::Notice(NoticeKind::RecordDeletionStarted) => "RECORD_DELETION_STARTED",
             Self::Notice(NoticeKind::RecordDeletionCalledOff) => "RECORD_DELETION_CALLED_OFF",
             Self::Notice(NoticeKind::RecordDeleted) => "RECORD_DELETED",
@@ -559,6 +578,8 @@ pub enum AlertDetails {
     RecordDeletion(DeletionAlert),
     /// Something about the deletion of the account of an ally.
     AllyDeletion(AllyAlert),
+    /// Whoever runs the server turned the sign-in of an ally off or on.
+    SignInSwitch(SwitchAlert),
     /// Something about how long data is kept, in the whole text of [`crate::end_date_alerts`].
     EndDates(String),
     /// The weekly time-use digest. It is the one alert with more text than the sign-in line.
@@ -864,6 +885,7 @@ impl AlertDetails {
             Self::SoloExit(exit) => exit.metadata(),
             Self::RecordDeletion(alert) => alert.metadata(),
             Self::AllyDeletion(alert) => alert.metadata(),
+            Self::SignInSwitch(alert) => alert.metadata(),
             Self::Late { .. }
             | Self::LateMissing(_)
             | Self::ModeratorSignIn { .. }
@@ -1068,6 +1090,7 @@ impl AlertDetails {
             )),
             Self::RecordDeletion(alert) => Some(alert.text()),
             Self::AllyDeletion(alert) => Some(alert.text()),
+            Self::SignInSwitch(alert) => Some(alert.text()),
             Self::EndDates(text) => Some(text.clone()),
             _ => None,
         }
@@ -1132,6 +1155,12 @@ fn sign_in_text(moderator_id: &str, change: SignInChange) -> String {
         }
         SignInChange::RecoveredWithCode => {
             "got a new password with a recovery code from whoever runs the server"
+        }
+        SignInChange::TurnedOff => {
+            "cannot sign in any more, because whoever runs the server turned that off"
+        }
+        SignInChange::TurnedOn => {
+            "can sign in again, because whoever runs the server turned that on"
         }
     };
     format!(

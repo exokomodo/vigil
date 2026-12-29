@@ -109,7 +109,8 @@ requests.
   IDs, counts and errors.
 - Do not add a feature that needs the server to read content it only has to store. It would have to be undone for
   #38.
-- Do not add a route that lists across users or organizations.
+- Do not add a route that lists across users or organizations. The one exception is the operator's [list of moderators](../../docs/architecture/server.md#turning-off-a-moderators-sign-in),
+  which has names and email addresses only. It must not say whom a moderator helps, or in which organization they are.
 - An alert leaves the server for a third-party service. Send the kind and severity, and as little detail as will
   do.
 - No column, field or route may hold image data. See the invariants in the root guide. A route that stores text from a

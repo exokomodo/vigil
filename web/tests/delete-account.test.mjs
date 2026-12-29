@@ -149,7 +149,7 @@ test("a refused request says so and loads again what stands in the way", async (
   await card.ask();
   assert.equal(p.said[0][1], true);
   assert.equal(p.asked[1][0], "GET");
-  assert.match(p.byId("account-deletion").shown(), /Nobody else is left/);
+  assert.match(p.byId("account-deletion").shown(), /Nobody else who can sign in is left/);
 });
 
 test("signing out leaves nothing of the account on the page", async (t) => {

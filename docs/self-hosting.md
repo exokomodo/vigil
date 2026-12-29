@@ -1298,6 +1298,21 @@ protected, do not create one: ask somebody else to run the server.
 
 A new password does not bring back a lost key. See the next section.
 
+### Turn off a moderator's sign-in
+
+Do this when somebody else may be using a moderator's account, or when a moderator should no longer have access. Sign in to
+the [operator page](#watch-it), find them under **Moderators** and choose **Turn Off**. They are signed out
+everywhere, and neither their password nor their key lets them in. **Turn On** undoes it, and the old password works again.
+
+- **Devices do not change.** They keep their rules, and the moderator still gets alerts.
+- **Nobody takes over.** If no other moderator can act for a person, their requests wait. Ask the moderators first who else can.
+- **It is not quiet.** The moderator, the people they help and those people's other moderators
+  [are told](./architecture/server.md#turning-off-a-moderators-sign-in). Tell them why yourself, because the message cannot.
+- **If somebody else knew the password**, have the moderator [choose a new one](#a-moderator-forgot-their-password) as soon as
+  their sign-in is on again.
+- **After you restore a [backup](#5-back-up)** that is older than the change, look at the list again. The backup has the sign-in
+  as it was then.
+
 ### A moderator lost their signing key
 
 The devices that trust this key obey no other, and the key
@@ -1386,9 +1401,10 @@ sudo rm /var/lib/vigil-server/operator-password
 ```
 
 Sign in at `https://vigil.example.org/operator`. The account [shows nobody's records](./architecture/server.md#operator-accounts)
-and cannot be used in the console. If the password is lost, run `remove-operator` with the same `--db` and `--name`, then
-create the account again. **Moderators and users should know** that whoever controls the machine can still
-[open the database](./architecture/private-data.md).
+and cannot be used in the console. It lists the moderators with their email addresses, and can
+[turn off the sign-in of one](#turn-off-a-moderators-sign-in). If the password is lost, run `remove-operator` with the
+same `--db` and `--name`, then create the account again. **Moderators and users should know** that whoever controls the
+machine can still [open the database](./architecture/private-data.md).
 
 In the metrics, look at these first:
 
@@ -1526,6 +1542,10 @@ all settings, they [sign in on the command line](#sign-in-on-the-command-line) a
 That is not the server. `vigil-server` answers DNS only over HTTPS and never opens port 53. The client on a protected
 computer does, and can collide there with `systemd-resolved` or another DNS program. See the
 [guide for its platform](./README.md#hardening--deployment-guides).
+
+### Sign-in says that whoever runs the server turned it off
+
+You, or somebody else with an [operator account](#watch-it), [turned it off](#turn-off-a-moderators-sign-in). It is turned on in the same place.
 
 ### Sign-in says "too many failed sign-ins"
 

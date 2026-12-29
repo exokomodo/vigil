@@ -9,7 +9,7 @@ const IN_THE_WAY = {
     key_trusted: "A device that is not released still trusts your key, or needs it for its release. That device needs other keys first. One that is silent or missing counts too.",
     keys_unknown: "It is not known which keys a device trusts, so it may be yours. The device has to report it first, or be released.",
     keeps_passcode: "You keep a passcode, or somebody wants to hand one to you. Hand it to another ally first.",
-    last_ally: "Nobody else is left to help. Somebody else has to become an ally first.",
+    last_ally: "Nobody else who can sign in is left to help. Somebody else has to become an ally first.",
     only_alerts: "Nobody else gets alerts. Another ally has to switch on an alert channel first.",
     hold: "A hold is on, or ended less than 30 days ago.",
 };

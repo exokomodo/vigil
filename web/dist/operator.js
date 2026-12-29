@@ -3,6 +3,7 @@
 import { button, textEl } from "./elements.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
+import { switchSignIn } from "./operator-moderators.js";
 import { statusLines } from "./operator-status.js";
 import { localTime } from "./readable.js";
 import { serverRequest } from "./server-request.js";
@@ -24,6 +25,7 @@ const nameInput = byId("operator-name");
 const password = byId("operator-password");
 const session = byId("operator-session");
 const fields = byId("operator-fields");
+const moderators = byId("moderator-accounts");
 const organizationForm = byId("organization-form");
 const organizationName = byId("organization-name");
 const created = byId("organization-created");
@@ -41,6 +43,7 @@ function setSession(token) {
     if (token === null) {
         sessionStorage.removeItem(TOKEN_KEY);
         fields.replaceChildren();
+        moderators.replaceChildren();
     }
     else {
         sessionStorage.setItem(TOKEN_KEY, token);
@@ -58,6 +61,56 @@ function show(status) {
         return row;
     }));
 }
+function showModerators(accounts) {
+    if (accounts.length === 0) {
+        moderators.replaceChildren(textEl("p", "Nobody has an account as a moderator.", "muted"));
+        return;
+    }
+    moderators.replaceChildren(...accounts.map((account) => {
+        const row = textEl("div", "", "card-row held-row");
+        const who = document.createElement("div");
+        who.append(textEl("strong", account.display_name), textEl("div", account.email, "muted"));
+        const actions = textEl("div", "", "actions");
+        const change = button(account.sign_in_on ? "Turn Off" : "Turn On", () => switchSignIn(account, {
+            request: (path, init) => serverRequest(path, init ?? {}, sessionToken),
+            confirm: (question) => window.confirm(question),
+            setStatus,
+            reload: loadModerators,
+            failed: endedSession,
+        }));
+        // The buttons look alike, so each says whose it is to somebody who cannot see the row.
+        change.setAttribute("aria-label", `${account.sign_in_on ? "Turn off" : "Turn on"} the sign-in of ${account.display_name}, ${account.email}`);
+        actions.append(account.sign_in_on
+            ? textEl("span", "Sign-in on", "badge badge-ok")
+            : textEl("span", "Sign-in off", "badge badge-bad"), change);
+        row.append(who, actions);
+        return row;
+    }));
+}
+function endedSession(err) {
+    if (err instanceof HttpError && err.status === 401)
+        setSession(null);
+}
+async function loadModerators() {
+    const token = sessionToken;
+    try {
+        const answer = await serverRequest("/api/v1/operator/moderators", {}, token);
+        if (sessionToken !== token)
+            return false;
+        showModerators(answer.moderators);
+        return true;
+    }
+    catch (err) {
+        if (sessionToken !== token)
+            return false;
+        const failure = reportFailure("load_moderator_accounts", err);
+        // An old list could show a sign-in as on that is off.
+        moderators.replaceChildren(textEl("p", "It is unknown who has an account, because the list could not be loaded."));
+        endedSession(err);
+        setStatus(failure, true);
+        return false;
+    }
+}
 async function load() {
     const token = sessionToken;
     try {
@@ -65,7 +118,8 @@ async function load() {
         if (sessionToken !== token)
             return;
         show(status);
-        setStatus("This is how the server is doing now");
+        if (await loadModerators())
+            setStatus("This is how the server is doing now");
     }
     catch (err) {
         if (sessionToken !== token)

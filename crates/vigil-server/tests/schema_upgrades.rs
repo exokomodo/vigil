@@ -575,3 +575,28 @@ fn deletions_from_version_11_keep_their_rows_order_and_triggers() {
         assert!(conn.execute_batch(refused).is_err());
     }
 }
+
+#[test]
+fn a_database_from_version_12_can_turn_a_sign_in_off_and_a_lost_table_opens_none() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    old_database(&path, key);
+    drop(Database::open(&path, key).expect("to the current version"));
+    let conn = Connection::open(&path).expect("open");
+    let current = schema(&conn);
+    let lose = "DROP TRIGGER sign_in_off_no_session; DROP TABLE moderator_sign_in_off;";
+    conn.execute_batch(&format!("{lose} PRAGMA user_version = 12;"))
+        .expect("version 12");
+    drop(conn);
+
+    drop(Database::open(&path, key).expect("upgrade"));
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    assert_eq!(schema(&conn), current);
+
+    // An empty table in its place would let somebody in who was turned off, so the start does not make one.
+    conn.execute_batch(lose).expect("lost");
+    let db = Database::open(&path, key).expect("open");
+    assert!(db.in_transaction(|tx| tx.is_sign_in_off("mod_1")).is_err());
+}

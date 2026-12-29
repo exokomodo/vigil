@@ -55,7 +55,7 @@ use crate::list_page;
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::mdm;
 use crate::metrics;
-use crate::moderator_password;
+use crate::moderator_password::{self, SIGN_IN_IS_OFF};
 use crate::notify::{
     AlertDetails, AlertDispatcher, AlertMessage, NoticeKind, SEVERAL_DEVICES,
     build_notifier_from_channel,
@@ -303,6 +303,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/request-page.js", get(web::request_page_js))
         .route("/operator", get(web::operator_page))
         .route("/assets/operator.js", get(web::operator_js))
+        .route(
+            "/assets/operator-moderators.js",
+            get(web::operator_moderators_js),
+        )
         .route("/assets/operator-status.js", get(web::operator_status_js))
         .route("/assets/organization.js", get(web::organization_js))
         .route("/assets/request-details.js", get(web::request_details_js))
@@ -479,6 +483,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(key_checks::routes())
         .merge(crate::backups::routes())
         .merge(crate::operators::routes())
+        .merge(crate::moderator_accounts::routes())
         .merge(crate::organizations::routes())
         .merge(crate::record_copy::routes())
         .merge(release::routes())
@@ -694,17 +699,27 @@ async fn mod_login(
 
     let expires_at = now.saturating_add(SESSION_TTL_SECS);
     let token = generate_random_token();
-    state
-        .db
-        .create_moderator_session(&token, &moderator.id, now, expires_at)?;
-    state.db.append_audit_log(
-        "moderator",
-        &moderator.id,
-        "MODERATOR_LOGIN",
-        Some(&moderator.id),
-        &serde_json::json!({ "expires_at": expires_at }),
-        now,
-    )?;
+    let is_signed_in = state.db.in_transaction(|tx| {
+        // Asked here and not earlier, because the password check takes a moment in which the sign-in can be turned off.
+        if tx.is_sign_in_off(&moderator.id)? {
+            return Ok(false);
+        }
+        tx.insert_moderator_session(&token, &moderator.id, now, expires_at)?;
+        tx.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "MODERATOR_LOGIN",
+            Some(&moderator.id),
+            &serde_json::json!({ "expires_at": expires_at }),
+            now,
+        )?;
+        Ok::<_, DbError>(true)
+    })?;
+    if !is_signed_in {
+        // Only somebody with the right password gets here, so this tells nobody else that there is an account.
+        record_refused_login(&state, Some(moderator), "MODERATOR_LOGIN_WHILE_OFF", now);
+        return Err(ApiError::Forbidden(SIGN_IN_IS_OFF.to_owned()));
+    }
 
     let body = Json(LoginResp {
         token: token.clone(),

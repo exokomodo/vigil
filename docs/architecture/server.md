@@ -93,6 +93,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `held_passcodes.rs`, `db/held_passcodes.rs` | Who holds a passcode for a device, handover and reminders |
 | `key_checks.rs`, `db/key_checks.rs` | [Key check-ups](#key-check-up-routes): challenges, answers and who holds which key |
 | `operators.rs`, `db/operators.rs` | [Accounts of the people who run the server](#operator-accounts), and what they see |
+| `moderator_accounts.rs`, `sign_in_switch_alerts.rs`, `db/moderator_accounts.rs` | [The moderators' accounts for the operator](#turning-off-a-moderators-sign-in): the list, turning a sign-in off and on, and who is told |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
 | `mdm.rs` | Apple MDM check-in and commands |
 | `mdm_signature.rs` | Verification of the `Mdm-Signature` CMS signature on Apple MDM requests |
@@ -123,6 +124,8 @@ Step 10 is `upgrade` in `db/ally_deletion.rs`, which replaces the trigger on `we
 Step 11 is `upgrade` in `db/kept_times.rs`, which creates the two tables of [end dates](#what-is-deleted-on-schedule). They are not in the `CREATE`
 statements either, so a lost one stops deletions. What was kept without an end until then [gets one after 14 days](#a-shorter-time).
 Step 12 is `allow_schedule` in `db/record_deletion.rs`, which makes `record_deletions` again with its rows, so that a record can [end by itself](#a-record-that-ends-by-itself).
+Step 13 is `upgrade` in `db/moderator_accounts.rs`, which creates the table of the [sign-ins that are turned off](#turning-off-a-moderators-sign-in). It is not in
+the `CREATE` statements either: without it nobody can sign in, and an empty one in its place would let everybody in.
 The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
@@ -132,6 +135,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `moderators` | Accounts: email, Argon2id password hash, public signing key |
 | `moderator_sessions` | SHA-256 hashes of session tokens, with expiry |
 | `moderator_sign_in_changes` | [Password changes, recoveries and recovery codes](#who-is-told) of moderators, and when the alerts about each went out. For a recovery with a signing key, the hash of the challenge |
+| `moderator_sign_in_off` | Moderators whose [sign-in is turned off](#turning-off-a-moderators-sign-in), each with the change that people see |
 | `moderator_recovery_codes` | Hash of the one [recovery code](#a-forgotten-password) that a moderator can have, with its expiry |
 | `users` | Protected people |
 | `user_login_codes` | Hashes of single-use portal sign-in codes |
@@ -238,7 +242,7 @@ All routes are registered in `build_router` in `api.rs`.
 | Allies who leave | `/api/v1/mod/leaving-allies` | Moderator session, in a header. Only those who share a user with the caller |
 | Age of the last backup | `/api/v1/mod/last-backup` | Moderator session, in a header. No assignment, because it is about the server and not about a user. See [Age of the last backup](#age-of-the-last-backup) |
 | Operator sign-in | `/api/v1/operator/login` | Name and password of an [operator account](#operator-accounts) |
-| Operator | `/api/v1/operator/status`, `/api/v1/operator/organizations`, `/api/v1/operator/logout` | Operator session, as `Authorization: Bearer` only. No other route accepts it |
+| Operator | `/api/v1/operator/status`, `/api/v1/operator/moderators`, `/api/v1/operator/moderators/{moderator_id}/sign-in`, `/api/v1/operator/organizations`, `/api/v1/operator/logout` | Operator session, as `Authorization: Bearer` only. No other route accepts it |
 | Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session, in a header |
 | Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID, and `Mdm-Signature` by the identity certificate pinned to the secret. See [Apple MDM](#apple-mdm) |
 | DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit) |
@@ -1184,13 +1188,15 @@ schedule](#what-is-deleted-on-schedule) works, the
 dropped and waiting alerts, the [age of the last backup](#age-of-the-last-backup), the state of [the list of deleted records and accounts](#the-list-for-backups), and for each [list of sites that the server
 fetches](#lists-that-the-server-fetches) when that last worked and why not since. What is not known is null or
 `unknown`. It names no user, device or moderator and does not count them. Free disk space is not in it.
+Only [the list of moderators](#turning-off-a-moderators-sign-in) names anybody.
 
 - **Accounts and sessions have their own tables.** The code that checks a moderator's, a user's or a device's credentials
   never looks there, and the other way round. `tests/operator_accounts.rs` takes every API route from the source and
   checks that an operator's session gets the same answer as an invented one. `tests/moderator_roles.rs` does so
   with a complete body for each moderator route.
 - **An account belongs to the whole server** and to no [organization](#organizations). It shows nothing about one, not
-  even its name or how many there are, and a new field must not either.
+  even its name or how many there are, and a new field must not either. The list of moderators has those of all
+  organizations and does not say which belong together.
 - **An operator can [add an organization](#adding-an-organization)**, and gets the token for its first moderator. With it
   they could register themselves in an organization that is still empty, and in no other. The token would then not work
   for the person it was meant for.
@@ -1201,8 +1207,52 @@ fetches](#lists-that-the-server-fetches) when that last worked and why not since
 
 **An operator has no access to records through Vigil. This does not mean that they cannot read them.** Whoever controls
 the machine can [open the database](./private-data.md). An account is therefore useful for somebody who looks after the
-server without being a moderator, and no protection from whoever can run commands on it. Invitations, a list of moderator
-accounts and the rest of the role are planned in #39.
+server without being a moderator, and no protection from whoever can run commands on it. Invitations and the rest of the
+role are planned in #39.
+
+### Turning off a moderator's sign-in
+
+For an account that somebody else may use, or a moderator who left. The operator does it at `/operator`, under **Moderators**.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/v1/operator/moderators` | Every account that is not [closed](#deleting-an-allys-account): `moderator_id`, `display_name`, `email` and `sign_in_on`. Never whom the moderator helps, nor how many people that are |
+| `PUT /api/v1/operator/moderators/{moderator_id}/sign-in` | `sign_in_on` turns it off or on. An unknown account and a closed one get the same 404. If it is like that already, nothing happens. At most 20 requests an hour for each account |
+
+While it is off:
+
+- every session of the moderator has ended, and so has an open [recovery code](#a-forgotten-password),
+- the right password gets a 403 and a wrong one the usual 401, so only somebody with the password learns of it. A recovery with the signing key gets a
+  403 too, and `create-recovery-code` refuses. The log has `MODERATOR_LOGIN_WHILE_OFF` and `MODERATOR_RECOVERY_WHILE_OFF`,
+- a sign-in, a recovery or a change of the password that runs at the same moment stores nothing. A trigger refuses a session on its own,
+- **nothing changes on a device, and alerts still go to the moderator.** Roles, keys, signatures that were given, holds, passcodes and channels stay.
+
+**What only this moderator could do waits.** Nobody approves in their place, and nothing is loosened because they are away. If they were the last one
+who may act for a person, a request stays open or expires, and a release stays without their signature. The page says so before it is turned off, and does
+not say whether it is so, because that would tell the operator something about the people.
+
+- **They do not count as somebody who is left.** Another ally cannot give up [the last acting role](./trust-and-keys.md#assignment-rules) or
+  [delete their account](#deleting-an-allys-account) if only moderators who cannot sign in would remain.
+- **A deletion that waits goes on**, of a record or of this moderator's own account. They cannot cancel that one now, and the operator can.
+- **`assign-primary` does not help**, because the person still has a moderator who may act.
+
+**Turned on again**, the old password works. Sessions, codes and challenges from before do not.
+
+**Everybody concerned is told in the same transaction**, so if that fails, the sign-in stays as it was:
+
+| Who | How |
+| --- | --- |
+| The moderator | `OWN_SIGN_IN_TURNED_OFF` or `OWN_SIGN_IN_TURNED_ON` on every channel that is switched on, whatever its `min_severity` is, and an email |
+| The other moderators of the people they help | `ALLY_SIGN_IN_TURNED_OFF` or `ALLY_SIGN_IN_TURNED_ON` in the same way, and in `sign_in_changes` on the dashboard |
+| The people they help | In `moderator_sign_in_changes` in their summary, and an email |
+
+- **The messages name nobody.** The console does. A sign-in that is still off stays at the top of both lists.
+- **They are [sent again](#alerts-that-are-sent-again)** to a channel that did not take them. The emails need a [mail account](#email-from-the-servers-account) and are only in memory, so a stop
+  of the server loses them.
+- **The log** has `MODERATOR_SIGN_IN_TURNED_OFF` and `MODERATOR_SIGN_IN_TURNED_ON` with the ID of the operator, for the same moderators, and keeps them as long as the record.
+
+This does not hold against an operator who [changes the server or its database](./trust-and-keys.md#recovering-a-moderators-sign-in). A backup from before
+the change does not have it.
 
 ### What outlasts a role
 
@@ -1567,7 +1617,7 @@ Events and entries of the audit log are links of the [log chain](#log-chain). On
 (`db/old_entries.rs`). `vigilctl verify-log` accepts exactly these, says that the log is not complete, and still accepts a checkpoint from before.
 The entry has numbers and no names, kinds or people.
 
-These stay as long as the server has the record: entries about releases and who may give them, leaving alone, becoming an ally, operator accounts,
+These stay as long as the server has the record: entries about releases and who may give them, leaving alone, becoming an ally, a sign-in that was turned off or on, operator accounts,
 new server keys, end dates, holds, deletions, and the lists themselves. `STAY_IN_LOG` has the actions.
 
 ### A shorter time
@@ -1927,7 +1977,7 @@ An ally who goes must not weaken anybody's protection. So the account stays as l
 | `key_trusted`: a device that is not released obeys the ally's key or needs it for a release, or a change that would add it is open | The [key holders are changed](./trust-and-keys.md#changing-the-key-holders) on that device and it reports so, or it is released. A silent device counts |
 | `keys_unknown`: a device of somebody they help never reported its keys | It reports them, or is released |
 | `keeps_passcode`: the ally keeps a passcode or is to take one over | [The passcode is handed over](#held-passcodes) |
-| `last_ally`: nobody else is left for a person, or for the people of the organization | Somebody else becomes an ally |
+| `last_ally`: nobody else who [can sign in](#turning-off-a-moderators-sign-in) is left for a person, or for the people of the organization | Somebody else becomes an ally |
 | `only_alerts`: nobody else who helps a person with a device has an alert channel that is switched on | Another ally switches one on |
 | `hold`: a [hold](#holds) that the ally may see is on, or ended less than 30 days ago | It ends |
 
@@ -1935,7 +1985,7 @@ An ally who goes must not weaken anybody's protection. So the account stays as l
   check roles, keys and passcodes on their own.
 - **The ally enters their password again**, so a stolen session is not enough, and states that there is no court case. At most 5 requests a day. Wrong
   passwords count as [failed sign-ins](#sign-in-attempts).
-- **The ally can cancel** until the end, also what the operator asked for, and the operator with `cancel-ally-deletion`.
+- **The ally can cancel** until the end, also what the operator asked for, and the operator with `cancel-ally-deletion`. An ally whose [sign-in is off](#turning-off-a-moderators-sign-in) has to ask the operator.
 
 What goes: the name, the email address, the password, sessions, recovery codes, alert channels, key check-ups, changes to the sign-in, assignments and the
 text of private notes. What stays, because it is about a person's protection:
@@ -2254,7 +2304,7 @@ Each sweep reads the last 48 hours of signals, or the number of hours that the r
 
 `AlertDispatcher::dispatch_for_user` in `notify.rs` sends an alert to every enabled channel of every
 moderator assigned to the user, in any role, if the alert meets the channel's `min_severity`. Alerts about
-[leaving alone](#leaving-alone) go to every enabled channel, whatever its `min_severity` is.
+[leaving alone](#leaving-alone) and about a [sign-in that was turned off or on](#turning-off-a-moderators-sign-in) go to every enabled channel, whatever its `min_severity` is.
 
 | Channel | Delivery | `config`, with optional fields in brackets |
 | --- | --- | --- |
@@ -2338,11 +2388,11 @@ exception. Its body holds the whole summary: hours by category, unusual days, li
 findings with their evidence. A moderator asks for it by setting a channel to `INFO`. The other is a
 [count of content findings](#repeated-alerts), which names their category from a fixed list. That count and the alert about a finding that
 arrived late say when it was made. The body of an alert about new rules, a new
-device, devices to check, a device marked as set up again, leaving alone, the deletion of a record or an account, or a shorter time also has what its `metadata` says.
+device, devices to check, a device marked as set up again, leaving alone, the deletion of a record or an account, a sign-in that was turned off or on, or a shorter time also has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `ASKED_TO_GET_IN_TOUCH`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `MODERATOR_SIGN_IN_CHANGED`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, `RECORD_DELETION_STARTED`, `RECORD_DELETION_CALLED_OFF`, `RECORD_DELETED`, the four about [the account of an ally](#who-is-told-that-an-ally-leaves), `END_DATES_SHORTER`, `END_DATES_STAY`, the ten that begin with [`SOLO_EXIT_`](#what-the-allies-are-told), `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `MODERATOR_SIGN_IN_CHANGED`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, `RECORD_DELETION_STARTED`, `RECORD_DELETION_CALLED_OFF`, `RECORD_DELETED`, the four about [the account of an ally](#who-is-told-that-an-ally-leaves), the four about [a sign-in that was turned off or on](#turning-off-a-moderators-sign-in), `END_DATES_SHORTER`, `END_DATES_STAY`, the ten that begin with [`SOLO_EXIT_`](#what-the-allies-are-told), `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console. The same goes for
 `KEY_CHECK_DUE`, which only the holder of the key gets, for `WEEKLY_REVIEW_MISSED`, which only the moderator who missed the week gets, and for the two [about backups](#when-backups-stop).
@@ -2359,6 +2409,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Device marked as set up again | `moderator_id`, `new_device_id` |
 | [Leaving alone](#what-the-allies-are-told) | `ends_at_the_earliest` in UTC, `declared_in_30_days`, `policy_days`, `days_left`, `waited_days` or `difference`, whichever the kind has |
 | Moderator sign-in | `moderator_id`, `change`, `changed_at` |
+| [Sign-in turned off or on](#turning-off-a-moderators-sign-in) | `changed_on`, the day in UTC |
 | Sequence problem | `incoming_seq`, `last_heartbeat_seq` |
 | Release that was [reported late](./trust-and-keys.md#what-the-server-records) | `reported_late`, `handed_over_at` |
 | Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |
@@ -2439,7 +2490,8 @@ Each delivery runs in a background task. The request or sweep that raised the al
 - new rules that loosen something, or may do so,
 - a request to get in touch, and a new device,
 - a [changed sign-in](#who-is-told) of a moderator,
-- everything about [leaving alone](#what-the-allies-are-told) and the [deletion of a record](#asking-for-a-deletion) or of [an ally's account](#who-is-told-that-an-ally-leaves).
+- everything about [leaving alone](#what-the-allies-are-told) and the [deletion of a record](#asking-for-a-deletion) or of [an ally's account](#who-is-told-that-an-ally-leaves),
+- a sign-in that was [turned off or on](#turning-off-a-moderators-sign-in).
 
 Messages [about backups](#when-backups-stop) and [reminders of key check-ups](./trust-and-keys.md#reminders-of-a-check-up) or of [missed reviews](#reminder-of-a-missed-review) wait
 there too, but keep their text. The rules are:

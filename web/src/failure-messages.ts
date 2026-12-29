@@ -54,6 +54,7 @@ const WORDINGS = {
     byStatus: {
       400: "Could not sign in. Check your email and password, then try again.",
       401: "That email or password is not right.",
+      403: "Whoever runs this server turned off your sign-in. Your alerts still arrive. Ask them why, and tell the people you help.",
       429: "Too many failed sign-ins for this email. Wait a few minutes, then try again.",
     },
   },
@@ -69,6 +70,30 @@ const WORDINGS = {
   load_server_status: {
     failed: "How the server is doing is unknown, because it could not be loaded.",
     byStatus: { 401: "Your session has ended. Sign in again." },
+  },
+  load_moderator_accounts: {
+    failed: "The moderators could not be loaded.",
+    byStatus: { 401: "Your session has ended. Sign in again." },
+  },
+  turn_sign_in_off: {
+    failed: "The sign-in was not turned off.",
+    noAnswer:
+      "The Vigil server did not answer, so it is not known whether the sign-in was turned off. Check your internet connection, then press Check Again.",
+    byStatus: {
+      401: "The sign-in was not turned off, because your session has ended. Sign in again.",
+      404: "The sign-in was not turned off, because this account does not exist any more. Press Check Again.",
+      429: "The sign-in was not turned off. It was changed too often in the last hour. Wait, then try again.",
+    },
+  },
+  turn_sign_in_on: {
+    failed: "The sign-in was not turned on.",
+    noAnswer:
+      "The Vigil server did not answer, so it is not known whether the sign-in was turned on. Check your internet connection, then press Check Again.",
+    byStatus: {
+      401: "The sign-in was not turned on, because your session has ended. Sign in again.",
+      404: "The sign-in was not turned on, because this account does not exist any more. Press Check Again.",
+      429: "The sign-in was not turned on. It was changed too often in the last hour. Wait, then try again.",
+    },
   },
   add_organization: {
     failed: "The organization was not added.",
@@ -115,7 +140,8 @@ const WORDINGS = {
     byStatus: {
       400: "Your new password was not set. It needs at least 15 characters, and must not be your email address.",
       401: "Your new password was not set. The challenge is too old, or was not signed with the key of this account. Get a new challenge and sign it.",
-      409: "Your new password was not set. This challenge was already used, or the password changed since. Get a new challenge.",
+      403: "Your new password was not set, because whoever runs this server turned off your sign-in. Ask them why, and tell the people you help.",
+      409: "Your new password was not set. This challenge was already used, or your sign-in changed since. Get a new challenge.",
       429: "Too many failed attempts for this account. Wait a few minutes, then try again.",
     },
   },

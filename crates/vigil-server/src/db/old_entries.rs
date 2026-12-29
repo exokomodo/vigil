@@ -36,8 +36,8 @@ pub(super) const STATE_REPORTS: [[TamperEventKind; 2]; 5] = [
 ];
 
 /// Entries of the log that stay as long as the record: releases and who may give them, who is an ally and in which role,
-/// who runs the server, and everything about end dates, holds and deletions.
-const STAY_IN_LOG: [&str; 18] = [
+/// whose sign-in was turned off, who runs the server, and everything about end dates, holds and deletions.
+const STAY_IN_LOG: [&str; 19] = [
     "RECORD_DELETED",
     "RECORD_DELETION_*",
     "HIDDEN_RECORD_DELETION_*",
@@ -53,6 +53,7 @@ const STAY_IN_LOG: [&str; 18] = [
     "RELEASE_KEYS_REPORTED",
     "SOLO_EXIT_*",
     "MODERATOR_ASSIGNED",
+    "MODERATOR_SIGN_IN_TURNED_*",
     "OPERATOR_CREATED",
     "OPERATOR_REMOVED",
     "SERVER_KEYS_REPLACED",

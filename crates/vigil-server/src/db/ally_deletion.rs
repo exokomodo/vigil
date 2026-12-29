@@ -17,7 +17,7 @@ use crate::ally_deletion_alerts::{CALLED_OFF, DELETED, OWN_STARTED, SEVERITY, ST
 use crate::holds::HOLD_GRACE_SECS;
 use crate::notify::{ABOUT_NOTHING, AlertKind};
 use crate::record_deletion::WAIT_SECS;
-use vigil_core::RemovalStarter;
+use vigil_core::{RemovalStarter, TelemetrySeverity};
 
 /// The name that everybody sees in place of the name of an ally whose account was deleted.
 pub const FORMER_ALLY: &str = "Former ally";
@@ -154,7 +154,8 @@ pub enum AllyObstacle {
     KeysUnknown,
     /// They keep a passcode, or are to take one over.
     KeepsPasscode,
-    /// Nobody else is left for a person or for the people of the organization.
+    /// Nobody else is left for a person or for the people of the organization. Somebody whose sign-in is turned off does
+    /// not count, because they can do nothing for them.
     LastAlly,
     /// Nobody else who helps a person with a device gets alerts.
     OnlyAlerts,
@@ -236,12 +237,14 @@ const OBSTACLES: [(AllyObstacle, &str); 6] = [
             AND EXISTS (SELECT 1 FROM users u WHERE u.organization_id = m.organization_id)
             AND NOT EXISTS (SELECT 1 FROM moderators o
                              WHERE o.organization_id = m.organization_id AND o.id <> m.id
-                               AND o.id NOT IN (SELECT moderator_id FROM deleted_ally_accounts))
+                               AND o.id NOT IN (SELECT moderator_id FROM deleted_ally_accounts)
+                               AND o.id NOT IN (SELECT moderator_id FROM moderator_sign_in_off))
          UNION ALL
          SELECT a.user_id FROM moderator_assignments a
           WHERE a.moderator_id = ?1
             AND NOT EXISTS (SELECT 1 FROM moderator_assignments o
-                             WHERE o.user_id = a.user_id AND o.moderator_id <> ?1)",
+                             WHERE o.user_id = a.user_id AND o.moderator_id <> ?1
+                               AND o.moderator_id NOT IN (SELECT moderator_id FROM moderator_sign_in_off))",
     ),
     (
         AllyObstacle::OnlyAlerts,
@@ -358,11 +361,12 @@ const KEPT: [&str; 5] = [
 
 /// What goes with the account, after it was closed. `?1` is the ally and `?2` the ID of their key. A table comes before
 /// those that it refers to.
-const GOES: [&str; 11] = [
+const GOES: [&str; 12] = [
     "UPDATE weekly_reviews SET note = NULL WHERE moderator_id = ?1 AND note IS NOT NULL AND ?2 = ?2",
     "DELETE FROM alert_retries WHERE channel_id IN (SELECT id FROM alert_channels WHERE moderator_id = ?1) AND ?2 = ?2",
     "DELETE FROM alert_channels WHERE moderator_id = ?1 AND ?2 = ?2",
     "DELETE FROM moderator_recovery_codes WHERE moderator_id = ?1 AND ?2 = ?2",
+    "DELETE FROM moderator_sign_in_off WHERE moderator_id = ?1 AND ?2 = ?2",
     "DELETE FROM moderator_sign_in_changes WHERE moderator_id = ?1 AND ?2 = ?2",
     "DELETE FROM moderator_sessions WHERE moderator_id = ?1 AND ?2 = ?2",
     "DELETE FROM key_check_challenges WHERE moderator_id = ?1 AND ?2 = ?2",
@@ -557,11 +561,12 @@ impl WriteTransaction<'_> {
 
     /// Store `to_others` for every channel that is switched on of everybody else who shares a person with the ally, and
     /// `to_ally` for those of the ally. The messages name nobody.
-    fn queue_for_those_concerned(
+    pub(super) fn queue_for_those_concerned(
         &self,
         moderator_id: &str,
         to_others: AlertKind,
         to_ally: Option<AlertKind>,
+        severity: TelemetrySeverity,
         now: u64,
     ) -> Result<(), DbError> {
         let channels = self
@@ -579,7 +584,7 @@ impl WriteTransaction<'_> {
             .collect::<Result<Vec<(String, bool)>, _>>()?;
         for (channel_id, is_own) in channels {
             if let Some(kind) = if is_own { to_ally } else { Some(to_others) } {
-                self.queue_first_attempt(&channel_id, ABOUT_NOTHING, kind, SEVERITY, now)?;
+                self.queue_first_attempt(&channel_id, ABOUT_NOTHING, kind, severity, now)?;
             }
         }
         Ok(())
@@ -592,12 +597,12 @@ impl WriteTransaction<'_> {
         moderator_id: &str,
         now: u64,
     ) -> Result<(), DbError> {
-        self.queue_for_those_concerned(moderator_id, STARTED, Some(OWN_STARTED), now)
+        self.queue_for_those_concerned(moderator_id, STARTED, Some(OWN_STARTED), SEVERITY, now)
     }
 
     /// The channels of the ally go with the account, so they get an email instead.
     fn queue_ally_deleted(&self, moderator_id: &str, now: u64) -> Result<(), DbError> {
-        self.queue_for_those_concerned(moderator_id, DELETED, None, now)
+        self.queue_for_those_concerned(moderator_id, DELETED, None, SEVERITY, now)
     }
 
     /// Note that those concerned are told of `what` now, and return their addresses. For a deletion that was called off,
@@ -617,6 +622,7 @@ impl WriteTransaction<'_> {
                 &deletion.moderator_id,
                 CALLED_OFF,
                 Some(CALLED_OFF),
+                SEVERITY,
                 now,
             )?;
         }

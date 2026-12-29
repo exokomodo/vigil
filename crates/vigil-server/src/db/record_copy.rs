@@ -838,6 +838,11 @@ pub const LEFT_OUT: &[LeftOut] = &[
         columns: &["record_deletions.*", "record_deletion_told.*"],
     },
     LeftOut {
+        what: "Whether an ally can sign in now",
+        why: "The copy has each time that whoever runs the server turned the sign-in of an ally off or on.",
+        columns: &["moderator_sign_in_off.*"],
+    },
+    LeftOut {
         what: "When an ally asked for the deletion of their account, and who was told of it",
         why: "It is about the ally. The copy says which of your allies had their account deleted, and when. Your page says \
               who is about to leave.",

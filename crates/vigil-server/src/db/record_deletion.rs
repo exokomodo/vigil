@@ -1168,6 +1168,7 @@ mod tests {
         ("moderator_recovery_codes", "belongs to an ally"),
         ("moderator_sessions", "belongs to an ally"),
         ("moderator_sign_in_changes", "belongs to an ally"),
+        ("moderator_sign_in_off", "belongs to an ally"),
         ("moderators", "an ally, who may help others too"),
         ("operator_sessions", "belongs to an operator"),
         ("operators", "an operator"),

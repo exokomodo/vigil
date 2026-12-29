@@ -50,6 +50,7 @@ mod journal;
 mod kept_times;
 mod key_checks;
 mod log_chain;
+mod moderator_accounts;
 mod moderator_password;
 mod old_entries;
 mod operators;
@@ -74,6 +75,7 @@ pub use kept_times::{Deleted, EntriesDeleted, EntryKind, KeptData, KeptTime, Nex
 pub use key_checks::{AssignedKey, OpenKeyCheck};
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
+pub use moderator_accounts::ModeratorAccount;
 pub use moderator_password::{
     ModeratorSignInChange, RecoveryCodeState, SignInChange, UnannouncedChange,
 };
@@ -209,7 +211,7 @@ fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
 /// [`UPGRADES`].
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
 /// also be safe on a new database, which starts at version 0 with the current tables.
@@ -229,6 +231,7 @@ const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [
     ally_deletion::upgrade,
     kept_times::upgrade,
     record_deletion::allow_schedule,
+    moderator_accounts::upgrade,
 ];
 
 /// Why a change to a user's moderator assignments was refused.
@@ -2103,19 +2106,8 @@ impl Database {
         created_at: u64,
         expires_at: u64,
     ) -> Result<(), DbError> {
-        let token_hash = sha256_hex(raw_token.as_bytes());
         let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO moderator_sessions (token_hash, moderator_id, created_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![
-                token_hash,
-                moderator_id,
-                to_i64(created_at),
-                to_i64(expires_at)
-            ],
-        )?;
-        Ok(())
+        moderator_accounts::insert_session(&conn, raw_token, moderator_id, created_at, expires_at)
     }
 
     /// Validate a moderator session token at `now_ts`.
@@ -2371,7 +2363,8 @@ impl Database {
         let mut conn = self.conn.lock().expect("db lock");
         let tx = conn.transaction()?;
         let current = list_assignments(&tx, user_id)?;
-        check_assignment_change(&current, caller_id, moderator_id, role)?;
+        let signed_off = moderator_accounts::signed_off(&tx)?;
+        check_assignment_change(&current, &signed_off, caller_id, moderator_id, role)?;
         let exists: bool = tx.query_row(
             "SELECT EXISTS (
                  SELECT 1 FROM moderators m JOIN users u ON u.organization_id = m.organization_id
@@ -3546,6 +3539,8 @@ impl Database {
                        WHEN 'MODERATOR_PASSWORD_CHANGED' THEN target_id IN colleagues
                        WHEN 'MODERATOR_RECOVERED' THEN target_id IN colleagues
                        WHEN 'MODERATOR_RECOVERY_CODE_CREATED' THEN target_id IN colleagues
+                       WHEN 'MODERATOR_SIGN_IN_TURNED_OFF' THEN target_id IN colleagues
+                       WHEN 'MODERATOR_SIGN_IN_TURNED_ON' THEN target_id IN colleagues
                        ELSE target_id IN my_targets
                    END)
              ORDER BY id DESC LIMIT ?2",
@@ -5528,9 +5523,11 @@ fn list_assignments(conn: &Connection, user_id: &str) -> Result<Vec<ModeratorAss
     rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
 }
 
-/// The rules for changing the role of `target` when `current` is everyone assigned to the user.
+/// The rules for changing the role of `target` when `current` is everyone assigned to the user. Those in `signed_off`
+/// cannot sign in, so they do not count as somebody who can act once `target` gives up their role.
 fn check_assignment_change(
     current: &[ModeratorAssignment],
+    signed_off: &[String],
     caller: &str,
     target: &str,
     new_role: &str,
@@ -5550,9 +5547,11 @@ fn check_assignment_change(
         return Err(AssignmentRefusal::PrimaryRole);
     }
     let someone_can_act = is_acting_role(new_role)
-        || current
-            .iter()
-            .any(|a| a.moderator_id != target && is_acting_role(&a.role));
+        || current.iter().any(|a| {
+            a.moderator_id != target
+                && is_acting_role(&a.role)
+                && !signed_off.contains(&a.moderator_id)
+        });
     if !someone_can_act {
         return Err(AssignmentRefusal::LastActing);
     }

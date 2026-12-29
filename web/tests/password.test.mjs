@@ -54,6 +54,8 @@ test("every change has words, and an unknown one stands out", () => {
     "recovered_with_key",
     "recovery_code_created",
     "recovered_with_code",
+    "turned_off",
+    "turned_on",
   ]) {
     assert.notDeepEqual(describeSignInChange(kind), unknown, kind);
   }

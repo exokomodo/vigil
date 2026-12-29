@@ -46,6 +46,9 @@ pub const RECOVERY_CODE_WAIT_SECS: u64 = 86_400;
 /// Start of every recovery code, which tells it apart from a signature.
 pub const RECOVERY_CODE_PREFIX: &str = "mrc_";
 
+/// What somebody with the right password or key is told while the sign-in is turned off.
+pub(crate) const SIGN_IN_IS_OFF: &str = "whoever runs this server turned off this sign-in";
+
 const CHALLENGE_RANDOM_LEN: usize = 16;
 
 /// Makes challenges, recognizes its own, and limits attempts to recover an account.
@@ -134,7 +137,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 ///
 /// # Errors
 ///
-/// Returns [`DbError::NotFound`] if there is no such moderator, or [`DbError::Sqlite`] on failure.
+/// Returns [`DbError::NotFound`] if there is no such moderator, [`DbError::Conflict`] if their sign-in is turned off,
+/// or [`DbError::Sqlite`] on failure.
 pub fn create_recovery_code(db: &Database, email: &str, now: u64) -> Result<String, DbError> {
     let code = format!("{RECOVERY_CODE_PREFIX}{}", generate_random_token());
     let expires_at = now.saturating_add(RECOVERY_CODE_TTL_SECS);
@@ -304,6 +308,14 @@ async fn recover_with_key(
     let Some(moderator) = found.filter(|_| signed && key.is_some()) else {
         return Err(refuse_attempt(&state, &challenge.email, now)?);
     };
+    // Storing the password asks again. This saves the work, and says why.
+    if state
+        .db
+        .in_transaction(|tx| tx.is_sign_in_off(&moderator.id))?
+    {
+        record_refused_login(&state, Some(moderator), "MODERATOR_RECOVERY_WHILE_OFF", now);
+        return Err(ApiError::Forbidden(SIGN_IN_IS_OFF.to_owned()));
+    }
     finish_recovery(
         &state,
         &moderator,
@@ -462,12 +474,12 @@ pub async fn announce_sign_in_changes(state: &AppState) -> Result<usize, DbError
     let changes = state.db.list_unannounced_sign_in_changes()?;
     for change in &changes {
         let severity = match change.change {
-            SignInChange::PasswordChanged | SignInChange::RecoveredWithKey => {
-                TelemetrySeverity::Warn
-            }
-            SignInChange::RecoveryCodeCreated | SignInChange::RecoveredWithCode => {
-                TelemetrySeverity::HighTamper
-            }
+            SignInChange::PasswordChanged
+            | SignInChange::RecoveredWithKey
+            | SignInChange::TurnedOn => TelemetrySeverity::Warn,
+            SignInChange::RecoveryCodeCreated
+            | SignInChange::RecoveredWithCode
+            | SignInChange::TurnedOff => TelemetrySeverity::HighTamper,
         };
         let alert = AlertMessage::new(
             severity,
