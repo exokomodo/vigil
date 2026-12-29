@@ -14,7 +14,6 @@ use vigil_core::{
     ModeratorKeypair, PolicyBundle, ProtectionTier, SafeSearchConfig, ServerKeypair,
     TelemetryCounters, TelemetrySeverity, sign_device_request, sign_heartbeat, sign_policy,
 };
-use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
@@ -30,11 +29,12 @@ async fn enforces_device_signatures_monotonic_seq_and_moderator_assignments() {
     let dispatcher = AlertDispatcher::new();
     dispatcher.add_notifier(TelemetrySeverity::HighTamper, notifier.clone());
 
-    let (bootstrap, bootstrap_token) = BootstrapToken::generate();
-    let state = Arc::new(
-        AppState::with_components(db, ServerKeypair::generate(), clock.clone(), dispatcher)
-            .with_bootstrap_token(bootstrap),
-    );
+    let state = Arc::new(AppState::with_components(
+        db,
+        ServerKeypair::generate(),
+        clock.clone(),
+        dispatcher,
+    ));
     let (addr, server_handle) =
         spawn_http_server(Arc::clone(&state), "127.0.0.1:0".parse().expect("addr"))
             .await
@@ -46,25 +46,25 @@ async fn enforces_device_signatures_monotonic_seq_and_moderator_assignments() {
     let mod1_kp = ModeratorKeypair::generate();
     let mod2_kp = ModeratorKeypair::generate();
 
-    let reg1 = http
-        .post(format!("{base_url}/api/v1/mod/register"))
-        .header(BOOTSTRAP_TOKEN_HEADER, &bootstrap_token)
-        .json(&serde_json::json!({
-            "email": "primary@exokomodo.test",
-            "display_name": "Primary Mod",
-            "password": "password-one-123",
-            "signing_pk_b64": mod1_kp.public_key().to_base64url(),
-        }))
-        .send()
-        .await
-        .expect("reg1");
-    assert_eq!(reg1.status(), StatusCode::CREATED);
+    let password = uuid::Uuid::new_v4().simple().to_string();
+    state
+        .db
+        .create_moderator(
+            "mod_1",
+            "primary@exokomodo.test",
+            "Primary Mod",
+            &password,
+            &mod1_kp.public_key().to_base64url(),
+            mod1_kp.public_key().key_id(),
+            t0,
+        )
+        .expect("Primary Mod");
 
     let login1: serde_json::Value = http
         .post(format!("{base_url}/api/v1/mod/login"))
         .json(&serde_json::json!({
             "email": "primary@exokomodo.test",
-            "password": "password-one-123",
+            "password": password,
         }))
         .send()
         .await

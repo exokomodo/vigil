@@ -754,3 +754,38 @@ fn an_open_invitation_from_version_15_still_leads_to_its_person() {
     // Nobody who was there before waits for anything.
     assert!(!db.is_unapproved_account("mod_1").expect("db"));
 }
+
+#[test]
+fn a_server_from_version_16_stays_in_use_and_its_setup_tokens_end() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    old_database(&path, key);
+    drop(Database::open(&path, key).expect("to the current version"));
+    let conn = Connection::open(&path).expect("open");
+    let current = schema(&conn);
+    conn.execute_batch(
+        "DROP TABLE used_setup_tokens;
+         CREATE TABLE organization_setup_tokens (
+             token_hash       TEXT PRIMARY KEY,
+             organization_id  TEXT NOT NULL REFERENCES organizations(id),
+             expires_at       INTEGER NOT NULL
+         );
+         INSERT INTO organizations (id, display_name) VALUES ('org_2', 'Riverside');
+         INSERT INTO organization_setup_tokens VALUES ('hash', 'org_2', 9);
+         PRAGMA user_version = 16;",
+    )
+    .expect("version 16");
+    drop(conn);
+
+    let db = Database::open(&path, key).expect("upgrade");
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    assert_eq!(schema(&conn), current);
+    // It has a moderator and no operator. No setup token does anything there.
+    assert!(!db.is_unclaimed().expect("db"));
+    let used = db.in_transaction(|tx| tx.use_setup_token("hash"));
+    assert!(!used.expect("db"));
+    // The organization stays, and an operator can invite its first moderator.
+    assert_eq!(db.organization("org_2").expect("db").id, "org_2");
+}

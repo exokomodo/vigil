@@ -127,13 +127,29 @@ start_server() {
   wait_for "the server is healthy" 20 curl -fsS "${server}/api/v1/health"
 }
 
-# Sets `token` to a session of the moderator, and `user` to the person they are the moderator of.
+# Prints the secret of an invitation, which the operator of `set_up_moderator` makes.
+invite() {
+  curl -fsS "${server}/api/v1/operator/invitations" -H "Authorization: Bearer ${operator}" \
+    -H 'Content-Type: application/json' -d '{}' | jq -r .secret
+}
+
+# Creates the account of a moderator with an invitation, and prints its ID.
+accept_invitation() { # <email> <name> <file with the public key>
+  jq -n --arg email "$1" --arg name "$2" --arg pk "$(cat "$3")" --arg pw "${password}" --arg secret "$(invite)" \
+    '{secret: $secret, email: $email, display_name: $name, password: $pw, signing_pk_b64: $pk}' |
+    curl -fsS "${server}/api/v1/invitations/accept" -H 'Content-Type: application/json' -d @- | jq -r .moderator_id
+}
+
+# Sets `operator` to a session of whoever runs the server, `token` to one of the moderator, and `user` to the person they
+# are the moderator of.
 set_up_moderator() {
   vigilctl keygen --out moderator.key --pub-out moderator.pub >/dev/null
   password=$(node -e 'console.log(require("crypto").randomBytes(16).toString("hex"))')
-  curl -fsS "${server}/api/v1/mod/register" -H 'Content-Type: application/json' \
-    -H "X-Bootstrap-Token: ${bootstrap}" -d "$(jq -n --arg pk "$(cat moderator.pub)" --arg pw "${password}" \
-      '{email: "mod@example.test", display_name: "Moderator", password: $pw, signing_pk_b64: $pk}')" >/dev/null
+  jq -n --arg pw "${password}" '{name: "robin", password: $pw}' >operator.json
+  curl -fsS "${server}/api/v1/operator/register" -H 'Content-Type: application/json' \
+    -H "X-Bootstrap-Token: ${bootstrap}" -d @operator.json >/dev/null
+  operator=$(curl -fsS "${server}/api/v1/operator/login" -H 'Content-Type: application/json' -d @operator.json | jq -r .token)
+  accept_invitation mod@example.test Moderator moderator.pub >/dev/null
   token=$(curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: application/json' \
     -d "$(jq -n --arg pw "${password}" '{email: "mod@example.test", password: $pw}')" | jq -r .token)
   user=$(api mod/users -d '{"display_name": "Sam"}' | jq -r .id)

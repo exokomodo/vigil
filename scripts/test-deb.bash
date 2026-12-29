@@ -168,6 +168,15 @@ api() {
   curl -fsS --max-time 10 -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' \
     "${server}/api/v1/$1" "${@:2}"
 }
+# Invites a moderator as the operator, creates the account, and prints its ID.
+accept_invitation() { # <email> <name> <file with the public key>
+  local secret
+  secret=$(curl -fsS "${server}/api/v1/operator/invitations" -H "Authorization: Bearer ${operator}" \
+    -H 'Content-Type: application/json' -d '{}' | jq -r .secret)
+  jq -n --arg email "$1" --arg name "$2" --arg pk "$(cat "$3")" --arg pw "${password}" --arg secret "${secret}" \
+    '{secret: $secret, email: $email, display_name: $name, password: $pw, signing_pk_b64: $pk}' |
+    curl -fsS "${server}/api/v1/invitations/accept" -H 'Content-Type: application/json' -d @- | jq -r .moderator_id
+}
 devices() { api mod/devices | jq -r "$1"; }
 heartbeat_after() { api mod/devices | jq -e --argjson after "$1" 'any(.[]; .last_heartbeat_seq > $after)'; }
 events() { api mod/events | jq -r --arg kind "$1" '[.[] | select(.kind == $kind)] | length'; }
@@ -311,7 +320,7 @@ left_alone() {
 }
 
 inside() {
-  local pid seq before changed linked below other password user device second second_token request restarts
+  local pid seq before changed linked below other password operator user device second second_token request restarts
   finish() {
     local status=$?
     if ((status != 0)); then
@@ -408,21 +417,16 @@ inside() {
   systemd-run --quiet --unit vigil-test-server --working-directory /test \
     /test/vigil-server --db vigil.db --bootstrap-token-file bootstrap --fetch-lists false
   wait_for "the server is healthy" 30 curl -fsS "${server}/api/v1/health"
-  curl -fsS "${server}/api/v1/mod/register" -H 'Content-Type: application/json' \
-    -H "X-Bootstrap-Token: $(cat bootstrap)" -d "$(jq -n --arg pk "$(cat moderator.pub)" --arg pw "${password}" \
-      '{email: "mod@example.test", display_name: "Moderator", password: $pw, signing_pk_b64: $pk}')" >/dev/null
+  jq -n --arg pw "${password}" '{name: "robin", password: $pw}' >operator.json
+  curl -fsS "${server}/api/v1/operator/register" -H 'Content-Type: application/json' \
+    -H "X-Bootstrap-Token: $(cat bootstrap)" -d @operator.json >/dev/null
+  operator=$(curl -fsS "${server}/api/v1/operator/login" -H 'Content-Type: application/json' -d @operator.json | jq -r .token)
+  accept_invitation mod@example.test Moderator moderator.pub >/dev/null
   token=$(curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: application/json' \
     -d "$(jq -n --arg pw "${password}" '{email: "mod@example.test", password: $pw}')" | jq -r .token)
   user=$(api mod/users -d '{"display_name": "Sam"}' | jq -r .id)
   vigilctl keygen --out second.key --pub-out second.pub >/dev/null
-  /test/vigil-server --db vigil.db create-operator --name robin --password-file operator-password
-  operator=$(jq -n --rawfile pw operator-password '{name: "robin", password: ($pw | rtrimstr("\n"))}' |
-    curl -fsS "${server}/api/v1/operator/login" -H 'Content-Type: application/json' -d @- | jq -r .token)
-  invitation=$(curl -fsS "${server}/api/v1/operator/invitations" -H "Authorization: Bearer ${operator}" \
-    -H 'Content-Type: application/json' -d '{}' | jq -r .secret)
-  second=$(jq -n --arg pk "$(cat second.pub)" --arg pw "${password}" --arg secret "${invitation}" \
-    '{secret: $secret, email: "second@example.test", display_name: "Second", password: $pw, signing_pk_b64: $pk}' |
-    curl -fsS "${server}/api/v1/invitations/accept" -H 'Content-Type: application/json' -d @- | jq -r .moderator_id)
+  second=$(accept_invitation second@example.test Second second.pub)
   jq -n --arg m "${second}" --arg u "${user}" '{moderator_id: $m, user_id: $u, role: "quorum_cosigner"}' |
     api mod/assignments -d @- >/dev/null
   second_token=$(curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: application/json' \

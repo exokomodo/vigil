@@ -14,7 +14,7 @@ use axum::http::{Request, StatusCode, header};
 use mdm_signer::{MDM_SIGNATURE, MdmSigner};
 use test_log::TestLog;
 use tower::ServiceExt;
-use vigil_core::{DeviceKeypair, ModeratorKeypair, ServerKeypair, xml_unescape};
+use vigil_core::{DeviceKeypair, ServerKeypair, xml_unescape};
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, NewDevice};
@@ -161,16 +161,14 @@ async fn bootstrap_token_is_read_from_a_header_and_never_repeated() {
     );
     let password = password();
     let register = serde_json::json!({
-        "email": "ally@example.test",
-        "display_name": "Ally",
+        "name": "robin",
         "password": password,
-        "signing_pk_b64": ModeratorKeypair::generate().public_key().to_base64url(),
     });
     let wrong = format!("{token}-wrong");
 
     let (status, _) = h
         .post_json(
-            "/api/v1/mod/register",
+            "/api/v1/operator/register",
             &[(BOOTSTRAP_TOKEN_HEADER, &wrong)],
             &register,
         )
@@ -178,7 +176,7 @@ async fn bootstrap_token_is_read_from_a_header_and_never_repeated() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = h
         .post_json(
-            &format!("/api/v1/mod/register?token={token}"),
+            &format!("/api/v1/operator/register?token={token}"),
             &[],
             &register,
         )
@@ -190,7 +188,7 @@ async fn bootstrap_token_is_read_from_a_header_and_never_repeated() {
     );
     let (status, _) = h
         .post_json(
-            "/api/v1/mod/register",
+            "/api/v1/operator/register",
             &[(BOOTSTRAP_TOKEN_HEADER, &token)],
             &register,
         )

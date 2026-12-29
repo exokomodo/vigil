@@ -27,8 +27,9 @@ const OTHER_ALLY: &str = "mod_other";
 const OTHER_ORGANIZATION: &str = "org_other";
 const SAM: &str = "usr_sam";
 const ACCEPT: &str = "/api/v1/invitations/accept";
-const INVITATIONS: &str = "/api/v1/operator/invitations";
+/// Where a moderator could once create an account for somebody else.
 const REGISTER: &str = "/api/v1/mod/register";
+const INVITATIONS: &str = "/api/v1/operator/invitations";
 
 struct Harness {
     dir: tempfile::TempDir,
@@ -439,11 +440,10 @@ async fn nobody_creates_the_account_of_another_the_old_way() {
     let (_, secret) = h.invite().await;
     let before = h.moderators();
     let body = account(&secret);
-    let refused = h.call(Method::POST, REGISTER, Some(&h.ally), &body).await;
-    assert_eq!(refused.0, StatusCode::FORBIDDEN);
-    for session in [None, Some(h.operator.as_str()), Some(h.user.as_str())] {
+    for session in [None, Some(&h.ally), Some(&h.operator), Some(&h.user)] {
+        let session = session.map(String::as_str);
         let refused = h.call(Method::POST, REGISTER, session, &body).await;
-        assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(refused.0, StatusCode::NOT_FOUND);
     }
     assert_eq!(h.moderators(), before);
 }
@@ -497,16 +497,20 @@ async fn an_invitation_to_another_organization_leads_there_and_the_list_does_not
 }
 
 #[tokio::test]
-async fn a_server_without_a_moderator_gets_its_first_one_with_the_setup_token() {
+async fn an_operator_invites_the_first_moderator_of_a_server_that_has_none() {
     let h = harness();
     Connection::open(h.database_file())
         .expect("open directly")
         .execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM moderators;")
         .expect("no moderators");
-    let refused = h
-        .call(Method::POST, INVITATIONS, Some(&h.operator), &json!({}))
-        .await;
-    assert_eq!(refused.0, StatusCode::CONFLICT);
+    // Nobody but the operator can, although there is no moderator who could say no.
+    for session in [None, Some(h.ally.as_str()), Some(&h.user)] {
+        let refused = h.call(Method::POST, INVITATIONS, session, &json!({})).await;
+        assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
+    }
+    let (_, secret) = h.invite().await;
+    assert_eq!(h.accept(&account(&secret)).await.0, StatusCode::CREATED);
+    assert_eq!(h.moderators(), 1);
 }
 
 #[tokio::test]

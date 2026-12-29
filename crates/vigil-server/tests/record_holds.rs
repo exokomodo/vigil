@@ -694,8 +694,8 @@ fn moderator_routes() -> Vec<String> {
                 let is_moderators = ["mod/", "mdm/profile", "mdm/enroll-profile"]
                     .iter()
                     .any(|prefix| path.starts_with(prefix));
-                // These two hash a password, which is slow, and answer nothing about anybody.
-                let is_sign_in = ["mod/login", "mod/register"].contains(&path);
+                // This one hashes a password, which is slow, and answers nothing about anybody.
+                let is_sign_in = path == "mod/login";
                 (is_moderators && !is_sign_in).then(|| path.to_owned())
             });
             routes.collect::<Vec<_>>()

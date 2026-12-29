@@ -15,7 +15,7 @@ pub const WINDOW_SECS: u64 = 3_600;
 /// number of counters is limited by the number of devices and users.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Refusal {
-    /// Registering the first moderator without the bootstrap token. Goes to the server log.
+    /// Setting up the server without a bootstrap token that works. Goes to the server log.
     BootstrapToken,
     /// An MDM request without a known enrollment secret. Goes to the server log.
     MdmCredentials,
@@ -146,9 +146,7 @@ impl RefusalLog {
 fn write_refusal(db: &Database, refusal: &Refusal, now: u64) -> Result<(), DbError> {
     match refusal {
         Refusal::BootstrapToken => {
-            tracing::warn!(
-                "refused to register a first moderator: missing or invalid bootstrap token"
-            );
+            tracing::warn!("refused to set up the server: missing or invalid bootstrap token");
         }
         Refusal::MdmCredentials => {
             tracing::warn!("refused an MDM request without a valid enrollment secret");
@@ -188,10 +186,7 @@ fn write_refusal(db: &Database, refusal: &Refusal, now: u64) -> Result<(), DbErr
 fn write_count(db: &Database, refusal: &Refusal, count: u64, now: u64) -> Result<(), DbError> {
     match refusal {
         Refusal::BootstrapToken => {
-            tracing::warn!(
-                count,
-                "refused further attempts to register a first moderator"
-            );
+            tracing::warn!(count, "refused further attempts to set up the server");
         }
         Refusal::MdmCredentials => {
             tracing::warn!(

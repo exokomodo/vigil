@@ -4,6 +4,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+use uuid::Uuid;
 use vigil_core::{
     AppCategory, AppId, GrantScope, HealthFlags, OfflineAction, ProtectionTier, StarterProfileKind,
     TamperEventKind, TelemetrySeverity, UsageAttributes, UsageHour, UsageRecord, UsageReport,
@@ -85,17 +86,18 @@ async fn shorten_grace(
     moderator.publish_policy(&policy).await
 }
 
-/// Fill a fresh server through its HTTP API. It has an operator account already, because only the
-/// command line of the server can make one.
-pub async fn seed(api: &Api, bootstrap_token: &str, operator_password: &str) -> Result<Seeded> {
+/// Fill a fresh server through its HTTP API, from the account of whoever runs it on.
+pub async fn seed(api: &Api, bootstrap_token: &str) -> Result<Seeded> {
     api.wait_until_ready().await?;
-    api.register_moderator(bootstrap_token).await?;
-    let moderator = api.sign_in_moderator().await?;
+    let operator_password = Uuid::new_v4().simple().to_string();
+    api.register_operator(bootstrap_token, &operator_password)
+        .await?;
+    let [first, second] = api.invite_moderators(&operator_password).await?;
+    let moderator = api.accept_as_moderator(&first).await?;
     let user = moderator
         .create_user(USER_NAME, "sam@vigil.example")
         .await?;
-    let invitation = api.invite_moderator(operator_password).await?;
-    let cosigner = moderator.add_cosigner(&user.id, &invitation).await?;
+    let cosigner = moderator.add_cosigner(&user.id, &second).await?;
     cosigner.prove_key().await?;
     moderator
         .publish_policy(&build_starter_policy(
@@ -124,7 +126,7 @@ pub async fn seed(api: &Api, bootstrap_token: &str, operator_password: &str) -> 
         base_url: api.base_url().to_owned(),
         login_code: moderator.create_login_code(&user.id).await?,
         user_id: user.id,
-        operator_password: operator_password.to_owned(),
+        operator_password,
     })
 }
 

@@ -27,13 +27,33 @@
 
     <form id="operator-form" method="post" class="card form-stack">
       <h2>Sign in</h2>
-      <p class="muted">This account is made on the server with <code>vigil-server create-operator</code>. A moderator signs in to the console instead.</p>
+      <p class="muted">This account looks after the server. A moderator signs in to the console instead.</p>
       <label>Name <input id="operator-name" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
       <label>Password <input id="operator-password" name="password" type="password" autocomplete="current-password" required /></label>
       <button type="submit" class="btn btn-primary">Sign In</button>
     </form>
 
+    <details id="setup-box" class="card details-box">
+      <summary>Set up a new server</summary>
+      <p class="muted">Create the account that looks after the server. It works once, while nobody has an account here. You get the setup token on the server itself: it is in the file that you named when you installed it, or in the output of the first start. To add another account like this later, run <code>vigil-server create-operator</code> on the server.</p>
+      <form id="setup-form" method="post" class="form-stack">
+        <label>Setup token <input id="setup-token" name="setup_token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required /></label>
+        <label>A name to sign in with <input id="setup-name" name="new_username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required /></label>
+        <label>A new password, with at least 15 characters <input id="setup-password" name="new_password" type="password" autocomplete="new-password" minlength="15" required /></label>
+        <label>The same password again <input id="setup-repeated" name="repeated_password" type="password" autocomplete="new-password" minlength="15" required /></label>
+        <p class="muted field-note">Save the password in a password manager.</p>
+        <button type="submit" class="btn btn-primary">Create My Account</button>
+      </form>
+    </details>
+
     <div id="operator-session" hidden>
+      <section id="first-moderator" class="card" hidden>
+        <h2>Next: invite the first moderator</h2>
+        <p>Nobody can help anybody on this server yet. That takes a moderator, also called an ally: the person who sets the rules and gets the alerts. Make an invitation and send them the link.</p>
+        <p><strong>Is that you as well?</strong> Then open the link yourself. You will have two accounts, each with its own password. This one looks after the server and never shows anybody's records. The other one is for helping somebody, and shows the records of that person only. They are separate so that running the server gives nobody a look at records, and so that somebody else can take over the server without becoming a moderator.</p>
+        <p>The person who is to be protected should have neither account.</p>
+        <div class="actions"><button id="first-invitation" type="button" class="btn btn-primary">Make the First Invitation</button></div>
+      </section>
       <section class="card request-card">
         <h2>How the server is doing</h2>
         <dl id="operator-fields" class="request-fields"></dl>
@@ -45,7 +65,7 @@
       </section>
       <section class="card">
         <h2>Invite a moderator</h2>
-        <p class="muted">The link lets one person create an account. They choose their own password and signing key, which you never see. They can help nobody until somebody who helps a person gives them a role.</p>
+        <p class="muted">The link lets one person create an account. They choose their own password and signing key, which you never see. They see nobody's record until they add a person themselves, or until somebody who helps a person gives them a role.</p>
         <form id="invite-form" method="post" class="form-stack">
           <details class="details-box">
             <summary>For an organization that you added</summary>
@@ -57,6 +77,7 @@
         <div id="invited" hidden>
           <p>Send this link to the person in a message that nobody else can read. Whoever opens it first can use it. It works once, until <span id="invited-until"></span>, and is not shown again.</p>
           <div class="held-secret"><code id="invited-link"></code></div>
+          <p class="muted">Is the invitation for you? <a id="invited-open" target="_blank" rel="noopener noreferrer">Open it here</a>. The account that you create there is separate from this one.</p>
         </div>
         <h3>Open invitations</h3>
         <div id="invitations"></div>
@@ -69,10 +90,9 @@
           <button type="submit" class="btn">Add Organization</button>
         </form>
         <div id="organization-created" hidden>
-          <p>Give this setup token to the first moderator of the organization. They choose <strong>Create your account with a setup token</strong> in the console. It works once, until <span id="organization-expires"></span>, and is not shown again.</p>
-          <div class="held-secret"><code id="organization-token"></code></div>
-          <p>Its ID is <code id="organization-id"></code>. You need it to invite more moderators to it. They see it in the console too.</p>
-          <p class="muted"><a href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#add-another-organization">How the moderator registers with it</a></p>
+          <p>Send this link to the first moderator of the organization, in a message that nobody else can read. Whoever opens it first can use it. It works once, until <span id="organization-expires"></span>, and is not shown again.</p>
+          <div class="held-secret"><code id="organization-link"></code></div>
+          <p>The ID of the organization is <code id="organization-id"></code>. <strong>Save it.</strong> You need it to invite more moderators to it, or if the link is lost. Its moderators see it in the console too.</p>
         </div>
       </section>
       <div id="operator-actions" class="actions"></div>

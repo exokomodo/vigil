@@ -11,7 +11,7 @@ that separation is enforced. Message formats are in [protocol.md](./protocol.md)
 | Device key (Ed25519) | On the device at enrollment | Daemon state directory. The server stores the public key | That device's requests and heartbeats |
 | Server key (Ed25519) | On the first start with a new database | The key file, or the environment | Time anchors and log checkpoints |
 | Master key (32 random bytes) | On the first start with a new database | The key file, or the environment | Encrypts secrets in the database |
-| Bootstrap token | By the operator, or at server start while no moderator exists | Server memory, as a SHA-256 hash | Registering the first moderator, once |
+| Bootstrap token, also called setup token | By the operator, or at the start of a server that nobody has set up | Server memory, as a SHA-256 hash. The database keeps the hash once it was used | Creating the first operator account, once |
 | Offline secret (256-bit, per device) | On the server at enrollment | Encrypted in `devices.offline_secret_enc`, and in the daemon state directory | Offline codes for that device |
 | MDM enrollment secret (256-bit, per profile) | On the server when a moderator downloads an enrollment profile | A SHA-256 hash in `mdm_enrollment_secrets`, and in the profile on the Apple device | MDM check-in and connect requests for one device and UDID |
 
@@ -289,38 +289,48 @@ The checkpoint says how many entries the whole server has, and nothing about the
 Save the server's public key with the first checkpoint, from `server_pk_b64` in `GET /api/v1/health`. Do not take it
 from the checkpoint that is being checked, or from the server at the time of the check.
 
-## First moderator
+## Setting up a new server
 
-While the `moderators` table is empty, `POST /api/v1/mod/register` needs a bootstrap token in the
-`X-Bootstrap-Token` header. After that, an operator, a primary ally or [the user](./server.md#a-person-invites-somebody-themselves) [invites](./server.md#inviting-a-moderator) everybody else. A moderator
-cannot create an account for somebody else, because they would then know its password.
+A new server is set up in two steps, both at `/operator`:
+
+1. **Whoever runs the server creates an [operator account](./server.md#operator-accounts)** with the bootstrap token, under
+   **Set up a new server**. That is `POST /api/v1/operator/register` with a `name` and a `password`, and the token in the
+   `X-Bootstrap-Token` header.
+2. **They [invite](./server.md#inviting-a-moderator) the first moderator**, who chooses their own password and signing key.
+
+Somebody who does both jobs opens the link themselves, and has two accounts. They stay apart, so that looking after the server never
+gives a look at a record, and so that the server can be handed to somebody who is no moderator.
 
 The token comes from one of three places:
 
 - the `VIGIL_BOOTSTRAP_TOKEN` environment variable,
 - the file named by `--bootstrap-token-file`, which only the server's account should be able to read,
 - the server itself, if neither is given. It creates a random 256-bit token and prints it to standard
-  error. A restart before anyone registers prints a new one.
+  error. A restart before anybody uses it prints a new one, and the one before it has then expired.
 
 There is no flag for the value itself, because other accounts on the machine can read command lines. A
 supplied token needs at least 32 printable characters without spaces. Create one with
 `openssl rand -hex 32`. If it is too short, unreadable or given in both places, the server does not
-start.
+start. A supplied token has no expiry.
 
-The console has a form for this, **Create your account with a setup token**, below its sign-in form. It is there on every
-server, so it does not show whether a moderator exists.
-
-The token registers one moderator and authorizes nothing else. It stops working as soon as a moderator
-exists, and the server then ignores both settings, so they can be removed. A registration that fails,
-for example because of a malformed public key, does not use it up. The token is not written to the
-database or the audit log.
+**The token works once, and only while the server has neither an operator nor a moderator.** The server ignores both settings
+after that, so they can be removed. It checks this in the transaction that creates the account, so of two people who use the token
+at the same moment, one gets an account. A token that is wrong, missing or used, or that comes too late, gets the same 401. The
+database keeps the hash of a used one, so it does not work again if the operator is removed. An account that cannot be created, for
+example because the password is too short, does not use the token up. The token is not written to the audit log.
 
 The rule is the same on a loopback address. The server is meant to sit behind a reverse proxy, so
 listening on loopback does not mean that nobody else can reach it. Guesses are not rate limited: a
 random token of the required length cannot be found by guessing.
 
-The first moderator of every further [organization](./server.md#adding-an-organization) registers with a setup token,
-which only an operator can create.
+**The form is there on every server**, so it does not show whether one was set up.
+
+- **A server with moderators and no operator goes on as it is.** `vigil-server create-operator`, run on the machine,
+  [creates an operator](./server.md#operator-accounts) when one is needed.
+- **A server with an operator and no moderator** is half set up. The operator signs in and makes the invitation. If the password is lost,
+  `remove-operator` and `create-operator` replace the account.
+
+The first moderator of every further [organization](./server.md#adding-an-organization) gets an invitation too.
 
 ## Key check-ups
 

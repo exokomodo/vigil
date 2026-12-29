@@ -842,11 +842,11 @@ pub const LEFT_OUT: &[LeftOut] = &[
             "moderator_invitations.organization_id",
             "operator_sessions.*",
             "operators.*",
-            "organization_setup_tokens.*",
             "policies.organization_id",
             "server_key_identity.*",
             "server_outages.*",
             "server_presence.*",
+            "used_setup_tokens.*",
         ],
     },
     LeftOut {

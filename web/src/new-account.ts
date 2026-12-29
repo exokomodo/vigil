@@ -4,7 +4,7 @@
 import { looksLikeVigilKey } from "./key-text.js";
 
 // MIN_PASSWORD_CHARS in crates/vigil-server/src/login.rs.
-const SHORTEST_PASSWORD = 15;
+export const SHORTEST_PASSWORD = 15;
 
 export interface NewAccount {
   name: string;
@@ -19,7 +19,7 @@ export const SIGNING_KEY =
 const NOT_A_PUBLIC_KEY =
   "Your public key has 43 letters, digits, hyphens or underscores. You find it on the last step of creating your key.";
 const BAD_PASSWORD = `The password needs at least ${SHORTEST_PASSWORD} characters, and it cannot be your email address.`;
-const OTHER_PASSWORD = "The two passwords are not the same. Enter both again.";
+export const OTHER_PASSWORD = "The two passwords are not the same. Enter both again.";
 
 /** The same account without the spaces that come along with a copied text. The passwords stay as they are. */
 export function trimmed(entered: NewAccount): NewAccount {

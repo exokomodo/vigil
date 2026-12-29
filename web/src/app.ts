@@ -22,7 +22,6 @@ import { type KeyHolders, holdersHtml, setupKeyChecks } from "./key-checks.js";
 import { type LastBackup, lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { type Organization, setupOrganization } from "./organization.js";
-import { setupFirstAccount } from "./first-account.js";
 import { type InvitedAlly, type OwnAlly, ownAlliesHtml, setupModerators, waitingAlliesHtml } from "./moderators.js";
 import { setupAllyInvitations, setupOwnInvitations } from "./ally-invitations.js";
 import { setupPauseDevice } from "./pause-device.js";
@@ -456,14 +455,6 @@ const addDevice = setupAddDevice({ request: apiFetch, setStatus, reload: loadDas
 const alertChannels = setupAlertChannels({ request: apiFetch, setStatus });
 const moderators = setupModerators(answerConsole);
 const allyInvitations = setupAllyInvitations(answerConsole);
-// Nobody is signed in yet, and the token stands in for a session.
-const firstAccount = setupFirstAccount(
-  { request: (path, init) => apiFetch(path, init, null), setStatus },
-  (email) => {
-    loginEmail.value = email;
-    loginPassword.focus();
-  }
-);
 const readiness = setupReadiness({ request: apiFetch });
 const soloExits = setupSoloExits({ request: apiFetch, setStatus });
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
@@ -1619,7 +1610,7 @@ function showSessionControls(): void {
     loginForm,
     sessionToken !== null
   );
-  firstAccount.showWhenSignedOut(sessionToken !== null);
+  byId("no-account").hidden = sessionToken !== null;
   passwords.showFor(sessionToken !== null);
   syncUserSession(
     {
@@ -1957,7 +1948,6 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(releaseDevice.form, releaseDevice.submit);
   onSubmit(addDevice.personForm, addDevice.submitPerson);
   onSubmit(addDevice.deviceForm, addDevice.submitDevice);
-  onSubmit(firstAccount.form, firstAccount.submit);
   onSubmit(moderators.roleForm, moderators.submitRole);
   onSubmit(allyInvitations.inviteForm, allyInvitations.submitInvitation);
   onSubmit(alertChannels.form, alertChannels.submit);

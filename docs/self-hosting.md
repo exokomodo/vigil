@@ -30,8 +30,7 @@ Decide who runs it:
 - **Two moderators are safer than one.** Vigil cannot replace a lost signing key ([Accounts and keys](#accounts-and-keys)), and the
   second one is told when somebody gets into the account of the first.
 
-The first moderator creates their account in the console, with a token that you give them. Moderators register the
-others there. The installation is manual, unless you use the
+You create an account for yourself with a token from the server, and invite the first moderator with a link. The installation is manual, unless you use the
 [Debian package](#with-the-debian-package) or the [Fedora package](#with-the-fedora-package).
 
 ## 1. Install the server
@@ -169,7 +168,7 @@ sudo useradd --system --home-dir /var/lib/vigil-server --no-create-home \
 sudo install -d -m 0750 -o root -g vigil-server /etc/vigil-server
 ```
 
-Create two secrets. The first lets you register the first moderator, the second lets you read the server's metrics:
+Create two secrets. The first lets you create your own account on the server, the second lets you read the server's metrics:
 
 ```sh
 for name in bootstrap-token metrics-token; do
@@ -415,69 +414,140 @@ curl -s -o /dev/null -w '%{http_code}\n' https://vigil.example.org/dns-query
 curl -s -o /dev/null -w '%{http_code}\n' https://vigil.example.org/api/v1/metrics
 ```
 
-## 3. Register the first moderator
+## 3. Create the accounts
 
-A moderator, also called an ally, is the person who sets the rules and gets the alerts. They need a *signing key*,
-which approves rules, and a password, which opens the console. What each one can do is in
-[trust-and-keys.md](./architecture/trust-and-keys.md#who-holds-what).
+There are two kinds of account, and they never mix:
 
-**The moderator creates the signing key**, on their own device, at `https://vigil.example.org/key-setup`. They save
-the key and copy the **public key** that the page shows at the end. If they do not want to trust your server
-with this, they can use [`vigilctl keygen`](./architecture/trust-and-keys.md#moderator-signing-key) instead.
+- **The operator account** is for whoever looks after the server, so for you. It shows how the server is doing and can invite
+  moderators. It [shows nobody's records](./architecture/server.md#operator-accounts).
+- **A moderator**, also called an ally, sets the rules for a person and gets the alerts. They need a *signing key*,
+  which approves rules, and a password, which opens the console. What each one can do is in
+  [trust-and-keys.md](./architecture/trust-and-keys.md#who-holds-what).
 
-**You give them the setup token.** It is the bootstrap token from step 1. This prints it:
+**If you do both, as in many households, you have two accounts**, each with its own password. So running the server gives nobody a
+look at records, and somebody else can take over the server without becoming a moderator. The protected person should have neither.
+
+### Create an operator account
+
+This prints the setup token, which is the bootstrap token from step 1:
 
 ```sh
 sudo cat /etc/vigil-server/bootstrap-token
 ```
 
-Give it to the moderator in person or in an encrypted message. Until the account exists, whoever has the token can
-register as the moderator.
+Open `https://vigil.example.org/operator` and choose **Set up a new server**. Enter the token, a name to sign in with, and a new
+password from your password manager. You are signed in at once. Do this soon, and give the token to nobody: until your account
+exists, whoever has it can take the server.
 
-**The moderator creates the account**, on their own device. They open `https://vigil.example.org/`, choose **Create your
-account with a setup token**, and enter the token, their name, their public key, their email address and a new password.
-The password should come from their password manager. You never see it. Then they sign in.
+The token is worthless from now on. [Remove it](#remove-the-bootstrap-token).
 
-Once they are signed in, the token is worthless. [Remove it](#remove-the-bootstrap-token).
+**On a server that has moderators already, the token does nothing.** There, and for every further account, a command on the
+server creates one. It writes the password to a new file, which only the server's account and `sudo` can read:
 
-### Register on the command line
+```sh
+sudo -u vigil-server vigil-server create-operator --db /var/lib/vigil-server/vigil.db --name robin \
+  --password-file /var/lib/vigil-server/operator-password
+sudo cat /var/lib/vigil-server/operator-password
+```
 
-This does the same without the console. Skip it if the moderator has an account.
+Save the password in a password manager, sign in at `https://vigil.example.org/operator`, and delete the file:
 
-**The moderator types the password.** It needs at least 15 characters. It should come
-from their password manager and you should not see it. Sit together and let them type it.
+```sh
+sudo rm /var/lib/vigil-server/operator-password
+```
 
-Do the rest of this section, and the next one, in one `bash` terminal on the server. It asks for the details without
-showing the password, and keeps secrets out of the command history:
+If you lose the password, run `remove-operator` with the same `--db` and `--name`, then create the account again with the command
+above. That also ends the invitations that nobody has used yet.
+
+The account lists the moderators with their email addresses, and can [turn off the sign-in of one](#turn-off-a-moderators-sign-in).
+**Moderators and users should know** that whoever controls the machine can still
+[open the database](./architecture/private-data.md).
+
+### Invite the first moderator
+
+1. **You make the invitation.** After you signed in, the page asks for the first moderator. Press **Make the First Invitation**.
+   Send the link to the person in a message that nobody else can read, because whoever opens it first can use it. It works once,
+   for 7 days. If you are the moderator yourself, press **Open it here**.
+2. **The moderator opens the link** on their own device. The page creates their signing key, which they have to save, and asks for
+   their name, their email address and a new password. You see neither the key nor the password. If they do not want to
+   trust your server with the key, they can use
+   [`vigilctl keygen`](./architecture/trust-and-keys.md#moderator-signing-key) instead.
+3. **They sign in** to the console at `https://vigil.example.org/`.
+
+If the link is lost or too old, make another one on the same page.
+
+### Create the accounts on the command line
+
+This does the same without a browser. Skip it if both accounts exist. Do the rest of this section, and the next one, in one
+`bash` terminal on the server. It asks for the details without showing a password, and keeps secrets out of the command history.
+
+First your own account. The password needs at least 15 characters:
 
 ```bash
 SERVER=https://vigil.example.org
-read -r -p 'Email: ' EMAIL
-read -r -p 'Name: ' NAME
-read -r -p 'Public key: ' PUBLIC_KEY
-read -r -s -p 'New password: ' PASSWORD; echo
-export EMAIL NAME PUBLIC_KEY PASSWORD
+read -r -p 'Name of the operator account: ' OPERATOR
+read -r -s -p 'New password for it: ' OPERATOR_PASSWORD; echo
+export OPERATOR OPERATOR_PASSWORD
 ```
 
 Some home routers do not let a computer reach its own public name. If the next command cannot connect although the
 [check from outside](#check-it-from-outside) worked, type `SERVER=http://127.0.0.1:8080` and run it again.
 
-Register the account. This works once, with the bootstrap token from step 1:
-
 ```bash
-jq -n '{email: env.EMAIL, display_name: env.NAME, password: env.PASSWORD,
-        signing_pk_b64: env.PUBLIC_KEY}' |
-  curl -sS --fail-with-body "$SERVER/api/v1/mod/register" \
+jq -n '{name: env.OPERATOR, password: env.OPERATOR_PASSWORD}' |
+  curl -sS --fail-with-body "$SERVER/api/v1/operator/register" \
     -H 'Content-Type: application/json' \
     -H @<(printf 'X-Bootstrap-Token: %s\n' "$(sudo cat /etc/vigil-server/bootstrap-token)") \
     -d @- | jq
 ```
 
-It prints the new account, with an ID that starts with `mod_`. The moderator can now sign in to the console.
+It prints the ID of the account, which starts with `opr_`.
+
+#### Make an invitation
+
+Sign in and make one for the moderator:
+
+```bash
+OPERATOR_TOKEN=$(jq -n '{name: env.OPERATOR, password: env.OPERATOR_PASSWORD}' |
+  curl -sS --fail-with-body "$SERVER/api/v1/operator/login" \
+    -H 'Content-Type: application/json' -d @- | jq -r .token)
+curl -sS --fail-with-body "$SERVER/api/v1/operator/invitations" -d '{}' \
+  -H 'Content-Type: application/json' \
+  -H @<(printf 'Authorization: Bearer %s\n' "$OPERATOR_TOKEN") | jq -r --arg server "$SERVER" '$server + "/invitation#invitation=" + .secret'
+unset OPERATOR_PASSWORD OPERATOR_TOKEN
+```
+
+It prints the link. If it starts with `http://127.0.0.1:8080`, put the public address of the server there before you send it.
+
+#### Accept an invitation
+
+The moderator can open the link in a browser. Without one, they create a key with
+[`vigilctl keygen`](./architecture/trust-and-keys.md#moderator-signing-key). Then they answer these questions. **They type the
+password themselves**, and you should not see it. It needs at least 15 characters. The invitation is the part of the link after
+`invitation=`:
+
+```bash
+read -r -s -p 'Invitation: ' INVITATION; echo
+read -r -p 'Email: ' EMAIL
+read -r -p 'Name: ' NAME
+read -r -p 'Public key: ' PUBLIC_KEY
+read -r -s -p 'New password: ' PASSWORD; echo
+export INVITATION EMAIL NAME PUBLIC_KEY PASSWORD
+```
+
+```bash
+jq -n '{secret: env.INVITATION, email: env.EMAIL, display_name: env.NAME, password: env.PASSWORD,
+        signing_pk_b64: env.PUBLIC_KEY}' |
+  curl -sS --fail-with-body "$SERVER/api/v1/invitations/accept" \
+    -H 'Content-Type: application/json' -d @- | jq
+```
+
+It prints the new account, with an ID that starts with `mod_`. If it prints an `error` about the email address, the key or the
+password, correct it and start again. The invitation still works. The moderator can now sign in to the console.
 
 ### Remove the bootstrap token
 
-It works only while there is no moderator. Remove it, and the option that names it:
+It works only once, on a server where nobody has an account. Remove it, and the option that names it:
 
 ```sh
 sudo rm /etc/vigil-server/bootstrap-token
@@ -489,7 +559,7 @@ sudo systemctl restart vigil-server
 ### Sign in on the command line
 
 The moderator can do the next steps in the console. On the command line they need a session. Say first who signs in. If
-you just registered in this terminal, skip this:
+the moderator just created their account in this terminal, skip this:
 
 ```bash
 SERVER=https://vigil.example.org
@@ -598,31 +668,6 @@ The user view needs a sign-in code. This prints one, which works once and for 15
 api "/api/v1/mod/users/$USER_ID/login-code" -X POST | jq -r .login_code
 ```
 
-### Create an operator account
-
-It is for you, or for whoever looks after the server. It is the only account that can
-[invite moderators](#add-a-second-moderator), and it shows how the server is doing. The command writes the password to a
-new file, which only the server's account and `sudo` can read:
-
-```sh
-sudo -u vigil-server vigil-server create-operator --db /var/lib/vigil-server/vigil.db --name robin \
-  --password-file /var/lib/vigil-server/operator-password
-sudo cat /var/lib/vigil-server/operator-password
-```
-
-Save the password in a password manager, sign in, and delete the file:
-
-```sh
-sudo rm /var/lib/vigil-server/operator-password
-```
-
-Sign in at `https://vigil.example.org/operator`. The account [shows nobody's records](./architecture/server.md#operator-accounts)
-and cannot be used in the console. It lists the moderators with their email addresses, and can
-[turn off the sign-in of one](#turn-off-a-moderators-sign-in). If the password is lost, run `remove-operator` with the
-same `--db` and `--name`, then create the account again. That also ends the invitations that nobody has used yet.
-**Moderators and users should know** that whoever controls the machine can still
-[open the database](./architecture/private-data.md).
-
 ### Add a second moderator
 
 Do this soon. A moderator cannot create an account for somebody else. They invite the person, who chooses their own
@@ -633,7 +678,7 @@ Whoever opens it creates a signing key and a password, and has the role at once.
 
 The steps below are for a moderator who is not to help one certain person yet, and for a new [organization](#add-another-organization).
 
-1. **You need an operator account.** If you have none, [create it](#create-an-operator-account) now.
+1. **You need [an operator account](#create-an-operator-account).** A server that was set up with an older version may have none yet.
 2. **You make the invitation.** Sign in at `https://vigil.example.org/operator` and press **Make an Invitation**. Send the link to the
    person in a message that nobody else can read, because whoever opens it first can use it. It works once, for 7 days. If you sent
    it to the wrong person, take it back on the same page.
@@ -643,36 +688,16 @@ The steps below are for a moderator who is not to help one certain person yet, a
 
 Until step 4, the new moderator sees nobody's record.
 
-Steps 2 to 4 work on the command line too. You make the invitation, in the same `bash` terminal as above:
+Steps 2 to 4 work on the command line too. In the same `bash` terminal as above, give the name and the password of your operator account:
 
 ```bash
 read -r -p 'Name of the operator account: ' OPERATOR
 read -r -s -p 'Its password: ' OPERATOR_PASSWORD; echo
 export OPERATOR OPERATOR_PASSWORD
-OPERATOR_TOKEN=$(jq -n '{name: env.OPERATOR, password: env.OPERATOR_PASSWORD}' |
-  curl -sS --fail-with-body "$SERVER/api/v1/operator/login" \
-    -H 'Content-Type: application/json' -d @- | jq -r .token)
-curl -sS --fail-with-body "$SERVER/api/v1/operator/invitations" -d '{}' \
-  -H 'Content-Type: application/json' \
-  -H @<(printf 'Authorization: Bearer %s\n' "$OPERATOR_TOKEN") | jq -r --arg server "$SERVER" '$server + "/invitation#invitation=" + .secret'
-unset OPERATOR_PASSWORD OPERATOR_TOKEN
 ```
 
-It prints the link. The invited person opens it in a browser. Without one, they create a key as above, answer the
-[same four questions](#register-on-the-command-line) and run this, with the part of the link after `invitation=`:
-
-```bash
-read -r -s -p 'Invitation: ' INVITATION; echo
-export INVITATION
-jq -n '{secret: env.INVITATION, email: env.EMAIL, display_name: env.NAME, password: env.PASSWORD,
-        signing_pk_b64: env.PUBLIC_KEY}' |
-  curl -sS --fail-with-body "$SERVER/api/v1/invitations/accept" \
-    -H 'Content-Type: application/json' -d @- | jq
-unset INVITATION PASSWORD
-```
-
-If it prints an `error` about the email address, the key or the password, correct it and start again. The invitation still
-works. The first moderator then connects the account to the protected person:
+Then [make an invitation](#make-an-invitation), and let them [accept it](#accept-an-invitation), as for the first moderator.
+The first moderator then signs in, and connects the account to the protected person:
 
 ```bash
 read -r -p 'ID of the new moderator: ' BACKUP_ID
@@ -706,26 +731,15 @@ You need an [operator account](./architecture/server.md#operator-accounts). Add 
 
 ```sh
 vigilctl organization create --server https://vigil.example.org --operator robin \
-  --password-file operator-password --name 'Riverside Church' --setup-token-file setup-token
+  --password-file operator-password --name 'Riverside Church' --invitation-file invitation
 ```
 
-`--password-file -` reads the password from standard input, for example from a password manager. The setup token works
-once, within 7 days. **Note the ID of the organization**, which starts with `org_`. You need it to invite more moderators.
+`--password-file -` reads the password from standard input, for example from a password manager. The file `invitation` then holds a
+link that works once, within 7 days. **Save the ID of the organization**, which starts with `org_`. You need it to invite more
+moderators, and also the first one if the link is lost.
 
-Give the token to the first moderator of the organization. They create their account with it in the console, as
-[above](#3-register-the-first-moderator). To do that in a `bash` terminal instead, answer the
-[same four questions](#register-on-the-command-line), then run:
-
-```bash
-read -r -s -p 'Setup token: ' SETUP_TOKEN; echo
-jq -n '{email: env.EMAIL, display_name: env.NAME, password: env.PASSWORD,
-        signing_pk_b64: env.PUBLIC_KEY}' |
-  curl -sS --fail-with-body "$SERVER/api/v1/mod/register" \
-    -H 'Content-Type: application/json' \
-    -H @<(printf 'X-Bootstrap-Token: %s\n' "$SETUP_TOKEN") \
-    -d @- | jq
-unset SETUP_TOKEN PASSWORD
-```
+Send the link to the first moderator of the organization. They create their account with it, as
+[above](#invite-the-first-moderator).
 
 They then sign in to the console and add people of their own. **You [invite](#add-a-second-moderator) the other moderators of the
 organization**, with its ID in the field under **For an organization that you added**. Without the ID, the person joins the organization
@@ -1188,7 +1202,7 @@ Afterwards:
   reported as missing.
 - **On a new computer, set up again what no backup holds:** the [daily backup](#5-back-up), the
   [mail account](#add-the-protected-person-and-an-alert-channel) if the server had one, without which nobody gets alerts by
-  email, and any option that you had added to the service file. Step 1 also made a new bootstrap token. It is not needed,
+  email, and any option that you had added to the service file. Step 1 also made a new bootstrap token. It does nothing, because the accounts are back,
   so [remove it](#remove-the-bootstrap-token).
 - **Clean up.** Delete `vigil-restored.db`, and once you are sure, `/var/lib/vigil-server.before-restore`.
 
@@ -1633,6 +1647,9 @@ build of the day before.
 The Debian package came later. `make test/deb/server` installs, upgrades, removes and purges it in a Debian 13 container,
 also with a database of release 0.2.0. `make test/rpm/server` runs the same checks on the Fedora package in a Fedora
 container, except for purging. Nobody has followed the page with either yet.
+
+The [accounts](#3-create-the-accounts) were created in another way then. Nobody has followed the present steps from the first line to
+the last.
 
 **Not tested:**
 

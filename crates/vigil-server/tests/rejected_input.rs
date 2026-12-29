@@ -17,7 +17,7 @@ use vigil_core::{
     UnlockGrant, build_starter_policy, sign_grant, sign_policy,
 };
 use vigil_server::clock::ManualServerClock;
-use vigil_server::db::{Database, DbError, NewDevice};
+use vigil_server::db::{Database, DbError, ModeratorInvitation, NewDevice};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -32,8 +32,7 @@ struct Harness {
     state: Arc<AppState>,
     app: Router,
     ally: ModeratorKeypair,
-    /// The header that every request has.
-    credential: (&'static str, String),
+    session: String,
 }
 
 fn random() -> String {
@@ -82,7 +81,7 @@ fn harness_with(db: Database) -> Harness {
         app: build_app(Arc::clone(&state)),
         state,
         ally,
-        credential: ("Authorization", format!("Bearer {session}")),
+        session,
     }
 }
 
@@ -94,8 +93,8 @@ impl Harness {
     async fn post(&self, path: &str, body: &Value) -> (StatusCode, String) {
         let request = Request::builder()
             .method("POST")
-            .uri(format!("/api/v1/mod/{path}"))
-            .header(self.credential.0, &self.credential.1)
+            .uri(format!("/api/v1/{path}"))
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.session))
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_string()))
             .expect("request");
@@ -143,8 +142,9 @@ impl Harness {
     }
 }
 
-fn registration(email: &str, key: &ModeratorKeypair) -> Value {
+fn registration(secret: &str, email: &str, key: &ModeratorKeypair) -> Value {
     json!({
+        "secret": secret,
         "email": email,
         "display_name": "Bea",
         "password": random(),
@@ -154,34 +154,40 @@ fn registration(email: &str, key: &ModeratorKeypair) -> Value {
 
 #[tokio::test]
 async fn a_moderator_cannot_be_registered_with_an_email_or_key_in_use() {
-    let mut h = harness();
-    let token = random();
+    let h = harness();
+    let secret = random();
+    let invitation = ModeratorInvitation {
+        id: "inv_1".to_owned(),
+        organization_id: "org_2".to_owned(),
+        created_at: T0,
+        expires_at: T0 + 600,
+    };
     h.state
         .db
         .in_transaction(|tx| {
             tx.insert_organization("org_2", "Riverside")?;
-            tx.insert_organization_setup_token(&token, "org_2", T0, T0 + 600)
+            tx.insert_operator("opr_1", "robin", "", T0)?;
+            tx.insert_moderator_invitation(&invitation, &secret, "opr_1")
         })
-        .expect("organization");
-    h.credential = ("X-Bootstrap-Token", token);
+        .expect("invitation");
     h.assert_refused(
-        "register",
-        &registration("bea@example.test", &h.ally),
+        "invitations/accept",
+        &registration(&secret, "bea@example.test", &h.ally),
         StatusCode::CONFLICT,
-        "signing key is already registered",
+        "this email address or this key cannot be used",
     )
     .await;
     h.assert_refused(
-        "register",
-        &registration("Ally@Example.test", &ModeratorKeypair::generate()),
+        "invitations/accept",
+        &registration(&secret, "Ally@Example.test", &ModeratorKeypair::generate()),
         StatusCode::CONFLICT,
-        "email address is already registered",
+        "this email address or this key cannot be used",
     )
     .await;
     assert_eq!(h.state.db.count_moderators().expect("count"), 1);
 
-    let free = registration("bea@example.test", &ModeratorKeypair::generate());
-    let (status, answer) = h.post("register", &free).await;
+    let free = registration(&secret, "bea@example.test", &ModeratorKeypair::generate());
+    let (status, answer) = h.post("invitations/accept", &free).await;
     assert_eq!(status, StatusCode::CREATED, "{answer}");
 }
 
@@ -191,7 +197,7 @@ async fn a_moderator_who_does_not_exist_cannot_be_assigned() {
     let before = h.state.db.list_audit_log(100).expect("audit").len();
     for role in ["primary", "backup", "quorum_cosigner", "viewer"] {
         h.assert_refused(
-            "assignments",
+            "mod/assignments",
             &json!({ "moderator_id": "mod_nobody", "user_id": SAM, "role": role }),
             StatusCode::NOT_FOUND,
             "no moderator has the ID",
@@ -209,7 +215,7 @@ async fn a_moderator_who_does_not_exist_cannot_be_assigned() {
 async fn a_user_cannot_be_created_with_an_email_in_use() {
     let h = harness();
     h.assert_refused(
-        "users",
+        "mod/users",
         &json!({ "display_name": "Sam again", "email": SAM_EMAIL }),
         StatusCode::CONFLICT,
         "email address already exists",
@@ -221,10 +227,10 @@ async fn a_user_cannot_be_created_with_an_email_in_use() {
 #[tokio::test]
 async fn a_policy_id_cannot_be_published_twice() {
     let h = harness();
-    let (status, answer) = h.post("policies", &h.policy("pol_one", 1)).await;
+    let (status, answer) = h.post("mod/policies", &h.policy("pol_one", 1)).await;
     assert_eq!(status, StatusCode::CREATED, "{answer}");
     h.assert_refused(
-        "policies",
+        "mod/policies",
         &h.policy("pol_one", 2),
         StatusCode::CONFLICT,
         "a policy with this ID",
@@ -235,7 +241,7 @@ async fn a_policy_id_cannot_be_published_twice() {
 #[tokio::test]
 async fn a_grant_cannot_be_submitted_twice() {
     let h = harness();
-    let path = format!("devices/{DEVICE}/grants");
+    let path = format!("mod/devices/{DEVICE}/grants");
     let grant = h.grant("grt_one");
     let (status, answer) = h.post(&path, &grant).await;
     assert_eq!(status, StatusCode::CREATED, "{answer}");
@@ -261,7 +267,7 @@ async fn an_mdm_command_cannot_be_queued_twice() {
         .expect("stored");
     db.authenticate_mdm_enrollment(&secret, UDID, "topic", T0)
         .expect("enroll");
-    let path = format!("mdm/devices/{UDID}/commands");
+    let path = format!("mod/mdm/devices/{UDID}/commands");
     let command = json!({
         "command_uuid": "5E1E8D5A-0000-4000-8000-000000000001",
         "request_type": "InstalledApplicationList",
@@ -292,7 +298,7 @@ async fn an_internal_error_is_explained_in_the_log_and_not_to_the_caller() {
 
     let log = TestLog::start();
     let user = json!({ "display_name": "Robin Quill", "email": "robin@example.test" });
-    let (status, answer) = h.post("users", &user).await;
+    let (status, answer) = h.post("mod/users", &user).await;
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(

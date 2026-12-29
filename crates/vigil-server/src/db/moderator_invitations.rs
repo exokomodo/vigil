@@ -518,7 +518,7 @@ impl WriteTransaction<'_> {
     ///
     /// Returns [`DbError::Conflict`] for a duplicate email address or signing key, or [`DbError::Sqlite`] on failure.
     pub fn insert_moderator(&self, moderator: &ModeratorRecord) -> Result<(), DbError> {
-        super::insert_moderator(&self.0, moderator, false)
+        super::insert_moderator(&self.0, moderator)
     }
 }
 

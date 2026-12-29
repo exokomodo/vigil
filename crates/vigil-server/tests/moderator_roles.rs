@@ -847,11 +847,10 @@ fn registered_routes() -> Vec<String> {
                 .iter()
                 .any(|prefix| text.starts_with(prefix))
         });
-        // Sign-in, sign-up and account recovery have no session yet, and Apple devices send an enrollment secret.
+        // Sign-in and account recovery have no session yet, and Apple devices send an enrollment secret.
         let with_session = quoted.filter(|path| {
             ![
                 "/api/v1/mod/login",
-                "/api/v1/mod/register",
                 "/api/v1/mod/recover/challenge",
                 "/api/v1/mod/recover/key",
                 "/api/v1/mod/recover/code",

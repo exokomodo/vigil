@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use test_log::TestLog;
 use tower::ServiceExt;
 use uuid::Uuid;
-use vigil_core::{DeviceKeypair, ModeratorKeypair, ServerKeypair};
+use vigil_core::{DeviceKeypair, ServerKeypair};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
 use vigil_server::notify::AlertDispatcher;
@@ -68,12 +68,11 @@ impl Harness {
 
     async fn register(&self) -> StatusCode {
         let body = json!({
-            "email": random(),
-            "display_name": random(),
+            "name": random(),
             "password": random(),
-            "signing_pk_b64": ModeratorKeypair::generate().public_key().to_base64url(),
         });
-        self.call(Method::POST, "/api/v1/mod/register", &body).await
+        self.call(Method::POST, "/api/v1/operator/register", &body)
+            .await
     }
 
     async fn mdm_checkin(&self) -> StatusCode {
@@ -92,7 +91,7 @@ async fn refusals_are_logged_a_few_times_and_then_counted() {
     }
     let taken = log.take();
     let logged = lines(&taken);
-    for kind in ["first moderator", "MDM request"] {
+    for kind in ["set up the server", "MDM request"] {
         let count = logged.iter().filter(|line| line.contains(kind)).count();
         assert_eq!(count as u64, RECORDED_PER_WINDOW, "{kind}");
     }

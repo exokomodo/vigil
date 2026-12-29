@@ -58,9 +58,9 @@ struct Args {
     #[arg(long, default_value_t = 60)]
     sweep_interval_sec: u64,
 
-    /// File holding the token that registers the first moderator. The `VIGIL_BOOTSTRAP_TOKEN`
+    /// File holding the token that creates the operator of a new server. The `VIGIL_BOOTSTRAP_TOKEN`
     /// environment variable can hold it instead. With neither, the server creates and prints one.
-    /// Ignored once a moderator exists.
+    /// Ignored once there is an operator or a moderator.
     #[arg(long, value_name = "PATH")]
     bootstrap_token_file: Option<PathBuf>,
 
@@ -588,15 +588,16 @@ fn assign_primary(
     Ok(())
 }
 
-/// Tell the operator the generated token that registers the first moderator.
+/// Tell whoever runs the server the generated token that creates their account.
 fn print_bootstrap_token(token: &str) {
-    // Not a log event: `RUST_LOG` could hide it, and nothing could register without it.
+    // Not a log event: `RUST_LOG` could hide it, and nobody could set up the server without it.
     eprintln!(
-        "\nNo moderator exists yet. Registering the first one needs this bootstrap token:\n\n  \
+        "\nNobody has set up this server yet. That needs this bootstrap token:\n\n  \
          {token}\n\n\
-         Open the web console and choose \"Create your account with a setup token\", or send the token in\n\
-         the {BOOTSTRAP_TOKEN_HEADER} header of POST /api/v1/mod/register.\n\
-         It stops working once a moderator is registered, and a restart before then replaces it.\n"
+         Open /operator on this server and choose \"Set up a new server\", or send the token in the\n\
+         {BOOTSTRAP_TOKEN_HEADER} header of POST /api/v1/operator/register. It creates your account,\n\
+         with which you invite the first moderator.\n\
+         It works once, and a restart before then replaces it.\n"
     );
 }
 
@@ -673,9 +674,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_destinations(DestinationPolicy::new(args.allow_alert_destination))
         .with_mail_account(mail_account);
     let mut generated_token = None;
-    if state.db.count_moderators()? == 0 {
+    if state.db.is_unclaimed()? {
         let token;
         (token, generated_token) = bootstrap_token(args.bootstrap_token_file.as_deref())?;
+        if state.db.is_setup_token_used(token.digest())? {
+            tracing::warn!(
+                "the bootstrap token was used before and does not work again; create an operator with `vigil-server create-operator`"
+            );
+        }
         state = state.with_bootstrap_token(token);
     }
     let state = Arc::new(state);

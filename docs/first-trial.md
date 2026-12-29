@@ -112,6 +112,7 @@ Fill this in before you start. Nobody can reset the things marked with a star.
 | Ally's password for the console | The ally's password manager | It opens the console. The ally can change it there, and [set a new one with the signing key](./self-hosting.md#a-moderator-forgot-their-password) if it is lost |
 | The three public keys, one for each signing key | Each owner saves their own. The ally has all three at hand for the setup | The page that makes a key shows the public key at the end. The setup of the computer asks you to compare all three |
 | Two more signing keys ★ | Two other people you trust, each with an account on the server | See below |
+| Password of the operator account | The operator's password manager, never the user | It invites allies and turns off their sign-in. It shows nobody's record. A command on the server replaces a lost one |
 | Administrator password of the server | The operator, never the user | Whoever has it can stop the alerts and read most records |
 | The server's key file and the password of the backups | The operator, in a password manager, not beside the backups | A backup is of little use without them |
 
@@ -178,7 +179,8 @@ The two guides have the commands. Tick a line only when you saw the last column 
 | ☐ | Install the server and save its keys | [Install](./self-hosting.md#1-install-the-server) | The key file is in the password manager |
 | ☐ | Domain and certificate | [HTTPS](./self-hosting.md#2-put-https-in-front) | A phone on mobile data opens the console, without a warning |
 | ☐ | The lists of sites. The server fetches them by itself, once a week | [Lists](./self-hosting.md#lists-that-the-server-fetches) | A few minutes after the start, the page `/lists` of the server shows a list with today's date |
-| ☐ | The ally's account and key | [First moderator](./self-hosting.md#3-register-the-first-moderator) | The ally signs out and in again with the saved password |
+| ☐ | The account that looks after the server. It belongs to the operator, and never to the user | [Operator account](./self-hosting.md#create-an-operator-account) | You see how the server is doing at `/operator`, and the password is saved |
+| ☐ | The ally's account and key, with an invitation from the operator. If one person is both, they have two accounts | [First moderator](./self-hosting.md#invite-the-first-moderator) | The ally signs out and in again with the saved password |
 | ☐ | The user, and how alerts reach the ally | [Person and alerts](./self-hosting.md#add-the-protected-person-and-an-alert-channel) | A test alert appears on the ally's phone. Choose **Everything** there (`INFO` on the command line), or requests do not arrive |
 | ☐ | The two other key holders | [Second moderator](./self-hosting.md#add-a-second-moderator) | Both can sign in, and have a role for the user |
 | ☐ | The first rules, with the test site below. Use the steps with `vigilctl`: the page in the console cannot add a single site | [First rules](./self-hosting.md#4-publish-the-first-rules) | The console shows them in plain words |

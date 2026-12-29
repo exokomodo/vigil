@@ -39,10 +39,10 @@ test("an invitation names an organization only if the operator entered one", asy
   }
 });
 
-test("no invitation is made without the first moderator or for an unknown organization, and it says why", async (t) => {
+test("no invitation is made for an unknown organization or without a session, and it says why", async (t) => {
   t.mock.method(console, "error", () => {});
   for (const [status, words] of [
-    [409, /first moderator/],
+    [401, /session has ended/],
     [404, /no organization has this ID/],
   ]) {
     const error = new HttpError(status, "");

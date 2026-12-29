@@ -21,8 +21,8 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 pub enum Organization {
     /// Add an organization, for whoever runs the server. Its people and records are kept apart from all others.
     ///
-    /// Signs in with an operator account, which `vigil-server create-operator` makes. Writes a setup token to a new
-    /// file. With it, the first moderator of the organization registers within 7 days.
+    /// Signs in with an operator account, which `vigil-server create-operator` makes. Writes the link of an
+    /// invitation to a new file. With it, the first moderator of the organization creates their account within 7 days.
     Create {
         #[command(flatten)]
         server: Server,
@@ -35,9 +35,9 @@ pub enum Organization {
         #[arg(long)]
         name: String,
 
-        /// New file for the setup token, which only you can read. Give it to the first moderator, then delete it.
+        /// New file for the link, which only you can read. Send the link to the first moderator, then delete the file.
         #[arg(long)]
-        setup_token_file: PathBuf,
+        invitation_file: PathBuf,
     },
 
     /// Show which organization your moderator account belongs to.
@@ -86,7 +86,21 @@ struct Session {
 #[derive(Deserialize)]
 struct Created {
     id: String,
-    setup_token: String,
+    invitation: Invitation,
+}
+
+#[derive(Deserialize)]
+struct Invitation {
+    secret: String,
+    public_address: Option<String>,
+}
+
+impl Invitation {
+    /// The link, as `invitationLink` in `web/src/accept-invitation.ts` makes it.
+    fn link(&self, server: &str) -> String {
+        let origin = self.public_address.as_deref().unwrap_or(server);
+        format!("{origin}/invitation#invitation={}", self.secret)
+    }
 }
 
 #[derive(Deserialize)]
@@ -106,8 +120,8 @@ pub fn run(command: &Organization) -> Result<(), String> {
                     server,
                     operator,
                     name,
-                    setup_token_file,
-                } => create(server, operator, name, setup_token_file).await,
+                    invitation_file,
+                } => create(server, operator, name, invitation_file).await,
                 Organization::Show { server, email } => {
                     let own = as_moderator(server, email, Method::GET, None).await?;
                     print_own(&own);
@@ -131,7 +145,7 @@ async fn create(
     server: &Server,
     operator: &str,
     name: &str,
-    setup_token_file: &Path,
+    invitation_file: &Path,
 ) -> Result<(), String> {
     let api = Api::new(&server.server)?;
     let password = read_password(&server.password_file)?;
@@ -139,8 +153,8 @@ async fn create(
     let session: Session = api
         .send(Method::POST, "operator/login", None, Some(body))
         .await?;
-    // Before the organization, so that there is never one whose token nobody has.
-    let mut file = new_private_file(setup_token_file)?;
+    // Before the organization, so that there is never one whose invitation nobody has.
+    let mut file = new_private_file(invitation_file)?;
     let created = api
         .send::<Created>(
             Method::POST,
@@ -150,25 +164,25 @@ async fn create(
         )
         .await
         .and_then(|created| {
-            writeln!(file, "{}", created.setup_token)
+            writeln!(file, "{}", created.invitation.link(&api.base))
                 .and_then(|()| file.sync_all())
                 .map_err(|e| {
                     format!(
-                        "{} was added, but its setup token could not be saved: {e}. Leave it unused, and add another",
+                        "{} was added, but its invitation could not be saved: {e}. Make another one for this ID at /operator",
                         created.id
                     )
                 })?;
             Ok(created)
         })
         .inspect_err(|_| {
-            let _ = fs::remove_file(setup_token_file);
+            let _ = fs::remove_file(invitation_file);
         })?;
     // The session is left to expire. Ending it would also sign the operator out of the page in their browser.
     println!("{}", created.id);
     eprintln!(
-        "Added the organization. The token for its first moderator is in {}, and works once, within 7 days. They \
-         register with it as docs/self-hosting.md describes under \"Add another organization\". Delete the file afterwards.",
-        setup_token_file.display()
+        "Added the organization. The link for its first moderator is in {}, and works once, within 7 days. Send it to \
+         them in a message that nobody else can read, and delete the file. You need the ID to invite more moderators.",
+        invitation_file.display()
     );
     Ok(())
 }
@@ -314,7 +328,7 @@ fn new_private_file(path: &Path) -> Result<fs::File, String> {
     }
     options.open(path).map_err(|e| {
         format!(
-            "nothing was added, because {} cannot be created: {e}. Name a new file with --setup-token-file",
+            "nothing was added, because {} cannot be created: {e}. Name a new file with --invitation-file",
             path.display()
         )
     })

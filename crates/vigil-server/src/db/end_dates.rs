@@ -135,7 +135,7 @@ impl Database {
         })
     }
 
-    /// End the sessions, sign-in codes, enrollment tokens, setup tokens and invitations that expired or were used before `cutoff`.
+    /// End the sessions, sign-in codes, enrollment tokens and invitations that expired or were used before `cutoff`.
     /// They are deleted, or kept apart while a [hold](crate::holds) is on. Returns how many ended.
     ///
     /// # Errors
@@ -154,7 +154,6 @@ impl Database {
             // These lead to nobody's record.
             for statement in [
                 "DELETE FROM operator_sessions WHERE expires_at < ?1",
-                "DELETE FROM organization_setup_tokens WHERE expires_at < ?1",
                 "DELETE FROM moderator_invitations WHERE expires_at < ?1",
             ] {
                 ended += tx.0.execute(statement, [to_i64(cutoff)])?;

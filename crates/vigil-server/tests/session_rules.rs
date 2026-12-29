@@ -334,15 +334,6 @@ fn acting_routes() -> Vec<(Method, String, Value)> {
     let post = |path: String, body: Value| (Method::POST, path, body);
     let empty = || json!({});
     vec![
-        post(
-            "mod/register".to_owned(),
-            json!({
-                "email": "new@example.test",
-                "display_name": "New",
-                "password": random(),
-                "signing_pk_b64": random(),
-            }),
-        ),
         post("mod/logout".to_owned(), empty()),
         post("mod/logout-all".to_owned(), empty()),
         post("mod/users".to_owned(), json!({ "display_name": "Kim" })),

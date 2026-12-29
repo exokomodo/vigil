@@ -104,10 +104,15 @@ wait_for "the server is healthy" 30 curl -fsS "${server}/api/v1/health"
 
 vigilctl keygen --out moderator.key --pub-out moderator.pub >/dev/null
 password=$(openssl rand -hex 16)
-jq -n --arg pk "$(cat moderator.pub)" --arg pw "${password}" \
-  '{email: "mod@example.test", display_name: "Moderator", password: $pw, signing_pk_b64: $pk}' |
-  curl -fsS "${server}/api/v1/mod/register" -H 'Content-Type: application/json' \
-    -H "X-Bootstrap-Token: $(cat bootstrap)" -d @- >/dev/null
+operator=$(jq -n --arg pw "$(openssl rand -hex 16)" '{name: "robin", password: $pw}')
+curl -fsS "${server}/api/v1/operator/register" -H 'Content-Type: application/json' \
+  -H "X-Bootstrap-Token: $(cat bootstrap)" -d @- <<<"${operator}" >/dev/null
+operator_token=$(curl -fsS "${server}/api/v1/operator/login" -H 'Content-Type: application/json' -d @- <<<"${operator}" | jq -r .token)
+invitation=$(curl -fsS "${server}/api/v1/operator/invitations" -H "Authorization: Bearer ${operator_token}" \
+  -H 'Content-Type: application/json' -d '{}' | jq -r .secret)
+jq -n --arg pk "$(cat moderator.pub)" --arg pw "${password}" --arg secret "${invitation}" \
+  '{secret: $secret, email: "mod@example.test", display_name: "Moderator", password: $pw, signing_pk_b64: $pk}' |
+  curl -fsS "${server}/api/v1/invitations/accept" -H 'Content-Type: application/json' -d @- >/dev/null
 token=$(jq -n --arg pw "${password}" '{email: "mod@example.test", password: $pw}' |
   curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: application/json' -d @- | jq -r .token)
 user=$(api mod/users -d '{"display_name": "Sam"}' | jq -r .id)

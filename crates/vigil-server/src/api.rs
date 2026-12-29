@@ -28,7 +28,6 @@ use crate::AppState;
 use crate::access_requests::{self, CreateAccessRequestReq, DeviceRequestsResp};
 use crate::alert_groups;
 use crate::ally_invitations::{AllyInvitationItem, open_invitations};
-use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::category_lists;
 use crate::closed_setups;
 use crate::content_reports;
@@ -53,7 +52,7 @@ use crate::held_passcodes;
 use crate::journal;
 use crate::key_checks::{self, KeyHolders, key_holders_of};
 use crate::list_page;
-use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
+use crate::login::{SIGN_IN_LIMIT, SignInOutcome};
 use crate::mdm;
 use crate::metrics;
 use crate::moderator_password::{self, SIGN_IN_IS_OFF};
@@ -240,7 +239,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/device-names.js", get(web::device_names_js))
         .route("/assets/grant-text.js", get(web::grant_text_js))
         .route("/assets/approve-panel.js", get(web::approve_panel_js))
-        .route("/assets/first-account.js", get(web::first_account_js))
         .route("/assets/moderators.js", get(web::moderators_js))
         .route("/assets/readiness.js", get(web::readiness_js))
         .route("/assets/renewals.js", get(web::renewals_js))
@@ -320,6 +318,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/assets/operator-moderators.js",
             get(web::operator_moderators_js),
         )
+        .route("/assets/operator-setup.js", get(web::operator_setup_js))
         .route("/assets/operator-status.js", get(web::operator_status_js))
         .route("/assets/organization.js", get(web::organization_js))
         .route("/assets/request-details.js", get(web::request_details_js))
@@ -335,7 +334,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/profiles", get(list_starter_profiles))
         .route("/api/v1/block-choices", get(list_block_choices))
         // Moderator auth & administration
-        .route("/api/v1/mod/register", post(mod_register))
         .route("/api/v1/mod/login", post(mod_login))
         .route("/api/v1/mod/logout", post(mod_logout))
         .route("/api/v1/mod/logout-all", post(mod_logout_all))
@@ -571,85 +569,6 @@ async fn metrics(
         body,
     )
         .into_response())
-}
-
-/// Not `Debug`, so that the secret it carries cannot be printed.
-#[derive(Deserialize)]
-struct RegisterModeratorReq {
-    email: String,
-    display_name: String,
-    password: String,
-    signing_pk_b64: String,
-}
-
-#[derive(Debug, Serialize)]
-struct RegisterModeratorResp {
-    moderator: ModeratorRecord,
-}
-
-/// Register the first moderator of the server or of an organization (`POST /api/v1/mod/register`), with the token for it.
-/// Everybody else needs an [invitation](crate::moderator_invitations), so that nobody knows the password of another.
-async fn mod_register(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(req): Json<RegisterModeratorReq>,
-) -> Result<(StatusCode, Json<RegisterModeratorResp>), ApiError> {
-    let is_first = state.db.count_moderators()? == 0;
-    // A token that is not valid gets the answer that a request without one gets.
-    let setup_token = organization_setup_token(&state, &headers)?;
-    if is_first {
-        authenticate_bootstrap(&state, &headers)?;
-    } else if setup_token.is_none() {
-        authenticate_moderator(&state, &headers)?;
-        return Err(ApiError::Forbidden(
-            "a moderator cannot create an account for somebody else; whoever runs this server can invite them"
-                .to_owned(),
-        ));
-    }
-
-    check_new_password(&req.password, &req.email)
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let pubkey = ModeratorPublicKey::from_base64url(&req.signing_pk_b64)
-        .map_err(|e| ApiError::BadRequest(format!("invalid moderator Ed25519 public key: {e}")))?;
-    let now = state.clock.now_unix_ts();
-    let mod_id = format!("mod_{}", Uuid::new_v4().simple());
-
-    let public_key = pubkey.to_base64url();
-    let moderator = match setup_token {
-        Some(token) => state.db.create_moderator_with_setup_token(
-            token,
-            &mod_id,
-            &req.email,
-            &req.display_name,
-            &req.password,
-            &public_key,
-            pubkey.key_id(),
-            now,
-        ),
-        None => state.db.create_first_moderator(
-            &mod_id,
-            &req.email,
-            &req.display_name,
-            &req.password,
-            &public_key,
-            pubkey.key_id(),
-            now,
-        ),
-    }?;
-
-    state.db.append_audit_log(
-        "moderator",
-        &mod_id,
-        "MODERATOR_REGISTERED",
-        Some(&mod_id),
-        &serde_json::json!({ "key_id": moderator.signing_key_id }),
-        now,
-    )?;
-
-    Ok((
-        StatusCode::CREATED,
-        Json(RegisterModeratorResp { moderator }),
-    ))
 }
 
 /// Not `Debug`, so that the secret it carries cannot be printed.
@@ -3698,39 +3617,6 @@ fn verify_grant_record(
         revoked_at: None,
         created_at: now,
     })
-}
-
-/// The token for the first moderator of an [organization](crate::organizations), if the request has a valid one.
-fn organization_setup_token<'a>(
-    state: &AppState,
-    headers: &'a HeaderMap,
-) -> Result<Option<&'a str>, ApiError> {
-    let sent = headers.get(BOOTSTRAP_TOKEN_HEADER);
-    let Some(token) = sent.and_then(|value| value.to_str().ok()) else {
-        return Ok(None);
-    };
-    let now = state.clock.now_unix_ts();
-    let is_valid = state.db.is_organization_setup_token(token, now)?;
-    Ok(is_valid.then_some(token))
-}
-
-/// Check the one-time token that stands in for a session while no moderator exists.
-fn authenticate_bootstrap(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
-    let accepted = headers
-        .get(BOOTSTRAP_TOKEN_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .zip(state.bootstrap_token.as_ref())
-        .is_some_and(|(candidate, token)| token.matches(candidate));
-    if accepted {
-        return Ok(());
-    }
-    let now = state.clock.now_unix_ts();
-    state
-        .refusals
-        .record(&state.db, &Refusal::BootstrapToken, now)?;
-    Err(ApiError::Unauthorized(
-        "missing or invalid bootstrap token".to_owned(),
-    ))
 }
 
 /// Require a moderator session, sent in a header.

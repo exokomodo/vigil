@@ -1,6 +1,6 @@
 //! Accounts of the people who run the server, and their sessions.
 
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::{OptionalExtension as _, Transaction, params};
 
 use super::{Database, DbError, WriteTransaction, insert_error, sha256_hex, to_i64};
 
@@ -23,6 +23,19 @@ pub(super) const SCHEMA: &str = "
     );
 ";
 
+/// Schema version 17: the setup token of the server creates an operator and works once. Organizations have no tokens of
+/// their own any more, because an operator invites their first moderator.
+pub(super) fn upgrade_setup_tokens(tx: &Transaction<'_>) -> Result<(), DbError> {
+    Ok(tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS used_setup_tokens (token_hash TEXT PRIMARY KEY);
+         DROP TABLE IF EXISTS organization_setup_tokens;",
+    )?)
+}
+
+/// Whether nobody runs or uses the server yet. The account of a moderator that was deleted does not count.
+const IS_UNCLAIMED: &str = "NOT EXISTS (SELECT 1 FROM operators) AND NOT EXISTS (
+    SELECT 1 FROM moderators WHERE id NOT IN (SELECT moderator_id FROM deleted_ally_accounts))";
+
 /// What signing in needs to know about an operator. Not `Debug`, because it holds a password hash.
 #[derive(Clone)]
 pub struct OperatorAccount {
@@ -33,6 +46,20 @@ pub struct OperatorAccount {
 }
 
 impl WriteTransaction<'_> {
+    /// Use up the setup token with this hash. Returns `false`, and changes nothing, if it was used before or if the
+    /// server has an operator or a moderator.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn use_setup_token(&self, token_hash: &str) -> Result<bool, DbError> {
+        let used = self.0.execute(
+            &format!("INSERT OR IGNORE INTO used_setup_tokens (token_hash) SELECT ?1 WHERE {IS_UNCLAIMED}"),
+            [token_hash],
+        )?;
+        Ok(used == 1)
+    }
+
     /// Store a new operator.
     ///
     /// # Errors
@@ -132,6 +159,32 @@ impl WriteTransaction<'_> {
 }
 
 impl Database {
+    /// Whether the server has neither an operator nor a moderator, so that it needs a setup token.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn is_unclaimed(&self) -> Result<bool, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        Ok(conn.query_row(&format!("SELECT {IS_UNCLAIMED}"), [], |r| r.get(0))?)
+    }
+
+    /// Whether the setup token with this hash was used.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn is_setup_token_used(&self, token_hash: &str) -> Result<bool, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        Ok(conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM used_setup_tokens WHERE token_hash = ?1)",
+            [token_hash],
+            |r| r.get(0),
+        )?)
+    }
+
     /// The operator with this name, in any letter case.
     ///
     /// # Errors

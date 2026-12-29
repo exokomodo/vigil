@@ -21,6 +21,7 @@ use crate::api::{
 };
 use crate::db::{
     DEFAULT_ORGANIZATION, DbError, InvitedRole, Inviter, ModeratorInvitation, ModeratorRecord,
+    WriteTransaction,
 };
 use crate::login::{SIGN_IN_LIMIT, check_new_password};
 use crate::operators::authenticate_operator;
@@ -82,53 +83,71 @@ impl InvitedResp {
     }
 }
 
-/// Invite a moderator (`POST /api/v1/operator/invitations`).
+/// A new invitation of an operator, with the only copy of its secret.
+pub(crate) struct NewInvitation {
+    invitation: ModeratorInvitation,
+    secret: String,
+}
+
+impl NewInvitation {
+    pub(crate) fn into_response(self, state: &AppState) -> InvitedResp {
+        let ModeratorInvitation { id, expires_at, .. } = self.invitation;
+        InvitedResp::new(state, id, self.secret, expires_at)
+    }
+}
+
+/// Make an invitation to an organization, in the transaction of the caller. `session` is the one of the operator.
+pub(crate) fn invite(
+    tx: &WriteTransaction<'_>,
+    session: &str,
+    operator_id: &str,
+    organization_id: String,
+    now: u64,
+) -> Result<NewInvitation, ApiError> {
+    // Asked again here, so that no invitation is left over if the operator is removed at the same moment.
+    if !tx.is_operator_session_open(session, now)? {
+        return Err(ApiError::Unauthorized(
+            "invalid or expired operator session".to_owned(),
+        ));
+    }
+    let secret = generate_random_token();
+    let invitation = ModeratorInvitation {
+        id: format!("inv_{}", Uuid::new_v4().simple()),
+        organization_id,
+        created_at: now,
+        expires_at: now.saturating_add(INVITATION_TTL_SECS),
+    };
+    tx.insert_moderator_invitation(&invitation, &secret, operator_id)?;
+    tx.append_audit_log(
+        "operator",
+        operator_id,
+        "MODERATOR_INVITED",
+        Some(&invitation.organization_id),
+        &serde_json::json!({
+            "invitation_id": invitation.id,
+            "expires_at": invitation.expires_at,
+        }),
+        now,
+    )?;
+    Ok(NewInvitation { invitation, secret })
+}
+
+/// Invite a moderator (`POST /api/v1/operator/invitations`), also the first one of the server.
 async fn create(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<InviteReq>,
 ) -> Result<(StatusCode, Json<InvitedResp>), ApiError> {
     let operator_id = authenticate_operator(&state, &headers)?;
-    // The bootstrap token works only while nobody is registered, so whoever accepts would end it.
-    if state.db.count_moderators()? == 0 {
-        return Err(ApiError::Conflict(
-            "register the first moderator of this server before you invite another".to_owned(),
-        ));
-    }
-    let now = state.clock.now_unix_ts();
-    let secret = generate_random_token();
-    let invitation = ModeratorInvitation {
-        id: format!("inv_{}", Uuid::new_v4().simple()),
-        organization_id: req
-            .organization_id
-            .unwrap_or_else(|| DEFAULT_ORGANIZATION.to_owned()),
-        created_at: now,
-        expires_at: now.saturating_add(INVITATION_TTL_SECS),
-    };
     let session = extract_bearer_token(&headers).unwrap_or_default();
-    state.db.in_transaction(|tx| {
-        // Asked again here, so that no invitation is left over if the operator is removed at the same moment.
-        if !tx.is_operator_session_open(&session, now)? {
-            return Err(ApiError::Unauthorized(
-                "invalid or expired operator session".to_owned(),
-            ));
-        }
-        tx.insert_moderator_invitation(&invitation, &secret, &operator_id)?;
-        tx.append_audit_log(
-            "operator",
-            &operator_id,
-            "MODERATOR_INVITED",
-            Some(&invitation.organization_id),
-            &serde_json::json!({
-                "invitation_id": invitation.id,
-                "expires_at": invitation.expires_at,
-            }),
-            now,
-        )?;
-        Ok(())
-    })?;
-    let made = InvitedResp::new(&state, invitation.id, secret, invitation.expires_at);
-    Ok((StatusCode::CREATED, Json(made)))
+    let organization_id = req
+        .organization_id
+        .unwrap_or_else(|| DEFAULT_ORGANIZATION.to_owned());
+    let now = state.clock.now_unix_ts();
+    let made = state
+        .db
+        .in_transaction(|tx| invite(tx, &session, &operator_id, organization_id, now))?;
+    Ok((StatusCode::CREATED, Json(made.into_response(&state))))
 }
 
 /// What an operator sees of an open invitation. It has no organization, because this page never says which ones there are.

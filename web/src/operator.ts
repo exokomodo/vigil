@@ -5,8 +5,9 @@ import { button, textEl } from "./elements.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { invitationLink } from "./accept-invitation.js";
-import { type OpenInvitation, invite, takeBack } from "./operator-invitations.js";
+import { type NewInvitation, type OpenInvitation, invite, takeBack } from "./operator-invitations.js";
 import { type ModeratorAccount, switchSignIn } from "./operator-moderators.js";
+import { createOperator } from "./operator-setup.js";
 import { type ServerStatus, statusLines } from "./operator-status.js";
 import { localTime } from "./readable.js";
 import { serverRequest } from "./server-request.js";
@@ -30,7 +31,10 @@ const banner = byId<HTMLDivElement>("operator-status");
 const form = byId<HTMLFormElement>("operator-form");
 const nameInput = byId<HTMLInputElement>("operator-name");
 const password = byId<HTMLInputElement>("operator-password");
+const setupBox = byId<HTMLDetailsElement>("setup-box");
+const setupForm = byId<HTMLFormElement>("setup-form");
 const session = byId<HTMLDivElement>("operator-session");
+const firstModerator = byId<HTMLElement>("first-moderator");
 const fields = byId<HTMLDListElement>("operator-fields");
 const moderators = byId<HTMLDivElement>("moderator-accounts");
 const invitations = byId<HTMLDivElement>("invitations");
@@ -38,29 +42,34 @@ const inviteForm = byId<HTMLFormElement>("invite-form");
 const inviteOrganization = byId<HTMLInputElement>("invite-organization");
 const invited = byId<HTMLDivElement>("invited");
 const invitedLink = byId<HTMLElement>("invited-link");
+const invitedOpen = byId<HTMLAnchorElement>("invited-open");
 const organizationForm = byId<HTMLFormElement>("organization-form");
 const organizationName = byId<HTMLInputElement>("organization-name");
 const created = byId<HTMLDivElement>("organization-created");
-const setupToken = byId<HTMLElement>("organization-token");
+const organizationLink = byId<HTMLElement>("organization-link");
 
 function setStatus(message: string, isError = false): void {
   showStatus(banner, message, isError);
 }
 
-function forgetSetupToken(): void {
+function forgetOrganizationLink(): void {
   created.hidden = true;
-  setupToken.textContent = "";
+  organizationLink.textContent = "";
 }
 
 function forgetLink(): void {
   invited.hidden = true;
   invitedLink.textContent = "";
+  invitedOpen.removeAttribute("href");
 }
 
 function setSession(token: string | null): void {
   sessionToken = token;
-  forgetSetupToken();
+  forgetOrganizationLink();
   forgetLink();
+  firstModerator.hidden = true;
+  setupBox.hidden = token !== null;
+  if (token !== null) setupForm.reset();
   if (token === null) {
     sessionStorage.removeItem(TOKEN_KEY);
     fields.replaceChildren();
@@ -86,6 +95,7 @@ function show(status: ServerStatus): void {
 }
 
 function showModerators(accounts: ModeratorAccount[]): void {
+  firstModerator.hidden = accounts.length > 0;
   if (accounts.length === 0) {
     moderators.replaceChildren(textEl("p", "Nobody has an account as a moderator.", "muted"));
     return;
@@ -136,6 +146,7 @@ async function loadModerators(): Promise<boolean> {
   } catch (err) {
     if (sessionToken !== token) return false;
     const failure = reportFailure("load_moderator_accounts", err);
+    firstModerator.hidden = true;
     // An old list could show a sign-in as on that is off.
     moderators.replaceChildren(textEl("p", "It is unknown who has an account, because the list could not be loaded."));
     endedSession(err);
@@ -198,11 +209,15 @@ async function loadInvitations(): Promise<boolean> {
   }
 }
 
+function linkOf(invitation: NewInvitation): string {
+  return invitationLink(invitation.public_address ?? location.origin, invitation.secret);
+}
+
 // The link is shown once. The server has only a hash of its secret.
-async function makeInvitation(): Promise<void> {
+async function makeInvitation(organizationId: string): Promise<void> {
   const token = sessionToken;
   forgetLink();
-  const made = await invite(inviteOrganization.value, {
+  const made = await invite(organizationId, {
     ...invitationsPage,
     // An answer to the last session says nothing in this one.
     setStatus: (message, isError) => {
@@ -213,9 +228,12 @@ async function makeInvitation(): Promise<void> {
     },
   });
   if (made === null || sessionToken !== token) return;
-  invitedLink.textContent = invitationLink(made.public_address ?? location.origin, made.secret);
+  const link = linkOf(made);
+  invitedLink.textContent = link;
+  invitedOpen.href = link;
   byId<HTMLSpanElement>("invited-until").textContent = localTime(made.expires_at);
   invited.hidden = false;
+  invited.scrollIntoView({ block: "center" });
   inviteForm.reset();
   if (await loadInvitations()) setStatus("Made an invitation. Its link is below");
 }
@@ -243,10 +261,14 @@ async function signIn(): Promise<void> {
     setStatus("That is a signing key, not your password. It was not sent.", true);
     return;
   }
+  await signInAs(nameInput.value.trim(), typed);
+}
+
+async function signInAs(name: string, typed: string): Promise<void> {
   try {
     const { token } = await serverRequest<{ token: string }>(
       "/api/v1/operator/login",
-      { method: "POST", body: JSON.stringify({ name: nameInput.value.trim(), password: typed }) },
+      { method: "POST", body: JSON.stringify({ name, password: typed }) },
       null
     );
     setSession(token);
@@ -257,23 +279,47 @@ async function signIn(): Promise<void> {
   await load();
 }
 
-// The token is shown once and kept nowhere else.
+// Nobody is signed in yet, and the setup token stands in for a session.
+async function setUp(): Promise<void> {
+  const input = (field: string) => byId<HTMLInputElement>(`setup-${field}`);
+  const entered = {
+    token: input("token").value,
+    name: input("name").value,
+    password: input("password").value,
+    repeated: input("repeated").value,
+  };
+  const name = await createOperator(entered, {
+    request: (path, init) => serverRequest(path, init, null),
+    setStatus,
+  });
+  for (const field of ["token", "name", "password", "repeated"]) {
+    if (looksLikeVigilKey(input(field).value)) input(field).value = "";
+  }
+  if (name === null) return;
+  setupForm.reset();
+  setupBox.open = false;
+  // If signing in fails, the form for it is there with the name in it.
+  nameInput.value = name;
+  await signInAs(name, entered.password);
+}
+
+// The link is shown once and kept nowhere else.
 async function addOrganization(): Promise<void> {
   const token = sessionToken;
-  forgetSetupToken();
+  forgetOrganizationLink();
   try {
-    const { id, setup_token, expires_at } = await serverRequest<{ id: string; setup_token: string; expires_at: number }>(
+    const { id, invitation } = await serverRequest<{ id: string; invitation: NewInvitation }>(
       "/api/v1/operator/organizations",
       { method: "POST", body: JSON.stringify({ display_name: organizationName.value.trim() }) },
       token
     );
     if (sessionToken !== token) return;
-    setupToken.textContent = setup_token;
+    organizationLink.textContent = linkOf(invitation);
     byId<HTMLElement>("organization-id").textContent = id;
-    byId<HTMLSpanElement>("organization-expires").textContent = localTime(expires_at);
+    byId<HTMLSpanElement>("organization-expires").textContent = localTime(invitation.expires_at);
     created.hidden = false;
     organizationForm.reset();
-    setStatus("Added the organization. Its setup token is below");
+    if (await loadInvitations()) setStatus("Added the organization. The link for its first moderator is below");
   } catch (err) {
     if (sessionToken !== token) return;
     if (err instanceof HttpError && err.status === 401) setSession(null);
@@ -309,8 +355,24 @@ inviteForm.addEventListener("submit", (ev) => {
   ev.preventDefault();
   if (inviting) return;
   inviting = true;
-  void makeInvitation().finally(() => {
+  void makeInvitation(inviteOrganization.value).finally(() => {
     inviting = false;
+  });
+});
+byId<HTMLButtonElement>("first-invitation").addEventListener("click", () => {
+  if (inviting) return;
+  inviting = true;
+  void makeInvitation("").finally(() => {
+    inviting = false;
+  });
+});
+let settingUp = false;
+setupForm.addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  if (settingUp) return;
+  settingUp = true;
+  void setUp().finally(() => {
+    settingUp = false;
   });
 });
 let adding = false;
