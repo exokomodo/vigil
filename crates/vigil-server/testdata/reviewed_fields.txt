@@ -889,6 +889,8 @@ field HoldsResp.operator_note: &'static str
 field HostAnswer.host: &'a str
 field HyprlandWindow.address: Option<String>
 field HyprlandWindow.class: Option<String>
+field Identity.device_id: String
+field Identity.server_pk_b64: String
 field InterruptStep::Known.0: InterruptPrompt
 field InterruptStep::Unknown.0: String
 field IssueOfflineChallengeRequest.device_id: String
