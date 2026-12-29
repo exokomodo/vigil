@@ -7,6 +7,12 @@
 //! Android stamps its events with the wall clock, and moves all of them along when that is changed. So the place up to
 //! which events were counted is kept by the wall clock too, and moved with them. The time is reported by trusted
 //! time, so that a changed clock does not move it to another day.
+//!
+//! The report gives each second to the app that was opened last, so that the hours add up. Daily budgets count every app on
+//! the screen. Android [says](https://developer.android.com/guide/components/activities/activity-lifecycle) that a paused
+//! activity can still be seen, as beside another one or in a small window above it, and that it is stopped once it cannot.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +56,10 @@ const KEPT_MS: u64 = 3 * 86_400_000;
 /// For this long after a failed reading, daily budgets go by what was counted before. It is often a phone that has just
 /// started.
 const UNREADABLE_SECS: u64 = 60;
+
+/// Android stops all activities when the screen goes off, and has a new event for each that is seen again. So one of which
+/// it said nothing during this long with the screen off is gone, and its last event was lost.
+const DARK_SECS: u64 = 60;
 
 /// An event as Android gives it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -147,6 +157,9 @@ struct Activity {
     class: String,
     #[serde(default)]
     category: Option<i32>,
+    /// For how long the screen has been off since the last event of this activity.
+    #[serde(default)]
+    dark_secs: u64,
 }
 
 impl Activity {
@@ -161,6 +174,7 @@ impl From<&AndroidEvent> for Activity {
             package: event.package.clone(),
             class: event.class.clone(),
             category: event.category,
+            dark_secs: 0,
         }
     }
 }
@@ -325,19 +339,32 @@ impl AndroidUsage {
         self.days.day()
     }
 
-    /// The app that somebody can see, if `limit` covers it.
-    pub(crate) fn app_in_front(&self, limit: &AppLimit) -> Option<&str> {
-        let activity = self
-            .resumed
-            .as_ref()?
-            .last()
-            .filter(|_| self.power == Power::On)?;
-        let app = AppId::try_from(activity.package.clone()).ok()?;
-        let category = reported_category(&app, category_of(activity));
-        let name = activity.package.as_str();
-        limit
-            .applies_to(name, &[category.as_str()], AppNames::Whole)
-            .then_some(name)
+    /// The apps on the screen that `limit` covers.
+    pub(crate) fn visible_apps(&self, limit: &AppLimit) -> Vec<AppId> {
+        let mut apps = self.on_screen();
+        apps.retain(|app, category| {
+            limit.applies_to(app.as_str(), &[category.as_str()], AppNames::Whole)
+        });
+        apps.into_keys().collect()
+    }
+
+    /// The apps that somebody can see, with their categories: those with an activity that was opened and not yet stopped.
+    fn on_screen(&self) -> BTreeMap<AppId, AppCategory> {
+        if self.power != Power::On {
+            return BTreeMap::new();
+        }
+        let resumed = self.resumed.as_deref().unwrap_or_default();
+        let others = resumed.iter().chain(&self.paused);
+        others
+            .filter(|activity| activity.dark_secs < DARK_SECS)
+            // Whatever is reported counts for budgets too.
+            .chain(resumed.last())
+            .filter_map(|activity| {
+                let app = AppId::try_from(activity.package.clone()).ok()?;
+                let category = reported_category(&app, category_of(activity));
+                Some((app, category))
+            })
+            .collect()
     }
 
     fn lacks_access(&self) -> bool {
@@ -443,7 +470,15 @@ impl AndroidUsage {
                     None => self.close(event),
                 }
             }
-            SCREEN_INTERACTIVE => self.power = Power::On,
+            SCREEN_INTERACTIVE => {
+                self.power = Power::On;
+                // Too short to say anything. Android need not have stopped them.
+                for activity in self.activities() {
+                    if activity.dark_secs < DARK_SECS {
+                        activity.dark_secs = 0;
+                    }
+                }
+            }
             SCREEN_NON_INTERACTIVE => self.power = Power::ScreenOff,
             DEVICE_SHUTDOWN => {
                 self.lose_track();
@@ -451,6 +486,10 @@ impl AndroidUsage {
             }
             _ => {}
         }
+    }
+
+    fn activities(&mut self) -> impl Iterator<Item = &mut Activity> {
+        self.resumed.iter_mut().flatten().chain(&mut self.paused)
     }
 
     fn close(&mut self, event: &AndroidEvent) {
@@ -478,6 +517,17 @@ impl AndroidUsage {
         if secs == 0 {
             return;
         }
+        if self.power == Power::ScreenOff {
+            for activity in self.activities() {
+                activity.dark_secs = activity.dark_secs.saturating_add(u64::from(secs));
+            }
+        }
+        let on_screen = self.on_screen();
+        if !on_screen.is_empty() {
+            let from = until - u64::from(secs);
+            let spent = Spent::In(&on_screen);
+            self.days.add(from, until, spent, reading.counted_at());
+        }
         let offset = reading.utc_offset_min;
         let open = self.resumed.as_ref().map(|resumed| resumed.last());
         let app = open.flatten().map(|activity| {
@@ -490,9 +540,6 @@ impl AndroidUsage {
                 self.measured = true;
             }
             (false, true, Some(Ok((app, category)))) => {
-                let spent = Spent::In(&app, reported_category(&app, category));
-                let from = until - u64::from(secs);
-                self.days.add(from, until, spent, reading.counted_at());
                 self.usage.record_app(until, offset, secs, &app, category);
                 self.measured = true;
             }
@@ -857,6 +904,130 @@ mod tests {
         assert!(used(&phone).is_some(), "a new day");
     }
 
+    fn budget_of(apps: &[&str]) -> AppLimit {
+        serde_json::from_value(serde_json::json!({
+            "id": "some", "apps": apps, "daily_budget_minutes": 30,
+        }))
+        .expect("a limit")
+    }
+
+    fn used_of(phone: &Phone, apps: &[&str]) -> u64 {
+        let used = phone.usage.used_today(&budget_of(apps));
+        used.expect("it is known").foreground_secs_today
+    }
+
+    #[test]
+    fn every_app_on_the_screen_uses_its_budget_and_one_limit_counts_a_second_once() {
+        let mut phone = Phone::new();
+        phone.open("org.game");
+        phone.pass(5 * MIN);
+        phone.open("org.b");
+        phone.pass(10 * MIN);
+        phone.read();
+        phone.pass(5 * MIN);
+        phone.close("org.b");
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(used_of(&phone, &["org.game"]), 21 * MIN);
+        assert_eq!(used_of(&phone, &["org.b"]), 15 * MIN);
+        assert_eq!(used_of(&phone, &["org.b", "category:games"]), 21 * MIN);
+        assert_eq!(used_of(&phone, &["org.c"]), 0);
+        // The report still gives each second to one app.
+        let reported = [app("org.b", 15 * MIN), app("org.game", 6 * MIN)];
+        assert_eq!(phone.apps(), reported);
+    }
+
+    #[test]
+    fn a_paused_app_counts_until_it_is_stopped_and_never_while_the_screen_is_off() {
+        let mut phone = Phone::new();
+        phone.open("org.video");
+        phone.pass(MIN);
+        phone.event(ACTIVITY_PAUSED, "org.video", "Main");
+        phone.open("org.home");
+        phone.pass(10 * MIN);
+        phone.read();
+        assert_eq!(used_of(&phone, &["org.video"]), 11 * MIN);
+        assert_eq!(
+            phone.usage.visible_apps(&budget_of(&["org.video"])).len(),
+            1
+        );
+        // The screen goes off and on so quickly that Android stops nothing.
+        for _ in 0..3 {
+            phone.event(SCREEN_NON_INTERACTIVE, "android", "");
+            phone.pass(30);
+            phone.read();
+            assert_eq!(phone.usage.visible_apps(&budget_of(&["org.video"])), []);
+            phone.event(SCREEN_INTERACTIVE, "android", "");
+        }
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(used_of(&phone, &["org.video"]), 12 * MIN);
+        phone.event(ACTIVITY_STOPPED, "org.video", "Main");
+        phone.pass(5 * MIN);
+        phone.read();
+        assert_eq!(used_of(&phone, &["org.video"]), 12 * MIN);
+        let reported = [app("org.home", 16 * MIN), app("org.video", MIN)];
+        assert_eq!(phone.apps(), reported);
+    }
+
+    #[test]
+    fn an_app_whose_end_was_lost_stops_counting_once_the_screen_was_off() {
+        let mut phone = Phone::new();
+        phone.open("org.lost");
+        phone.event(ACTIVITY_PAUSED, "org.lost", "Main");
+        phone.open("org.beside");
+        phone.open("org.home");
+        phone.pass(MIN);
+        phone.event(SCREEN_NON_INTERACTIVE, "android", "");
+        phone.pass(8 * 60 * MIN);
+        phone.read();
+        // What is seen again has a new event, also one that comes before that of the screen.
+        phone.open("org.beside");
+        phone.open("org.home");
+        phone.event(SCREEN_INTERACTIVE, "android", "");
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(used_of(&phone, &["org.lost"]), MIN);
+        assert_eq!(used_of(&phone, &["org.beside"]), 2 * MIN);
+        assert_eq!(used_of(&phone, &["org.home"]), 2 * MIN);
+    }
+
+    #[test]
+    fn nothing_that_was_on_the_screen_counts_after_the_phone_was_off() {
+        for has_shutdown in [true, false] {
+            let mut phone = Phone::new();
+            phone.open("org.game");
+            phone.event(ACTIVITY_PAUSED, "org.game", "Main");
+            phone.open("org.beside");
+            phone.pass(MIN);
+            phone.read();
+            if has_shutdown {
+                phone.event(DEVICE_SHUTDOWN, "android", "");
+            }
+            phone.pass(20 * MIN);
+            phone.restart(20);
+            phone.pass(MIN);
+            phone.read();
+            let used = used_of(&phone, &["org.game", "org.beside"]);
+            assert_eq!(used, MIN, "{has_shutdown}");
+        }
+    }
+
+    #[test]
+    fn midnight_begins_a_new_day_for_apps_side_by_side_too() {
+        let mut phone = at_eleven();
+        phone.open("org.b");
+        phone.now.clock_confirmed = false;
+        phone.pass(55 * MIN);
+        phone.read();
+        assert_eq!(used_of(&phone, &["org.game", "org.b"]), 65 * MIN);
+        phone.now.clock_confirmed = true;
+        phone.read();
+        for apps in [&["org.game"][..], &["org.b"], &["org.game", "org.b"]] {
+            assert_eq!(used_of(&phone, apps), 5 * MIN);
+        }
+    }
+
     #[test]
     fn a_state_from_before_budgets_begins_to_count_now() {
         let mut phone = at_eleven();
@@ -876,6 +1047,7 @@ mod tests {
             package: package.to_owned(),
             class: String::new(),
             category: Some(4),
+            dark_secs: 0,
         };
         let home = activity("com.google.android.apps.nexuslauncher");
         assert_eq!(category_of(&home), AppCategory::System);

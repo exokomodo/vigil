@@ -1,6 +1,6 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
-// Tells the user that the daily time for the app in front is nearly used up, or that it is.
+// Tells the user that the daily time for an app on the screen is nearly used up, or that it is.
 
 package com.exokomodo.vigil
 

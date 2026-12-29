@@ -155,7 +155,7 @@ impl AppCategory {
 /// `firefox.exe`.
 ///
 /// Spaces, slashes and colons are not allowed, so it cannot hold a window title, a path or a URL.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct AppId(String);
 

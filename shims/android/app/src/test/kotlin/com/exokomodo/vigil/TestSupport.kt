@@ -229,7 +229,11 @@ internal class TestUsageSource(private val facts: TestFacts) : VigilUsageSource 
 
     fun open(name: String) = add(1, name)
 
-    fun close(name: String) = add(2, name)
+    /** Android pauses what is closed, and stops it once it cannot be seen. */
+    fun close(name: String) {
+        add(2, name)
+        add(23, name)
+    }
 
     private fun add(type: Int, name: String) {
         events += JSONObject().put("type", type).put("time_ms", wallMs()).put("package", name).put("class", "Main")

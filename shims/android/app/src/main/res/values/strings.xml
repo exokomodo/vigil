@@ -79,9 +79,9 @@
     <string name="ask_subject_other">Something that this app has no words for</string>
     <string name="ask_item">%1$s, for %2$s\nAsked: %3$s\n%4$s</string>
     <string name="budget_channel">Daily time limits</string>
-    <string name="budget_soon">Minutes left today for this app: %1$d</string>
+    <string name="budget_soon">Minutes left today for an app on the screen: %1$d</string>
     <string name="budget_soon_text">When they are used up, the app closes until tomorrow. Save your work before then.</string>
-    <string name="budget_used_up">Your time for this app is used up for today</string>
+    <string name="budget_used_up">The time for an app on the screen is used up for today</string>
     <string name="budget_used_up_text">The app is closed until tomorrow, unless your ally opens it.</string>
     <string name="budget_only_told">Vigil only tells you. This limit does not close the app.</string>
     <string name="answer_channel">Answers from your ally</string>
