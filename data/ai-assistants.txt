@@ -21,6 +21,10 @@ chat.openai.com
 copilot.com
 www.copilot.com
 copilot.microsoft.com
+# Copilot for work and school. Rules: https://learn.microsoft.com/en-us/legal/ai-code-of-conduct (read 2026-12-28).
+# Host: https://learn.microsoft.com/en-us/copilot/manage/manage-copilot-chat (read 2026-12-28). The same chat is also at
+# m365.cloud.microsoft, which is not here because Microsoft 365 is there too.
+copilot.cloud.microsoft
 # DeepSeek. Rules: https://cdn.deepseek.com/policies/en-US/deepseek-terms-of-use.html (read 2026-12-26)
 chat.deepseek.com
 # Duck.ai. Rules: https://duckduckgo.com/duckai/privacy-terms (read 2026-12-26). It is on duckduckgo.com too.

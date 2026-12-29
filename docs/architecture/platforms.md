@@ -996,6 +996,44 @@ Vigil does not stop these:
   register with which people exclude themselves from betting sites. Both work where Vigil cannot, so use them as well.
   [GambleAware](https://www.gambleaware.org/gambling-blocking-software) explains them for Great Britain.
 
+### What blocking AI tools covers
+
+There are three choices. All of them are lists of names, so they cannot tell what a tool is used for. The first is in every
+starter profile. The other two are in none.
+
+| Choice | Category and list | Closes |
+| --- | --- | --- |
+| AI companions and adult AI tools | `ai-companions`, [`data/ai-companions.txt`](../../data/ai-companions.txt) | AI partners, tools for explicit content, and assistants whose rules do not forbid it or could not be read. Grok is one of them, with `*.grok.com` and `*.x.ai` |
+| AI assistants such as ChatGPT | `ai-assistants`, [`data/ai-assistants.txt`](../../data/ai-assistants.txt) | The websites of assistants whose rules forbid explicit content |
+| AI coding tools and connections for programs | `ai-coding-tools`, [`data/ai-coding-tools.txt`](../../data/ai-coding-tools.txt) | What programs connect to: `*.api.openai.com`, `api.anthropic.com`, `*.githubcopilot.com` and `*.cursor.sh` |
+
+What each choice does to the known coding tools. This comes from the pages of the makers, read in December 2026. **Nobody has
+tried it with the tools.**
+
+| Tool | Stops working with | To keep it, allow by name | Do the websites stay blocked? |
+| --- | --- | --- | --- |
+| Grok Build | `ai-companions` | `cli-chat-proxy.grok.com` and `auth.x.ai` | Yes, by its documentation. Whether signing in needs one more name is unknown. Updates come from `x.ai` and stay blocked |
+| Claude Code | `ai-coding-tools` | `api.anthropic.com`. It also needs `platform.claude.com`, which is on none of the lists | Yes. With `ai-assistants`, signing in with a claude.ai account needs `claude.ai`. A short exception can cover that |
+| Codex with a ChatGPT account | `ai-assistants` | Nothing works. It needs `chatgpt.com`, which is the website too | **No.** Allowing it opens the website |
+| Codex with an API key | `ai-coding-tools` | `api.openai.com` | Yes |
+| Copilot in editors and on the command line | `ai-coding-tools` | `*.githubcopilot.com`. It also needs `api.github.com`, which is on none of the lists | Yes. The Copilot page on `github.com` stays open in any case |
+| Cursor | `ai-coding-tools` | `*.cursor.sh` | Yes, for the websites on the lists. `cursor.com` is on none of them and stays open |
+
+- **An allowed name is open for every program on the computer**, not only for the tool. Vigil sees the name of a site, and not
+  which program asks for it. A name in `domains.allow` goes before every denied category.
+- **`ai-coding-tools` stops more than coding tools.** Every other program or script that uses one of these services stops
+  working too. `vigilctl sign-policy` and the console therefore ask first whether the user needs one.
+- **Signing in to Cursor** may need `accounts.x.ai`, which its maker names for a time of transition, and
+  `accounts.spacexsi.com`, which is on none of the lists. With `ai-companions` the first is blocked. Whether signing in works
+  without it is unknown.
+- **Microsoft 365** has the chat of Copilot at `m365.cloud.microsoft` too. That name stays open, because the office programs
+  are there as well.
+- **Models that run on the computer** are not covered, and neither are the places to download them from, such as
+  `huggingface.co` and `registry.ollama.ai`. They hold much ordinary work.
+- **Which host makes the pictures** in Grok Build, Codex, Copilot and Cursor is unknown. No choice here turns off pictures
+  alone.
+- **Apps** are not closed. One whose servers are on a list may stop working, which nobody has measured.
+
 ### What blocking dating sites covers
 
 Denying `dating` blocks websites for dating, hook-ups, affairs and paid dates. Two lists make up the category. In

@@ -1,0 +1,30 @@
+# Hosts that AI coding tools and other programs connect to, for the category `ai-coding-tools`.
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# A host belongs here if programs use it to reach an AI service, and people do not open it to chat. The websites of the
+# same companies are in ai-assistants.txt and ai-companions.txt. Every program on the computer that uses one of these
+# services needs its host, not only the tool that the comment names.
+#
+# These do not belong here:
+#   - chatgpt.com, which is the website and also what Codex uses when it is signed in with a ChatGPT account. It is in
+#     ai-assistants.txt
+#   - the hosts of Grok Build, which end in grok.com and x.ai. They are in ai-companions.txt
+#   - hosts that also serve much other work, such as github.com and api.github.com
+#   - places to download models from, such as huggingface.co and registry.ollama.ai
+#
+# Only the pages of the makers were read. Nobody looked at what the tools really connect to. Read the pages again every
+# three months.
+#
+# One name per line. `*.example.com` stands for example.com and everything below it, and `example.com` for that name
+# only. `vigilctl fetch-lists` downloads this file from the main branch, so a change reaches people who fetch their lists
+# again.
+
+# OpenAI for programs, and Codex with an API key. Hosts: https://github.com/openai/openai-python (read 2026-12-28)
+*.api.openai.com
+# Anthropic for programs, and Claude Code. Hosts: https://code.claude.com/docs/en/network-config (read 2026-12-28)
+api.anthropic.com
+# GitHub Copilot in editors and on the command line. Hosts:
+# https://docs.github.com/en/copilot/reference/copilot-allowlist-reference (read 2026-12-28)
+*.githubcopilot.com
+# Cursor. Hosts: https://docs.grok.com/build/agents-window/enterprise/network-configuration (read 2026-12-28)
+*.cursor.sh

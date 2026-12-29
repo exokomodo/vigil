@@ -237,6 +237,23 @@ must_have = [
     "www.perplexity.ai",
 ]
 
+# Vigil's own short list of what coding tools and other programs connect to, data/ai-coding-tools.txt. If one of its
+# names is missing, a tool that the choice names would stay open, so all of them must be there.
+[[sources]]
+id = "vigil-ai-coding-tools"
+categories = ["ai-coding-tools"]
+url = "https://raw.githubusercontent.com/exokomodo/vigil/main/data/ai-coding-tools.txt"
+homepage = "https://github.com/exokomodo/vigil"
+licence = "CC0-1.0"
+covers_subdomains = false
+min_entries = 4
+must_have = [
+    "api.anthropic.com",
+    "api.githubcopilot.com",
+    "api.openai.com",
+    "api2.cursor.sh",
+]
+
 # Two lists for one category. The second is Vigil's own, data/dating.txt, with well-known names that the first lacks.
 [[sources]]
 id = "shadowwhisperer-dating"
