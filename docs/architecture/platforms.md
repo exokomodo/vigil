@@ -1266,7 +1266,8 @@ Enrolling again removes `release.json` and `solo-exit.json`.
 
 **DNS settings that a person made.** Vigil writes `/etc/resolv.conf` and no other DNS setting. NetworkManager,
 `systemd-resolved`, `systemd-networkd`, `ifupdown` and `ifcfg` files can name `127.0.0.1` only because somebody set that by
-hand, so nobody knows what was there before.
+hand, so nobody knows what was there before. The same goes for the settings of `dhclient`, `dhcpcd`, `resolvconf`,
+`openresolv` and `netconfig`.
 `dns_leftovers.rs` looks for it after the end of Vigil, never on an enrolled device, and changes nothing. It gives the command
 that undoes it. A file that cannot be read is `not_checked`, and then the restoration does not count as complete.
 Connection files can hold passwords, so only the UUID, the name and the DNS lines are used. The name is shown on the
@@ -1286,11 +1287,20 @@ containers with a DHCP and DNS server of their own:
 | `ifupdown` with `resolvconf`, `openresolv` or `systemd-resolved` | Debian 13 | No names. An edit counts after `ifdown` and `ifup` |
 | `ifcfg` files, read by NetworkManager | AlmaLinux 8 and 9 | No names. The `nmcli` commands rewrite the file |
 | `ifcfg` files, read by the older `network-scripts` | AlmaLinux 8 | No names, except with DHCP and `PEERDNS=no`, where nothing is written. An edit counts after `ifdown` and `ifup` |
+| `dhclient.conf` | Debian 13 | No names with `supersede`. With `prepend` or `append` the server of the network is asked too. An edit counts after `ifdown` and `ifup` |
+| `dhcpcd.conf` | Debian 13 | No names. An edit counts after `dhcpcd -n` |
+| `head`, `base` or `tail` of `resolvconf` | Debian 13 | With DHCP the server of the network is asked too. An edit counts after `resolvconf -u` |
+| `resolvconf.conf` of `openresolv` | Debian 13 | No names, except with `append_nameservers`. An edit counts after `resolvconf -u` |
+| `netconfig` | openSUSE Leap 15.6, with a fixed address and no service manager | No names. An edit counts after `netconfig update -f` |
 
 From the documentation only: `systemd-networkd` without `systemd-resolved` uses `DNS=` for nothing.
-**Not looked at:** `dhclient.conf`, `dhcpcd.conf`, the `head`, `base` and `tail` files of `resolvconf`,
-`resolvconf.conf` of `openresolv`, and `netconfig` of openSUSE. The first two and `resolvconf.conf` were tried and can also
-leave a computer without names.
+
+The last five are read by `dns_leftovers/hand_written.rs`, only at fixed paths and only as far as the manual of each program
+describes the format. Some things are not understood and make the file `not_checked`: a name in place of an address in
+`dhclient.conf`, and anything but plain assignments in `resolvconf.conf` and the settings of `netconfig`, because a shell
+runs these two. So does a link that leaves its directory, other than to `/dev/null`.
+**Not looked at:** a file that a DHCP client is given with an option, or for one interface only, such as
+`dhclient-eth0.conf`, and the scripts that `dhclient` and `dhcpcd` run.
 
 **Health.** What the daemon measures for each heartbeat is listed in [protocol.md](./protocol.md#health-flags).
 

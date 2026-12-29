@@ -1,10 +1,12 @@
 //! Finds settings of `NetworkManager`, `systemd-resolved`, `systemd-networkd` and `ifupdown`, and `ifcfg` files, that still
-//! send lookups to Vigil after it has ended.
+//! send lookups to Vigil after it has ended. [`hand_written`] does that for DHCP clients and for what writes `resolv.conf`.
 //!
 //! Vigil never writes these. A person did, so they are named with the command that undoes them, and never changed.
 //!
 //! **A connection file can hold passwords, and its name is often that of a Wi-Fi network.** So only the lines about DNS
 //! are looked at, no other address is kept, and the name of a connection goes nowhere but [`Step::only_for_root`].
+
+mod hand_written;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -94,6 +96,7 @@ pub(crate) fn find(root: &Path) -> Vec<Step> {
     }
     steps.extend(networks(root));
     steps.extend(interfaces(root));
+    steps.extend(hand_written::find(root));
     steps
 }
 
