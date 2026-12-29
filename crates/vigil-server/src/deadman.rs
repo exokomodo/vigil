@@ -23,6 +23,7 @@ use crate::held_passcodes::send_reminders;
 use crate::holds::tell_about_holds;
 use crate::moderator_password::announce_sign_in_changes;
 use crate::notify::{AlertDetails, AlertMessage, SEVERAL_DEVICES, SetUpAgainNote, StillMissing};
+use crate::record_deletion::carry_out;
 use crate::solo_exit::tell_what_is_due;
 use crate::time_use::send_weekly_digests;
 
@@ -352,7 +353,7 @@ pub(crate) fn sweep_overdue_after_secs(interval: Duration) -> u64 {
 }
 
 /// Spawn a periodic background tokio task executing [`sweep_deadman_switch`] every `interval`. It also
-/// updates the gap ledger, sends the counts of repeated alerts with [`send_summaries`], sends undelivered alerts again with [`send_again`], sends the weekly digests of [`send_weekly_digests`], cross-checks signals with [`cross_check::sweep`], tells about holds with [`tell_about_holds`] and about exits with [`tell_what_is_due`], deletes what ended with [`delete_on_schedule`], looks at the backups with [`backups::watch`], sends the reminders of [`send_reminders`] and the alerts of [`announce_sign_in_changes`], stores those of key check-ups with [`Database::queue_key_check_reminders`](crate::db::Database::queue_key_check_reminders), records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
+/// updates the gap ledger, sends the counts of repeated alerts with [`send_summaries`], sends undelivered alerts again with [`send_again`], sends the weekly digests of [`send_weekly_digests`], cross-checks signals with [`cross_check::sweep`], tells about holds with [`tell_about_holds`] and about exits with [`tell_what_is_due`], carries out deletions of records with [`carry_out`], deletes what ended with [`delete_on_schedule`], looks at the backups with [`backups::watch`], sends the reminders of [`send_reminders`] and the alerts of [`announce_sign_in_changes`], stores those of key check-ups with [`Database::queue_key_check_reminders`](crate::db::Database::queue_key_check_reminders), records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
 /// head of the log when [`Database::sign_log_checkpoint_if_due`](crate::db::Database::sign_log_checkpoint_if_due)
 /// says it is time to.
 ///
@@ -437,7 +438,11 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
             if let Err(err) = tell_what_is_due(&state).await {
                 tracing::error!(error = %err, "notices about leaving alone failed");
             }
-            state.metrics.record_deletions(delete_on_schedule(&state));
+            // While it is not recorded how long the server was off, nobody knows whether a deletion is due.
+            let is_carried_out = ledger.is_ok() && carry_out(&state).await;
+            state
+                .metrics
+                .record_deletions(delete_on_schedule(&state) && is_carried_out);
             // Last, because a drive that does not answer takes a few seconds.
             if let Err(err) = backups::watch(&state).await {
                 tracing::error!(error = %err, "the state of the backups could not be stored");

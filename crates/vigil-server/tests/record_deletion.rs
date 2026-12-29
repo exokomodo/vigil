@@ -371,7 +371,7 @@ fn a_hold_and_the_30_days_after_it_stop_a_deletion() {
 
 #[test]
 fn an_ally_cannot_tell_a_hidden_hold_from_any_other_reason() {
-    let seen = |prepare: &dyn Fn(&Server)| {
+    let seen = |prepare: &dyn Fn(&Server), meanwhile: &dyn Fn(&Server)| {
         let server = server();
         server.release(SAM);
         prepare(&server);
@@ -379,27 +379,62 @@ fn an_ally_cannot_tell_a_hidden_hold_from_any_other_reason() {
         let asked = ask(&server.db, SAM, RemovalStarter::Person, ASKED).expect("ask");
         assert_eq!(asked.state, "waiting");
         let after_ask = server.seen_by_ally();
+        meanwhile(&server);
         let early = server.settle(DUE - 1);
-        let waiting = server.state();
-        let report = server.settle(DUE);
+        let last = server.settle(DUE);
         assert!(server.sam_exists());
+        assert_eq!(early.stopped + last.stopped, 1);
+        assert_eq!(server.state(), "stopped");
+        let hidden = "action = 'HIDDEN_RECORD_DELETION_ENDED'";
+        assert_eq!(server.count("audit_log", hidden), 1);
         (
             (hold_entries, after_ask, server.seen_by_ally()),
-            (early, waiting, report, server.state()),
+            early.stopped,
         )
     };
+    let nothing = |_: &Server| {};
     // Something that is no secret, and that stops it only when the time has come.
-    let open = seen(&|server| {
+    let (open, early) = seen(&nothing, &|server| {
         server.run(&format!(
-            "CREATE TRIGGER later AFTER INSERT ON record_deletions BEGIN
-                 UPDATE devices SET unenrolled_at = NULL WHERE user_id = '{SAM}';
-             END"
+            "UPDATE devices SET unenrolled_at = NULL WHERE user_id = '{SAM}'"
         ));
     });
-    assert_eq!(open.1.3, "stopped");
+    assert_eq!(early, 0);
     for by_person in [true, false] {
-        assert_eq!(seen(&|server| hidden_hold(server, by_person, T0)), open);
+        // The end is before the date. Always on the date would tell it from a deletion that somebody cancelled.
+        for set_before in [true, false] {
+            let hold = |server: &Server| hidden_hold(server, by_person, T0);
+            let (hidden, early) = if set_before {
+                seen(&hold, &nothing)
+            } else {
+                seen(&nothing, &hold)
+            };
+            assert_eq!(early, 1);
+            assert_eq!(hidden, open);
+        }
     }
+}
+
+/// Otherwise the time would show an ally that nobody cancelled it.
+#[test]
+fn a_hidden_hold_ends_each_deletion_at_another_time() {
+    let mut ends = Vec::new();
+    for _ in 0..6 {
+        let server = server();
+        server.release(SAM);
+        hidden_hold(&server, false, T0);
+        ask(&server.db, SAM, RemovalStarter::Person, ASKED).expect("ask");
+        let lists = server.lists(ASKED);
+        let hour = (1..=WAIT_SECS / 3_600).find(|hour| {
+            let now = ASKED + hour * 3_600;
+            let report = settle(&server.db, &server.keypair, &lists, now).expect("settle");
+            report.stopped == 1
+        });
+        ends.push(hour.expect("an end before the date"));
+    }
+    ends.sort_unstable();
+    ends.dedup();
+    assert!(ends.len() > 1);
 }
 
 #[test]
@@ -962,6 +997,6 @@ fn a_failure_part_way_deletes_nothing() {
             .db
             .settle_record_deletion(&deletion.id, &server.keypair, DUE)
             .expect("settle"),
-        Settled::Deleted
+        Settled::Deleted(None)
     );
 }

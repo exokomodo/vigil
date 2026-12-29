@@ -956,6 +956,27 @@ sudo cp /var/backups/vigil-server/vigil-<date>.db /var/backups/vigil-server-kept
 
 If you ever restore a backup from before the hold, set the hold again before you start the server.
 
+### Delete a person's record
+
+**No lawyer has checked this part of Vigil yet.** Until one has, only the household that develops Vigil should use it
+([#690](https://github.com/exokomodo/vigil/issues/690)). A law can require that you keep something, or that you delete it.
+
+A person does this on their own page, under **Delete Your Record**. Use the command only for somebody who cannot, and ask them for it in writing. Allies cannot do it.
+
+```sh
+sudo -u vigil-server vigil-server delete-record --db /var/lib/vigil-server/vigil.db --user usr_... --no-court-case
+```
+
+- **Is there a court case or an investigation, or do you expect one? Then do not run it.** [Set a hold](#keep-everything-for-a-court-case) and ask a
+  lawyer. `--no-court-case` is your statement that there is none.
+- It refuses while a device of the person is not released, a code to set up a device is open, a request waits for signatures, or a hold is on or ended less than
+  30 days ago. **It names a hold that nobody else may know of, so do not pass on what it says.**
+- All allies of the person who have alerts switched on get a message, the others see it when they sign in, and the person gets an email if the server has a mail account and their address. The running server does that, and it deletes after 14 days in
+  which it was running. A server that is off tells nobody and deletes nothing.
+- `cancel-deletion --user usr_...` cancels it until then, also if the person asked for it. Everybody is told that it was called off, and not by whom.
+- **Your backups still have the record.** The script above deletes them after 30 days. Delete by hand the copies that you made yourself, unless a law says that you have to
+  keep them. After you [restore an older one](#restore-for-real), the server deletes the record again, if it has [the list of deletions](./architecture/server.md#the-list-for-backups).
+
 ## 6. Practise a restore
 
 Do this once after installing, then twice a year. It does not disturb the running server. **An untested backup is a

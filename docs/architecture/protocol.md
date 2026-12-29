@@ -1395,7 +1395,7 @@ What the chain proves is in [trust-and-keys.md](./trust-and-keys.md#what-the-log
 
 ### Lists of removed entries
 
-[Deleting a record](./server.md#deleting-a-record) removes entries, and nothing starts that yet (#654). This is its format, and
+[Deleting a record](./server.md#deleting-a-record) removes entries. This is its format, and
 `vigilctl verify-log` accepts no other. `crates/vigil-core/src/log_removals.rs` holds it.
 
 - **The place of a removed entry stays**: its number, `prev_hash` and `entry_hash`, in the table

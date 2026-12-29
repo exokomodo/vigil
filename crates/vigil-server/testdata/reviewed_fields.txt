@@ -112,6 +112,9 @@ column deleted_records.started_by TEXT clear
 column deleted_records.user_id TEXT clear
 column deletion_list.id INTEGER clear
 column deletion_list.started_at INTEGER clear
+column deletion_notices.deleted_at INTEGER clear
+column deletion_notices.id INTEGER clear
+column deletion_notices.moderator_id TEXT clear
 column device_contacts.device_id TEXT clear
 column device_contacts.first_at INTEGER clear
 column device_moderator_pins.device_id TEXT clear
@@ -354,6 +357,10 @@ column quorum_requests.required_approvals INTEGER clear
 column quorum_requests.resolved_at INTEGER clear
 column quorum_requests.status TEXT clear
 column quorum_requests.user_id TEXT clear
+column record_deletion_told.deletion_id TEXT clear
+column record_deletion_told.told_at INTEGER clear
+column record_deletion_told.user_id TEXT clear
+column record_deletion_told.what TEXT clear
 column record_deletions.asked_at INTEGER clear
 column record_deletions.due_at INTEGER clear
 column record_deletions.ended_at INTEGER clear
@@ -575,6 +582,7 @@ field AppSurfaceContext.app_category: Option<String>
 field AppSurfaceContext.app_id: String
 field AppSurfaceContext.domain_if_known: Option<String>
 field AppsConfig.deny: Vec<String>
+field AskReq.confirm: String
 field AskedAt.id: String
 field AskedFor::App.name: String
 field AskedFor::Site.address: String
@@ -715,6 +723,7 @@ field DashboardResp.moderator_id: String
 field DayCounters.apps: BTreeMap<String, AppDay>
 field DayCounters.reported: BTreeSet<String>
 field DayCounters.websites: BTreeMap<String, BTreeMap<AppCategory, u64>>
+field DeletedRecordsResp.deleted_at: Vec<u64>
 field DeniedApps.apps: BTreeMap<String, OfApp>
 field DeniedApps.ran_on: Option<(AppId, Process)>
 field DeviceApps.device_id: String
@@ -1423,6 +1432,9 @@ field UserAccessRequestReq.app: Option<String>
 field UserAccessRequestReq.device_id: String
 field UserAccessRequestReq.domain: Option<String>
 field UserAccessRequestReq.user_reason: String
+field UserDeletionResp.deletion_id: Option<String>
+field UserDeletionResp.lawyer_note: &'static str
+field UserDeletionResp.note: &'static str
 field UserLoginCodeResp.login_code: String
 field UserLoginCodeResp.user_id: String
 field UserLoginReq.login_code: String

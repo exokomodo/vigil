@@ -50,6 +50,8 @@ pub mod rate_limit;
 mod readiness;
 pub mod record_copy;
 pub mod record_deletion;
+pub mod record_deletion_alerts;
+pub mod record_deletion_routes;
 pub mod refusals;
 pub mod release;
 mod renewals;

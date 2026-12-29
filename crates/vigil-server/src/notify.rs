@@ -33,6 +33,7 @@ use crate::destination::{
     CONNECT_TIMEOUT, Destination, DestinationError, DestinationPolicy, HttpEndpoint,
 };
 use crate::email_alerts::{MailAccount, SERVER_EMAIL, read_config};
+use crate::record_deletion_alerts::{DELETION_KINDS, DeletionAlert};
 use crate::solo_exit_alerts::{EXIT_KINDS, ExitAlert};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -143,6 +144,12 @@ pub enum NoticeKind {
     SoloExitWithoutServer,
     /// A device reported a finished exit that the server does not accept.
     SoloExitRefused,
+    /// Somebody asked for the deletion of a person's record.
+    RecordDeletionStarted,
+    /// A deletion was cancelled or stopped. It never says which.
+    RecordDeletionCalledOff,
+    /// A record is gone.
+    RecordDeleted,
 }
 
 impl NoticeKind {
@@ -209,11 +216,20 @@ impl NoticeKind {
             Self::SoloExitRefused => {
                 "A device says that somebody left Vigil, but the server does not accept it"
             }
+            Self::RecordDeletionStarted => "Somebody asked to delete a record",
+            Self::RecordDeletionCalledOff => "The deletion of a record was called off",
+            Self::RecordDeleted => "A record was deleted",
         }
     }
 }
 
 impl AlertKind {
+    /// Whether every channel that is switched on gets it, also one that is set to serious alerts only: what is about
+    /// leaving alone, and what is about the deletion of a record.
+    pub(crate) fn goes_to_every_channel(self) -> bool {
+        EXIT_KINDS.contains(&self) || DELETION_KINDS.contains(&self)
+    }
+
     /// Canonical uppercase identifier, the same as the serialized form.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -256,6 +272,9 @@ impl AlertKind {
             Self::Notice(NoticeKind::SoloExitFinished) => "SOLO_EXIT_FINISHED",
             Self::Notice(NoticeKind::SoloExitWithoutServer) => "SOLO_EXIT_WITHOUT_SERVER",
             Self::Notice(NoticeKind::SoloExitRefused) => "SOLO_EXIT_REFUSED",
+            Self::Notice(NoticeKind::RecordDeletionStarted) => "RECORD_DELETION_STARTED",
+            Self::Notice(NoticeKind::RecordDeletionCalledOff) => "RECORD_DELETION_CALLED_OFF",
+            Self::Notice(NoticeKind::RecordDeleted) => "RECORD_DELETED",
             Self::Notice(NoticeKind::ModeratorSignInChanged) => "MODERATOR_SIGN_IN_CHANGED",
         }
     }
@@ -507,6 +526,8 @@ pub enum AlertDetails {
     HoldEnded,
     /// Something about a person who leaves alone.
     SoloExit(ExitAlert),
+    /// Something about the deletion of a record.
+    RecordDeletion(DeletionAlert),
     /// The weekly time-use digest. It is the one alert with more text than the sign-in line.
     WeeklyTimeUse {
         /// First day of the week, `YYYY-MM-DD`.
@@ -807,6 +828,7 @@ impl AlertDetails {
                 serde_json::json!({ "reported_late": true, "found_at": found_at })
             }
             Self::SoloExit(exit) => exit.metadata(),
+            Self::RecordDeletion(alert) => alert.metadata(),
             Self::Late { .. }
             | Self::LateMissing(_)
             | Self::ModeratorSignIn { .. }
@@ -931,6 +953,8 @@ impl AlertDetails {
             Self::HoldOn { .. } | Self::HoldEndsSoon { .. } | Self::HoldEnded => {
                 format!("{} {SIGN_IN}", self.hold_text())
             }
+            // A former ally finds nothing more in the console.
+            Self::RecordDeletion(alert @ DeletionAlert::Deleted { .. }) => alert.text(),
             _ => match self.text_before_sign_in() {
                 Some(text) => format!("{text}\n{SIGN_IN}"),
                 None => self.general_body().unwrap_or(SIGN_IN).to_owned(),
@@ -1007,6 +1031,7 @@ impl AlertDetails {
                 "The device reported this late: by its clock, this was found {} before the report arrived.",
                 time_between(*found_at, *received_at)
             )),
+            Self::RecordDeletion(alert) => Some(alert.text()),
             _ => None,
         }
     }
@@ -2292,7 +2317,7 @@ impl AlertDispatcher {
     }
 
     /// Dispatch `alert` to every registered notifier whose `min_severity <= alert.severity`, all at the
-    /// same time. What is about leaving alone goes to every one. Delivery errors are logged and returned.
+    /// same time. Some [kinds](AlertKind::goes_to_every_channel) go to every one. Delivery errors are logged and returned.
     #[allow(clippy::missing_panics_doc)]
     pub async fn dispatch(&self, alert: &AlertMessage) -> Vec<(String, String)> {
         let targets: Vec<Arc<dyn Notifier>> = {
@@ -2300,7 +2325,7 @@ impl AlertDispatcher {
             guard
                 .iter()
                 .filter(|(min_sev, _)| {
-                    alert.severity >= *min_sev || EXIT_KINDS.contains(&alert.kind)
+                    alert.severity >= *min_sev || alert.kind.goes_to_every_channel()
                 })
                 .map(|(_, n)| Arc::clone(n))
                 .collect()

@@ -837,7 +837,7 @@ fn a_deletion_that_the_server_carried_out_is_accepted_and_hides_no_other_removal
         .db
         .settle_record_deletion(&deletion.id, &server.keypair, deletion.due_at)
         .expect("settle");
-    assert_eq!(done, Settled::Deleted);
+    assert_eq!(done, Settled::Deleted(None));
     let late = server
         .db
         .latest_log_checkpoint()

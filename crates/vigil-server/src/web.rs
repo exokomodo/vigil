@@ -37,6 +37,7 @@ const PASSCODE_JS: &str = include_str!("../../../web/dist/passcode.js");
 const STATUS_JS: &str = include_str!("../../../web/dist/status.js");
 const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
 const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.js");
+const DELETE_RECORD_JS: &str = include_str!("../../../web/dist/delete-record.js");
 const HOLDS_JS: &str = include_str!("../../../web/dist/holds.js");
 const FAILURE_MESSAGES_JS: &str = include_str!("../../../web/dist/failure-messages.js");
 const CLOSE_SETUP_JS: &str = include_str!("../../../web/dist/close-setup.js");
@@ -179,6 +180,11 @@ pub async fn passcode_js() -> Response {
 /// Serve the module that guides a moderator through holding a passcode.
 pub async fn held_passcodes_js() -> Response {
     script(HELD_PASSCODES_JS)
+}
+
+/// Serve the module with which a person has their record deleted.
+pub async fn delete_record_js() -> Response {
+    script(DELETE_RECORD_JS)
 }
 
 /// Serve the module that shows, sets and ends holds on the deletion of a record.

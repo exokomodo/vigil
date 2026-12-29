@@ -692,6 +692,7 @@ fn reading_calls() -> Vec<Call> {
         format!("mod/users/{SAM}/held-passcodes"),
         format!("mod/users/{SAM}/holds"),
         format!("mod/users/{SAM}/solo-exits"),
+        format!("mod/users/{SAM}/deletion"),
         format!("mod/users/{SAM}/key-checks"),
         format!("mod/users/{SAM}/block-suggestions"),
         format!("mod/users/{SAM}/policy-changes"),
@@ -720,6 +721,7 @@ fn remaining_calls() -> Vec<Call> {
         "audit",
         "key-checks",
         "last-backup",
+        "deleted-records",
         "organization",
         "readiness",
         "alerts/channels",
@@ -943,6 +945,8 @@ async fn every_route_that_shows_a_record_records_the_view() {
         "/api/v1/mod/last-backup",
         // The ID and name of the caller's own organization.
         "/api/v1/mod/organization",
+        // Dates only. The records are gone, and nobody knows whose they were.
+        "/api/v1/mod/deleted-records",
     ];
     let reads = reading_calls().into_iter().chain(remaining_calls());
     for call in reads.filter(|c| c.method == Method::GET) {

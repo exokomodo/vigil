@@ -13,7 +13,7 @@ people who help them ("allies"). Take your time. Ask about whatever is not clear
 - Your allies see when your devices were silent, how much time you spent in which kind of app, and what you write in Vigil.
 - **Whoever runs the server can read nearly all of that too.** It is not locked away from them today.
 - **You cannot end it alone today.** Two people have to sign before a device is let go.
-- **Vigil has no button that deletes your data today.** Most records have no end date.
+- **Most records have no end date.** You can have all of it deleted, but only after two people let every device go, and after 14 more days.
 - Vigil does not catch everything, and it is not a treatment.
 
 If one of these is not right for you, do not join.
@@ -135,8 +135,9 @@ of it. They may ask why. They may not make you wait for a better reason. Vigil c
 - **Letting a device go deletes nothing on the server.**
 - **You can save a copy of your record** from your page at any time. It says what it leaves out. Your allies can see in the log that you made one.
 - **An ally can write private notes about you.** You cannot read them, but the copy says how many there are and by whom.
-- **Vigil has no way to delete one person's data.** Ask whoever runs the server what they can do:
-  [who to ask, and how].
+- **You can have your whole record deleted** on your page, once every device is let go. [A lawyer has to look at this before anybody uses it.] It takes 14 days. All your allies can see it at once, those who have alerts switched on get a message,
+  and you can cancel it until then. Then nobody can get it back. A hold stops it. If you cannot sign in, ask whoever runs the server: [who to ask, and how].
+- **Your allies make your sign-in codes**, so one of them could ask for the deletion in your name. That is why all of them can see it, and why it takes 14 days.
 
 The [privacy policy](./privacy-policy.md) of the server has the details.
 

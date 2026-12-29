@@ -110,10 +110,13 @@ A lawyer has to write this part.]
 - **Get a copy.** Your page makes one at the push of a button: a page to read and a file for programs. It says what it leaves out
   and why, such as passwords, the addresses of your allies and the text of their private notes. If you cannot sign in, ask an ally for a code.
 - **Correct it.** An ally can change the name of a device. Vigil has no way to change your name or a text that was sent.
-- **Delete it.** **Vigil has no way to delete one person's record.** [What whoever runs the server does instead when somebody asks, and within how many days.]
+- **Delete it.** [A lawyer has to look at this before anybody uses it.] You can have your whole record deleted on your page, once all your devices are let go. It takes 14 days, all
+  your allies can see it, those who have alerts switched on get a message, and you can cancel it until then. A hold stops it, and nobody may be able to tell you why. If you cannot sign in, whoever runs the server can do it
+  for you. [Who to ask, and within how many days.]
+  What stays: that a record was deleted, with the date and random numbers, the date for each ally who had access, messages that were sent, and files that somebody saved.
 - **Stop it.** [Letting a device go](./consent.md#how-to-stop) takes two people. It ends new reports and deletes nothing.
 
-Vigil deletes only three things of your record by itself: the time in apps and the regular reports after [90] days each, and
+Vigil deletes only three things of your record without being asked: the time in apps and the regular reports after [90] days each, and
 sign-ins and codes 30 days after they ended. A [hold](#what-is-stored-about-you) stops that.
 
 [Where to complain if you do not agree with an answer.]

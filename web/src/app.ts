@@ -16,6 +16,7 @@ import { type CrossCheckFinding, evidenceLines, findingText, unavailableText } f
 import { type RunningApproval, runningApprovalsHtml } from "./grant-pickup.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { setupModeratorHolds, setupOwnHolds } from "./holds.js";
+import { forgetDeletion, setupDeleteRecord, setupModeratorDeletions } from "./delete-record.js";
 import { type KeyHolders, holdersHtml, setupKeyChecks } from "./key-checks.js";
 import { type LastBackup, lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
@@ -460,6 +461,12 @@ const recordCopy = setupRecordCopy({ request: userFetch, setStatus: setUserStatu
 const excludedSites = setupExcludedSites("user", { request: userFetch });
 const modExcludedSites = setupExcludedSites("mod", { request: apiFetch });
 const modHolds = setupModeratorHolds(answerConsole);
+const modDeletions = setupModeratorDeletions(apiFetch);
+const deleteRecord = setupDeleteRecord({
+  request: userFetch,
+  requestSignedOut: (path, init) => apiFetch(path, init, null),
+  setStatus: setUserStatus,
+});
 const ownTrends = setupTrends({ request: userFetch, setStatus: setUserStatus });
 const ownHolds = setupOwnHolds({ request: userFetch, setStatus: setUserStatus, confirm: answerConsole.confirm });
 const siteForm = setupSiteForm({ request: apiFetch, setStatus });
@@ -585,6 +592,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     void moderators.show(data.moderator_id, users);
     readiness.show(deviceLabels(data.devices), { devices: data.devices, running: data.running_pauses });
     void alertChannels.show(data.moderator_id);
+    void modDeletions.showFormer();
     void loadLastBackup();
     void organization.show();
     void keyChecks.show().then(pauseDevice.setKeyId);
@@ -679,6 +687,7 @@ function renderModeratorUnavailable(): void {
   modReviews.showUnavailable();
   modExcludedSites.showUnavailable();
   modHolds.showUnavailable();
+  modDeletions.showUnavailable();
   renderKeyHolders("mod", undefined, KEY_HOLDERS_UNKNOWN);
   renderTimeUse("mod", undefined, "The week of time use is unknown, because the console could not load.");
   byId<HTMLTableSectionElement>("devices-tbody").innerHTML = mutedRow(
@@ -748,6 +757,7 @@ function populateModeratorUsers(
     modReviews.showUnavailable();
     modExcludedSites.showUnavailable();
     modHolds.showUnavailable();
+    modDeletions.showUnavailable();
     return;
   }
   if (users.length === 0) {
@@ -760,6 +770,7 @@ function populateModeratorUsers(
     void modReviews.show("", false);
     modExcludedSites.showUnavailable(SELECT_FOR_SITES, SELECT_FOR_REPORTS);
     modHolds.selectFirst();
+    modDeletions.selectFirst();
     return;
   }
   select.innerHTML = users
@@ -784,6 +795,7 @@ function populateModeratorUsers(
   void modRuleChanges.show(selectedId, deviceLabels(moderatorDevices));
   void modReviews.show(selectedId, selectedUser !== undefined && canModeratorAct(selectedUser.role));
   void modExcludedSites.show(selectedId, deviceLabels(moderatorDevices));
+  void modDeletions.show(selectedId);
   void modHolds.show(selectedId, selectedUser !== undefined && canModeratorAct(selectedUser.role));
 }
 
@@ -1448,6 +1460,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
   recordCopy.show(summary.user_id);
   void excludedSites.show(summary.user_id, label);
   void ownHolds.show(summary.user_id);
+  void deleteRecord.show(summary.user_id);
   void ownTrends.show(summary.user_id, label);
   void ownSuggestions.show(summary.user_id);
   renderModeratorViews(summary.moderator_views);
@@ -1511,6 +1524,7 @@ function renderUserUnavailable(): void {
   recordCopy.showUnavailable();
   excludedSites.showUnavailable();
   ownHolds.showUnavailable();
+  void deleteRecord.showUnavailable();
   ownTrends.showUnavailable();
   ownSuggestions.showUnavailable();
   renderModeratorViews(undefined);
@@ -1563,6 +1577,7 @@ async function handleLogout(view: View, everywhere: boolean): Promise<void> {
       : "This session had already ended";
   }
   localStorage.removeItem(view === "mod" ? "vigil_mod_token" : "vigil_user_token");
+  if (view === "user") forgetDeletion();
   sessionStorage.setItem(SIGNED_OUT_NOTICES[view], notice);
   window.location.replace(`/?tab=${view}`);
 }
@@ -1651,6 +1666,8 @@ async function restoreUserView(requestedUser: string | null): Promise<void> {
   }
   const token = userToken;
   if (token === null) {
+    // This browser may still know of a deletion that has been carried out since.
+    void deleteRecord.showUnavailable();
     if (requestedUser) await handleUserSummary();
     return;
   }
@@ -1881,6 +1898,7 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(ownTrends.form, ownTrends.submit);
   onSubmit(ownHolds.setForm, ownHolds.set);
   onSubmit(ownHolds.openForm, ownHolds.open);
+  onSubmit(deleteRecord.form, deleteRecord.confirm);
   onSubmit(byId<HTMLFormElement>("mod-checkin-form"), handleModCheckIn);
   onSubmit(byId<HTMLFormElement>("user-checkin-form"), handleUserCheckIn);
   byId<HTMLSelectElement>("mod-checkin-user").addEventListener("change", (e) => {
@@ -1893,6 +1911,7 @@ window.addEventListener("DOMContentLoaded", () => {
     void modRuleChanges.show(target.value, deviceLabels(moderatorDevices));
     void modReviews.show(target.value, selected !== undefined && canModeratorAct(selected.role));
     void modExcludedSites.show(target.value, deviceLabels(moderatorDevices));
+    void modDeletions.show(target.value);
     void modHolds.show(target.value, selected !== undefined && canModeratorAct(selected.role));
   });
   byId<HTMLButtonElement>("refresh-btn").addEventListener("click", () => void loadDashboard());

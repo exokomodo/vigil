@@ -245,6 +245,33 @@ const WORDINGS = {
             409: "The hold was not changed. It has ended, or was renewed twice already. A hold for a court case has no end date.",
         },
     },
+    user_deletion: {
+        failed: "Whether a deletion of your record waits is unknown, because it could not be loaded.",
+        view: "user",
+    },
+    ask_deletion: {
+        failed: "The deletion was not asked for.",
+        view: "user",
+        unsure: "the deletion was asked for",
+        byStatus: {
+            409: "The deletion was not asked for, because something stands in the way, or one waits already. The page shows what it knows.",
+            429: "The deletion was not asked for, because you asked five times in the last day. Try again tomorrow.",
+        },
+    },
+    cancel_deletion: {
+        failed: "The deletion was not cancelled.",
+        view: "user",
+        unsure: "the deletion was cancelled",
+        byStatus: { 404: "No deletion waits any more. The page shows how it stands." },
+    },
+    mod_deletion: {
+        failed: "Whether a deletion of this record waits is unknown, because it could not be loaded.",
+        view: "mod",
+    },
+    mod_deleted_records: {
+        failed: "Whether records that you had access to were deleted is unknown, because it could not be loaded.",
+        view: "mod",
+    },
     user_trends: {
         failed: "Your time by week and your goals are unknown, because they could not be loaded.",
         view: "user",

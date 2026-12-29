@@ -120,14 +120,36 @@ impl WriteTransaction<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let mut queued = 0;
         for (channel_id, _) in channels.into_iter().filter(|(_, takes)| *takes) {
-            queued += self.0.execute(
-                "INSERT INTO alert_retries
-                     (channel_id, user_id, device_id, kind, severity, raised_at, attempts, next_attempt_at)
-                 VALUES (?1, ?2, ?2, ?3, ?4, ?5, 0, ?5)",
-                params![channel_id, ABOUT_NOTHING, kind.as_str(), severity.as_str(), to_i64(now)],
-            )?;
+            self.queue_first_attempt(&channel_id, ABOUT_NOTHING, kind, severity, now)?;
+            queued += 1;
         }
         Ok(queued)
+    }
+
+    /// Store that `channel_id` lacks a message about `user_id` and no device.
+    /// [`send_again`](crate::alert_retries::send_again) makes the first attempt too.
+    pub(super) fn queue_first_attempt(
+        &self,
+        channel_id: &str,
+        user_id: &str,
+        kind: AlertKind,
+        severity: TelemetrySeverity,
+        now: u64,
+    ) -> Result<(), DbError> {
+        self.0.execute(
+            "INSERT INTO alert_retries
+                 (channel_id, user_id, device_id, kind, severity, raised_at, attempts, next_attempt_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?6)",
+            params![
+                channel_id,
+                user_id,
+                ABOUT_NOTHING,
+                kind.as_str(),
+                severity.as_str(),
+                to_i64(now)
+            ],
+        )?;
+        Ok(())
     }
 
     /// Record that `channel_id` is about to get `alert` for the first time, and return the row.

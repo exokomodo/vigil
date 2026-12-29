@@ -32,8 +32,9 @@ const ORGANIZATIONS: &str = "/api/v1/operator/organizations";
 const STATUS: &str = "/api/v1/operator/status";
 
 /// Routes that need no session, or whose own test shows what they need instead.
-const WITHOUT_SESSION: [&str; 9] = [
+const WITHOUT_SESSION: [&str; 10] = [
     "/api/v1/block-choices",
+    "/api/v1/deleted-records/{id}",
     "/api/v1/health",
     "/api/v1/health/ready",
     "/api/v1/mod/login",
@@ -265,6 +266,7 @@ fn body_for(route: &str) -> Value {
         "block-suggestions" => json!({ "kind": "domain", "value": "example.org" }),
         "weekly-reviews" => json!({ "to": "2026-01-04", "note": "hello" }),
         "holds" => json!({ "kind": "case" }),
+        "deletion" => json!({ "confirm": "delete", "no_court_case": true }),
         "goals" => json!({ "app_category": "video", "daily_minutes": 60 }),
         "private" => json!({ "code": "hold_1", "action": "show" }),
         _ => json!({}),
