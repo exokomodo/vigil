@@ -1122,6 +1122,26 @@ async fn whatever_changes_while_the_window_has_its_time_counts() {
 }
 
 #[tokio::test]
+async fn a_curfew_goes_on_if_the_local_time_is_unknown_once_the_window_was_asked() {
+    for (granted, offset) in [(false, Some(0)), (false, None), (true, None)] {
+        let mut device = Device::new(Vec::new(), vec![curfew()]).await;
+        device.look(None);
+        let game = Program::start(GAME, device.now + 1);
+        device.look(Some(&game));
+        let job = device.agent.take_close_job().expect("something to close");
+        if granted {
+            let scope = GrantScope::AllowApp(GAME.to_owned());
+            let id = device.agent.device_id();
+            device.world.grant(id, "grt_game", scope);
+            device.beat().await;
+        }
+        let (uptime, now) = (UPTIME + device.now, T0 + device.now);
+        let order = device.agent.close_after_asking(job, offset, uptime, now);
+        assert_eq!(order.is_some(), !granted, "{offset:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_window_that_stays_open_until_a_grant_arrives_is_used_like_any_other() {
     let rule = AppLimit {
         max_opens_per_day: Some(1),

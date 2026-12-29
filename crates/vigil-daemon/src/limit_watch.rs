@@ -93,7 +93,8 @@ pub fn limit_that_denied(decision: &Decision) -> Option<&str> {
     match decision {
         Decision::Deny(
             DecisionReason::LimitReached { limit_id: id, .. }
-            | DecisionReason::ScheduleCurfew { schedule_id: id },
+            | DecisionReason::ScheduleCurfew { schedule_id: id }
+            | DecisionReason::CurfewTimeUnknown { schedule_id: id },
         ) => Some(id),
         _ => None,
     }
@@ -460,6 +461,10 @@ mod tests {
             kind: LimitKind::DailyBudget,
         };
         assert_eq!(limit_that_denied(&Decision::Deny(curfew)), Some("night"));
+        let unknown = DecisionReason::CurfewTimeUnknown {
+            schedule_id: "night".to_owned(),
+        };
+        assert_eq!(limit_that_denied(&Decision::Deny(unknown)), Some("night"));
         let denied = Decision::Deny(limit.clone());
         assert_eq!(limit_that_denied(&denied), Some("games"));
         assert_eq!(limit_that_denied(&Decision::Allow(limit)), None);

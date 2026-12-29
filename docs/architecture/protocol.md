@@ -311,7 +311,8 @@ and `vigilctl sign-policy` will not sign one.
 usage the device counted today for each limit. A strict limit that is reached denies with
 `LimitReached`, and a soft one allows with that reason so the device can warn. When the device cannot
 count usage or does not know the local time, a rule that needs it is reported as reached with the kind
-`unknown`, never as unmet. When the clock is tampered with and `fail_closed_on_clock_tamper` is set,
+`unknown`, never as unmet. A curfew that covers the app counts as in force then, unless it blocks no minute of the week, and the reason is
+`CurfewTimeUnknown` and not `ScheduleCurfew`. When the clock is tampered with and `fail_closed_on_clock_tamper` is set,
 every limit covering the app denies.
 
 `PolicyEvaluator::app_time_left` (`crates/vigil-core/src/app_time.rs`) says how long the app in front may go on: until a
@@ -984,7 +985,7 @@ two events about [app limits](#app-limits) and curfews. Both name the app and it
 a browser that only its extension reported the app is `web-browser`:
 
 - `vigil.limit.reached`: a rule of a limit was reached, or the app was in use during blocked hours or a curfew. Sent
-  once a day for each rule.
+  once a day for each rule. The event has no field for which rule it was, or for whether the device knew the local time.
 - `vigil.limit.overridden`: the app, or websites of the category, stayed in use after that, whether the limit is `soft` or `strict`. Sent once for
   each session and limit.
 

@@ -929,6 +929,19 @@ impl DayCounters {
         {
             self.push(UsageEventName::LimitReached, attributes.clone(), at);
         }
+        if let Decision::Deny(DecisionReason::CurfewTimeUnknown { schedule_id }) = decision {
+            // Apart from the curfew itself, as for a limit.
+            if self
+                .reported
+                .insert(format!("{schedule_id}:curfew_unknown"))
+            {
+                self.push(UsageEventName::LimitReached, attributes.clone(), at);
+            }
+            tracing::warn!(
+                schedule_id,
+                "a curfew counts as in force because the local time is unknown"
+            );
+        }
         let (Decision::Allow(DecisionReason::LimitReached { limit_id, kind })
         | Decision::Deny(DecisionReason::LimitReached { limit_id, kind })) = decision
         else {
@@ -1046,9 +1059,10 @@ pub(crate) fn since_midnight(now: u64, utc_offset_min: i32) -> u64 {
 fn rule_that_denied(decision: &Decision) -> Option<String> {
     match decision {
         Decision::Deny(DecisionReason::LimitReached { limit_id, .. }) => Some(limit_id.clone()),
-        Decision::Deny(DecisionReason::ScheduleCurfew { schedule_id }) => {
-            Some(format!("{schedule_id}:curfew"))
-        }
+        Decision::Deny(
+            DecisionReason::ScheduleCurfew { schedule_id }
+            | DecisionReason::CurfewTimeUnknown { schedule_id },
+        ) => Some(format!("{schedule_id}:curfew")),
         _ => None,
     }
 }
@@ -1546,6 +1560,54 @@ mod tests {
                 assert_eq!(names(&tracker), expected, "{target}");
             }
         }
+    }
+
+    #[test]
+    fn a_curfew_without_the_local_time_is_reported_apart_from_the_curfew_itself() {
+        let night = AppSchedule {
+            id: "night".to_owned(),
+            timezone: "UTC".to_owned(),
+            apps: vec![GAME.to_owned()],
+            days: vec![Weekday::Fri],
+            block_start_local: "13:00".to_owned(),
+            block_end_local: "14:00".to_owned(),
+        };
+        let mut policy = evaluator(Vec::new(), Vec::new()).policy().clone();
+        policy.apps.schedules = vec![night];
+        let rules = PolicyEvaluator::new(policy);
+        let schedule_id = || "night".to_owned();
+        let unknown = Decision::Deny(DecisionReason::CurfewTimeUnknown {
+            schedule_id: schedule_id(),
+        });
+        let in_force = Decision::Deny(DecisionReason::ScheduleCurfew {
+            schedule_id: schedule_id(),
+        });
+        let mut tracker = AppLimitTracker::default();
+        let noon = MIDNIGHT + 720 * MIN;
+        assert!(open(&mut tracker, &rules, GAME, noon).is_allowed());
+        let without = |ts| Moment {
+            utc_offset_min: None,
+            ..at(ts)
+        };
+        for minute in [1, 2] {
+            let stopped = tracker.recheck(&rules, |_| None, without(noon + minute * MIN));
+            assert_eq!(stopped, [(app(GAME), unknown.clone())]);
+        }
+        assert_eq!(names(&tracker), REACHED_THEN_OVERRIDDEN);
+        let granted = tracker.launch(
+            &rules,
+            || Some("grt_once".to_owned()),
+            &app(GAME),
+            &[],
+            without(noon + 3 * MIN),
+        );
+        assert!(granted.is_allowed());
+
+        let known = tracker.recheck(&rules, |_| None, at(noon + 5 * MIN));
+        assert_eq!(known, NOTHING_STOPPED, "it has not begun");
+        let stopped = tracker.recheck(&rules, |_| None, at(noon + 61 * MIN));
+        assert_eq!(stopped, [(app(GAME), in_force)]);
+        assert_eq!(names(&tracker)[2..], ["vigil.limit.reached"]);
     }
 
     #[test]

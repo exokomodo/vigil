@@ -313,6 +313,13 @@ pub struct LimitSchedule {
     pub block_end_local: String,
 }
 
+impl AppSchedule {
+    /// Whether it blocks any minute of the week. One without days or with times that nobody can read blocks none.
+    pub(crate) fn blocks_at_some_time(&self) -> bool {
+        blocked_minutes(&[self.into()]).contains(&true)
+    }
+}
+
 impl From<&AppSchedule> for LimitSchedule {
     fn from(curfew: &AppSchedule) -> Self {
         Self {
@@ -844,6 +851,11 @@ pub enum DecisionReason {
         /// Identifier of the active curfew schedule.
         schedule_id: String,
     },
+    /// Blocked by an application curfew that counts as in force because the local time is unknown.
+    CurfewTimeUnknown {
+        /// Identifier of the curfew schedule.
+        schedule_id: String,
+    },
     /// A limit in `apps.limits` was reached. A `strict` limit denies, a `soft` one allows with this
     /// reason so the device can warn.
     LimitReached {
@@ -894,6 +906,7 @@ impl DecisionReason {
             | Self::ExplicitAllow
             | Self::CategoryDeny { .. }
             | Self::ScheduleCurfew { .. }
+            | Self::CurfewTimeUnknown { .. }
             | Self::LimitReached { .. }
             | Self::ClockTamperFailClosed
             | Self::StarterSite
@@ -1368,7 +1381,8 @@ impl PolicyEvaluator {
     /// Precedence: grant, curfew, `strict` limits, explicit deny, then `soft` limits. An app that is denied both by
     /// a curfew or limit and by `apps.deny` gets the reason that a device may enforce apart from the list. A reached
     /// `strict` limit denies; a reached `soft` one allows with [`DecisionReason::LimitReached`] unless something else
-    /// denies. Any limit covering the app denies when the clock is tampered with and
+    /// denies. Without `local_time` a curfew that blocks the app at some time denies too, with
+    /// [`DecisionReason::CurfewTimeUnknown`]. Any limit covering the app denies when the clock is tampered with and
     /// `fail_closed_on_clock_tamper` is set.
     #[must_use]
     pub fn evaluate_app_with_usage(
@@ -1398,12 +1412,17 @@ impl PolicyEvaluator {
             if fail_closed {
                 return Decision::Deny(DecisionReason::ClockTamperFailClosed);
             }
-            if let Some(local) = local_time
-                && is_schedule_active(schedule, local)
-            {
-                return Decision::Deny(DecisionReason::ScheduleCurfew {
-                    schedule_id: schedule.id.clone(),
-                });
+            let schedule_id = || schedule.id.clone();
+            match local_time {
+                Some(local) if is_schedule_active(schedule, local) => {
+                    let schedule_id = schedule_id();
+                    return Decision::Deny(DecisionReason::ScheduleCurfew { schedule_id });
+                }
+                None if schedule.blocks_at_some_time() => {
+                    let schedule_id = schedule_id();
+                    return Decision::Deny(DecisionReason::CurfewTimeUnknown { schedule_id });
+                }
+                _ => {}
             }
         }
 
@@ -2629,6 +2648,55 @@ mod tests {
             ),
             Decision::Allow(reached("social-budget", LimitKind::Unknown))
         );
+    }
+
+    #[test]
+    fn a_curfew_is_in_force_when_the_local_time_is_unknown() {
+        let browser = ("org.mozilla.firefox", ["browsers"]);
+        let decide = |policy: &PolicyBundle, app: &str, categories: &[&str], grants| {
+            PolicyEvaluator::new(policy.clone())
+                .with_grants(grants)
+                .evaluate_app(app, categories, VERIFIED, None)
+        };
+        let policy = sample_policy();
+        assert_eq!(
+            decide(&policy, browser.0, &browser.1, Vec::new()),
+            Decision::Deny(DecisionReason::CurfewTimeUnknown {
+                schedule_id: "night-curfew".to_owned()
+            })
+        );
+        assert!(decide(&policy, "org.example.other", &["games"], Vec::new()).is_allowed());
+
+        let grant = UnlockGrant {
+            grant_id: "grt_browser".to_owned(),
+            device_id: "dev_01TEST".to_owned(),
+            issued_by_moderator_id: "mod_01TEST".to_owned(),
+            scope: GrantScope::AllowApp(browser.0.to_owned()),
+            reason: "Family call".to_owned(),
+            not_before: NOW - 60,
+            expires_at: NOW + 60,
+            single_use: false,
+        };
+        assert_eq!(
+            decide(&policy, browser.0, &browser.1, vec![grant]),
+            Decision::Allow(DecisionReason::ActiveGrant {
+                grant_id: "grt_browser".to_owned()
+            })
+        );
+
+        // A curfew that blocks no minute of the week is in force at no time.
+        for (days, start, end) in [
+            (Vec::new(), "22:30", "06:30"),
+            (vec![Weekday::Mon], "late", "06:30"),
+            (vec![Weekday::Mon], "22:30", "24:00"),
+        ] {
+            let mut never = policy.clone();
+            let curfew = &mut never.apps.schedules[0];
+            curfew.days = days;
+            start.clone_into(&mut curfew.block_start_local);
+            end.clone_into(&mut curfew.block_end_local);
+            assert!(decide(&never, browser.0, &browser.1, Vec::new()).is_allowed());
+        }
     }
 
     #[test]
