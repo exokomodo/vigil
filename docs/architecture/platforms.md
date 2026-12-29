@@ -1239,6 +1239,13 @@ without a verified release or exit leaves the unit enabled, so it fails and is r
 `/var/log/vigil-releases.jsonl`. The [Linux guide](../linux-hardening.md#7-after-a-release) lists each setting.
 Enrolling again removes `release.json` and `solo-exit.json`.
 
+**DNS settings that a person made.** Vigil writes `/etc/resolv.conf` and no other DNS setting. NetworkManager and
+`systemd-resolved` can name `127.0.0.1` only because somebody set that by hand, so nobody knows what was there before.
+`dns_leftovers.rs` looks for it after the end of Vigil, never on an enrolled device, and changes nothing. It gives the command
+that undoes it. A file that cannot be read is `not_checked`, and then the restoration does not count as complete.
+Connection files can hold passwords, so only the UUID, the name and the DNS lines are used. The name is shown on the
+terminal of root and is in no log. [What is looked at](../linux-hardening.md#7-after-a-release) is in the guide.
+
 **Health.** What the daemon measures for each heartbeat is listed in [protocol.md](./protocol.md#health-flags).
 
 **Status on Linux.** `vigil-daemon status` (`crates/vigil-daemon/src/linux_status.rs`), as text or with `--json`, starts

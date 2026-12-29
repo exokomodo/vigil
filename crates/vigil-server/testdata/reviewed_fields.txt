@@ -1373,6 +1373,7 @@ field StarterRules.policy: serde_json::Value
 field StarterRules.summary: String
 field StarterSites.sites: Vec<String>
 field Step.detail: String
+field Step.only_for_root: Option<String>
 field Step.what: String
 field StoredKeys.master_key: String
 field StoredKeys.signing_key: String

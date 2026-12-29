@@ -160,6 +160,7 @@
     "NEDNS",
     "netext",
     "netfilter",
+    "networkd",
     "networkextension",
     "nextdns",
     "nftables",
