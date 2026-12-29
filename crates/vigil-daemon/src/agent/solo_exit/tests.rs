@@ -557,6 +557,34 @@ async fn whoever_deletes_the_unsent_report_can_take_the_rest_away() {
     );
 }
 
+/// Checks nothing. `make build/exit-states` runs it, because the package tests need the files of a real exit and no program
+/// can finish one yet. It writes the state directory just before and just after the confirmation, and fitting settings.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "writes files for the package tests"]
+async fn write_the_states_for_the_package_tests() {
+    let out = std::env::var_os("VIGIL_EXIT_STATES").expect("VIGIL_EXIT_STATES names a directory");
+    let out = PathBuf::from(out);
+    let keep = |laptop: &Laptop, name: &str| {
+        let to = out.join(name);
+        std::fs::create_dir_all(&to).expect("directory");
+        for entry in std::fs::read_dir(laptop.dir.path()).expect("state directory") {
+            let entry = entry.expect("entry");
+            std::fs::copy(entry.path(), to.join(entry.file_name())).expect("copy");
+        }
+    };
+    let mut laptop = Laptop::ready_without_server().await;
+    laptop.assert_state(true);
+    keep(&laptop, "waiting");
+    laptop.confirm().await.expect("30 days");
+    laptop.assert_unreported();
+    keep(&laptop, "left");
+    // Nothing listens at that address, as when the server is gone for good.
+    let moderator = laptop.world.moderator.public_key().to_base64url();
+    let settings = format!("VIGIL_SERVER_URL=http://127.0.0.1:9\nVIGIL_MODERATOR_PK={moderator}\n");
+    std::fs::write(out.join("daemon.env"), settings).expect("settings");
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_server_that_is_back_before_the_restoration_gets_the_report_first() {

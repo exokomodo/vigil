@@ -2,7 +2,7 @@
 # Installs, upgrades, removes and purges the .deb on a small system of its own, with systemd, Polkit, nftables
 # and a real server.
 #
-#   scripts/test-deb.bash <package> <directory with vigil-server>
+#   scripts/test-deb.bash <package> <directory with vigil-server> <directory from make build/exit-states>
 #
 # The system is a container without a network, in a temporary directory: this machine gets no package, account
 # or firewall rule. Needs root, debootstrap, systemd-nspawn, and a mirror of the distribution this runs on.
@@ -50,14 +50,15 @@ outside() {
   mkdir "${root}/test"
   cp "$1" "${root}/test/first.deb"
   cp "$2/vigil-server" "${root}/test/"
+  cp -r "$3" "${root}/test/exit"
   cp "${BASH_SOURCE[0]}" "${root}/test/test-deb.bash"
   cp -r "$(dirname "${BASH_SOURCE[0]}")/../crates/vigil-daemon/templates/earlier" "${root}/test/"
 
-  # The same files under higher versions stand in for the next two releases.
+  # The same files under higher versions stand in for the next three releases.
   next="${work}/next"
   dpkg-deb --raw-extract "$1" "${next}"
   version=$(dpkg-deb --field "$1" Version)
-  for later in next next2; do
+  for later in next next2 next3; do
     sed -i "s/^Version: .*/Version: ${version}+${later}/" "${next}/DEBIAN/control"
     dpkg-deb --root-owner-group -Znone --build "${next}" "${root}/test/${later}.deb" >/dev/null
   done
@@ -100,6 +101,8 @@ EOF
 
 unit=vigil-daemon.service
 state=/var/lib/vigil/state.json
+exit_proof=/var/lib/vigil/solo-exit.json
+release_proof=/var/lib/vigil/release.json
 settings=/etc/vigil/daemon.env
 firefox=/etc/firefox/policies/policies.json
 chromium=()
@@ -145,6 +148,17 @@ enabled() { systemctl --quiet is-enabled "${unit}" 2>/dev/null; }
 runs_packaged_binary() { [[ $(readlink "/proc/$(property MainPID)/exe") == /usr/bin/vigil-daemon ]]; }
 rules() { nft list table inet vigil >/dev/null 2>&1; }
 mode() { stat --format '%a %U:%G' "$1"; }
+
+all_policies=("${firefox}" "${chromium[@]}" "${flatpak_firefox}" "${firefox_based[@]}")
+all_browsers_are_filtered() {
+  jq --exit-status '.DnsOverHttpsMode == "off"' "${chromium[@]}" >/dev/null &&
+    jq --exit-status '.policies.DNSOverHTTPS.Enabled == false' "${firefox}" "${flatpak_firefox}" "${firefox_based[@]}" >/dev/null
+}
+# Everything in /etc with its content, apart from a cache that every package manager writes.
+etc_files() {
+  find /etc -type f ! -name ld.so.cache -exec sha256sum {} + | sort
+  find /etc ! -type f -printf '%y %p %l\n' | sort
+}
 
 none_exists() { for file; do [[ ! -e ${file} ]] || return 1; done; }
 is_packaged() { cmp --silent "$1" /usr/share/vigil-daemon/firefox-policies.json && [[ $(mode "$1") == "644 root:root" ]]; }
@@ -192,6 +206,108 @@ order_for() {
   jq --null-input --compact-output --argjson pid "$1" --argjson start "${fields[19]}" \
     --argjson uid "$(stat --format %u "/proc/$1")" --arg comm "$(tr -d '\n' <"/proc/$1/comm" | base64)" \
     '{version: 1, request: {close: {pid: $pid, start_time: $start, uid: $uid, comm_b64: $comm}}}'
+}
+
+# Upgrades and removes the package around the end of a person who left alone while the server was gone for good. The state
+# directories come from the daemon's own code, but its unit test wrote them: no program can finish an exit yet.
+left_alone() {
+  local before_vigil before kept
+  before_vigil=$(etc_files)
+  use_state() {
+    systemctl stop "${unit}"
+    find /var/lib/vigil -mindepth 1 -delete
+    cp -r "/test/exit/$1/." /var/lib/vigil/
+    chown -R _vigil:_vigil /var/lib/vigil
+  }
+  is_protected() { rules && running && enabled && all_browsers_are_filtered && grep -q 127.0.0.1 /etc/resolv.conf; }
+  # As it was before Vigil, for whoever uses the computer.
+  is_restored() {
+    ! rules && none_exists "${all_policies[@]}" && [[ $(cat /etc/resolv.conf) == "nameserver 192.0.2.1" ]]
+  }
+  # What the daemon says of the end: none, or that it is still to be reported. The command ends with 3 unless all is well.
+  release_is() { (vigil-daemon status --json || [[ $? == 3 ]]) | jq -e --arg release "$1" '.release == $release'; }
+  report_waits() { release_is reporting; }
+  last_record() { tail -n 1 "${releases}" | jq --exit-status ".exit_id != null and $1" >/dev/null; }
+  # What the server still has to get.
+  report() { jq --sort-keys '[.device_id, .released, .solo_exits]' "${state}" && sha256sum "${exit_proof}"; }
+
+  step "Upgrade while a person waits to leave alone"
+  packages install /test/first.deb
+  install -m 0600 /test/exit/daemon.env "${settings}"
+  mv /etc/resolv.conf /etc/vigil/resolv.conf.before
+  printf 'nameserver 127.0.0.1\noptions edns0\n' >/etc/resolv.conf
+  use_state waiting
+  systemctl enable --now "${unit}"
+  wait_for "the device is protected without its server" 30 is_protected
+  packages install /test/next.deb
+  wait_for "the upgraded daemon runs" 10 runs_packaged_binary
+  wait_for "the device is still protected" 30 is_protected
+  [[ $(jq .released "${state}") == false && ! -e ${exit_proof} ]] && release_is none >/dev/null || fail "the upgrade ended something"
+  jq --exit-status --slurpfile state "${state}" '.device_id == $state[0].device_id' /etc/vigil/enrolled-device.json >/dev/null ||
+    fail "root did not note which device this is"
+  ok "nothing ended before the person confirmed"
+
+  step "Restore the system after an exit that no server took"
+  use_state left
+  systemctl start "${unit}"
+  wait_for "the daemon keeps the report" 30 report_waits
+  systemctl restart "${unit}"
+  is_restored || fail "the system was not restored"
+  last_record '.report_is_pending == true and all(.steps[]; .outcome != "not_restored")' || fail "the record says: $(tail -n 1 "${releases}")"
+  ok "root restored the system and recorded that"
+
+  step "Upgrade before the server has the report"
+  kept=$(report)
+  packages install /test/next2.deb
+  wait_for "the upgraded daemon goes on with the report" 30 report_waits
+  is_restored || fail "the upgrade changed the system again"
+  [[ $(report) == "${kept}" ]] && enabled && running || fail "the report would not be sent"
+  ok "the system stays restored, and the report is kept"
+  systemctl stop "${unit}"
+  packages install --reinstall /test/next2.deb
+  is_restored || fail "an upgrade while the daemon was stopped changed the system again"
+  [[ $(report) == "${kept}" ]] && running || fail "the report would not be sent"
+  ok "also if the daemon was stopped"
+
+  step "Remove the package before the server has the report, and install it again"
+  packages remove vigil-daemon
+  said "the server was not told yet"
+  is_restored && [[ $(report) == "${kept}" && -s ${settings} ]] || fail "removing changed the system or the report"
+  if [[ -n ${can_purge} ]]; then
+    packages purge vigil-daemon
+    said "the server was not told yet"
+    is_restored && [[ $(report) == "${kept}" && -s ${settings} ]] || fail "purging changed the system or the report"
+  fi
+  ok "the system stays restored, and the report is kept"
+  packages install /test/next2.deb
+  is_restored || fail "installing again changed the system"
+  wait_for "the daemon goes on with the report" 30 report_waits
+  [[ $(report) == "${kept}" ]] && enabled || fail "the report would not be sent"
+  ok "installing again changes only that the report is sent"
+
+  step "Give up on the server, upgrade, and purge"
+  # As the guide says.
+  systemctl stop "${unit}"
+  rm "${state}"
+  vigil-daemon restore-system
+  ! enabled || fail "the unit is still enabled"
+  last_record '.report_is_pending == null' || fail "the record says: $(tail -n 1 "${releases}")"
+  before=$(sha256sum "${exit_proof}" "${releases}")
+  packages install /test/next3.deb
+  said "not enrolled"
+  sleep 3
+  is_restored && ! enabled || fail "the upgrade changed the system again"
+  [[ $(property ActiveState) == inactive && $(property NRestarts) == 0 ]] || fail "the upgrade started the daemon"
+  [[ $(sha256sum "${exit_proof}" "${releases}") == "${before}" ]] || fail "the proof or the record changed"
+  ok "an upgrade leaves the computer alone"
+  packages remove vigil-daemon
+  is_restored || fail "removing changed the system"
+  [[ -z ${can_purge} ]] || packages purge vigil-daemon
+  is_restored && none_exists /var/lib/vigil /var/lib/flatpak || fail "files were left"
+  diff <(echo "${before_vigil}") <(etc_files) || fail "/etc is not as it was before"
+  sockets_are_gone && ! pidof vigil-daemon || fail "something still runs"
+  last_record true || fail "the record is gone"
+  ok "nothing but the account and the record is left"
 }
 
 inside() {
@@ -728,6 +844,22 @@ END
   same_device
   cp /usr/share/vigil-daemon/firefox-policies.json "${changed}"
 
+  step "Upgrade a device that has the end of another one beside its state"
+  # The proof is good, but not for this device.
+  install -m 0600 -o _vigil -g _vigil /test/exit/left/solo-exit.json "${exit_proof}"
+  before=$(sha256sum "${exit_proof}")
+  seq=$(devices '.[0].last_heartbeat_seq')
+  packages install --reinstall /test/next2.deb
+  wait_for "it reports again" 30 heartbeat_after "${seq}"
+  systemctl restart "${unit}"
+  wait_for "the firewall rules are in place" 10 rules
+  enabled && all_browsers_are_filtered && grep -q 127.0.0.1 /etc/resolv.conf && [[ ! -e ${releases} ]] ||
+    fail "the proof of another device ended something"
+  ! vigil-daemon restore-system || fail "the settings were restored with the proof of another device"
+  same_device
+  # It stays there while the package is removed and installed again.
+  [[ $(sha256sum "${exit_proof}") == "${before}" ]] || fail "the proof is gone, so the next steps would not cover it"
+
   step "Remove the package without a release"
   packages remove vigil-daemon
   said "removing the package does not release it"
@@ -756,7 +888,10 @@ END
   seq=$(devices '.[0].last_heartbeat_seq')
   packages install /test/next2.deb
   wait_for "it reports again without being told to start" 30 heartbeat_after "${seq}"
+  rules && enabled && all_browsers_are_filtered && grep -q 127.0.0.1 /etc/resolv.conf || fail "it is not protected as before"
+  ok "it is protected as before"
   same_device
+  rm "${exit_proof}"
 
   step "Release the device, then purge"
   vigilctl sign-release --device-id "${device}" --holders-version 1 --reason "package test" \
@@ -792,12 +927,23 @@ END
   sleep 3
   [[ $(property ActiveState) == inactive && $(property NRestarts) == 0 ]] || fail "it was started without a device"
   ok "installing over a released device does not start it"
+  before=$(sha256sum "${release_proof}" "${releases}" /etc/resolv.conf)
+  packages install /test/next3.deb
+  [[ $(installed_version) == *+next3 ]] || fail "it was not upgraded"
+  said "not enrolled"
+  sleep 3
+  [[ $(sha256sum "${release_proof}" "${releases}" /etc/resolv.conf) == "${before}" ]] || fail "the release, its record or the resolver changed"
+  none_exists "${state}" "${all_policies[@]}" && ! enabled && ! rules && sockets_are_gone || fail "the upgrade brought something back"
+  [[ $(property ActiveState) == inactive && $(property NRestarts) == 0 ]] || fail "the upgrade started the daemon"
+  ok "an upgrade leaves a released device alone too"
   packages purge vigil-daemon
   [[ ! -e /var/lib/vigil && ! -e /etc/vigil && ! -e ${firefox} && ! -e /var/lib/flatpak ]] && none_exists "${chromium[@]}" /etc/{librewolf,zen,waterfox,floorp} || fail "files were left"
   ! enabled || fail "the unit is still enabled"
   sockets_are_gone && none_exists /usr/libexec/vigil-{closer,rights-check} /usr/lib/systemd/system/vigil-{closer,rights-check}* || fail "a helper was left"
   [[ $(wc -l <"${releases}") == 1 ]] || fail "the record of the release is gone, or was written twice"
   ok "nothing but the account and the record of the release is left"
+
+  left_alone
 
   printf '\nAll package checks passed.\n'
 }
@@ -806,9 +952,9 @@ if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
   return # to test-deb-podman.bash
 elif [[ ${1:-} == --inside ]]; then
   inside
-elif [[ $# -eq 2 && -f $1 && -x $2/vigil-server ]]; then
+elif [[ $# -eq 3 && -f $1 && -x $2/vigil-server && -f $3/left/solo-exit.json ]]; then
   outside "$@"
 else
-  echo "usage: $0 <package> <directory with vigil-server>" >&2
+  echo "usage: $0 <package> <directory with vigil-server> <directory from make build/exit-states>" >&2
   exit 2
 fi

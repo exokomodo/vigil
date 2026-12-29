@@ -3,7 +3,7 @@
 #
 #   image          the Containerfile of the system
 #   tools          what this machine needs besides podman
-#   make_packages  makes the packages first, next, next2, before and policies
+#   make_packages  makes the packages first, next, next2, next3, before and policies
 #   new, kept      the endings of new and of kept configuration files
 #   packages, verify_files, installed_version and licences, as in test-deb.bash
 # shellcheck shell=bash disable=SC2154
@@ -38,6 +38,7 @@ start() {
   mkdir "${work}/test"
   cp "$2/vigil-server" "${here}/${script}" "${here}/test-deb-podman.bash" "${here}/test-deb.bash" "${work}/test/"
   cp -r "${here}/../crates/vigil-daemon/templates/earlier" "${work}/test/"
+  cp -r "$3" "${work}/test/exit"
   # The same files under higher versions stand in for the next releases, and without the helper for an earlier one.
   make_packages "$1" "${work}" "${work}/test"
 
@@ -102,10 +103,10 @@ main() {
     ! mountpoint --quiet /etc/resolv.conf || umount /etc/resolv.conf
     changed_files
     inside
-  elif [[ $# -eq 2 && -f $1 && -x $2/vigil-server ]]; then
+  elif [[ $# -eq 3 && -f $1 && -x $2/vigil-server && -f $3/left/solo-exit.json ]]; then
     start "$@"
   else
-    echo "usage: $0 <package> <directory with vigil-server>" >&2
+    echo "usage: $0 <package> <directory with vigil-server> <directory from make build/exit-states>" >&2
     exit 2
   fi
 }

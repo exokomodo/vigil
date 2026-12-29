@@ -63,6 +63,14 @@ for policy in $firefox_policies; do
     fi
 done
 
+# Vigil can have ended while the server has no report of that yet. Then the state is still there, and the policies have just
+# come back. The step after a stop of the daemon takes them away, but the daemon may not run now. That step checks the
+# release or the exit itself, and leaves an enrolled device as it is.
+if [ -e "$state/state.json" ]; then
+    /usr/bin/vigil-daemon restore-system --after-stop --state-dir "$state" ||
+        say "could not restore all settings of the system. See: vigil-daemon restore-system"
+fi
+
 if [ -e "/etc/systemd/system/$unit" ] || [ -L "/etc/systemd/system/$unit" ]; then
     say "/etc/systemd/system/$unit overrides the unit in this package. If it is from an installation by hand,"
     say "remove it and run: systemctl daemon-reload && systemctl reenable $unit && systemctl restart $unit"

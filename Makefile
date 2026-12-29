@@ -96,6 +96,13 @@ build/arch: ## Package the same for Arch Linux in target/arch (Linux with makepk
 	$(CARGO) build -p vigil-daemon -p vigil-cli $(CARGO_FLAGS)
 	scripts/build-arch.bash "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/arch
 
+# No program can finish an exit yet, so a unit test writes what one leaves behind.
+.PHONY: build/exit-states
+build/exit-states: ## Write the state of a person who leaves alone for the package tests, in target/exit-states
+	rm -rf target/exit-states
+	VIGIL_EXIT_STATES="$(CURDIR)/target/exit-states" $(CARGO) test -p vigil-daemon --lib -- --ignored --exact \
+		agent::solo_exit::tests::write_the_states_for_the_package_tests
+
 .PHONY: build/rpm
 build/rpm: ## Package the same for Fedora in target/rpm (Linux with rpmbuild only)
 	$(CARGO) build -p vigil-daemon -p vigil-cli $(CARGO_FLAGS)
@@ -248,10 +255,10 @@ test/e2e/android: build/shims/android ## Run the Android app in an emulator (Lin
 
 # SUDO=sudo runs only the test as root, not the build. Needs debootstrap and systemd-nspawn, so `test` leaves it out.
 .PHONY: test/deb
-test/deb: build/deb ## Install, upgrade and remove the .deb in a container (Linux only, SUDO=sudo unless root)
+test/deb: build/deb build/exit-states ## Install, upgrade and remove the .deb in a container (Linux only, SUDO=sudo unless root)
 	$(CARGO) build -p vigil-server $(CARGO_FLAGS)
 	newest="$$(ls -t target/deb/*.deb | sed -n 1p)"
-	$(SUDO) scripts/test-deb.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)"
+	$(SUDO) scripts/test-deb.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/exit-states
 
 # Podman needs no root here.
 .PHONY: test/deb/server
@@ -262,17 +269,17 @@ test/deb/server: build/deb/server ## Install, upgrade, remove and purge the serv
 
 # Podman needs no root here. With SUDO=sudo the test also covers a file that is marked as unchangeable.
 .PHONY: test/arch
-test/arch: build/arch ## Install, upgrade and remove the Arch Linux package in a container (Linux with podman only)
+test/arch: build/arch build/exit-states ## Install, upgrade and remove the Arch Linux package in a container (Linux with podman only)
 	$(CARGO) build -p vigil-server $(CARGO_FLAGS)
 	newest="$$(ls -t target/arch/*.pkg.tar.zst | sed -n 1p)"
-	$(SUDO) scripts/test-arch.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)"
+	$(SUDO) scripts/test-arch.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/exit-states
 
 # The same goes for this one.
 .PHONY: test/rpm
-test/rpm: build/rpm ## Install, upgrade and remove the .rpm in a container of Fedora (Linux with podman and rpmbuild only)
+test/rpm: build/rpm build/exit-states ## Install, upgrade and remove the .rpm in a container of Fedora (Linux with podman and rpmbuild only)
 	$(CARGO) build -p vigil-server $(CARGO_FLAGS)
 	newest="$$(ls -t target/rpm/*.rpm | sed -n 1p)"
-	$(SUDO) scripts/test-rpm.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)"
+	$(SUDO) scripts/test-rpm.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/exit-states
 
 .PHONY: test/rpm/server
 test/rpm/server: build/rpm/server ## Install, upgrade and remove the server's .rpm in a container of Fedora (Linux with podman and rpmbuild only)
