@@ -29,9 +29,9 @@ use vigil_core::{
     allowed_engines_without_safesearch, blocked_help_site, build_starter_policy,
     check_grant_limits, check_policy_limits, check_policy_version_step, compute_response_code,
     denied_exact_names, denied_help_sites, keep_help_sites_open, moderator_key_json,
-    moderator_key_text, parse_moderator_key, render_mobileconfig, sign_grant, sign_policy,
-    validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
-    validate_web_url, verify_policy_with_unlisted_sites,
+    moderator_key_text, names_of_closed_browsers, parse_moderator_key, render_mobileconfig,
+    sign_grant, sign_policy, validate_apk_checksum, validate_device_id, validate_https_url,
+    validate_sha256_hex, validate_web_url, verify_policy_with_unlisted_sites,
 };
 use zeroize::Zeroizing;
 
@@ -725,6 +725,16 @@ fn cmd_init_policy(args: &InitPolicyArgs<'_>) -> Result<(), String> {
     );
     block_choices::add(&mut bundle, args.block)?;
     block_choices::add_apps(&mut bundle, args.block_app)?;
+    if args.block_app.is_empty() && kind == StarterProfileKind::Strict {
+        eprintln!(
+            "these rules close the browsers that Vigil has no settings for: {}. To keep one open, take its names out of \
+             apps.deny before you sign",
+            names_of_closed_browsers()
+        );
+        for warning in block_choices::close_warnings(&bundle) {
+            eprintln!("warning: {warning}");
+        }
+    }
     block_choices::ask_first(&bundle)?;
 
     let rendered = match args.format.trim().to_ascii_lowercase().as_str() {

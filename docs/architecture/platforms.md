@@ -1571,7 +1571,7 @@ decided in `crates/vigil-core/src/app_blocks.rs`:
 
 | In the policy | Blocks | Reported as |
 | --- | --- | --- |
-| A package name in `apps.deny` | That app | `named` |
+| A package name in `apps.deny`, except [the browsers for Linux](#browsers-that-strict-rules-close) | That app | `named` |
 | A curfew in `apps.schedules`, or `blocked_schedules` of a strict limit, for a package name | That app, [in those hours](#blocked-hours-on-android) | `named` |
 | `daily_budget_minutes` of a strict limit, for a package name | That app, [once the time is used up](#daily-budgets-on-android) | `named` |
 | `max_opens_per_day` or `cool_down_minutes` of a strict limit, for a package name | That app, [once it was opened that often, or until the wait is over](#opens-and-cool-downs-on-android) | `named` |
@@ -2415,14 +2415,15 @@ packages that are not in the table. [Which browsers a device reports](#browsers-
 
 ### Browsers that are not covered
 
-`crates/vigil-daemon/src/browsers.rs` looks for the browsers in `KNOWN_BROWSERS` every 15 seconds and compares the
+`crates/vigil-daemon/src/browsers.rs` looks for the browsers in `KNOWN_BROWSERS` (`crates/vigil-core/src/known_browsers.rs`) every 15 seconds and compares the
 settings that each one reads with the templates. A setting has to be right in every file of a Chromium browser that has
 it. Added settings and the strict form of YouTube's restricted mode are fine.
 
 - **What is reported:** the names of the known browsers that are not covered, and why, and of those that no longer are a
   problem. Once when that changes, and once
   at the start, so that "no problem" differs from "never looked". A problem alerts the ally as `WARN`. It is a notice:
-  it does not count against the streak or the score, and nothing is blocked (#262).
+  it does not count against the streak or the score. Whether such a browser also closes is up to the signed rules. The
+  [`strict` starter profile](#browsers-that-strict-rules-close) closes those that Vigil has no settings for.
 - **What is not:** any other program, a browser that was covered all along, websites, or how a browser is used.
 - **Where it looks:** `/usr/bin`, `/usr/local/bin`, and the Snap and Flatpak packages installed for everyone. It does not
   look in home directories, and it does not know a browser that is not in the list, such as a beta build of any but
@@ -2447,6 +2448,31 @@ it. Added settings and the strict form of YouTube's restricted mode are fine.
 
 The user and the ally see the same latest report in the console, and the user also sees how to fix each problem. The
 ally's list of events has the earlier reports too.
+
+### Browsers that strict rules close
+
+New rules from the `strict` starter profile name the browsers that Vigil has no settings for in `apps.deny`, and
+[close them](#denied-apps-on-linux): Ecosia, Epiphany (GNOME Web), Falkon, FireDragon, Konqueror, Mullvad Browser, Pale Moon,
+qutebrowser, SeaMonkey, Tor Browser and Yandex Browser. The ally hears of it as for any denied app. The daemon has no rule of its own
+for browsers: it does what was signed. `standard` and `focus` name none, so there these browsers are only reported.
+
+- **One list.** `KNOWN_BROWSERS` says which browsers are known, and which have settings. The profile, `vigilctl init-policy` and the page for
+  the first rules take the names from it, and a test compares `data/profiles/strict.toml`. So a browser that is added there
+  without settings is closed by new `strict` rules too.
+- **Rules that were signed before do not change**, also not when they are [renewed](./server.md#page-for-the-first-rules). To add
+  the browsers to them, name them with `vigilctl block --app`.
+- **To keep one open**, take its names out of `apps.deny` before signing. A grant for the app opens it for a while.
+- **By which names.** The rules have the names of the program, the Flatpak ID and, where it differs, the name of the process or the class
+  of the window. They were looked up in the packages in December 2026, and no browser of the list was started for this.
+  [How the daemon knows an app](#names-of-apps-on-linux) is the same on X11, Hyprland, sway, KDE Plasma and GNOME.
+- **Only the window of Tor Browser and of Ecosia outside Flatpak is asked to close**, because their processes have names like those of Firefox
+  and Chrome, which must stay open. If the window stays, the ally hears that it was not closed. In a Flatpak package the ID decides.
+- **What stays open:** a browser that is not in the list, or that runs under a name which the daemon does not match, and that can
+  depend on the package it comes from; Opera, whose settings help but do not cover
+  it; and a browser that has settings which are missing or changed, that is too old, or that is a Snap or Flatpak package. Vigil
+  reports the browsers of the list where it [finds them](#browsers-that-are-not-covered), and says nothing about others.
+- **Phones** skip these names. No Android app has one, so a phone does not report that it could not block them. macOS and Windows close
+  nothing.
 
 ### Browsers without the extension
 

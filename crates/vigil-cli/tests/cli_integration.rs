@@ -2225,8 +2225,13 @@ fn blocking_an_app_by_name_closes_denied_apps_and_says_so() {
     assert!(said.contains("do not close denied apps") && said.contains("'python3'"));
     assert!(!said.contains("not saved"), "{said}");
 
-    // Rules that close denied apps never lose that on the way.
-    assert!(init("strict", &[]).status.success());
+    // Rules that close denied apps never lose that on the way. These name browsers from the start, and say so.
+    let output = init("strict", &[]);
+    let said = String::from_utf8(output.stderr).expect("utf8");
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains("no settings for: Ecosia, Epiphany (GNOME Web)"));
+    assert!(meaning.iter().all(|part| said.contains(part)), "{said}");
+    assert!(read(&old).apps.deny.contains(&"epiphany".to_owned()));
     let (ok, said) = block(&["--app", "supertux"]);
     assert!(ok && read(&next).apps.close_denied, "{said}");
     assert!(meaning.iter().all(|part| said.contains(part)), "{said}");

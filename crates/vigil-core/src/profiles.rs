@@ -8,6 +8,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::known_browsers::{KnownBrowser, browsers_closed_in_strict};
 use crate::policy::{
     AntiBypassConfig, AppLimit, AppSchedule, AppsConfig, CategoriesConfig, DomainsConfig,
     EnforcementConfig, KeywordsConfig, LimitMode, LocalAiConfig, PolicyBundle, ProtectionTier,
@@ -115,7 +116,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "strict".to_owned(),
             name: "Strict Guardrail".to_owned(),
             tagline: "Tight dead-man telemetry, strict SafeSearch everywhere, and URL keyword checks".to_owned(),
-            summary: "Denies adult, explicit-video, ai-companions, proxy-bypass and anonymizer categories, and search engines other than Google and DuckDuckGo. Enforces Strict YouTube Restricted Mode, turns off image and video search, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Limits social and video apps and websites to 1 hour a day, and the apps to 20 opens a day with a 15-minute cool-down. Closes apps that the rules deny by name, so far only on Linux computers.".to_owned(),
+            summary: format!("Denies adult, explicit-video, ai-companions, proxy-bypass and anonymizer categories, and search engines other than Google and DuckDuckGo. Enforces Strict YouTube Restricted Mode, turns off image and video search, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Limits social and video apps and websites to 1 hour a day, and the apps to 20 opens a day with a 15-minute cool-down. Closes the browsers that Vigil has no settings for: {}. Other apps that the rules deny by name close too. So far only Linux computers close apps.", names_of_closed_browsers()),
             safesearch_summary: "Strict All Providers + No Image or Video Search".to_owned(),
             heartbeat_interval_sec: 300,
             heartbeat_grace_sec: 1_800,
@@ -146,6 +147,13 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             ],
         },
     ]
+}
+
+/// What people call the browsers that the `strict` profile closes.
+#[must_use]
+pub fn names_of_closed_browsers() -> String {
+    let names: Vec<&str> = browsers_closed_in_strict().map(|b| b.name).collect();
+    names.join(", ")
 }
 
 /// Construct a deterministic [`PolicyBundle`] for a built-in [`StarterProfileKind`].
@@ -237,6 +245,10 @@ pub fn build_starter_policy(
                     Some(15),
                     LimitMode::Strict,
                 )],
+                deny: browsers_closed_in_strict()
+                    .flat_map(KnownBrowser::names)
+                    .map(str::to_owned)
+                    .collect(),
                 close_denied: true,
                 ..AppsConfig::default()
             },
@@ -397,7 +409,7 @@ mod tests {
             assert_eq!(bundle.categories.deny.len(), want_categories);
             assert_eq!(bundle.apps.schedules.len(), want_schedules);
             let built = build_starter_policy(kind, "pol", "usr", None, 1_797_500_000, 90);
-            assert_eq!(bundle.apps.limits, built.apps.limits, "{kind}");
+            assert_eq!(bundle.apps, built.apps, "{kind}");
             assert!(bundle.anti_bypass.block_icloud_private_relay);
 
             let eval = PolicyEvaluator::new(bundle);

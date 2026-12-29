@@ -10,6 +10,7 @@ use std::io::{self, ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
+use vigil_core::known_browsers::{KNOWN_BROWSERS, KnownBrowser};
 use vigil_core::{
     BrowserProblem, BrowserReport, BrowserResolution, ExtensionState, PictureRule, TamperEventKind,
 };
@@ -37,162 +38,6 @@ const VERSION_FILE: &str = "platform.ini";
 
 /// A script that starts a browser is not longer than this.
 const SCRIPT_BYTES: u64 = 64 * 1024;
-
-/// A browser that is looked for.
-struct KnownBrowser {
-    name: &'static str,
-    /// The template of the settings that cover it, or `None` if there are none.
-    settings: Option<&'static str>,
-    /// Names of its program, and of its Snap package.
-    programs: &'static [&'static str],
-    /// IDs of its Flatpak packages.
-    flatpaks: &'static [&'static str],
-}
-
-const fn browser(
-    name: &'static str,
-    settings: Option<&'static str>,
-    programs: &'static [&'static str],
-    flatpaks: &'static [&'static str],
-) -> KnownBrowser {
-    KnownBrowser {
-        name,
-        settings,
-        programs,
-        flatpaks,
-    }
-}
-
-/// The browsers that are looked for. `platforms.md` says which were tried with their settings.
-const KNOWN_BROWSERS: &[KnownBrowser] = &[
-    browser(
-        "Brave",
-        Some("brave"),
-        &["brave", "brave-browser", "brave-browser-stable"],
-        &["com.brave.Browser"],
-    ),
-    browser(
-        "Chrome",
-        Some("chrome"),
-        &[
-            "google-chrome",
-            "google-chrome-stable",
-            "google-chrome-beta",
-            "google-chrome-unstable",
-        ],
-        &["com.google.Chrome", "com.google.ChromeDev"],
-    ),
-    browser(
-        "Chromium",
-        Some("chromium"),
-        &["chromium", "chromium-browser"],
-        &["org.chromium.Chromium"],
-    ),
-    browser(
-        "Edge",
-        Some("edge"),
-        &["microsoft-edge", "microsoft-edge-stable"],
-        &["com.microsoft.Edge"],
-    ),
-    browser("Ecosia", None, &["ecosia-browser"], &["org.ecosia.Browser"]),
-    browser(
-        "Epiphany (GNOME Web)",
-        None,
-        &["epiphany", "epiphany-browser"],
-        &["org.gnome.Epiphany"],
-    ),
-    browser("Falkon", None, &["falkon"], &["org.kde.falkon"]),
-    browser(
-        "FireDragon",
-        None,
-        &["firedragon"],
-        &["org.garudalinux.firedragon"],
-    ),
-    browser(
-        "Firefox",
-        Some("firefox"),
-        &["firefox", "firefox-esr"],
-        &["org.mozilla.firefox"],
-    ),
-    browser(
-        "Floorp",
-        Some("floorp"),
-        &["floorp"],
-        &["one.ablaze.floorp"],
-    ),
-    browser(
-        "Helium",
-        Some("chromium"),
-        &["helium", "helium-browser"],
-        &[],
-    ),
-    browser("Konqueror", None, &["konqueror"], &[]),
-    browser(
-        "LibreWolf",
-        Some("librewolf"),
-        &["librewolf"],
-        &["io.gitlab.librewolf-community"],
-    ),
-    browser(
-        "Mullvad Browser",
-        None,
-        &["mullvad-browser"],
-        &["net.mullvad.MullvadBrowser"],
-    ),
-    // Its own VPN works with the settings of the template in place, and it has no setting against that.
-    browser("Opera", None, &["opera"], &["com.opera.Opera"]),
-    browser("Pale Moon", None, &["palemoon"], &[]),
-    browser(
-        "qutebrowser",
-        None,
-        &["qutebrowser"],
-        &["org.qutebrowser.qutebrowser"],
-    ),
-    browser("SeaMonkey", None, &["seamonkey"], &[]),
-    browser("Thorium", Some("chromium"), &["thorium-browser"], &[]),
-    browser(
-        "Tor Browser",
-        None,
-        &["tor-browser", "torbrowser-launcher"],
-        &["org.torproject.torbrowser-launcher"],
-    ),
-    browser(
-        "Ungoogled Chromium",
-        Some("chromium"),
-        &["ungoogled-chromium"],
-        &["io.github.ungoogled_software.ungoogled_chromium"],
-    ),
-    browser(
-        "Vivaldi",
-        Some("vivaldi"),
-        &["vivaldi", "vivaldi-stable"],
-        &["com.vivaldi.Vivaldi"],
-    ),
-    browser(
-        "Waterfox",
-        Some("waterfox"),
-        &["waterfox"],
-        &["net.waterfox.waterfox"],
-    ),
-    browser(
-        "Whale",
-        Some("whale"),
-        &["naver-whale", "naver-whale-stable"],
-        &[],
-    ),
-    browser(
-        "Yandex Browser",
-        None,
-        &["yandex-browser", "yandex-browser-stable"],
-        &["ru.yandex.Browser"],
-    ),
-    browser(
-        "Zen",
-        Some("zen"),
-        &["zen-browser"],
-        &["app.zen_browser.zen"],
-    ),
-];
 
 /// The known browsers that are installed, each with its problem, or `None` if it is covered.
 pub type BrowserSurvey = BTreeMap<&'static str, Option<BrowserProblem>>;
@@ -744,6 +589,21 @@ mod tests {
         let templates = CHROMIUM_BROWSERS.iter().filter(|b| b.kind != "opera");
         assert!(templates.into_iter().all(|b| used(b.kind)));
         assert!(FIREFOX_BROWSERS.iter().all(|b| used(b.kind)));
+    }
+
+    #[test]
+    fn strict_rules_close_only_the_browsers_that_get_no_settings() {
+        for browser in KNOWN_BROWSERS {
+            let kind = browser.name.to_lowercase();
+            let has_own = CHROMIUM_BROWSERS.iter().any(|b| b.kind == kind);
+            let gets_settings = browser.settings.is_some() || has_own;
+            assert_eq!(
+                browser.is_closed_in_strict(),
+                !gets_settings,
+                "{}",
+                browser.name
+            );
+        }
     }
 
     #[test]

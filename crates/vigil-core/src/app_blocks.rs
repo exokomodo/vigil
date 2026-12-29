@@ -25,6 +25,7 @@ use crate::app_uses::{AppUses, DeniedUse, Opening};
 use crate::clock::ClockHealth;
 use crate::device_clock::ANCHOR_MARGIN_SECS;
 use crate::grant_use::GrantUses;
+use crate::known_browsers::is_closed_in_strict;
 use crate::limit_reports::{AppLimitReport, LimitProblemReason};
 use crate::offline_opening::RunningOpening;
 use crate::policy::{
@@ -672,8 +673,10 @@ struct AppRules<'a> {
 
 impl<'a> AppRules<'a> {
     fn new(policy: &'a PolicyBundle) -> Self {
-        // `apps.deny` takes names only. A category there blocks nothing anywhere.
+        // `apps.deny` takes names only. A category there blocks nothing anywhere. No phone has the browsers for Linux that
+        // the `strict` profile names, so a phone that cannot block apps has nothing to report about them.
         let denied = policy.apps.deny.iter().map(|name| name.trim());
+        let denied = denied.filter(|name| !is_closed_in_strict(name));
         let by_hour = blocked_hours(policy).filter_map(|(targets, windows)| {
             let apps = apps_of(targets);
             let minutes = blocked_minutes(&windows);

@@ -39,10 +39,10 @@ const choices: RuleChoice[] = JSON.parse(byId("rule-choices").textContent ?? "[]
 const siteList: SiteList | null = JSON.parse(byId("site-list").textContent ?? "null");
 /** Ticked at the start with every profile, whether or not the profile blocks them. */
 const TICKED_AT_START = ["adult", "gambling"];
-/** What closing denied apps means for the person. The first rules name no app, because the page has no field for one. */
+/** What closing denied apps means for the person. The summary of the profile names the browsers that it closes. */
 const CLOSING = [
-  "If you later deny an app by name, these rules also close it, even if it is already running. Work in it that is not saved can be lost, so tell the person before you sign.",
-  "So far, only Linux computers close apps. These first rules do not deny any app by name yet.",
+  "These rules close those browsers with every tab in them, each time that they are opened and even if they are already running. An app that you deny by name later closes too. Work that is not saved can be lost, so tell the person before you sign.",
+  "So far, only Linux computers close apps. A browser that Vigil does not know, or that runs under another name, stays open.",
 ];
 /** The box to tick for each choice, and the question to settle before it is signed. */
 const boxes = new Map<string, { box: HTMLInputElement; question: HTMLElement }>();

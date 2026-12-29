@@ -384,7 +384,7 @@ publishes that file in the console under **Publish Signed Rules**, where the pag
   and gambling are ticked at the start. Each box says what it covers, what stays open and where it works, and a ticked one
   what to ask the person first.
 - **It says when apps close.** For a profile that [closes denied apps](./protocol.md#closing-denied-apps) it says that work which
-  is not saved can be lost, that only Linux computers close apps so far, and that these first rules name no app yet.
+  is not saved can be lost and that only Linux computers close apps so far, and the summary names [the browsers](./platforms.md#browsers-that-strict-rules-close) that close.
 - **It makes version 1 only.** Devices refuse a second version 1. Later versions come from [the page for renewing
   rules](#page-for-renewing-rules) or, if something has to change, from `vigilctl`.
 - **The rules name the newest list that the server [fetched](#lists-that-the-server-fetches)**, if it has sites for something

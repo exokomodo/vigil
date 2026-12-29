@@ -117,13 +117,17 @@ test("only rules with hours need the time zone", () => {
   assert.deepEqual(known.profiles.map(hasHours), [false, false, true]);
 });
 
-test("only the strict profile closes denied apps, whatever is ticked, and none names an app", () => {
+test("only the strict profile closes denied apps, whatever is ticked, and names browsers from the start", () => {
   assert.deepEqual(known.profiles.map(closesDeniedApps), [false, true, false]);
   for (const isTicked of [() => true, () => false]) {
     const ticked = known.profiles.map((profile) => withChoices(profile, choices, isTicked));
     assert.deepEqual(ticked.map(closesDeniedApps), [false, true, false]);
-    // What the page says about closing depends on this.
-    assert.deepEqual(ticked.map(({ policy }) => policy.apps.deny), [[], [], []]);
+    const [standard, strict, focus] = ticked.map(({ policy }) => policy.apps.deny);
+    assert.deepEqual([standard, focus], [[], []]);
+    assert.deepEqual(strict, known.profiles[1].policy.apps.deny);
+    // What the page says about closing depends on these.
+    assert.ok(strict.includes("epiphany") && !strict.includes("firefox"));
+    assert.match(known.profiles[1].summary, /Closes the browsers that Vigil has no settings for: .*Tor Browser/);
   }
 });
 
