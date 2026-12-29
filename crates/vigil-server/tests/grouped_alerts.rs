@@ -21,9 +21,10 @@ use vigil_core::TamperEventKind::{
 };
 use vigil_core::TelemetrySeverity::{CriticalDeadman as Critical, HighTamper, Info, Warn};
 use vigil_core::{
-    DeviceKeypair, HealthFlags, HeartbeatPayload, OfflineSecret, ProtectionTier, ServerKeypair,
-    TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, sign_device_request,
-    sign_heartbeat,
+    Confidence, ContentAction, ContentCategory, ContentFinding, ContentPlatform, ContentSurface,
+    DeviceKeypair, HealthFlags, HeartbeatPayload, OfflineSecret, ProtectionTier, RegistrableDomain,
+    ServerKeypair, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity,
+    sign_device_request, sign_heartbeat,
 };
 use vigil_server::alert_groups::{GROUPED_KINDS, send_summaries};
 use vigil_server::clock::ManualServerClock;
@@ -157,6 +158,26 @@ fn event(kind: TamperEventKind, severity: TelemetrySeverity) -> TelemetryEvent {
     }
 }
 
+const FIRST_ONLY: &str = "Sign in to the Vigil console to read the details.";
+
+/// A valid finding that the device made at `found_at`.
+fn finding(category: ContentCategory, action: ContentAction, found_at: u64) -> TelemetryEvent {
+    ContentFinding {
+        category,
+        confidence_percent: Confidence::from_score(1.0),
+        surface: ContentSurface::Page,
+        platform: ContentPlatform::Linux,
+        domain: RegistrableDomain::from_host("secret-site.example.com"),
+        found_at,
+        action,
+    }
+    .to_telemetry_event()
+}
+
+fn adult(found_at: u64) -> TelemetryEvent {
+    finding(ContentCategory::Adult, ContentAction::Block, found_at)
+}
+
 /// Kind, severity, device and, for a summary, how many alerts it stands for.
 type Sent = (TamperEventKind, TelemetrySeverity, String, Option<u64>);
 
@@ -237,6 +258,27 @@ impl Harness {
     /// What the scheduler does, waiting for the deliveries.
     async fn sweep(&self) {
         send_summaries(&self.state).expect("sweep").join_all().await;
+    }
+
+    /// The first lines of the texts sent since the last call, which are only about findings.
+    fn texts(&self) -> Vec<String> {
+        let sent = self.sent.snapshot();
+        self.sent.clear();
+        sent.iter()
+            .map(|alert| {
+                assert_eq!(alert.kind, AlertKind::Event(LocalAiFlagged));
+                let all = format!("{} {} {}", alert.title, alert.body, alert.metadata);
+                assert!(!all.contains("example"), "an alert names no site");
+                assert!(!all.contains("block"), "nor what the device did");
+                alert.body.lines().next().unwrap_or_default().to_owned()
+            })
+            .collect()
+    }
+
+    /// Report one valid finding that was just made.
+    async fn find(&self, category: ContentCategory, action: ContentAction) {
+        let now = self.state.clock.now_unix_ts();
+        self.report(LAPTOP, &[finding(category, action, now)]).await;
     }
 
     /// What was sent since the last call.
@@ -398,7 +440,7 @@ async fn a_burst_holds_back_no_other_kind_no_other_device_and_no_higher_severity
 }
 
 #[tokio::test]
-async fn only_blocked_connections_are_grouped() {
+async fn of_the_kinds_without_a_valid_finding_only_blocked_connections_are_grouped() {
     assert_eq!(
         GROUPED_KINDS,
         [
@@ -409,7 +451,7 @@ async fn only_blocked_connections_are_grouped() {
         ]
     );
     let h = harness();
-    // The device may not report the last one, which is recorded as an attempt to remove the protection.
+    // The content reports have no valid finding. The device may not report the last one, which is recorded as an attempt to remove the protection.
     for kind in [
         UninstallAttempt,
         FirewallRuleTamper,
@@ -689,4 +731,260 @@ async fn a_clock_that_jumps_ends_the_window() {
     h.clock.set(T0 - 2 * 86_400);
     h.sweep().await;
     assert_eq!(flaky.inner.snapshot().len(), 1);
+}
+
+#[tokio::test]
+async fn the_first_finding_is_sent_at_once_and_one_message_counts_the_others() {
+    let h = harness();
+    h.report(LAPTOP, &[adult(T0)]).await;
+    assert_eq!(h.texts(), [FIRST_ONLY]);
+    for _ in 0..14 {
+        h.clock.advance(60);
+        h.find(ContentCategory::Adult, ContentAction::Block).await;
+    }
+    h.sweep().await;
+    assert_eq!(h.texts(), [] as [&str; 0]);
+    h.clock.advance(60);
+    h.sweep().await;
+    let sent = h.sent.snapshot();
+    assert_eq!(
+        sent[0].metadata,
+        json!({
+            "repeated": 14, "from": T0, "to": T0 + 840,
+            "category": "adult", "found_from": T0 + 60, "found_to": T0 + 840,
+        })
+    );
+    assert_eq!(sent[0].severity, Warn);
+    assert_eq!(
+        h.texts(),
+        ["14 more reports of adult content arrived within 14 minutes of the first alert."]
+    );
+    assert_eq!(h.stored(), ["WARN"; 15], "every finding is stored");
+    h.sweep().await;
+    h.find(ContentCategory::Adult, ContentAction::Block).await;
+    assert_eq!(h.texts(), [FIRST_ONLY], "a new window");
+}
+
+#[tokio::test]
+async fn a_finding_is_not_hidden_behind_another_category_action_device_or_severity() {
+    let h = harness();
+    for _ in 0..3 {
+        h.find(ContentCategory::Adult, ContentAction::Block).await;
+        h.find(ContentCategory::ProxyBypass, ContentAction::Block)
+            .await;
+    }
+    assert_eq!(h.texts().len(), 2);
+    h.find(ContentCategory::Adult, ContentAction::None).await;
+    assert_eq!(h.texts().len(), 1, "another action");
+    h.report(PHONE, &[adult(T0)]).await;
+    assert_eq!(h.texts().len(), 1, "another device");
+    let severe = TelemetryEvent {
+        severity: HighTamper,
+        ..adult(T0)
+    };
+    h.report(LAPTOP, &[severe]).await;
+    assert_eq!(h.sent(), [one(LocalAiFlagged, HighTamper)]);
+    h.say(BypassDohAttempt, HighTamper).await;
+    assert_eq!(h.sent(), [one(BypassDohAttempt, HighTamper)]);
+
+    h.clock.advance(GROUP_WINDOW_SECS);
+    h.sweep().await;
+    let mut texts = h.texts();
+    texts.sort();
+    assert_eq!(
+        texts,
+        [
+            "2 more reports of adult content arrived within 1 minute of the first alert.",
+            "2 more reports of looking for ways around the filter arrived within 1 minute of the first alert.",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_or_lost_finding_is_never_counted() {
+    let h = harness();
+    h.report(LAPTOP, &[adult(T0), adult(T0)]).await;
+    assert_eq!(h.sent().len(), 1);
+    let mut malformed = adult(T0);
+    malformed.metadata["text"] = "anything".into();
+    let dropped = TelemetryEvent {
+        metadata: json!({
+            "reason": "events_dropped_from_full_queue",
+            "dropped_events": 3, "first_ts": T0, "last_ts": T0,
+        }),
+        ..adult(T0)
+    };
+    // The ID of a finding that is stored, for another finding.
+    let first = adult(T0);
+    let mut reused = adult(T0);
+    reused.event_id.clone_from(&first.event_id);
+    reused.metadata["confidence_percent"] = 1.into();
+    h.report(LAPTOP, &[malformed, dropped, first, reused]).await;
+    assert_eq!(h.sent(), vec![one(LocalAiFlagged, Warn); 3]);
+    assert_eq!(h.audited("CONTENT_REPORT_REJECTED").len(), 1);
+    h.clock.advance(GROUP_WINDOW_SECS);
+    h.sweep().await;
+    assert_eq!(h.sent(), [more(LocalAiFlagged, Warn, 2)]);
+}
+
+#[tokio::test]
+async fn findings_that_arrive_late_say_so() {
+    let late = "The device reported this late: by its clock, this was found 5 hours before the report arrived.";
+    let start = "arrived within 1 minute of the first alert.";
+    let hours = |n: u64| T0 - n * 3_600;
+    for (found, expected) in [
+        (
+            vec![hours(5), hours(4), hours(2)],
+            format!(
+                "2 more reports of adult content {start} The device sent them late: by its clock, they were found between 4 hours and 2 hours before that alert."
+            ),
+        ),
+        (
+            vec![hours(5), hours(5), hours(5) + 60],
+            format!(
+                "2 more reports of adult content {start} The device sent them late: by its clock, they were found between 5 hours and 4 hours before that alert."
+            ),
+        ),
+        (
+            vec![hours(5), hours(4), hours(4)],
+            format!(
+                "2 more reports of adult content {start} The device sent them late: by its clock, they were found 4 hours before that alert."
+            ),
+        ),
+        (
+            vec![hours(5), T0, hours(4)],
+            format!(
+                "2 more reports of adult content {start} The device sent some of them late: by its clock, the earliest was found 4 hours before that alert."
+            ),
+        ),
+        (
+            vec![hours(5), T0 - 300],
+            format!(
+                "1 more report of adult content {start} The device sent it late: by its clock, it was found less than an hour before that alert."
+            ),
+        ),
+        // Not late, and a device whose clock is ahead.
+        (
+            vec![hours(5), T0 - 299, T0 + 9_000],
+            format!("2 more reports of adult content {start}"),
+        ),
+    ] {
+        let h = harness();
+        let events: Vec<_> = found.iter().map(|&at| adult(at)).collect();
+        assert_eq!(h.heartbeat(1, events).await, StatusCode::OK);
+        assert_eq!(
+            h.sent.snapshot()[0].metadata,
+            json!({ "reported_late": true, "found_at": hours(5) })
+        );
+        assert_eq!(h.texts(), [late]);
+        h.clock.advance(GROUP_WINDOW_SECS);
+        h.sweep().await;
+        let to = h.sent.snapshot()[0].metadata["found_to"].as_u64();
+        assert!(to.is_some_and(|to| to <= T0), "never in the future");
+        assert_eq!(h.texts(), [expected]);
+    }
+}
+
+#[tokio::test]
+async fn a_late_finding_joins_the_window_that_is_open_when_it_arrives() {
+    let h = harness();
+    h.report(LAPTOP, &[adult(T0)]).await;
+    h.texts();
+    h.clock.advance(120);
+    h.report(LAPTOP, &[adult(T0 - 3 * 86_400)]).await;
+    assert_eq!(h.texts(), [] as [&str; 0]);
+    h.clock.advance(GROUP_WINDOW_SECS - 120);
+    h.sweep().await;
+    assert_eq!(
+        h.texts(),
+        [
+            "1 more report of adult content arrived within 2 minutes of the first alert. The device sent it late: by its clock, it was found 3 days before that alert."
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_count_of_findings_survives_a_restart_and_a_channel_that_failed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    let keypair = DeviceKeypair::generate();
+    let db = reopen(&path, key);
+    seed(&db, &keypair);
+    let h = serve(db, keypair, T0, &[]);
+    h.report(LAPTOP, &[adult(T0 - 7_200), adult(T0 - 7_200)])
+        .await;
+    assert_eq!(h.sent().len(), 1);
+    let Harness {
+        state,
+        app,
+        keypair,
+        ..
+    } = h;
+    drop((state, app));
+
+    let h = serve(reopen(&path, key), keypair, T0 + 60, &[]);
+    h.find(ContentCategory::Adult, ContentAction::Block).await;
+    assert_eq!(h.sent(), [], "the window is still open");
+    let flaky = Flaky::new(1);
+    h.state.dispatcher.add_notifier(Info, flaky.clone());
+    h.clock.set(T0 + GROUP_WINDOW_SECS);
+    h.sweep().await;
+    let expected = "2 more reports of adult content arrived within 1 minute of the first alert. The device sent some of them late: by its clock, the earliest was found 2 hours before that alert.";
+    assert_eq!(h.texts(), [expected]);
+    assert_eq!(flaky.inner.snapshot().len(), 0);
+    h.clock.advance(SUMMARY_RETRY_SECS);
+    h.sweep().await;
+    assert_eq!(h.texts(), [] as [&str; 0], "this one has it");
+    let again = flaky.inner.snapshot();
+    assert_eq!(again.len(), 1);
+    // The same words, although it is later now.
+    assert!(again[0].body.starts_with(expected));
+}
+
+#[tokio::test]
+async fn a_count_from_schema_version_8_goes_on() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    let keypair = DeviceKeypair::generate();
+    let db = reopen(&path, key);
+    seed(&db, &keypair);
+    drop(db);
+    let conn = rusqlite::Connection::open(&path).expect("open");
+    conn.execute_batch(&format!(
+        "DROP TABLE alert_groups;
+         CREATE TABLE alert_groups (
+             id               INTEGER PRIMARY KEY AUTOINCREMENT,
+             device_id        TEXT NOT NULL REFERENCES devices(id),
+             kind             TEXT NOT NULL,
+             started_at       INTEGER NOT NULL,
+             closed           INTEGER NOT NULL DEFAULT 0,
+             sent_severity    TEXT NOT NULL,
+             held             INTEGER NOT NULL DEFAULT 0,
+             held_severity    TEXT,
+             last_held_at     INTEGER,
+             attempts         INTEGER NOT NULL DEFAULT 0,
+             last_attempt_at  INTEGER,
+             delivered_to     TEXT NOT NULL DEFAULT '[]'
+         );
+         CREATE UNIQUE INDEX alert_groups_open ON alert_groups(device_id, kind) WHERE closed = 0;
+         INSERT INTO alert_groups
+             (device_id, kind, started_at, sent_severity, held, held_severity, last_held_at)
+         VALUES ('{LAPTOP}', 'BYPASS_DOH_ATTEMPT', {T0}, 'HIGH_TAMPER', 4, 'HIGH_TAMPER', {T0} + 30);
+         PRAGMA user_version = 8;"
+    ))
+    .expect("version 8");
+    drop(conn);
+
+    let h = serve(reopen(&path, key), keypair, T0 + 60, &[]);
+    h.say(BypassDohAttempt, HighTamper).await;
+    assert_eq!(h.sent(), [], "the window is still open");
+    h.find(ContentCategory::Adult, ContentAction::Block).await;
+    h.find(ContentCategory::ProxyBypass, ContentAction::Block)
+        .await;
+    assert_eq!(h.sent().len(), 2, "two windows of one kind");
+    h.clock.set(T0 + GROUP_WINDOW_SECS);
+    h.sweep().await;
+    assert_eq!(h.sent(), [more(BypassDohAttempt, HighTamper, 5)]);
 }

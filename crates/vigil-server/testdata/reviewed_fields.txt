@@ -21,10 +21,14 @@ column alert_channels.kind TEXT clear
 column alert_channels.min_severity TEXT clear
 column alert_channels.moderator_id TEXT clear
 column alert_channels.organization_id TEXT clear
+column alert_groups.action TEXT private
 column alert_groups.attempts INTEGER clear
+column alert_groups.category TEXT private
 column alert_groups.closed INTEGER clear
 column alert_groups.delivered_to TEXT clear
 column alert_groups.device_id TEXT clear
+column alert_groups.found_from INTEGER clear
+column alert_groups.found_to INTEGER clear
 column alert_groups.held INTEGER clear
 column alert_groups.held_severity TEXT clear
 column alert_groups.id INTEGER clear

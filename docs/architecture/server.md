@@ -112,6 +112,8 @@ Step 7 is `upgrade` in `db/holds.rs`, which creates the two tables of [holds](#h
 a lost table must stop deletions, and an empty one in its place would allow them.
 Step 8 is `upgrade` in `db/record_deletion.rs`, which replaces the triggers that refuse every deletion with ones that allow
 [one exception](#deleting-a-record).
+Step 9 is `upgrade` in `db/alert_groups.rs`, which adds the category, the action and the times of content findings to `alert_groups`.
+Counts that are running go on.
 The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
@@ -157,7 +159,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `alert_channels` | Per-moderator channels, with encrypted settings |
 | `alert_retries` | Which channel lacks which [alert that is sent again](#alerts-that-are-sent-again), and when it is tried next. Never the text |
 | `backup_watch` | One row: when the newest backup seen was made, and whether moderators were told that [backups have stopped](#when-backups-stop) |
-| `alert_groups` | [Counts of repeated alerts](#repeated-alerts) by device and kind, until the message about them is sent |
+| `alert_groups` | [Counts of repeated alerts](#repeated-alerts) by device and kind, and for content findings by category and action, until the message about them is sent |
 | `audit_log` | Administrative and security actions |
 | `log_chain` | One row: where the [log chain](#log-chain) starts, how many entries it has and the hash of the last one |
 | `log_checkpoint` | One row: the latest signed checkpoint of the chain |
@@ -2118,9 +2120,11 @@ moderator to sign in to the console. For an access request, the link to
 [its page](#the-page-for-one-request) follows, if the operator set `--public-address`. The link holds the request ID and
 gives no access. A webhook also gets it as `link`, and a tap on an ntfy push opens it. An alert about [a moderator's sign-in](#who-is-told) has `none` for both IDs, and says in one sentence what happened to
 which moderator ID. No other alert has a link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
-the reason and scope of an access request and the note and mood of a check-in. The [weekly time-use digest](#weekly-time-use-digest) is the
-one exception. Its body holds the whole summary: hours by category, unusual days, limits, silent periods, pauses and
-findings with their evidence. A moderator asks for it by setting a channel to `INFO`. The body of an alert about new rules, a new
+the reason and scope of an access request and the note and mood of a check-in. The [weekly time-use digest](#weekly-time-use-digest) is one
+exception. Its body holds the whole summary: hours by category, unusual days, limits, silent periods, pauses and
+findings with their evidence. A moderator asks for it by setting a channel to `INFO`. The other is a
+[count of content findings](#repeated-alerts), which names their category from a fixed list. That count and the alert about a finding that
+arrived late say when it was made. The body of an alert about new rules, a new
 device, devices to check, a device marked as set up again or leaving alone also has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
@@ -2150,7 +2154,8 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Enrolled devices to check | `moderator_id`, `device_ids` |
 | New device | `platform` from a fixed list, `moderator_id`, `first_device` |
 | New rules | `moderator_id`, `version`, `loosened` as a number, `loosened_device_ids`, `unknown_device_ids` |
-| [Repeated alerts](#repeated-alerts) | `repeated`, `from`, `to`. Its body also says how many there were |
+| [Repeated alerts](#repeated-alerts) | `repeated`, `from`, `to`. Its body also says how many there were. For content findings also `category`, `found_from` and `found_to` |
+| Content finding that arrived five minutes late or more | `reported_late`, `found_at`. Its body says how late |
 | Alerts that are [sent again](#alerts-that-are-sent-again) | `sent_again`, and `heard_since` for a missing device, or `device_ids` for several. Not what the first attempt had |
 | Alerts that [did not fit](#delivery-and-failures) | `alert_count` |
 | Weekly time-use digest | `from`, `to`. Its body also holds [the summary](#weekly-time-use-digest), and its device is `all-devices` |
@@ -2162,13 +2167,24 @@ unused column.
 
 ### Repeated alerts
 
-One program that keeps trying a blocked connection can cause many events in a minute. So `alert_groups.rs` counts the
-alerts about four kinds: `BYPASS_DOH_ATTEMPT`, `BYPASS_VPN_ATTEMPT`, `BYPASS_QUIC_ATTEMPT` and `BYPASS_DNS_ATTEMPT`.
+One program that keeps trying a blocked connection can cause many events in a minute, and a device can send a content
+finding every minute. So `alert_groups.rs` counts the alerts about five kinds: `BYPASS_DOH_ATTEMPT`, `BYPASS_VPN_ATTEMPT`,
+`BYPASS_QUIC_ATTEMPT`, `BYPASS_DNS_ATTEMPT`, and `LOCAL_AI_FLAGGED` with a valid [content finding](./protocol.md#content-findings).
 
-- **The first is sent at once** and opens a window of 15 minutes for its kind and device. Further ones in the window are
+- **The first is sent at once** and opens a window of 15 minutes for its kind and device, and for a content finding also
+  for its category and action. Further ones in the window are
   counted, and do not make it longer. One message at the end says how many there were, at the highest severity among them.
 - **Nothing else is held back**: no other kind, no other device, and no higher severity than was already sent in the
   window. Silence, sequence problems, removal, releases and grants are never counted.
+- **Content findings are counted apart by category and action**, because each says something new: looking for a way around
+  the filter is not adult content, and something that stayed open is not something that was blocked. Where it was, on a
+  page or in a search, does not make a group of its own. The message gives the category in plain words and
+  the count. It names neither the action nor a site, so two messages about one category can follow each other. A report that was
+  refused as malformed, one that says that findings were lost, and one under a used ID are always sent on their own.
+- **Windows go by when an alert arrives**, not by when the event happened. A device that was offline sends its findings
+  together, so the first is sent and the others are counted. An alert about a finding that is five minutes late or more says how long
+  before it was made, by the clock of the device. The message with the count does the same, measured from the first alert.
+  A time later than the arrival counts as the arrival. The alerts about blocked connections do not say this.
 - **Only alerts are counted.** Each event is stored, shown and logged as before, with its own severity.
 - **The count is stored in the same transaction as the event**, so it survives a restart. If it cannot be read or stored,
   the alert is sent on its own.
