@@ -202,6 +202,15 @@ test/text-judge: build/browser-ext ## Measure how often the text judge is wrong,
 	node --expose-gc scripts/text-judge/measure.mjs $(or $(SET),report) $(if $(WEBSITES),--websites)
 	$(CARGO) test --release -p vigil-core --lib -- --ignored --nocapture the_samples_are_judged_like_in_the_extension
 
+# Opens the addresses in a file of yours and prints only numbers. Read docs/text-judge.md first: it says who must not do
+# this. LIST is not put into the command, and a crash leaves no copy of the memory behind.
+.PHONY: test/text-judge/adult
+test/text-judge/adult: export LIST := $(LIST)
+test/text-judge/adult: export CHROMIUM := $(CHROMIUM)
+test/text-judge/adult: build/browser-ext ## Measure on your own list how many adult pages the text judge finds. NOT for anybody who uses Vigil for this (LIST=file, CHROMIUM=path)
+	ulimit -c 0
+	node scripts/text-judge/adult-pages.mjs
+
 .PHONY: test/unit/web
 test/unit/web: ## Run web console tests
 	node --test web/tests/*.test.mjs
@@ -251,6 +260,10 @@ test/e2e/browser-ext/chromium: ## The same in Chromium only (CHROMIUM=path)
 
 test/e2e/browser-ext/firefox: ## The same in Firefox only (FIREFOX=path)
 	$(SUDO) scripts/e2e/extension.bash firefox "$(FIREFOX)" browser-ext
+
+.PHONY: test/e2e/text-judge
+test/e2e/text-judge: ## Check with stand-in pages that test/text-judge/adult gives away nothing but numbers (Linux only, CHROMIUM=path)
+	CHROMIUM="$(CHROMIUM)" node --test scripts/text-judge/adult-pages.test.mjs
 
 # SUDO=sudo is as for test/e2e/linux.
 .PHONY: test/e2e/browser-daemon test/e2e/browser-daemon/chromium test/e2e/browser-daemon/firefox

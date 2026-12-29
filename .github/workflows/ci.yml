@@ -169,6 +169,11 @@ jobs:
         if: needs.changes.outputs.browser_ext != 'false'
         run: make test/e2e/browser-ext SUDO="sudo env PATH=$PATH"
 
+      # With stand-in pages on the runner. It opens no website.
+      - name: Check that the measurement of adult pages gives away only numbers
+        if: needs.changes.outputs.browser_ext != 'false'
+        run: make test/e2e/text-judge
+
   # Not in the job above, which needs no Rust, and not in the first one, which takes the longest.
   browser-daemon:
     name: Browser With Daemon And Server

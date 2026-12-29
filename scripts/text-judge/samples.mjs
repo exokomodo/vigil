@@ -95,3 +95,5 @@ export function savePages(folder, wiki, pages) {
     }
   }
 }
+
+export const wordCount = ({ title, headings, text }) => `${title} ${headings} ${text}`.match(/[\p{Alphabetic}\p{N}]+/gu)?.length ?? 0;
