@@ -289,7 +289,7 @@ impl Harness {
 }
 
 /// Routes that read something by an ID.
-const READS: [&str; 21] = [
+const READS: [&str; 22] = [
     "mod/users/{user}/digest",
     "mod/users/{user}/gaps",
     "mod/users/{user}/usage",
@@ -302,6 +302,7 @@ const READS: [&str; 21] = [
     "mod/users/{user}/excluded-sites",
     "mod/users/{user}/held-passcodes",
     "mod/users/{user}/holds",
+    "mod/users/{user}/deletion",
     "mod/users/{user}/key-checks",
     "mod/users/{user}/moderators",
     "mod/users/{user}/solo-exits",

@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use tokio::net::TcpListener;
-use vigil_core::CrossCheckRules;
+use vigil_core::{CrossCheckRules, RemovalStarter};
 use vigil_server::backups::BackupDir;
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_ENV, BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::{ServerClock, SystemServerClock};
-use vigil_server::db::{Database, DbError};
+use vigil_server::db::{Database, DbError, Obstacle, RecordDeletion};
 use vigil_server::deadman::spawn_deadman_scheduler;
 use vigil_server::destination::{Destination, DestinationPolicy};
 use vigil_server::dns_gateway::DEFAULT_QUERIES_PER_MINUTE;
@@ -30,7 +30,8 @@ use vigil_server::moderator_password::create_recovery_code;
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::operators::{create_operator, remove_operator};
 use vigil_server::public_address::PublicAddress;
-use vigil_server::record_deletion::DeletionLists;
+use vigil_server::record_deletion::{AskError, DeletionLists, ask, cancel};
+use vigil_server::record_deletion_routes::LAWYER_NOTE;
 use vigil_server::usage::DEFAULT_USAGE_RETENTION_DAYS;
 use vigil_server::{AppState, build_app};
 
@@ -226,6 +227,28 @@ enum Command {
         person_lost_code: bool,
     },
 
+    /// Ask for the deletion of everything about one person who cannot do it on their page, then exit.
+    ///
+    /// The same rules as on the page: every device is released, no hold is on, all allies are told at once, and nothing is
+    /// deleted for 14 days. The server has to be running to tell them and to delete. A lawyer has to look at this before
+    /// anybody outside the household that develops Vigil uses it.
+    DeleteRecord {
+        /// ID of the person (`usr_...`).
+        #[arg(long)]
+        user: String,
+
+        /// Say that there is no court case and no investigation about this person, and that you expect none.
+        #[arg(long)]
+        no_court_case: bool,
+    },
+
+    /// Cancel a deletion that waits, also one that the person asked for, then exit.
+    CancelDeletion {
+        /// ID of the person (`usr_...`).
+        #[arg(long)]
+        user: String,
+    },
+
     /// Create a code with which a moderator who lost both their password and their signing key sets a new
     /// password, then exit.
     ///
@@ -280,23 +303,7 @@ fn run_command(
         }
         Command::SetHold { user, kind } => {
             let db = open_used_database(db_path, key_source)?;
-            let (kind, told) = match kind {
-                OperatorHoldKind::Case => (
-                    HoldKind::Case,
-                    "The person sees it on their page, and all their allies get an alert.",
-                ),
-                OperatorHoldKind::Order => (
-                    HoldKind::Order,
-                    "Nobody is told about it. Read the order before you tell anybody.",
-                ),
-            };
-            let hold = set_as_operator(&db, user, kind, now)?;
-            println!(
-                "Set {}. Nothing of this person's record is deleted from now on.\n{told}\n\
-                 Backups run out all the same: copy one to another place now, by hand.\n\
-                 Set this hold again if you ever restore a backup from before today.",
-                hold.id
-            );
+            set_hold(&db, user, *kind, now)?;
         }
         Command::ListHolds { user } => {
             let db = open_used_database(db_path, key_source)?;
@@ -324,6 +331,23 @@ fn run_command(
             end_as_operator(&db, id, statements, now)?;
             println!("Ended {id}. Nothing is deleted for 30 days, or while another hold is on.");
         }
+        Command::DeleteRecord {
+            user,
+            no_court_case,
+        } => {
+            if !no_court_case {
+                return Err(ASK_ABOUT_A_CASE.into());
+            }
+            delete_record(&open_used_database(db_path, key_source)?, user, now)?;
+        }
+        Command::CancelDeletion { user } => {
+            let db = open_used_database(db_path, key_source)?;
+            cancel(&db, user, RemovalStarter::Operator, now)?;
+            println!(
+                "Cancelled. Nothing was deleted. The running server tells everybody that the deletion was called off, and \
+                 not by whom."
+            );
+        }
         Command::CreateRecoveryCode { email } => {
             let db = open_used_database(db_path, key_source)?;
             let code = create_recovery_code(&db, email, now)?;
@@ -347,6 +371,69 @@ fn run_command(
         },
     }
     Ok(())
+}
+
+/// Set a hold on the record of `user`, and print what it means.
+fn set_hold(db: &Database, user: &str, kind: OperatorHoldKind, now: u64) -> Result<(), DbError> {
+    let (kind, told) = match kind {
+        OperatorHoldKind::Case => (
+            HoldKind::Case,
+            "The person sees it on their page, and all their allies get an alert.",
+        ),
+        OperatorHoldKind::Order => (
+            HoldKind::Order,
+            "Nobody is told about it. Read the order before you tell anybody.",
+        ),
+    };
+    let hold = set_as_operator(db, user, kind, now)?;
+    println!(
+        "Set {}. Nothing of this person's record is deleted from now on.\n{told}\n\
+         Backups run out all the same: copy one to another place now, by hand.\n\
+         Set this hold again if you ever restore a backup from before today.",
+        hold.id
+    );
+    Ok(())
+}
+
+const ASK_ABOUT_A_CASE: &str = "nothing was asked for. If there is a court case or an investigation about this person, or \
+     you are not sure, delete nothing, set a hold with set-hold and ask a lawyer. If you are sure that there is none and \
+     expect none, run the same command with --no-court-case";
+
+/// Ask for the deletion of the record of `user`, and print what happens next.
+fn delete_record(db: &Database, user: &str, now: u64) -> Result<(), Box<dyn std::error::Error>> {
+    let deletion = ask_as_operator(db, user, now)?;
+    println!(
+        "Asked. This person's record is deleted on {} at the earliest, by the running server. Time in which it is off does \
+         not count.\n\
+         All their allies who have alerts switched on get a message now, and the person too if the server has a mail account and \
+         their address. The others see it when they sign in.\n\
+         To cancel: cancel-deletion --user {user}\n\
+         Copies of the database keep the record until they are deleted. vigil-backup does that after 30 days.\n\
+         {LAWYER_NOTE}",
+        db.utc_date(deletion.due_at)?
+    );
+    Ok(())
+}
+
+/// Ask for a deletion as whoever runs the server, or say everything that stands in the way.
+fn ask_as_operator(db: &Database, user: &str, now: u64) -> Result<RecordDeletion, String> {
+    ask(db, user, RemovalStarter::Operator, now).map_err(|err| match err {
+        AskError::Refused(obstacles) => {
+            let lines: Vec<String> = obstacles
+                .into_iter()
+                .map(|obstacle| match obstacle {
+                    // Only the operator may know of every hold.
+                    Obstacle::Hold => format!(
+                        "{}. See list-holds, and do not show that list to anybody",
+                        obstacle.text()
+                    ),
+                    _ => obstacle.text().to_owned(),
+                })
+                .collect();
+            format!("nothing was asked for:\n- {}", lines.join("\n- "))
+        }
+        AskError::Db(err) => err.to_string(),
+    })
 }
 
 /// One hold as a line of text.

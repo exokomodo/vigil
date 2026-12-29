@@ -5,7 +5,7 @@
 //! survives a stop of the server.
 //!
 //! Messages about [backups of the server](crate::backups) and reminders of [key check-ups](crate::key_checks)
-//! and [missed weekly reviews](crate::weekly_reviews) wait in the same table, for their first attempt too.
+//! and [missed weekly reviews](crate::weekly_reviews), and everything about the [deletion of a record](crate::record_deletion_alerts), wait in the same table, for their first attempt too.
 
 use vigil_core::TamperEventKind;
 
@@ -15,6 +15,7 @@ use crate::notify::{
     AlertDetails, AlertDispatcher, AlertKind, AlertMessage, NoticeKind, NotifyError,
     SEVERAL_DEVICES,
 };
+use crate::record_deletion_alerts::{CALLED_OFF, DELETED, DELETION_KINDS, DeletionAlert, STARTED};
 use crate::solo_exit_alerts::EXIT_KINDS;
 
 /// The kinds that are sent again. Others either come again by themselves, are about something that a device
@@ -41,9 +42,9 @@ pub const RETRIED_KINDS: [AlertKind; 18] = [
 ];
 
 /// Whether an alert of this kind is sent again to a channel that did not take it: [`RETRIED_KINDS`], and everything about
-/// leaving alone.
+/// leaving alone or the deletion of a record.
 pub(crate) fn is_retried(kind: AlertKind) -> bool {
-    RETRIED_KINDS.contains(&kind) || EXIT_KINDS.contains(&kind)
+    RETRIED_KINDS.contains(&kind) || kind.goes_to_every_channel()
 }
 
 const KEY_CHECK_DUE: AlertKind = AlertKind::Notice(NoticeKind::KeyCheckDue);
@@ -151,8 +152,8 @@ impl Attempt {
 pub fn send_again(state: &AppState) -> Result<(), DbError> {
     let now = state.clock.now_unix_ts();
     for due in state.db.claim_alert_retries(now)? {
-        let general = GENERAL_KINDS.iter().find(|(k, _)| k.as_str() == due.kind);
-        let about_backups = general.is_some_and(|(_, details)| {
+        let general = general_message(&state.db, &due)?;
+        let about_backups = general.as_ref().is_some_and(|(_, details)| {
             matches!(
                 details,
                 AlertDetails::BackupsStopped | AlertDetails::BackupsRunAgain
@@ -162,8 +163,11 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
             state.db.finish_alert_retry(due.id)?;
             continue;
         }
-        let known = general.map(|(kind, _)| *kind).or_else(|| {
-            let mut retried = RETRIED_KINDS.into_iter().chain(EXIT_KINDS);
+        let known = general.as_ref().map(|(kind, _)| *kind).or_else(|| {
+            let mut retried = RETRIED_KINDS
+                .into_iter()
+                .chain(EXIT_KINDS)
+                .chain(DELETION_KINDS);
             retried.find(|k| k.as_str() == due.kind)
         });
         let Some(kind) = known else {
@@ -174,7 +178,7 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
             );
             continue;
         };
-        let (alert, channels, all_read) = if let Some((_, details)) = general {
+        let (alert, channels, all_read) = if let Some((_, details)) = &general {
             let channels = state.db.every_alert_channel().inspect_err(
                 |err| tracing::error!(error = %err, "failed to load the alert channels"),
             );
@@ -182,7 +186,7 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
             let alert = stored_alert(&due, kind, details);
             (alert, channels.unwrap_or_default(), all_read)
         } else {
-            let alert = late_alert(&state.db, &due, kind)?;
+            let alert = late_alert(&state.db, &due, kind, now)?;
             let (channels, errors) =
                 AlertDispatcher::user_channels(&state.db, &due.user_id, &alert);
             (alert, channels, errors.is_empty())
@@ -218,6 +222,22 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
     Ok(())
 }
 
+/// The kind and the text of a message that is about no user and no device.
+fn general_message(
+    db: &Database,
+    due: &DueAlert,
+) -> Result<Option<(AlertKind, AlertDetails)>, DbError> {
+    if due.kind == DELETED.as_str() {
+        let on = db.utc_date(due.raised_at)?;
+        let alert = DeletionAlert::Deleted { on };
+        return Ok(Some((DELETED, AlertDetails::RecordDeletion(alert))));
+    }
+    Ok(GENERAL_KINDS
+        .iter()
+        .find(|(kind, _)| kind.as_str() == due.kind)
+        .cloned())
+}
+
 /// Whether a message that waited still holds. Only reminders can be overtaken.
 fn is_still_right(
     db: &Database,
@@ -233,9 +253,22 @@ fn is_still_right(
     }
 }
 
-/// The alert as it is sent again: the same kind, severity and time, without the details that were in it. One about
+/// The alert as it is sent again. One about the deletion of a record always has its whole text. The others have the same kind, severity and time, without the details that were in it. One about
 /// several silent devices still names each.
-fn late_alert(db: &Database, due: &DueAlert, kind: AlertKind) -> Result<AlertMessage, DbError> {
+fn late_alert(
+    db: &Database,
+    due: &DueAlert,
+    kind: AlertKind,
+    now: u64,
+) -> Result<AlertMessage, DbError> {
+    let about_deletion = match kind {
+        STARTED => db.deletion_started_alert(&due.user_id, due.raised_at, now)?,
+        CALLED_OFF => Some(DeletionAlert::CalledOff),
+        _ => None,
+    };
+    if let Some(alert) = about_deletion {
+        return Ok(alert.message(&due.user_id, due.raised_at));
+    }
     let silence = kind == AlertKind::Event(TamperEventKind::CriticalDeadman);
     let details = if silence && due.device_id == SEVERAL_DEVICES {
         AlertDetails::LateMissing(db.devices_reported_missing_at(&due.user_id, due.raised_at)?)

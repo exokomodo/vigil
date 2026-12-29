@@ -795,6 +795,7 @@ pub const LEFT_OUT: &[LeftOut] = &[
             "backup_watch.*",
             "deleted_records.*",
             "deletion_list.*",
+            "deletion_notices.*",
             "devices.organization_id",
             "fetched_list_changes.*",
             "fetched_list_texts.*",
@@ -820,9 +821,9 @@ pub const LEFT_OUT: &[LeftOut] = &[
     },
     LeftOut {
         what: "The dates of a deletion of the whole record",
-        why: "The log in the copy says when somebody asked for one, until when it waits, and whether it was cancelled or \
-              stopped.",
-        columns: &["record_deletions.*"],
+        why: "The log in the copy says when somebody asked for one, until when it waits, and whether it was called \
+              off.",
+        columns: &["record_deletions.*", "record_deletion_told.*"],
     },
 ];
 

@@ -1,0 +1,272 @@
+// A person has everything about them deleted. The page offers a copy, asks about a court case, and takes a typed word.
+// The answer about a court case stays on the page unless it is "no". A deletion that ended has one text for every reason,
+// because an ally can be the one who reads this page, and a hold can be one that they may not know of.
+import { button, textEl } from "./elements.js";
+import { reportFailure } from "./failure-messages.js";
+import { localDay, localTime } from "./readable.js";
+/** The random ID of a deletion that waits. It is all that is left to ask with once the session is gone. */
+const REMEMBERED = "vigil_deletion_id";
+const CONFIRM_WORD = "delete";
+const IN_THE_WAY = {
+    device_not_released: "A device is not released. One that is silent or missing counts too. An ally starts its release, and two people sign it.",
+    enrollment_open: "A code to set up a new device is still open. It ends by itself.",
+    request_waiting: "A request for a release or a change of key holders waits for signatures.",
+    hold: "A hold is on, or ended less than 30 days ago. See Holds: Stop Deleting Your Record.",
+};
+const NOTHING_ASKED = "Nobody has asked for a deletion.";
+export const CALLED_OFF = "The last deletion was called off. Nothing was deleted, and your record stays. Somebody cancelled it on this page or with a command on the server, or something stood in its way. Vigil never says which, not even here, because somebody else could be reading this page.";
+const UNKNOWN = "Not loaded, so it is unknown whether a deletion waits.";
+const WRONG_WORD = `Type the word ${CONFIRM_WORD} first.`;
+/** Until when backups can have the data. */
+export function copiesText(until, format = {}) {
+    return until === null
+        ? "Copies of the database can still have your data after that. This server does not know for how long, so ask whoever runs it."
+        : `Copies of the database can still have your data until about ${localDay(until, format)}.`;
+}
+/** What the person reads while a deletion waits. */
+export function waitingText({ waiting, copies_until }, format = {}) {
+    if (waiting === null)
+        return [UNKNOWN];
+    const who = waiting.asked_by === "operator" ? "Whoever runs the server asked for this" : "This was asked for on this page";
+    return [
+        `Your record is deleted on ${localTime(waiting.due_at, format)} at the earliest.`,
+        `${who} on ${localTime(waiting.asked_at, format)}. All your allies can see it when they sign in, and those who have alerts switched on get a message. Until then you can cancel it here. A new device ends it too, and so does a hold.`,
+        copiesText(copies_until, format),
+        "If you did not expect this, cancel it. Your allies make your sign-in codes, so one of them could have done it in your name.",
+    ];
+}
+/** What the page says once the record is gone, and the session with it. */
+export function deletedText({ deleted_at, copies_until }, format = {}) {
+    return `Your record was deleted on ${localDay(deleted_at, format)}, and your session ended with it. Nobody can sign in as you any more. ${copiesText(copies_until, format)} Messages that were sent and files that somebody saved are not deleted.`;
+}
+/** What stands in the way, in words. */
+export function obstacleText(name) {
+    return Object.hasOwn(IN_THE_WAY, name) ? IN_THE_WAY[name] : "Something that this page does not know stands in the way.";
+}
+function find(id) {
+    const el = document.getElementById(id);
+    if (!el)
+        throw new Error(`Missing required element #${id}`);
+    return el;
+}
+/** Forget the deletion in this browser. For signing out, so that the next person sees nothing of it. */
+export function forgetDeletion() {
+    localStorage.removeItem(REMEMBERED);
+}
+/** The card of the person. */
+export function setupDeleteRecord(page) {
+    const status = find("user-deletion");
+    const start = find("user-delete-btn");
+    const flow = find("user-delete-flow");
+    const form = find("user-delete-form");
+    const typed = find("user-delete-word");
+    let latest = 0;
+    let userId = "";
+    let inTheWay = [];
+    let isBusy = false;
+    const pathOf = (user) => `/api/v1/user/${encodeURIComponent(user)}/deletion`;
+    function closeFlow() {
+        typed.value = "";
+        form.hidden = true;
+        flow.replaceChildren();
+    }
+    function say(...lines) {
+        status.replaceChildren(...lines.map((line) => textEl("p", line)));
+    }
+    function render(deletion) {
+        closeFlow();
+        inTheWay = deletion.in_the_way;
+        const isWaiting = deletion.waiting !== null;
+        start.hidden = isWaiting;
+        start.disabled = false;
+        if (isWaiting) {
+            if (deletion.deletion_id !== null)
+                localStorage.setItem(REMEMBERED, deletion.deletion_id);
+            const [when, ...rest] = waitingText(deletion);
+            const actions = textEl("div", "", "actions");
+            actions.append(button("Cancel the Deletion", cancel, true));
+            status.replaceChildren(textEl("p", when, "banner banner-error"), ...rest.map((line) => textEl("p", line)), actions);
+            return;
+        }
+        forgetDeletion();
+        say(deletion.state === "called_off" ? CALLED_OFF : NOTHING_ASKED);
+    }
+    async function show(user) {
+        const load = ++latest;
+        if (user !== userId)
+            closeFlow();
+        userId = user;
+        start.disabled = true;
+        say("Loading…");
+        try {
+            const deletion = await page.request(pathOf(user));
+            if (load === latest)
+                render(deletion);
+        }
+        catch (err) {
+            if (load === latest && userId !== "")
+                say(reportFailure("user_deletion", err));
+        }
+    }
+    async function send(path, body, done, action) {
+        if (userId === "" || isBusy)
+            return;
+        isBusy = true;
+        const load = ++latest;
+        try {
+            const deletion = await page.request(`${pathOf(userId)}${path}`, { method: "POST", body: JSON.stringify(body) });
+            if (load === latest)
+                render(deletion);
+            page.setStatus(done);
+        }
+        catch (err) {
+            page.setStatus(reportFailure(action, err), true);
+            // Something may be in the way by now, or the deletion may be over.
+            if (userId !== "")
+                await show(userId);
+        }
+        finally {
+            isBusy = false;
+        }
+    }
+    async function cancel() {
+        await send("/cancel", {}, "The deletion was called off. Nothing was deleted, and your allies who have alerts switched on get a message soon", "cancel_deletion");
+    }
+    function showStep(...content) {
+        form.hidden = true;
+        flow.replaceChildren(...content);
+        flow.focus();
+    }
+    function stopButton() {
+        return button("Do Not Delete", () => {
+            closeFlow();
+            start.focus();
+        });
+    }
+    function actionRow(...buttons) {
+        const row = textEl("div", "", "actions");
+        row.append(...buttons);
+        return row;
+    }
+    function offerCopy() {
+        if (inTheWay.length > 0) {
+            const list = document.createElement("ul");
+            list.append(...inTheWay.map((name) => textEl("li", obstacleText(name))));
+            showStep(textEl("p", "Your record cannot be deleted now:"), list, actionRow(stopButton()));
+            return;
+        }
+        showStep(textEl("h3", "1. Save a Copy First"), textEl("p", "Nobody can get your record back after this. A copy is the only thing that you can keep."), actionRow(button("Go to the Copy", () => find("user-copy-btn").focus(), true), button("Go On", askAboutCase), stopButton()));
+    }
+    function askAboutCase() {
+        showStep(textEl("h3", "2. Court Case or Investigation"), textEl("p", "Is there a court case or an investigation that this record could matter for, or do you expect one? Deleting it could then be an offence, or take away your own proof."), textEl("p", "Your answer stays on this page. It is not sent or stored.", "muted"), actionRow(button("Yes", offerHold), button("I Am Not Sure", offerHold), button("No", askForWord), stopButton()));
+    }
+    /** "Yes" and "not sure". Nothing is sent. */
+    function offerHold() {
+        showStep(textEl("h3", "Do Not Delete Now"), textEl("p", "Nothing was asked for, sent or stored. Ask a lawyer first. You can set a hold of your own, which keeps everything until you end it. Your allies are not told of it."), actionRow(button("Go to the Hold", () => {
+            closeFlow();
+            const kind = find("user-hold-kind");
+            kind.value = "case";
+            kind.focus();
+        }, true), stopButton()));
+    }
+    function askForWord() {
+        showStep(textEl("h3", "3. Confirm"), textEl("p", "All your allies can then see this and the date, and those who have alerts switched on get a message at once. Your record is deleted after 14 days in which the server runs, with everything in it: devices, silent periods, check-ins, rules, reviews and your sign-in. You can cancel until then."), textEl("p", "If a hold is on, also one that you set yourself or one that nobody may tell you about, the deletion is called off, and nobody is told why."));
+        form.hidden = false;
+        typed.focus();
+    }
+    async function confirm() {
+        if (typed.value.trim().toLowerCase() !== CONFIRM_WORD) {
+            page.setStatus(WRONG_WORD, true);
+            return;
+        }
+        await send("", { confirm: CONFIRM_WORD, no_court_case: true }, "Asked. Your allies can see it now. You can cancel for 14 days", "ask_deletion");
+    }
+    start.addEventListener("click", offerCopy);
+    find("user-delete-stop").addEventListener("click", () => {
+        closeFlow();
+        start.focus();
+    });
+    /** Nobody is signed in, or nothing could be loaded. If the record was deleted meanwhile, say so. */
+    async function showUnavailable() {
+        const load = ++latest;
+        userId = "";
+        closeFlow();
+        start.hidden = false;
+        start.disabled = true;
+        say(UNKNOWN);
+        const id = localStorage.getItem(REMEMBERED);
+        if (id === null)
+            return;
+        try {
+            const deleted = await page.requestSignedOut(`/api/v1/deleted-records/${encodeURIComponent(id)}`);
+            if (load !== latest)
+                return;
+            const text = deletedText(deleted);
+            start.hidden = true;
+            say(text);
+            page.setStatus(text);
+            forgetDeletion();
+        }
+        catch {
+            // It was not deleted, or the server does not answer. The text above is true for both.
+        }
+    }
+    return { form, confirm, show, showUnavailable };
+}
+const NONE_WAITS = "No deletion waits. You cannot ask for one. Only the person or whoever runs the server can.";
+const SELECT_FIRST = "Select a protected user to see whether a deletion waits.";
+const MOD_UNKNOWN = "Not loaded, so it is unknown whether a deletion waits.";
+/** What an ally reads about a deletion that waits. */
+export function allyText(waiting, format = {}) {
+    if (waiting === null)
+        return NONE_WAITS;
+    const who = waiting.asked_by === "operator" ? "Whoever runs the server" : "Somebody on this person's page";
+    return `${who} asked for the deletion of this record on ${localTime(waiting.asked_at, format)}. It is deleted on ${localTime(waiting.due_at, format)} at the earliest. Until then you can read it. If you did not expect this, talk to the person.`;
+}
+/** All that a former ally learns about a record that is gone. */
+export function formerText(deletedAt, format = {}) {
+    return `A record that you had access to was deleted on ${localDay(deletedAt, format)}.`;
+}
+/** The card of a moderator. */
+export function setupModeratorDeletions(request) {
+    const status = find("mod-deletion");
+    const former = find("mod-deleted-records");
+    let latest = 0;
+    function say(text, className = "muted") {
+        status.replaceChildren(textEl("p", text, className));
+    }
+    async function show(user) {
+        const load = ++latest;
+        if (!user) {
+            say(SELECT_FIRST);
+            return;
+        }
+        say("Loading…");
+        try {
+            const { waiting } = await request(`/api/v1/mod/users/${encodeURIComponent(user)}/deletion`);
+            if (load === latest)
+                say(allyText(waiting), waiting === null ? "muted" : "banner banner-error");
+        }
+        catch (err) {
+            if (load === latest)
+                say(reportFailure("mod_deletion", err));
+        }
+    }
+    async function showFormer() {
+        try {
+            const { deleted_at } = await request("/api/v1/mod/deleted-records");
+            former.replaceChildren(...(deleted_at.length === 0
+                ? [textEl("p", "None.", "muted")]
+                : deleted_at.map((at) => textEl("p", formerText(at)))));
+        }
+        catch (err) {
+            former.replaceChildren(textEl("p", reportFailure("mod_deleted_records", err), "muted"));
+        }
+    }
+    function showUnavailable() {
+        latest++;
+        say(MOD_UNKNOWN);
+        former.replaceChildren(textEl("p", "Not loaded, so it is unknown whether there are any.", "muted"));
+    }
+    return { show, showFormer, showUnavailable, selectFirst: () => void show("") };
+}

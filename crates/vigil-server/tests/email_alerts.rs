@@ -1,13 +1,15 @@
 //! Alerts by email from the operator's mail account: only a code that reached the address starts them.
 
-use std::sync::{Arc, Mutex};
+#[path = "support/mail_server.rs"]
+mod mail_server;
+
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use mail_server::{Inbox, mail_server};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
 use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{ServerKeypair, TamperEventKind, TelemetrySeverity};
@@ -27,45 +29,6 @@ const ADDRESS: &str = "ally@example.test";
 
 fn random() -> String {
     Uuid::new_v4().simple().to_string()
-}
-
-type Inbox = Arc<Mutex<Vec<String>>>;
-
-/// A mail server on loopback without encryption. It keeps every message with the lines of its envelope.
-async fn mail_server() -> (u16, Inbox) {
-    let inbox = Inbox::default();
-    let kept = Arc::clone(&inbox);
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let port = listener.local_addr().expect("address").port();
-    tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            let (reader, mut writer) = stream.split();
-            let mut lines = BufReader::new(reader).lines();
-            writer.write_all(b"220 ready\r\n").await.expect("greet");
-            let (mut message, mut in_message) = (String::new(), false);
-            while let Ok(Some(line)) = lines.next_line().await {
-                message.push_str(&line);
-                message.push('\n');
-                if in_message && line != "." {
-                    continue;
-                }
-                if in_message {
-                    kept.lock()
-                        .expect("inbox")
-                        .push(std::mem::take(&mut message));
-                }
-                in_message = line == "DATA";
-                let refused = line.starts_with("RCPT") && line.contains("nobody@");
-                let reply = match (in_message, refused) {
-                    (true, _) => "354 go on\r\n",
-                    (_, true) => "550 no such mailbox\r\n",
-                    _ => "250 ok\r\n",
-                };
-                writer.write_all(reply.as_bytes()).await.expect("reply");
-            }
-        }
-    });
-    (port, inbox)
 }
 
 struct Harness {

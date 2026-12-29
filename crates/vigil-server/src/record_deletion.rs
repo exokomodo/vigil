@@ -1,11 +1,12 @@
 //! Deleting the record of one person: who may ask, the wait of 14 days, and the list that repeats a deletion after a
 //! backup was restored. [`crate::db`] deletes, and has the triggers that check the conditions on their own.
 //!
-//! **Nothing calls [`ask`] yet.** There is no page, no route and no command, and the scheduler does not call [`settle`]
-//! (#654). A lawyer has to look at this before anybody outside the owner's household uses it.
+//! The person asks on their page ([`crate::record_deletion_routes`]) and the operator with a command. The scheduler calls
+//! [`carry_out`]. **A lawyer has to look at this before anybody outside the owner's household uses it** (#690).
 //!
 //! An answer never tells of a hold that not everybody may know of. [`ask`] therefore says the same with and without one.
-//! When the 14 days are over, such a hold stops the deletion, and [`Settled::Stopped`] never says why.
+//! Such a hold ends the deletion at some moment of the 14 days, and what everybody is told then is the same as after
+//! somebody cancelled it.
 //!
 //! The list is a small file beside the database and another in the folder of the backups, with random IDs and dates and no
 //! names. The database has it as well, so a file that was lost is written again. A database from before a deletion does not
@@ -22,8 +23,14 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use vigil_core::{RemovalStarter, ServerKeypair};
 
-use crate::db::{Database, DbError, ListedDeletion, Obstacle, RecordDeletion, Settled};
+use crate::AppState;
+use crate::alert_retries::send_again;
+use crate::db::{
+    Database, DbError, ListedDeletion, Obstacle, PersonAddress, RecordDeletion, Settled,
+};
 use crate::keys::replace_private_file;
+use crate::notify::DELIVERY_TIMEOUT;
+use crate::record_deletion_alerts::PersonMail;
 
 /// How long a deletion waits after it was asked for (14 days). A constraint in the database has the same number.
 pub const WAIT_SECS: u64 = 14 * 86_400;
@@ -49,6 +56,8 @@ pub enum AskError {
 ///
 /// `started_by` is the person or the operator. An ally can never ask. The caller has to make sure who asks, and has to ask
 /// about a court case first.
+///
+/// All allies are told in the same transaction. If that cannot be stored, nobody has asked for anything.
 ///
 /// The operator may see every hold, so for them a hidden one is a reason as well. The person gets the same answer with and
 /// without one, because an ally can be the one who reads it.
@@ -99,12 +108,13 @@ pub fn ask(
             &serde_json::json!({ "due_at": deletion.due_at }),
             now,
         )?;
+        tx.queue_deletion_started(user_id, now)?;
         Ok(deletion)
     })
 }
 
 /// Cancel the waiting deletion of the record of `user_id`, as the person or the operator. The caller has to make sure who
-/// it is.
+/// it is. The scheduler tells the allies, in the same words as for a deletion that was stopped.
 ///
 /// # Errors
 ///
@@ -125,14 +135,7 @@ pub fn cancel(
             .waiting_record_deletion(user_id)?
             .ok_or_else(|| DbError::NotFound("no deletion is waiting".to_owned()))?;
         tx.end_record_deletion(&deletion.id, true, now)?;
-        tx.append_audit_log(
-            actor.0,
-            actor.1,
-            "RECORD_DELETION_CANCELLED",
-            Some(user_id),
-            &serde_json::json!({}),
-            now,
-        )
+        tx.record_hidden_end(actor, user_id, now)
     })
 }
 
@@ -143,6 +146,8 @@ pub struct SettleReport {
     pub deleted: usize,
     /// How many deletions were stopped, because a condition was no longer met.
     pub stopped: usize,
+    /// Where the people can be told whose records were deleted.
+    pub addresses: Vec<PersonAddress>,
     /// Whether all of it worked. What failed deleted nothing and is tried again the next time.
     pub all_done: bool,
 }
@@ -176,8 +181,9 @@ pub fn settle(
         match db.settle_record_deletion(&id, keypair, now) {
             Ok(Settled::Waiting) => {}
             Ok(Settled::Stopped) => report.stopped += 1,
-            Ok(Settled::Deleted) => {
+            Ok(Settled::Deleted(address)) => {
                 report.deleted += 1;
+                report.addresses.extend(address);
                 lists.has_news();
             }
             Err(err) => {
@@ -188,6 +194,144 @@ pub fn settle(
     }
     report.all_done &= lists.save_news(db);
     Ok(report)
+}
+
+/// How long the server waits before it tries again to send an email to a person. After the last try it gives up.
+const MAIL_WAITS: [Duration; 5] = [
+    Duration::ZERO,
+    Duration::from_mins(1),
+    Duration::from_mins(5),
+    Duration::from_mins(15),
+    Duration::from_mins(45),
+];
+
+/// Do what is due about deletions: [`settle`] them, and tell the allies and the people. Returns whether all of it worked.
+///
+/// Without [`DeletionLists`] nothing is deleted, because a restored backup could bring it back.
+pub async fn carry_out(state: &Arc<AppState>) -> bool {
+    let now = state.clock.now_unix_ts();
+    let mut all_done = true;
+    let mut has_messages = false;
+    if state.deletion_lists.is_some() {
+        let of_thread = Arc::clone(state);
+        // The folder of the backups can take seconds to answer.
+        let settled = tokio::task::spawn_blocking(move || {
+            of_thread
+                .deletion_lists
+                .as_ref()
+                .map(|lists| settle(&of_thread.db, &of_thread.server_keypair, lists, now))
+        })
+        .await;
+        match settled {
+            Ok(Some(Ok(report))) => {
+                all_done &= report.all_done;
+                has_messages |= report.deleted > 0;
+                tell_deleted(state, report.addresses, now);
+            }
+            Ok(None) => {}
+            Ok(Some(Err(err))) => {
+                all_done = false;
+                tracing::error!(error = %err, "the deletions that wait could not be read");
+            }
+            Err(err) => {
+                all_done = false;
+                tracing::error!(error = %err, "carrying out deletions stopped");
+            }
+        }
+    }
+    match tell(state, now) {
+        Ok(is_new) => has_messages |= is_new,
+        Err(err) => {
+            all_done = false;
+            tracing::error!(error = %err, "messages about deletions wait for the next sweep");
+        }
+    }
+    if has_messages && let Err(err) = send_again(state) {
+        all_done = false;
+        tracing::error!(error = %err, "messages about deletions not sent yet");
+    }
+    all_done
+}
+
+fn tell_deleted(state: &AppState, addresses: Vec<PersonAddress>, now: u64) {
+    if addresses.is_empty() {
+        return;
+    }
+    match state.db.utc_date(now) {
+        Ok(on) => {
+            for address in addresses {
+                mail(state, address, &PersonMail::Deleted { on: on.clone() });
+            }
+        }
+        Err(err) => tracing::error!(error = %err, "a person was not told of their deletion"),
+    }
+}
+
+/// Tell people that somebody asked for the deletion of their record, and people and allies of each one that was called off.
+/// Each is told once. Returns whether there are new messages to allies.
+fn tell(state: &AppState, now: u64) -> Result<bool, DbError> {
+    let called_off = state.db.deletions_called_off()?;
+    for untold in &called_off {
+        let address = state.db.in_transaction(|tx| {
+            tx.tell_called_off(untold, now)?;
+            tx.person_address(&untold.user_id)
+        })?;
+        if let Some(address) = address {
+            mail(state, address, &PersonMail::CalledOff);
+        }
+    }
+    for untold in state.db.deletions_to_tell_person()? {
+        let (address, deletion, due_at) = state.db.in_transaction(|tx| {
+            tx.mark_start_told_to_person(&untold, now)?;
+            let deletion = tx.latest_record_deletion(&untold.user_id)?;
+            let due_at = match &deletion {
+                Some(deletion) => tx.deletion_due_at(deletion, now)?,
+                None => now,
+            };
+            Ok::<_, DbError>((tx.person_address(&untold.user_id)?, deletion, due_at))
+        })?;
+        if let Some((address, deletion)) = address.zip(deletion) {
+            let text = PersonMail::Started {
+                asked: state.db.utc_date(deletion.asked_at)?,
+                due: state.db.utc_date(due_at)?,
+            };
+            mail(state, address, &text);
+        }
+    }
+    Ok(!called_off.is_empty())
+}
+
+/// Send an email to a person from the mail account of the operator, if there is one, without waiting for it.
+///
+/// It is tried for about an hour. The address is only in memory, so that nothing of a deleted record stays in the database.
+/// A stop of the server therefore loses the email.
+fn mail(state: &AppState, PersonAddress(address): PersonAddress, text: &PersonMail) {
+    let Some(account) = state.dispatcher.mail_account() else {
+        return;
+    };
+    // No reason is logged, because one can quote the address.
+    let Ok(notifier) = account.notifier(address) else {
+        tracing::warn!(
+            "an email about a deletion was not sent, because the address of the person cannot be used"
+        );
+        return;
+    };
+    let (subject, body) = (text.subject().to_owned(), text.body());
+    tokio::spawn(async move {
+        for wait in MAIL_WAITS {
+            tokio::time::sleep(wait).await;
+            let sending = notifier.send_text(subject.clone(), body.clone());
+            if matches!(
+                tokio::time::timeout(DELIVERY_TIMEOUT, sending).await,
+                Ok(Ok(()))
+            ) {
+                return;
+            }
+        }
+        tracing::warn!(
+            "an email about a deletion was not sent, because the mail server did not take it"
+        );
+    });
 }
 
 /// How the list of deletions stands, for whoever runs the server.

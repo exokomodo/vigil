@@ -251,8 +251,8 @@ chain names.
 
 A checkpoint from before a deletion still fits afterwards, and still finds an entry that was removed and is not listed.
 
-The server can [delete the record of a person](./server.md#deleting-a-record), but nothing starts that yet (#654). Until something
-does, a log that lists a deletion was changed by somebody.
+The server lists entries only when it [deletes the record of a person](./server.md#deleting-a-record). All allies of that person are told
+before and after it. If the log lists a deletion on a day of which no ally was told, ask whoever runs the server.
 
 **It does not prove:**
 

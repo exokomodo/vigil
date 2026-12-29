@@ -28,6 +28,7 @@ refuse a database that no server has used:
 | --- | --- |
 | `assign-primary --user <id> --moderator <id>` | [Gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator) |
 | `set-hold --user <id> --kind case\|order`, `list-holds`, `keep-hold --id <id>`, `end-hold --id <id>` | Set, list, confirm and end a [hold](#holds) on one person's record |
+| `delete-record --user <id> --no-court-case`, `cancel-deletion --user <id>` | Ask for the [deletion of one person's record](#asking-for-a-deletion), or cancel one that waits |
 | `create-recovery-code --email <address>` | [Lets a moderator set a new password](#a-forgotten-password) who lost both the old one and the signing key |
 | `create-operator --name <name> --password-file <path>` | [Creates an account](#operator-accounts) that sees how the server is doing, and writes its password to a new file |
 | `remove-operator --name <name>` | Removes that account and ends its sessions |
@@ -61,7 +62,8 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `journal.rs`, `db/journal.rs` | [Journal backfill](#journal-backfill) and the gaps it explains |
 | `end_dates.rs`, `db/end_dates.rs` | [Deleting old heartbeats and ended credentials](#what-is-deleted-on-schedule) |
 | `holds.rs`, `db/holds.rs` | [Holds](#holds), which stop the deletion of one person's record |
-| `record_deletion.rs`, `db/record_deletion.rs` | [Deleting the record of a person](#deleting-a-record), and the list that repeats it after a backup was restored. Nothing starts one yet |
+| `record_deletion.rs`, `db/record_deletion.rs` | [Deleting the record of a person](#deleting-a-record), and the list that repeats it after a backup was restored |
+| `record_deletion_routes.rs`, `record_deletion_alerts.rs`, `db/deletion_notices.rs` | [Asking for a deletion](#asking-for-a-deletion): the routes, and what everybody is told |
 | `usage.rs`, `db/usage.rs` | Receiving, storing, showing and deleting [usage](#usage) |
 | `time_use.rs` | The [weekly time-use digest](#weekly-time-use-digest): outliers, its text, its routes and its weekly alert |
 | `trends.rs`, `db/trends.rs` | [Trends and goals](#trends-and-goals): time by day and week for the person, and the goals that they set |
@@ -145,6 +147,8 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `device_contacts` | When something first arrived from each device. [A setup can be closed](#closing-a-setup-that-never-finished) only without a row |
 | `record_deletions` | [Deletions of a record](#deleting-a-record) that somebody asked for: the person, who asked, when, from when it can be carried out, and whether it waits or was cancelled or stopped. It goes with the record |
 | `deleted_records` | Deletions that were carried out: a random ID, the random ID that the person had, when, and who asked |
+| `record_deletion_told` | Which waiting deletions the person was told of, and which ones that were called off everybody was told of. It goes with the record |
+| `deletion_notices` | For each former ally of a record that was deleted: their ID and the date. It does not say whose record it was |
 | `deletion_list` | One row once the server keeps [the list for backups](#the-list-for-backups) |
 | `closed_setups` | Who closed the entry of a setup that never finished, when, and when the device was heard from after all. Rows are deleted only [with the whole record](#deleting-a-record) |
 | `set_up_again_marks` | Which silent device a moderator [marked as set up again](#a-device-that-was-set-up-again), as which one, when, and when that ended. Rows are deleted only [with the whole record](#deleting-a-record) |
@@ -210,6 +214,7 @@ All routes are registered in `build_router` in `api.rs`.
 | --- | --- | --- |
 | Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign`, `/operator`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
 | Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles`, `/api/v1/block-choices` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
+| Whether a record was deleted | `/api/v1/deleted-records/{id}` | None, because the session went with the record. The ID is random, and the answer is [a date](#asking-for-a-deletion) |
 | Licences of the lists of sites | `/lists`, `/lists/gpl-3.0.txt`, `/lists/texts/{sha256}`, `/lists/compiled/{sha256}` | None, because devices get these lists without anybody signing in. Nothing about a user. A list that a moderator uploaded is not found there. The original texts and the lists are limited to 30 downloads an hour together for each source address |
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session, or in the same header the setup token of an [organization](#adding-an-organization) |
@@ -230,6 +235,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User's access requests | `POST /api/v1/user/{user_id}/access-requests` | User session. Not a device request, because a device has `/access-requests`. See [Asking for access](#asking-for-access) |
 | User's suggestions | `GET` and `POST /api/v1/user/{user_id}/block-suggestions` | User session. Not a device request, because a person suggests. See [Suggesting what to block](#suggesting-what-to-block) |
 | [Holds](#holds) | `GET` and `POST /api/v1/user/{user_id}/holds`, `POST /api/v1/user/{user_id}/holds/private` | User session. Not a device request, because a person decides |
+| [Deletion of the user's record](#asking-for-a-deletion) | `GET` and `POST /api/v1/user/{user_id}/deletion`, `POST /api/v1/user/{user_id}/deletion/cancel` | User session. Not a device request, because only the person decides |
 | Time by day and week, and own goals | `GET /api/v1/user/{user_id}/trends`, `POST /api/v1/user/{user_id}/goals`, `DELETE /api/v1/user/{user_id}/goals/{goal_id}` | User session. Not a device request, because goals are for the person only. See [Trends and goals](#trends-and-goals) |
 | What changed in the user's rules | `/api/v1/user/{user_id}/policy-changes` | User session. Not a device request, for the same reason as the gaps. See [What each version changed](#what-each-version-changed) |
 | Copy of the user's record | `POST /api/v1/user/{user_id}/copy`, `GET /api/v1/user/{user_id}/copy/{part}` | User session. Not a device request, because only the person may take a copy. See [A copy of the record](#a-copy-of-the-record) |
@@ -1714,9 +1720,10 @@ accepted, or `refused_at` if the server only refused one. From it:
 
 ## Deleting a record
 
-`record_deletion.rs` can delete everything that the server has about one person, 14 days after somebody asked for it. **Nothing
-starts it yet**: there is no page, no route and no command, and the scheduler does not call it (#654).
-**A lawyer has to look at this before anybody outside the owner's household uses it.** A law can require that something is kept, or that it is deleted.
+`record_deletion.rs` deletes everything that the server has about one person, 14 days after that person asked for it on their
+page or the operator with a command.
+**A lawyer has to look at this before anybody outside the owner's household uses it** (#690). The page and the command say so too. A law can
+require that something is kept, or that it is deleted.
 
 It must not become a way to hide silence. So the devices have to be released first. That takes the signatures of two key holders, or a finished
 exit of a person who [leaves alone](#leaving-alone), of which every ally is told.
@@ -1733,7 +1740,7 @@ exit of a person who [leaves alone](#leaving-alone), of which every ally is told
 - **The conditions are checked twice**, at the request and again in the transaction that deletes. A device that was enrolled in between
   stops the deletion at once, also if it was released again. A deletion that was stopped does not go on by itself. Somebody has to ask anew.
 - **The person is not told of a hidden hold.** An ally makes the sign-in codes and could be the one who asks. So a request gets the same answer with
-  and without such a hold. After 14 days the deletion is stopped, and the entry `RECORD_DELETION_STOPPED` is the same for every condition and gives no reason. The
+  and without such a hold. Then the deletion is [called off](#what-an-ally-can-conclude-from-a-deletion-that-ended) without a reason. The
   operator sees all holds anyway, so a request by the operator is refused at once.
 - **The database checks on its own.** Its triggers let a silent period, a journal, a finding, a mark, a review or a hold go only
   while a deletion of that person is `running`. Another trigger refuses to start one before the 14 days are over, with a device
@@ -1755,6 +1762,69 @@ What stays:
 `PRAGMA secure_delete` overwrites deleted rows in the database file, and the write-ahead log is emptied after each deletion. If somebody reads the
 database at that time, this is tried again. What earlier versions deleted can still be in unused parts of the
 file until they are overwritten. What the disk itself keeps is out of reach.
+
+### Asking for a deletion
+
+| Route | For |
+| --- | --- |
+| `GET /api/v1/user/{user_id}/deletion` | The person. Whether one waits and from when it is carried out, or that the last one was called off, or what is in the way |
+| `POST /api/v1/user/{user_id}/deletion`, with `confirm` (`delete`) and `no_court_case` (`true`) | The person. At most 5 a day |
+| `POST /api/v1/user/{user_id}/deletion/cancel` | The person |
+| `GET /api/v1/deleted-records/{id}` | Anybody who has the random ID of the deletion, which only the person's page got. The date, and nothing else about the record. It is public because the session went with the record. Every other ID gets the same 404 |
+| `GET /api/v1/mod/users/{user_id}/deletion` | Any assigned moderator. Whether one waits, who asked and from when it is carried out |
+| `GET /api/v1/mod/deleted-records` | Every moderator. The dates on which records were deleted that they had access to |
+
+**The page of the person** (`web/src/delete-record.ts`) offers [a copy](#a-copy-of-the-record) first. Then it asks about a court case or an
+investigation. "Yes" and "I Am Not Sure" lead to a [hold](#holds) and end there: nothing is sent or stored. Only after a "No" can the person type
+the word `delete`. While the deletion waits, the page has a button to cancel it, and says until when copies of the database can
+still have the data: 32 days after the deletion if the server knows of [a recent backup](#when-backups-stop), because `vigil-backup` deletes
+copies after 30 days, and otherwise that nobody can say. The browser keeps the ID of the deletion until then, so that the page can say what happened when the session is gone.
+
+**The operator** uses `delete-record` and `cancel-deletion`, [under the same conditions](../self-hosting.md#delete-a-persons-record). The operator can also cancel a
+deletion that the person asked for. The account of an [operator](#operator-accounts) in the console can do neither.
+
+**An ally makes the codes that a person signs in with**, and so could ask in the person's name. Two things protect against that: the 14 days, and
+that every ally is told at once.
+
+- **The messages are stored in the same transaction as the request.** If that fails, nobody has asked for anything. Each is [sent again](#alerts-that-are-sent-again)
+  to a channel that did not take it.
+- **They go to every ally in any role**, on every channel that is switched on, also one that takes only serious alerts. An ally without a channel sees a
+  waiting deletion in the console only, and nobody checks whether an ally read a message.
+- **Time in which the server was off does not count.** Nobody could be told or cancel then. So the date moves by each
+  [outage](#gap-ledger) since the request, and a server that comes back after the date deletes nothing before the rest of the 14 days has passed.
+
+| Message | To the allies | To the person |
+| --- | --- | --- |
+| `RECORD_DELETION_STARTED` | At once: when, on the page or with a command, and the date | With the next sweep |
+| `RECORD_DELETION_CALLED_OFF` | With the next sweep, the same text for every reason | The same |
+| `RECORD_DELETED` | "A record that you had access to was deleted on" and the date. Nobody is named, and both IDs are `none` | The same date, and that copies can still have the data |
+
+The person gets theirs by email, if an ally entered an address and the server has a [mail account](#email-from-the-servers-account). It is tried for about an hour. The address is
+only in memory meanwhile, so that nothing of a deleted record stays, and a stop of the server loses the message.
+
+### What an ally can conclude from a deletion that ended
+
+If allies were told why a deletion did not take place, a [hidden hold](#hidden-holds) would be the only reason that nobody names. So there is one outcome, "called
+off", for all of them. The person's page has it too, because an ally can be the one who reads it.
+
+- **The same words, entries and answers**, whether the person or the operator cancelled, or a condition stopped it. Who or what it was is only in an entry whose
+  action begins with `HIDDEN_`, and there too the reason is missing.
+- **A hidden hold stops a deletion at a moment that looks random**, between the request, or the hold if that is later, and the date. If it always were the date,
+  the date would tell. The moment comes from the ID of the deletion and the master key. The allies are always told by the scheduler and never by the request that cancels.
+- **The page shows what is in the way only when somebody wants to ask again**, and never beside the message about the last one.
+
+An ally can still find out more:
+
+- **By asking.** If the person says that they did not cancel, it was the operator, a condition or a hidden hold. The same goes for an ally who
+  is sure that nobody signed in as the person: the log shows sign-ins.
+- **By trying.** An ally who signs in as the person and asks again and again, without cancelling, sees that it is called off every time. All allies are told each time,
+  and the person can see it on the page.
+- **What was open to see.** Shortly before the date, a device that is not released or a hold that all may see can be the reason, and allies see both. If nothing like that was
+  there, somebody cancelled or there is a hidden hold.
+- **Everything, with access to the server.** The operator sees all holds, and `delete-record` names a hidden one.
+
+The person learns no more than an ally. Nobody tells them privately that a hidden hold was the reason. The page says beforehand
+that a hold of their own, or one that nobody may tell them about, has this effect.
 
 ### The list for backups
 
@@ -2125,11 +2195,11 @@ exception. Its body holds the whole summary: hours by category, unusual days, li
 findings with their evidence. A moderator asks for it by setting a channel to `INFO`. The other is a
 [count of content findings](#repeated-alerts), which names their category from a fixed list. That count and the alert about a finding that
 arrived late say when it was made. The body of an alert about new rules, a new
-device, devices to check, a device marked as set up again or leaving alone also has what its `metadata` says.
+device, devices to check, a device marked as set up again, leaving alone or the deletion of a record also has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `ASKED_TO_GET_IN_TOUCH`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `MODERATOR_SIGN_IN_CHANGED`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, the ten that begin with [`SOLO_EXIT_`](#what-the-allies-are-told), `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `MODERATOR_SIGN_IN_CHANGED`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, `RECORD_DELETION_STARTED`, `RECORD_DELETION_CALLED_OFF`, `RECORD_DELETED`, the ten that begin with [`SOLO_EXIT_`](#what-the-allies-are-told), `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console. The same goes for
 `KEY_CHECK_DUE`, which only the holder of the key gets, for `WEEKLY_REVIEW_MISSED`, which only the moderator who missed the week gets, and for the two [about backups](#when-backups-stop).
@@ -2142,6 +2212,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Missing device | `elapsed_sec`, `heartbeat_grace_sec`, `last_heartbeat_at`, `last_heartbeat_seq`. If it is [marked as set up again](#a-device-that-was-set-up-again), also `set_up_again` with `moderator_id`, `new_device_id` and `marked_at`, and its body says so |
 | Several missing devices that are marked as set up again | `devices`: for each its `device_id`, `elapsed_sec` and `set_up_again` as above. Its body names each |
 | [Hold](#holds) set, renewed or ending soon | `days_left`, null if it has no end date |
+| [Deletion of a record](#asking-for-a-deletion) | `deleted_at_the_earliest` in UTC, or `deleted_on` once it is gone |
 | Device marked as set up again | `moderator_id`, `new_device_id` |
 | [Leaving alone](#what-the-allies-are-told) | `ends_at_the_earliest` in UTC, `declared_in_30_days`, `policy_days`, `days_left`, `waited_days` or `difference`, whichever the kind has |
 | Moderator sign-in | `moderator_id`, `change`, `changed_at` |
@@ -2225,7 +2296,7 @@ Each delivery runs in a background task. The request or sweep that raised the al
 - new rules that loosen something, or may do so,
 - a request to get in touch, and a new device,
 - a [changed sign-in](#who-is-told) of a moderator,
-- everything about [leaving alone](#what-the-allies-are-told).
+- everything about [leaving alone](#what-the-allies-are-told) and the [deletion of a record](#asking-for-a-deletion).
 
 Messages [about backups](#when-backups-stop) and [reminders of key check-ups](./trust-and-keys.md#reminders-of-a-check-up) or of [missed reviews](#reminder-of-a-missed-review) wait
 there too, but keep their text. The rules are:
@@ -2596,7 +2667,7 @@ Every entry has the [organization](#organizations) of whoever acted, or else of 
 another organization. The [log chain](#log-chain) does not cover this column. Whoever can change the database could
 hide an entry from the console with it, but `vigilctl verify-log` reads every row whatever the column says.
 
-Entries about anybody else are left out without a note, and so are those about [hidden holds](#hidden-holds) and [goals](#trends-and-goals), whose actions begin
+Entries about anybody else are left out without a note, and so are those about [hidden holds](#hidden-holds), [who ended a deletion](#what-an-ally-can-conclude-from-a-deletion-that-ended) and [goals](#trends-and-goals), whose actions begin
 with `HIDDEN_`. Whoever has the database file still sees all of them.
 
 ### Log chain

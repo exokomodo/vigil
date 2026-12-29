@@ -43,7 +43,6 @@ use crate::gaps::{GapPage, SilenceSummary};
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
 use crate::notify::{AlertMessage, constant_time_str_eq};
 use crate::pauses::PauseSummary;
-use crate::solo_exit_alerts::EXIT_KINDS;
 
 mod held_passcodes;
 mod holds;
@@ -81,6 +80,7 @@ pub use release::{
     ReportedKeyHolders, cosigned_kind, is_complete,
 };
 pub use set_up_again::SetUpAgain;
+pub(crate) mod deletion_notices;
 mod pauses;
 pub(crate) mod policy_history;
 mod readiness;
@@ -88,6 +88,7 @@ pub(crate) mod record_copy;
 mod record_deletion;
 mod record_views;
 
+pub use deletion_notices::PersonAddress;
 pub use record_copy::{CopyPage, LeftOut, PrivateNotes};
 pub use record_deletion::{ListedDeletion, Obstacle, RecordDeletion, Settled};
 pub use record_views::{ModeratorViews, RecordKind, VIEW_WINDOW_DAYS};
@@ -741,9 +742,9 @@ impl AlertChannelRecord {
         channel_takes(self.enabled, &self.min_severity, severity)
     }
 
-    /// Whether this channel gets `alert`. What is about leaving alone goes to every channel that is switched on.
+    /// Whether this channel gets `alert`. Some kinds go to every channel that is switched on.
     pub(crate) fn takes_alert(&self, alert: &AlertMessage) -> bool {
-        self.takes(alert.severity) || (self.enabled && EXIT_KINDS.contains(&alert.kind))
+        self.takes(alert.severity) || (self.enabled && alert.kind.goes_to_every_channel())
     }
 }
 
@@ -1715,6 +1716,7 @@ impl Database {
         tx.execute_batch(solo_exits::SCHEMA)?;
         tx.execute_batch(log_chain::SCHEMA)?;
         tx.execute_batch(record_deletion::SCHEMA)?;
+        tx.execute_batch(deletion_notices::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {
             step(&tx)?;

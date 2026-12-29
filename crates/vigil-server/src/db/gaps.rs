@@ -615,7 +615,7 @@ fn close_gaps_of_released_devices(conn: &Connection) -> Result<(), DbError> {
 
 /// The outages that overlap `within`, oldest first. If this server is late in saying that it runs, the
 /// time since it last did counts as one.
-fn outages_within(conn: &Connection, within: Period) -> Result<Vec<Period>, DbError> {
+pub(super) fn outages_within(conn: &Connection, within: Period) -> Result<Vec<Period>, DbError> {
     let mut stmt = conn.prepare(
         "SELECT started_at, ended_at FROM server_outages WHERE ended_at > ?1 AND started_at < ?2
          UNION ALL

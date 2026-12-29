@@ -9,10 +9,13 @@
 use std::collections::BTreeSet;
 
 use rusqlite::{OptionalExtension as _, Row, Transaction, params};
+use serde::Serialize;
 use uuid::Uuid;
 use vigil_core::{RemovalKind, RemovalList, RemovalStarter, ServerKeypair};
 
-use super::{Database, DbError, HmacSha256, WriteTransaction, from_i64, log_chain, to_i64};
+use super::{
+    Database, DbError, HmacSha256, PersonAddress, WriteTransaction, from_i64, log_chain, to_i64,
+};
 use crate::holds::HOLD_GRACE_SECS;
 use crate::record_deletion::WAIT_SECS;
 use hmac::{KeyInit as _, Mac as _};
@@ -227,6 +230,7 @@ const GOES: &[(&str, &str)] = &[
     ("record_holds", OF_USER),
     ("devices", OF_USER),
     ("moderator_assignments", OF_USER),
+    ("record_deletion_told", OF_USER),
     ("record_deletions", OF_USER),
     ("users", "id = ?1"),
 ];
@@ -284,7 +288,7 @@ pub struct RecordDeletion {
     pub started_by: RemovalStarter,
     /// When.
     pub asked_at: u64,
-    /// From when it can be carried out.
+    /// From when it can be carried out if the server was never off. See [`WriteTransaction::deletion_due_at`].
     pub due_at: u64,
     /// `waiting`, `cancelled` or `stopped`.
     pub state: String,
@@ -293,7 +297,8 @@ pub struct RecordDeletion {
 }
 
 /// Why a record cannot be deleted now. None of them ever tells of a hold that not everybody may know of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Obstacle {
     /// A device is not released. One that is missing counts as well.
     DeviceNotReleased,
@@ -305,15 +310,32 @@ pub enum Obstacle {
     Hold,
 }
 
+impl Obstacle {
+    /// What it is, in words that everybody concerned may read.
+    #[must_use]
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::DeviceNotReleased => {
+                "a device is not released, and one that is silent or missing counts as well"
+            }
+            Self::EnrollmentOpen => "a code to set up a device is still open",
+            Self::RequestWaiting => {
+                "a request for a release or a change of key holders waits for signatures"
+            }
+            Self::Hold => "a hold is on, or ended less than 30 days ago",
+        }
+    }
+}
+
 /// What became of a deletion.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Settled {
     /// It is not yet time.
     Waiting,
     /// A condition is no longer met. The person has to ask anew.
     Stopped,
-    /// The record is gone.
-    Deleted,
+    /// The record is gone. This is where the person can be told, and nothing else has the address any more.
+    Deleted(Option<PersonAddress>),
 }
 
 /// A deletion that was carried out, as the list for backups has it.
@@ -429,6 +451,7 @@ fn delete_everything(
             [user_id],
         )?;
     }
+    tx.add_deletion_notices(user_id, deleted_at)?;
     for (table, condition) in GOES {
         conn.execute(&format!("DELETE FROM {table} WHERE {condition}"), [user_id])?;
     }
@@ -558,6 +581,108 @@ impl WriteTransaction<'_> {
             .optional()?)
     }
 
+    /// The latest deletion of the record of `user_id` that somebody asked for, whatever became of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn latest_record_deletion(&self, user_id: &str) -> Result<Option<RecordDeletion>, DbError> {
+        Ok(self
+            .0
+            .query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM record_deletions WHERE user_id = ?1
+                      ORDER BY state = 'waiting' DESC, asked_at DESC, rowid DESC LIMIT 1"
+                ),
+                [user_id],
+                read_deletion,
+            )
+            .optional()?)
+    }
+
+    pub(super) fn record_deletion_asked_at(
+        &self,
+        user_id: &str,
+        asked_at: u64,
+    ) -> Result<Option<RecordDeletion>, DbError> {
+        Ok(self
+            .0
+            .query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM record_deletions WHERE user_id = ?1 AND asked_at = ?2
+                      ORDER BY rowid DESC LIMIT 1"
+                ),
+                params![user_id, to_i64(asked_at)],
+                read_deletion,
+            )
+            .optional()?)
+    }
+
+    /// From when a waiting deletion can be carried out, as far as is known now. Time in which the server was off does not
+    /// count, because it told nobody then and nobody could cancel.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn deletion_due_at(&self, deletion: &RecordDeletion, now: u64) -> Result<u64, DbError> {
+        let off: u64 = super::gaps::outages_within(&self.0, (deletion.asked_at, now))?
+            .into_iter()
+            .map(|(from, to)| to.min(now).saturating_sub(from.max(deletion.asked_at)))
+            .sum();
+        Ok(deletion.due_at.saturating_add(off))
+    }
+
+    /// When a deletion ends because of a hold that allies may not know of, or `None` if there is none that will still keep
+    /// the record at `due_at`.
+    ///
+    /// It is some moment between the hold and `due_at`, which `share` picks. If it always were `due_at`, an ally could tell
+    /// it from a deletion that somebody cancelled.
+    fn hidden_end(
+        &self,
+        deletion: &RecordDeletion,
+        due_at: u64,
+        share: u32,
+    ) -> Result<Option<u64>, DbError> {
+        let since = self
+            .all_holds(Some(&deletion.user_id))?
+            .into_iter()
+            .filter(|hold| {
+                hold.is_hidden()
+                    && hold
+                        .end()
+                        .is_none_or(|end| end.saturating_add(HOLD_GRACE_SECS) > due_at)
+            })
+            .map(|hold| hold.set_at.max(deletion.asked_at))
+            .min();
+        Ok(since.map(|since| {
+            let left = u128::from(due_at.saturating_sub(since));
+            let part = (left * u128::from(share)) >> u32::BITS;
+            since.saturating_add(u64::try_from(part).unwrap_or(u64::MAX))
+        }))
+    }
+
+    /// Write in the log who ended a deletion, in an entry that no list for allies and no copy has. Its action is the same
+    /// for everybody. The scheduler then tells the allies, in the same way for every reason.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn record_hidden_end(
+        &self,
+        actor: (&str, &str),
+        user_id: &str,
+        now: u64,
+    ) -> Result<(), DbError> {
+        self.append_audit_log(
+            actor.0,
+            actor.1,
+            "HIDDEN_RECORD_DELETION_ENDED",
+            Some(user_id),
+            &serde_json::json!({}),
+            now,
+        )
+    }
+
     /// End a waiting deletion without deleting anything: `cancelled` by somebody, or `stopped` by a condition.
     ///
     /// # Errors
@@ -592,8 +717,11 @@ impl Database {
     /// Carry out the deletion `id` if it is time and every condition is still met, and stop it if one is not. The
     /// conditions, the deletion, its entry in the log and a checkpoint of the log are one transaction.
     ///
-    /// A device that was enrolled since the deletion was asked for stops it at once, even if it was released again. Why a
-    /// deletion was stopped is written nowhere, because it can be a hold that nobody may know of.
+    /// A device that was enrolled since the deletion was asked for stops it at once, even if it was released again. A hidden
+    /// hold stops it at some moment before the time has come. Why a deletion was stopped is written nowhere, because it can
+    /// be a hold that nobody may know of.
+    ///
+    /// The last message to the allies is stored in the same transaction as the deletion.
     ///
     /// # Errors
     ///
@@ -618,26 +746,27 @@ impl Database {
                 params![user_id, to_i64(deletion.asked_at)],
                 |r| r.get(0),
             )?;
-            if !has_new_device && now < deletion.due_at {
+            let due_at = tx.deletion_due_at(&deletion, now)?;
+            let is_held = tx
+                .hidden_end(&deletion, due_at, self.share_of_wait(id))?
+                .is_some_and(|end| end <= now);
+            if !has_new_device && !is_held && now < due_at {
                 return Ok(Settled::Waiting);
             }
             if has_new_device
+                || is_held
                 || !tx.deletion_obstacles(user_id, now)?.is_empty()
                 || !tx.may_delete_data_of(user_id, now)?
             {
                 tx.end_record_deletion(id, false, now)?;
-                tx.append_audit_log(
-                    "system",
-                    "vigil-server",
-                    "RECORD_DELETION_STOPPED",
-                    Some(user_id),
-                    &serde_json::json!({}),
-                    now,
-                )?;
+                tx.record_hidden_end(("system", "vigil-server"), user_id, now)?;
                 return Ok(Settled::Stopped);
             }
+            let address = tx.person_address(user_id)?;
+            let channels = tx.ally_channels(user_id)?;
             delete_everything(tx, &deletion, now, keypair, now)?;
-            Ok(Settled::Deleted)
+            tx.queue_record_deleted(&channels, now)?;
+            Ok(Settled::Deleted(address))
         })
     }
 
@@ -691,10 +820,12 @@ impl Database {
                   WHERE user_id = ?1 AND ended_at IS NULL AND set_at <= ?2",
                 params![listed.user_id, holds_ended_by],
             )?;
-            conn.execute(
-                "DELETE FROM record_deletions WHERE user_id = ?1",
-                [&listed.user_id],
-            )?;
+            for table in ["record_deletion_told", "record_deletions"] {
+                conn.execute(
+                    &format!("DELETE FROM {table} WHERE user_id = ?1"),
+                    [&listed.user_id],
+                )?;
+            }
             let deletion = RecordDeletion {
                 id: listed.id.clone(),
                 user_id: listed.user_id.clone(),
@@ -782,6 +913,18 @@ impl Database {
         Ok(added == 0)
     }
 
+    /// Which share of the wait passes before a hidden hold ends the deletion `id`, in parts of 2^32. It looks random, stays
+    /// the same, and nobody without the master key can compute it.
+    #[allow(clippy::missing_panics_doc)]
+    fn share_of_wait(&self, id: &str) -> u32 {
+        let mut mac =
+            HmacSha256::new_from_slice(&self.master_key).expect("HMAC accepts 32-byte key");
+        mac.update(b"exokomodo-vigil:record-deletion-end-v1:");
+        mac.update(id.as_bytes());
+        let bytes = mac.finalize().into_bytes();
+        u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    }
+
     /// The check value of a line in the list, made with the server's master key. Without it, whoever can write to the
     /// folder of the backups could have any record deleted.
     #[must_use]
@@ -829,6 +972,7 @@ mod tests {
         ("backup_watch", "about the server"),
         ("deleted_records", "the list for backups, with a random ID"),
         ("deletion_list", "about the server"),
+        ("deletion_notices", "names an ally, and has only a date"),
         ("fetched_list_changes", "the same for everybody"),
         ("fetched_list_texts", "the same for everybody"),
         ("fetched_lists", "the same for everybody"),

@@ -436,21 +436,26 @@ impl WriteTransaction<'_> {
     /// Store for every enabled channel of every ally of the user, in any role, that it lacks `alert`. Returns how many
     /// allies have such a channel.
     pub(crate) fn queue_for_every_ally(&self, alert: &AlertMessage) -> Result<u32, DbError> {
-        let channels = self
-            .0
-            .prepare(
-                "SELECT c.id, c.moderator_id
-                   FROM alert_channels c JOIN moderator_assignments a ON a.moderator_id = c.moderator_id
-                  WHERE a.user_id = ?1 AND c.enabled = 1 ORDER BY c.moderator_id, c.id",
-            )?
-            .query_map([&alert.user_id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<Vec<(String, String)>, _>>()?;
+        let channels = self.ally_channels(&alert.user_id)?;
         for (channel_id, _) in &channels {
             self.add_alert_retry(channel_id, alert)?;
         }
         let mut allies: Vec<String> = channels.into_iter().map(|(_, ally)| ally).collect();
         allies.dedup();
         Ok(u32::try_from(allies.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Every enabled channel of every ally of `user_id`, in any role, with the ID of the ally.
+    pub(super) fn ally_channels(&self, user_id: &str) -> Result<Vec<(String, String)>, DbError> {
+        self.0
+            .prepare(
+                "SELECT c.id, c.moderator_id
+                   FROM alert_channels c JOIN moderator_assignments a ON a.moderator_id = c.moderator_id
+                  WHERE a.user_id = ?1 AND c.enabled = 1 ORDER BY c.moderator_id, c.id",
+            )?
+            .query_map([user_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()
+            .map_err(DbError::from)
     }
 
     /// Record that an ally has seen the notices of an exit. Returns `false` if they had said so before.
