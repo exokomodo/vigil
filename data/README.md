@@ -10,6 +10,7 @@ This directory contains ExoKomodo-authored non-code data artifacts for Vigil:
 - `gambling-apps.txt` — Android apps for betting, by package name, with the store page that was read for each. A phone with Device Owner blocks them while the policy blocks the app category `gambling`. The file says what belongs in it. Look again every three months.
 - `site-categories.toml` — Well-known websites and the app category that each is mainly for. The browser extension has a copy.
 - `page-exclusions.toml` — Websites and form fields that on-device content analysis never looks at, and where each list comes from. Part of it was taken from [Wikidata](https://www.wikidata.org), which is `CC0-1.0` too. Nothing uses it yet, and it does not change reports about time.
+- `page-words.toml` — Words and pairs of words with weights, by which the [text judge](../docs/text-judge.md) tells the text of an adult website from other text. Written by hand for Vigil. Nothing calls the judge yet. The browser extension has a copy.
 - `cross-check-rules.toml` — Versioned rules that compare a device's signals and record disagreements as findings. The server loads another file with `--cross-check-rules`.
 - `shared-domains.toml` — Hosting domains under which anybody can have a site. A request for everything under one is refused.
 - `starter-sites.toml` — What stays open when a policy blocks every site that nobody listed: time, certificate checks and system updates. No client enforces such a policy yet.

@@ -35,6 +35,7 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 - [Self-Hosted DNS Gateway (`DoH`/`DoT`/`WireGuard`) & `GatewayWitness` Guide](./dns-gateway.md)
 - [No Image Data: the guarantee and what checks it](./no-image-data.md)
 - [Optional On-Device Local AI (`vigil-ai`) Privacy & Architecture Specification](./local-ai-privacy.md)
+- [The Text Judge: how it works and how often it is wrong](./text-judge.md)
 
 ## Drafts
 
