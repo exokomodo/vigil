@@ -251,6 +251,8 @@ wait_for "before Vigil is set up, both names resolve and nothing goes through a 
   reported 0 '.vpn == false and .allowed == "resolved" and .denied == "resolved" and .udp and .game == "open"'
 
 step "Set up Vigil"
+# As the user would in the settings, which this phone does not have.
+adb shell appops set com.exokomodo.vigil android:get_usage_stats allow
 adb shell dpm set-device-owner com.exokomodo.vigil/.VigilDeviceAdminReceiver >/dev/null
 enrollment=$(api mod/enrollment-tokens -d "$(jq -n --arg u "${user}" '{user_id: $u}')" | jq -r .enrollment_token)
 # The settings are those of a real QR code. Nothing is downloaded from its address.
@@ -322,6 +324,7 @@ step "Block an app for two minutes"
 begin=$((($(date +%s) + 100 + 59) / 60 * 60))
 end=$((begin + 120))
 sed -i -e 's/^policy_version = 2$/policy_version = 3/' -e 's/^policy_id = .*/policy_id = "pol_with_hours"/' policy.toml
+cp policy.toml without-limit.toml
 cat >>policy.toml <<LIMIT
 
 [[apps.limits]]
@@ -336,6 +339,7 @@ block_end_local = "$(TZ=${zone} date -d "@${end}" +%H:%M)"
 LIMIT
 publish 3
 wait_for "the phone has the rules before the hours begin" "$((begin - $(date +%s) - 5))" device ".active_policy_version == 3"
+api_says_blocked() { api mod/dashboard | jq -e '.app_blocks[0].report | .policy_version == 4 and .blocked == ["named"]'; }
 app_blocks() { api mod/dashboard | jq -e ".app_blocks[0].report | .policy_version == 3 and .not_blocked == [] and $1"; }
 before=$(newest_round)
 wait_for "the app is still open" "$((begin - $(date +%s)))" reported "${before}" '.game == "open"'
@@ -345,6 +349,25 @@ wait_for "the ally sees that it is blocked" "$((end - $(date +%s)))" app_blocks 
 wait_for "the app is open again when the hours end" "$((end - $(date +%s) + 90))" reported "$(newest_round)" '.game == "open"'
 (($(date +%s) >= end)) || fail "the app was opened too early"
 wait_for "the ally sees that too" 90 app_blocks '.blocked == []'
+
+step "Close an app when its daily time is used up"
+# Nothing can open the game, so the pages of Vigil, which are in front all the time, use up the minute with it.
+sed -e 's/^policy_version = 3$/policy_version = 4/' -e 's/^policy_id = .*/policy_id = "pol_with_a_budget"/' \
+  without-limit.toml >policy.toml
+cat >>policy.toml <<LIMIT
+
+[[apps.limits]]
+id = "one-minute"
+apps = ["org.example.game", "category:system"]
+daily_budget_minutes = 1
+mode = "strict"
+LIMIT
+publish 4
+wait_for "the app is suspended once the minute is used up" 240 reported "$(newest_round)" '.game == "suspended"'
+wait_for "the ally sees that it is blocked" 90 api_says_blocked
+limits() { api mod/dashboard | jq -e ".limit_enforcement[0].report | .policy_version == 4 and $1"; }
+wait_for "and that the phone does not enforce the limit for the other apps of it" 90 \
+  limits '.limit_id == "one-minute" and .problem == "still_running"'
 
 step "Ask the ally for the blocked name"
 # As a person would paste it. The page must not go out with it.
@@ -388,6 +411,7 @@ jq -n --arg challenge "${challenge}" '{challenge: $challenge, action: "captive_1
 type_code "$(api "mod/devices/$(device .id | jq -r .)/offline-code" -d @code-request.json | jq -r .response_code)"
 wait_for "with the code of the ally the name resolves" 30 reported "${before}" '.vpn and .denied == "resolved"'
 arrived "$(newest_round)" "${denied}" || fail "the relay did not carry a connection to the site that the code opened"
+wait_for "and the app whose time is used up is open too" 30 reported "${before}" '.game == "open"'
 says "It closes again in" || wait_for "the phone says for how long" 10 says "It closes again in"
 
 # The page for requests is not in front, so only a heartbeat can find the answer. The server asks for one a minute.

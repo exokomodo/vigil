@@ -102,7 +102,7 @@ test("the note says what a phone does with a limit, and what not", () => {
   const blocks = { policy_version: 2, blocked: [], not_blocked: [] };
   for (const reports of [{ blocks }, { blocks: { ...blocks, blocked: ["named"] } }]) {
     const shown = note("android", ["limited"], reports);
-    assert.match(shown, /only during a curfew or the blocked hours.*does not enforce minutes a day.*may open/);
+    assert.match(shown, /only during a curfew, in the blocked hours of a strict limit or once its minutes a day are used up.*does not enforce opens a day.*does not count websites.*may open/);
     assert.doesNotMatch(shown, /unknown/);
   }
   assert.match(note("android", ["limited"], { blocks: { ...blocks, not_blocked: ["named"] } }), /can still be opened/);
@@ -113,7 +113,7 @@ test("the note says what a phone does with a limit, and what not", () => {
     // What only a computer reports.
     [{ limits: { policy_version: 2 } }],
   ]) {
-    assert.match(note("android", ["limited"], reports, state), /unknown whether this device enforces.*does not enforce minutes/);
+    assert.match(note("android", ["limited"], reports, state), /unknown whether this device enforces.*does not enforce opens/);
   }
 });
 

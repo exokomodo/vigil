@@ -43,6 +43,12 @@ internal class VigilAppBlocks(
     private val phone: VigilPhoneApps,
     private val beginGrantUse: (id: String) -> Boolean,
     private val events: VigilEventQueue,
+    /** Counts the time in apps and returns the state of [VigilUsage]. Called only for a policy with daily budgets. */
+    private val usage: (VigilRuntimeState.Snapshot) -> JSONObject? = { null },
+    /** Shows a notice about a daily budget. */
+    private val tell: (JSONObject) -> Unit = {},
+    /** Has [check] called again after some seconds in which the phone was awake, instead of when it was due. `null` ends that. */
+    private val checkBudgetsIn: (Long?) -> Unit = {},
     private val log: (String) -> Unit,
 ) {
     /** Also here, so that a file that cannot be written does not lead to the same report each time. */
@@ -50,12 +56,16 @@ internal class VigilAppBlocks(
 
     private var failureReported = false
 
+    /** Whether the server reads reports about limits, by its last answer. */
+    @Volatile
+    var serverReadsLimits = false
+
     /** The device is released, so nothing is suspended any more. */
     private var ended = false
 
     /**
      * Check now. Returns the seconds after which it has to be done again, because blocked hours can begin or end then or
-     * what opens an app has ended. `null` if there is no such time.
+     * what opens an app has ended, or a new day begins. `null` if there is no such time.
      */
     @Synchronized
     fun check(): Long? {
@@ -71,6 +81,8 @@ internal class VigilAppBlocks(
             // `libvigil_ffi.so` is older than this file.
             report(failure)
         }
+        // This check may have been the one for the budgets.
+        checkBudgetsIn(RETRY_SECS)
         return null
     }
 
@@ -83,6 +95,7 @@ internal class VigilAppBlocks(
     @Synchronized
     fun openAll() {
         ended = true
+        checkBudgetsIn(null)
         val ours = (state ?: saved())?.optJSONArray("ours")?.strings().orEmpty()
         val names = ours.toSet() + phone.suspended()
         if (names.isNotEmpty()) phone.setSuspended(names.toList(), false)
@@ -94,7 +107,7 @@ internal class VigilAppBlocks(
 
     private fun checkBy(first: VigilRuntimeState.Snapshot): Long? {
         var before = state ?: saved()
-        val names = try {
+        val list = try {
             namesToCheck(first, before)
         } catch (refusal: VigilRefusal) {
             if (before == null) throw refusal
@@ -103,19 +116,24 @@ internal class VigilAppBlocks(
             before = null
             namesToCheck(first, null)
         }
+        val names = list.getJSONArray("names").strings().toMutableSet()
+        // Once, so that each question below is about the same time.
+        val measured = if (list.getBoolean("needs_usage")) usage(first) else null
         // Without a state, nobody knows which of these Vigil suspended.
         if (before == null) names += phone.suspended()
 
         var now = first
-        var answer = ask(now, before, names, acted = false)
+        var answer = ask(now, before, names, measured, acted = false)
         // Each use that begins leaves one grant less that could.
         while (true) {
             val id = answer.stringOrNull("grant_to_begin") ?: break
             if (!beginGrantUse(id)) break
             now = VigilRuntimeState.snapshot() ?: break
-            answer = ask(now, before, names, acted = false)
+            answer = ask(now, before, names, measured, acted = false)
         }
         queue(answer)
+        val notices = answer.getJSONArray("notices")
+        val again = if (answer.isNull("check_budgets_in_secs")) null else answer.getLong("check_budgets_in_secs")
         val suspend = answer.getJSONArray("suspend").strings()
         val open = answer.getJSONArray("open").strings()
         // On disk before anything is suspended, or Vigil could forget that it did it.
@@ -124,24 +142,27 @@ internal class VigilAppBlocks(
             if (isSaved) act(suspend, true)
             act(open, false)
             val done = state
-            answer = ask(now, done, names, acted = true)
+            answer = ask(now, done, names, measured, acted = true)
             queue(answer)
             keep(answer.getJSONObject("state"), done)
         }
+        for (at in 0 until notices.length()) attempt("a notice") { tell(notices.getJSONObject(at)) }
+        checkBudgetsIn(again)
         return if (answer.isNull("check_again_in_secs")) null else answer.getLong("check_again_in_secs")
     }
 
-    private fun namesToCheck(now: VigilRuntimeState.Snapshot, state: JSONObject?): MutableSet<String> =
+    private fun namesToCheck(now: VigilRuntimeState.Snapshot, state: JSONObject?): JSONObject =
         VigilNative.dataOf(
             VigilNative.listAppsToCheck(
                 JSONObject().put("policy", JSONObject(now.policyJson)).putOpt("state", state).toString(),
             ),
-        ).getJSONArray("names").strings().toMutableSet()
+        )
 
     private fun ask(
         now: VigilRuntimeState.Snapshot,
         state: JSONObject?,
         names: Set<String>,
+        measured: JSONObject?,
         acted: Boolean,
     ): JSONObject =
         VigilNative.dataOf(
@@ -155,6 +176,8 @@ internal class VigilAppBlocks(
                     .put("clock_tampered", now.clockTampered)
                     .put("clock_confirmed", now.clockConfirmed)
                     .putOpt("utc_offset_min", attempt("the time zone") { phone.utcOffsetMin(now.trustedNowUnixSecs) })
+                    .putOpt("usage", measured)
+                    .put("reads_limit_reports", serverReadsLimits)
                     .putOpt("state", state)
                     .put("apps", JSONArray(names.map(::look)))
                     .put("roles", roles())
@@ -191,8 +214,10 @@ internal class VigilAppBlocks(
 
     /** Before the state is saved, because that says that it was reported. Twice is better than never. */
     private fun queue(answer: JSONObject) {
-        val kind = answer.stringOrNull("tamper_kind") ?: return
-        events.add(kind, answer.getString("tamper_severity"), DETAIL, answer.getJSONObject("tamper_metadata"))
+        for ((event, detail) in listOf(answer to DETAIL, answer.optJSONObject("limit_report") to LIMITS_DETAIL)) {
+            val kind = event?.stringOrNull("tamper_kind") ?: continue
+            events.add(kind, event.getString("tamper_severity"), detail, event.getJSONObject("tamper_metadata"))
+        }
     }
 
     /** Go by [next] from now on. Returns whether it is on disk. */
@@ -229,6 +254,8 @@ internal class VigilAppBlocks(
 
     private companion object {
         const val DETAIL = "This phone checked the apps that the policy blocks"
+        const val LIMITS_DETAIL = "This phone checked whether it can enforce the limits of the policy"
+        const val RETRY_SECS = 60L
         val ROLES = listOf("phone", "messages", "launcher", "keyboards", "settings", "accessibility")
     }
 }

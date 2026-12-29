@@ -60,7 +60,7 @@ function closesApps(summary: AppSummary, known: DeviceApps, device: OwnDevice): 
 }
 
 const PHONE_LIMITS =
-  "A phone closes only apps that your rules name and gambling apps on Vigil's list, and only during a curfew or the blocked hours of a strict limit. It does not enforce minutes a day, opens a day or a break between uses.";
+  "A phone closes only apps that your rules name and gambling apps on Vigil's list, and only during a curfew, in the blocked hours of a strict limit or once its minutes a day are used up. It does not enforce opens a day or a break between uses, and does not count websites.";
 
 /** What a phone last reported about the apps that it has to block, or null if that is unknown for the rules in force. */
 function phoneBlocks(summary: AppSummary, known: DeviceApps, device: OwnDevice): "open" | "blocked" | "none" | null {

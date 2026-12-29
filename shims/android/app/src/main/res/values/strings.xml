@@ -30,7 +30,7 @@
     <string name="ended_open_settings">Remove Vigil</string>
     <string name="usage_title">Time in apps</string>
     <string name="usage_on">On. Vigil measures your time in apps.</string>
-    <string name="usage_off">Off. Vigil does not measure your time in apps, and your ally is told so.</string>
+    <string name="usage_off">Off. Vigil does not measure your time in apps, and your ally is told so. An app with a strict daily limit stays closed until you turn it on.</string>
     <string name="usage_explanation">If you allow usage access, Vigil counts how long each app is in front while the screen is on, for each hour. It sends the name of the app, what kind of app it is, and the time to your Vigil server. You and your ally can see it there.\n\nBanking apps, health apps and password managers that Vigil knows are sent without their name, only as “finance”, “health” or “system”.\n\nVigil does not send what you do in an app, window titles, notifications or websites from here.\n\nYou decide this in Android\'s settings, and can change it there at any time. Your ally is told if you turn it off.</string>
     <string name="usage_reason">Vigil counts how long each app is in front, for you and your ally. Your ally is told if you turn this off.</string>
     <string name="usage_no_setting">Vigil cannot open the setting. Look for “Usage access” in Android\'s settings.</string>
@@ -78,6 +78,12 @@
     <string name="ask_subject_whole_site">%1$s and everything under it</string>
     <string name="ask_subject_other">Something that this app has no words for</string>
     <string name="ask_item">%1$s, for %2$s\nAsked: %3$s\n%4$s</string>
+    <string name="budget_channel">Daily time limits</string>
+    <string name="budget_soon">Minutes left today for this app: %1$d</string>
+    <string name="budget_soon_text">When they are used up, the app closes until tomorrow. Save your work before then.</string>
+    <string name="budget_used_up">Your time for this app is used up for today</string>
+    <string name="budget_used_up_text">The app is closed until tomorrow, unless your ally opens it.</string>
+    <string name="budget_only_told">Vigil only tells you. This limit does not close the app.</string>
     <string name="answer_channel">Answers from your ally</string>
     <string name="answer_yes">Your ally said yes</string>
     <string name="answer_yes_text">Tap to see what is open, and until when.</string>

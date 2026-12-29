@@ -311,6 +311,7 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
 
     /** Whether it reads reports about denied categories. An older one says nothing about them. */
     var readsCategories = false
+    var readsLimits = false
 
     /** Whether it signs its whole answer to a heartbeat. An older one does not. */
     var signsAnswers = false
@@ -411,6 +412,7 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
             .put("server_time_sig_ed25519", signedBy.signTime(unixSecs, versionOf(policy)))
             .putOpt("usage_schema_version", usageVersion)
             .apply { if (readsGrantUses) put("reads_grant_uses", true) }
+            .apply { if (readsLimits) put("reads_limit_reports", true) }
             .apply { if (readsCategories) put("reads_category_reports", true) }
             .apply { if (signsAnswers) put("answer_sig_ed25519", signedBy.signAnswer(this, requestBody)) }
             .apply(change)

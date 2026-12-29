@@ -26,6 +26,11 @@ class VigilAppBlocksTest {
     private val log = mutableListOf<String>()
     private val events = VigilEventQueue(TestPreferences()) { facts.wall }
     private val file by lazy { File(folder.root, "blocked-apps.json") }
+    private val usage by lazy { TestUsageSource(facts) }
+    private val notices = mutableListOf<VigilBudgetText?>()
+
+    /** When the budgets are to be checked again. */
+    private var budgetsIn: Long? = null
     private lateinit var blocks: VigilAppBlocks
     private lateinit var client: VigilDeviceClient
 
@@ -44,7 +49,16 @@ class VigilAppBlocksTest {
     private fun restart() {
         VigilRuntimeState.clear()
         val settings = VigilProvisioningExtras("https://vigil.example.test", "token", ally.publicKey, "TIER_2_HARDENED")
-        blocks = VigilAppBlocks(VigilStateStore(file), phone, { client.beginGrantUse(it) }, events) { log += it }
+        val measured = VigilUsage(VigilStateStore(File(folder.root, "usage.json")), usage, events) { log += it }
+        blocks = VigilAppBlocks(
+            VigilStateStore(file),
+            phone,
+            { client.beginGrantUse(it) },
+            events,
+            { now -> measured.measure(now.trustedNowUnixSecs, now.clockConfirmed) },
+            { notices += budgetTextOf(it) },
+            { budgetsIn = it },
+        ) { log += it }
         client = VigilDeviceClient(
             { settings },
             VigilStateStore(File(folder.root, "device-state.json")),
@@ -53,7 +67,7 @@ class VigilAppBlocksTest {
             facts,
             events,
             VigilLists(folder.root, server, { it() }) { },
-            VigilUsage(VigilStateStore(File(folder.root, "usage.json")), TestUsageSource(facts), events) { },
+            measured,
             journalIn(folder.root, key, events),
             blocks,
             TestPhoneRelease(),
@@ -69,7 +83,7 @@ class VigilAppBlocksTest {
             val all = heartbeat.body.getJSONArray("events")
             (0 until all.length()).map(all::getJSONObject)
         }
-        val reports = sent.filter { it.getString("kind").startsWith("APP") }
+        val reports = sent.filter { it.getString("kind") in setOf("APPS_BLOCKED", "APP_NOT_BLOCKED") }
         for (report in reports) {
             assertEquals(if (report.getString("kind") == "APPS_BLOCKED") "INFO" else "WARN", report.getString("severity"))
         }
@@ -97,6 +111,85 @@ class VigilAppBlocksTest {
         assertEquals(emptyList<String>(), run())
         restart()
         assertEquals(emptyList<String>(), run())
+    }
+
+    private fun limitTo(minutes: Int, target: String = GAME, mode: String = "strict") {
+        val limit = "{\"apps\":[\"$target\"],\"daily_budget_minutes\":$minutes,\"id\":\"play\",\"mode\":\"$mode\"}"
+        server.initialPolicy = ally.policy(1, apps = "{\"limits\":[$limit]}")
+        server.policy = server.initialPolicy
+    }
+
+    /** Heartbeats also check, so only these are about the timer. */
+    private fun passAndCheck(secs: Long) {
+        facts.pass(secs)
+        blocks.check()
+    }
+
+    @Test
+    fun `an app closes when its daily time is used up also after a restart and opens on the next day`() {
+        limitTo(30)
+        assertEquals(listOf("APPS_BLOCKED [] []"), run())
+        usage.open(GAME)
+        passAndCheck(1_500)
+        assertEquals(60L, budgetsIn)
+        assertEquals(listOf(VigilBudgetText.ENDS_SOON), notices)
+        // The time zone of these tests has no midnight within the next minutes.
+        assertTrue(phone.isOpen(GAME))
+        restart()
+        passAndCheck(300)
+        run()
+        assertFalse(phone.isOpen(GAME))
+        assertEquals(listOf(VigilBudgetText.ENDS_SOON, VigilBudgetText.USED_UP), notices)
+        assertEquals(null, budgetsIn)
+        restart()
+        run()
+        assertFalse(phone.isOpen(GAME))
+        assertNoNamesOfBlocked()
+        usage.close(GAME)
+        facts.pass(86_400)
+        run()
+        assertTrue(phone.isOpen(GAME))
+    }
+
+    /** Time in apps has names, by design. Nothing else does. */
+    private fun assertNoNamesOfBlocked() {
+        val texts = server.received.flatMap { it.takeIf { "events" in it.body.keySet() }?.events.orEmpty() }.map { "$it" } + log
+        assertTrue(texts.none { GAME in it })
+    }
+
+    @Test
+    fun `a soft limit only tells and a phone without usage access closes the app of a strict one`() {
+        limitTo(10, mode = "soft")
+        run()
+        usage.open(GAME)
+        passAndCheck(700)
+        assertTrue(phone.isOpen(GAME))
+        assertEquals(listOf(VigilBudgetText.USED_UP_ONLY_TOLD), notices)
+
+        server.policy = ally.policy(2, apps = "{\"limits\":[{\"apps\":[\"$GAME\"],\"daily_budget_minutes\":600,\"id\":\"play\"}]}")
+        run()
+        assertTrue(phone.isOpen(GAME))
+        usage.access = false
+        passAndCheck(60)
+        assertFalse(phone.isOpen(GAME))
+        usage.access = true
+        passAndCheck(60)
+        assertTrue(phone.isOpen(GAME))
+    }
+
+    @Test
+    fun `what a phone cannot enforce is reported only to a server that reads it`() {
+        fun reported() = server.heartbeats.flatMap { it.events }.filter { "LIMIT" in it.getString("kind") }
+        limitTo(30, target = "category:games")
+        run()
+        assertEquals(0, reported().size)
+        server.readsLimits = true
+        run()
+        run()
+        val report = reported().single()
+        assertEquals("APP_LIMIT_NOT_ENFORCED", report.getString("kind"))
+        assertEquals("play", report.getJSONObject("metadata").getString("limit_id"))
+        assertEquals("still_running", report.getJSONObject("metadata").getString("problem"))
     }
 
     @Test

@@ -511,7 +511,7 @@ internal class VigilDeviceClient(
         val policy = VigilRuntimeState.policy()
         // These two first, because they can have something to report.
         checkAppsInSecs = appBlocks.check()
-        val timeInApps = usage.collect(reading.getLong("trusted_now"))
+        val timeInApps = usage.collect(reading.getLong("trusted_now"), reading.getBoolean("clock_confirmed"))
         val reportedAt = reading.getLong("trusted_now")
         val grantUses = reportGrantUses(reportedAt).takeIf { serverReadsGrantUses }
         val batch = events.nextBatch()
@@ -557,6 +557,7 @@ internal class VigilDeviceClient(
                 usage.settle(null)
                 // The server may have been replaced by one that refuses them.
                 serverReadsGrantUses = false
+                appBlocks.serverReadsLimits = false
                 throw failure
             }
             // Before what Rust remembers of it is saved, so that a crash in between can repeat it and not lose it.
@@ -578,6 +579,7 @@ internal class VigilDeviceClient(
         }
         usage.settle(answered)
         serverReadsGrantUses = answered.getBoolean("reads_grant_uses")
+        appBlocks.serverReadsLimits = answered.getBoolean("reads_limit_reports")
         serverReadsCategories = answered.getBoolean("reads_category_reports")
         val acknowledged = answered.getBoolean("acknowledged")
         countersGone = if (acknowledged) null else counters()

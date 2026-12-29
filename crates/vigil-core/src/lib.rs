@@ -22,6 +22,7 @@ pub mod close_order;
 pub mod content;
 pub mod cross_check;
 pub mod crypto;
+pub mod day_counts;
 pub mod device_clock;
 pub mod dns;
 pub mod enrollment;
@@ -96,8 +97,9 @@ pub use antibypass::{
     TelemetrySeverity, is_known_doh_ip, known_doh_domains, known_doh_ipv4, known_doh_ipv6,
 };
 pub use app_blocks::{
-    AppBlockReport, AppBlockSteps, AppBlocks, AppNameError, AppRule, AppState, GrantsNow, PhoneApp,
-    PhoneNow, PhoneRoles, block_app, block_app_category, blocks_app_category,
+    AppBlockReport, AppBlockSteps, AppBlocks, AppNameError, AppRule, AppState, BudgetNotice,
+    BudgetNoticeKind, GrantsNow, PhoneApp, PhoneNow, PhoneRoles, block_app, block_app_category,
+    blocks_app_category, needs_usage,
 };
 pub use app_limits::{
     LimitProblem, MAX_APP_LIMITS, MAX_COOL_DOWN_MINUTES, MAX_DAILY_BUDGET_MINUTES, MAX_LIMIT_APPS,

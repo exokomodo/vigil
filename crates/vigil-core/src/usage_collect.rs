@@ -137,6 +137,15 @@ pub fn reported_attributes(app: &AppId) -> UsageAttributes {
     }
 }
 
+/// The category of `app`, which is `fallback` if Vigil's own lists do not know it.
+#[must_use]
+pub fn reported_category(app: &AppId, fallback: AppCategory) -> AppCategory {
+    match categorize_app(app).0 {
+        AppCategory::Uncategorized => fallback,
+        known => known,
+    }
+}
+
 /// Seconds counted for one app, or one website in a browser, in one bucket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Tally {
@@ -205,9 +214,7 @@ impl UsageAggregator {
     ) {
         self.note_hours(now, utc_offset_min, elapsed_secs, false);
         let mut attributes = reported_attributes(app);
-        if attributes.app_category == Some(AppCategory::Uncategorized) {
-            attributes.app_category = Some(fallback);
-        }
+        attributes.app_category = Some(reported_category(app, fallback));
         self.add(now, utc_offset_min, elapsed_secs, &attributes);
         self.forget_old(now);
     }

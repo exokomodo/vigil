@@ -1,7 +1,8 @@
 //! How an Android phone measures time in apps: from the events that Android keeps about activities and the screen.
 //!
 //! Android gives these only to an app with usage access, which the user grants in the settings and can take away. The
-//! phone reads them before each heartbeat and hands them to [`AndroidUsage`], which it stores in between.
+//! phone reads them before each heartbeat and hands them to [`AndroidUsage`], which it stores in between. While a policy
+//! has daily budgets, it also reads them each time it checks its apps.
 //!
 //! Android stamps its events with the wall clock, and moves all of them along when that is changed. So the place up to
 //! which events were counted is kept by the wall clock too, and moved with them. The time is reported by trusted
@@ -10,8 +11,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::antibypass::{TamperEventKind, TelemetrySeverity};
+use crate::day_counts::{CountedAt, DayCounts, Spent};
+use crate::policy::{AppLimit, LimitUsage};
+use crate::process_names::AppNames;
 use crate::usage::{AppCategory, AppId, UsageReport};
-use crate::usage_collect::UsageAggregator;
+use crate::usage_collect::{UsageAggregator, reported_category};
 
 /// The constants of `UsageEvents.Event` that count here.
 const ACTIVITY_RESUMED: i32 = 1;
@@ -42,6 +46,10 @@ const OVERLAP_MS: u64 = 60_000;
 
 /// Android keeps events "for a few days". Older time counts as unread.
 const KEPT_MS: u64 = 3 * 86_400_000;
+
+/// For this long after a failed reading, daily budgets go by what was counted before. It is often a phone that has just
+/// started.
+const UNREADABLE_SECS: u64 = 60;
 
 /// An event as Android gives it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -75,6 +83,19 @@ pub struct AndroidReading {
     pub utc_offset_min: i32,
     /// Trusted time in Unix seconds.
     pub trusted_now: u64,
+    /// Whether the server has confirmed the time since the app started. Only then can a new day begin for daily budgets.
+    #[serde(default)]
+    pub clock_confirmed: bool,
+}
+
+impl AndroidReading {
+    const fn counted_at(&self) -> CountedAt {
+        CountedAt {
+            now: self.trusted_now,
+            utc_offset_min: self.utc_offset_min,
+            confirmed: self.clock_confirmed,
+        }
+    }
 }
 
 /// Why a device cannot measure time in apps.
@@ -176,14 +197,19 @@ pub struct AndroidUsage {
     /// The version of usage reports that the server reads. 0 until it said so, because an older one refuses the whole
     /// heartbeat.
     server_version: u32,
+    /// What daily budgets are held against. The server gets nothing of it.
+    days: DayCounts,
+    /// Since when, by trusted time, Android has given no events although there is access.
+    unreadable_since: Option<u64>,
 }
 
 impl AndroidUsage {
-    /// Nothing measured, and time counts from `reading` on.
+    /// What was measured is lost, and time counts from `reading` on. Nobody knows what was used of the budgets of this day.
     #[must_use]
     pub fn starting_at(reading: AndroidReading) -> Self {
         Self {
             last: Some(reading),
+            days: DayCounts::lost(),
             ..Self::default()
         }
     }
@@ -235,6 +261,18 @@ impl AndroidUsage {
         let is_new = problem != self.problem;
         self.problem = problem;
         self.had_access |= access == Some(true);
+        let since = self.unreadable_since.unwrap_or(reading.trusted_now);
+        self.unreadable_since = (problem == Some(UsageProblemReason::NotReadable)).then_some(since);
+        self.days
+            .follow(reading.counted_at(), self.own_clock(&reading));
+        if let Some(last) = self.last
+            && is_new
+            && problem == Some(UsageProblemReason::AccessRemoved)
+        {
+            let (from, until) = (last.trusted_now, reading.trusted_now);
+            self.days
+                .add(from, until, Spent::Hidden, reading.counted_at());
+        }
 
         match (self.counted_until(&reading), events) {
             (None, _) => self.lose_track(),
@@ -246,10 +284,60 @@ impl AndroidUsage {
                 self.count(from, reading.wall_ms, &reading);
             }
         }
+        self.days.finish(reading.counted_at());
         self.last = Some(reading);
         problem
             .filter(|_| is_new)
             .map(|problem| UsageProblemReport { problem })
+    }
+
+    /// What trusted time would be if it had gone on by itself since the last reading. After a restart nobody can tell.
+    fn own_clock(&self, now: &AndroidReading) -> u64 {
+        let last = self.last.filter(|last| last.boot_count == now.boot_count);
+        last.and_then(|last| {
+            let passed = now.monotonic_ms.checked_sub(last.monotonic_ms)?;
+            Some(last.trusted_now + passed / 1_000)
+        })
+        .unwrap_or(now.trusted_now)
+    }
+
+    /// What was used today of the daily budget of `limit`, by apps alone. Time on websites is not in it, because the phone
+    /// does not measure that. `None` if nobody knows.
+    #[must_use]
+    pub fn used_today(&self, limit: &AppLimit) -> Option<LimitUsage> {
+        let is_unreadable = match (self.unreadable_since, self.last) {
+            (Some(since), Some(last)) => last.trusted_now >= since + UNREADABLE_SECS,
+            _ => false,
+        };
+        if self.lacks_access() || is_unreadable || self.last.is_none() {
+            return None;
+        }
+        self.days.used(limit)
+    }
+
+    /// Whether the last reading failed and budgets still go by what was counted before.
+    pub(crate) const fn is_waiting(&self) -> bool {
+        self.unreadable_since.is_some()
+    }
+
+    /// The day that daily budgets are held against, in days since 1970-01-01.
+    pub(crate) const fn budget_day(&self) -> Option<i64> {
+        self.days.day()
+    }
+
+    /// The app that somebody can see, if `limit` covers it.
+    pub(crate) fn app_in_front(&self, limit: &AppLimit) -> Option<&str> {
+        let activity = self
+            .resumed
+            .as_ref()?
+            .last()
+            .filter(|_| self.power == Power::On)?;
+        let app = AppId::try_from(activity.package.clone()).ok()?;
+        let category = reported_category(&app, category_of(activity));
+        let name = activity.package.as_str();
+        limit
+            .applies_to(name, &[category.as_str()], AppNames::Whole)
+            .then_some(name)
     }
 
     fn lacks_access(&self) -> bool {
@@ -402,6 +490,9 @@ impl AndroidUsage {
                 self.measured = true;
             }
             (false, true, Some(Ok((app, category)))) => {
+                let spent = Spent::In(&app, reported_category(&app, category));
+                let from = until - u64::from(secs);
+                self.days.add(from, until, spent, reading.counted_at());
                 self.usage.record_app(until, offset, secs, &app, category);
                 self.measured = true;
             }
@@ -511,6 +602,7 @@ mod tests {
                     boot_count: 1,
                     utc_offset_min: 0,
                     trusted_now: T0,
+                    clock_confirmed: true,
                 },
                 events: Vec::new(),
                 access: Some(true),
@@ -650,6 +742,132 @@ mod tests {
             Some(AppCategory::Finance)
         );
         assert!(!serde_json::to_string(&report).unwrap().contains("chase"));
+    }
+
+    fn play_budget() -> AppLimit {
+        serde_json::from_value(serde_json::json!({
+            "id": "play", "apps": ["category:games"], "daily_budget_minutes": 30,
+        }))
+        .expect("a limit")
+    }
+
+    fn used(phone: &Phone) -> Option<u64> {
+        let used = phone.usage.used_today(&play_budget());
+        used.map(|used| used.foreground_secs_today)
+    }
+
+    /// The game is open, the clock says 23:00, and 10 minutes were used.
+    fn at_eleven() -> Phone {
+        let mut phone = Phone::new();
+        phone.pass(86_400 - T0 % 86_400 + 23 * 60 * MIN);
+        phone.read();
+        phone.open("org.game");
+        phone.pass(10 * MIN);
+        phone.read();
+        assert_eq!(used(&phone), Some(10 * MIN));
+        phone
+    }
+
+    #[test]
+    fn a_day_begins_at_local_midnight_and_only_with_what_was_used_after_it() {
+        let mut phone = at_eleven();
+        phone.pass(60 * MIN);
+        phone.read();
+        assert_eq!(used(&phone), Some(10 * MIN));
+        // Setting the time zone back gives no second day, and what is used goes on counting.
+        phone.now.utc_offset_min = -120;
+        phone.pass(5 * MIN);
+        phone.read();
+        assert_eq!(used(&phone), Some(15 * MIN));
+        phone.now.utc_offset_min = 0;
+        phone.read();
+        assert_eq!(used(&phone), Some(15 * MIN));
+    }
+
+    #[test]
+    fn neither_a_restart_nor_a_changed_clock_gives_a_new_budget() {
+        let mut phone = at_eleven();
+        phone.set_clock(86_400);
+        phone.read();
+        assert_eq!(used(&phone), Some(10 * MIN));
+        // Off and on, with the clock a day ahead and no server to ask.
+        phone.event(DEVICE_SHUTDOWN, "android", "");
+        phone.now.clock_confirmed = false;
+        phone.now.trusted_now += 86_400;
+        phone.restart(30);
+        phone.open("org.game");
+        phone.pass(5 * MIN);
+        phone.read();
+        assert_eq!(used(&phone), Some(15 * MIN));
+        // The server says that it is still the same day.
+        phone.now.clock_confirmed = true;
+        phone.now.trusted_now -= 86_400;
+        phone.read();
+        assert_eq!(used(&phone), Some(15 * MIN));
+    }
+
+    #[test]
+    fn midnight_without_the_server_counts_from_there_once_the_server_agrees() {
+        let mut phone = at_eleven();
+        phone.now.clock_confirmed = false;
+        phone.pass(45 * MIN);
+        phone.read();
+        phone.pass(10 * MIN);
+        phone.read();
+        assert_eq!(used(&phone), Some(65 * MIN), "the day before goes on");
+        phone.now.clock_confirmed = true;
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(used(&phone), Some(6 * MIN));
+    }
+
+    #[test]
+    fn a_clock_that_was_behind_loses_nothing_of_the_new_day() {
+        let mut phone = at_eleven();
+        phone.now.clock_confirmed = false;
+        phone.pass(20 * MIN);
+        phone.read();
+        // It was 7 hours later in truth, so these 20 minutes were after midnight.
+        phone.now.clock_confirmed = true;
+        phone.now.trusted_now += 7 * 60 * MIN;
+        phone.read();
+        assert_eq!(used(&phone), Some(20 * MIN));
+    }
+
+    #[test]
+    fn what_was_used_is_unknown_without_access_or_after_a_loss_and_never_zero() {
+        let mut phone = at_eleven();
+        phone.access = Some(false);
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(used(&phone), None);
+        phone.access = Some(true);
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(used(&phone), Some(11 * MIN));
+
+        phone.usage = AndroidUsage::starting_at(phone.now);
+        phone.read();
+        assert_eq!(used(&phone), None);
+        phone.pass(20 * MIN);
+        phone.read();
+        assert_eq!(used(&phone), None);
+        phone.pass(30 * MIN);
+        phone.read();
+        assert!(used(&phone).is_some(), "a new day");
+    }
+
+    #[test]
+    fn a_state_from_before_budgets_begins_to_count_now() {
+        let mut phone = at_eleven();
+        let mut saved = serde_json::to_value(&phone.usage).expect("state");
+        let fields = saved.as_object_mut().expect("an object");
+        fields.remove("days").expect("days");
+        fields.remove("unreadable_since").expect("a field");
+        phone.usage = serde_json::from_value(saved).expect("state");
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(used(&phone), Some(MIN));
     }
 
     #[test]

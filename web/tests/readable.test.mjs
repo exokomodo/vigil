@@ -370,6 +370,13 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     assert.match(html(enforced), /badge-ok">Enforced<.*23 Dec 2026/);
     assert.match(html(enforced, { deadman_state: "degraded" }), />Enforced</);
 
+    const beyond = { ...enforced, problem: "still_running", limit_id: "social" };
+    assert.match(html(beyond), />Only measured<.*went on running.*social/);
+    assert.match(html(beyond, { platform: "android" }), />Not fully enforced<.*cannot enforce all of a rule.*social/);
+    const unmeasured = { ...enforced, problem: "foreground_unknown" };
+    assert.match(html(unmeasured, { platform: "android" }), /does not measure time in apps/);
+    assert.match(html({ ...enforced, problem: "helper_missing" }, { platform: "android" }), /not installed/);
+
     const unknown = [
       [limitEnforcementHtml(undefined, device), /has not reported/],
       [html(null), /could not be read/],
@@ -470,7 +477,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     const html = (report, changes) =>
       appBlocksHtml({ device_id: "dev_1", reported_at: TS, report }, { ...device, ...changes }, LONDON);
     const fine = { policy_version: 2, blocked: ["gambling", "named"], not_blocked: [] };
-    assert.match(html(fine), /badge-ok">Blocked<.*Vigil's list and apps that the policy names.*not covered.*does not enforce minutes a day.*23 Dec 2026/);
+    assert.match(html(fine), /badge-ok">Blocked<.*Vigil's list and apps that the policy names.*not covered.*does not enforce opens a day.*23 Dec 2026/);
 
     const unknown = [
       [appBlocksHtml(undefined, device), /has not reported.*websites does not block apps/],
@@ -488,7 +495,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     }
 
     const none = html({ ...fine, blocked: [] });
-    assert.match(none, /badge-info">None now<.*outside its blocked hours.*is not covered.*does not enforce minutes a day/);
+    assert.match(none, /badge-info">None now<.*outside its blocked hours.*is not covered.*does not enforce opens a day/);
     assert.doesNotMatch(none, /badge-ok/);
 
     const open = html({ ...fine, blocked: ["named"], not_blocked: ["<img src=x>"] });

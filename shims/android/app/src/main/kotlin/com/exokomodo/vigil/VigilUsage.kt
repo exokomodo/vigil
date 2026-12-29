@@ -27,7 +27,7 @@ internal interface VigilUsageSource {
 }
 
 /**
- * Hands the events to Rust before each heartbeat, and keeps in [store] what Rust returns.
+ * Hands the events to Rust before each heartbeat and each check of daily budgets, and keeps in [store] what Rust returns.
  *
  * It has a file of its own, because the state of the device must stay readable whatever happens to this one. A failure
  * here never stops a heartbeat. It is reported, and the time is counted once it works again.
@@ -46,28 +46,47 @@ internal class VigilUsage(
     /** The last failure that was reported, until it works again. */
     private var reportedFailure: String? = null
 
-    /** Count the time since the last call. Returns the `usage` for the next heartbeat, or `null` for none. */
-    fun collect(trustedNow: Long): JSONObject? {
+    /**
+     * Count the time since the last call. Returns the `usage` for the next heartbeat, or `null` for none.
+     *
+     * [clockConfirmed] is whether the server has said what time it is since the app started.
+     */
+    @Synchronized
+    fun collect(trustedNow: Long, clockConfirmed: Boolean): JSONObject? {
         sent = null
         return guarded {
-            val counted = count(trustedNow)
-            // Before the state is saved, because that says that it was reported. Twice is better than never.
-            counted.stringOrNull("tamper_kind")?.let { kind ->
-                events.add(
-                    kind,
-                    counted.stringOrNull("tamper_severity") ?: "HIGH_TAMPER",
-                    "Time in apps is not measured",
-                    counted.optJSONObject("tamper_metadata"),
-                )
-            }
-            store.save(counted.getJSONObject("state"))
+            val counted = countAndSave(trustedNow, clockConfirmed)
             val usage = counted.optJSONObject("usage")
             sent = Sent(usage, trustedNow)
             usage
         }
     }
 
+    /**
+     * Count the time since the last call for a check of the daily budgets. Returns the state for `vigil_ffi_check_apps`, or
+     * `null` if time in apps could not be read. The next heartbeat sends what was counted.
+     */
+    @Synchronized
+    fun measure(trustedNow: Long, clockConfirmed: Boolean): JSONObject? =
+        guarded { countAndSave(trustedNow, clockConfirmed).getJSONObject("state") }
+
+    private fun countAndSave(trustedNow: Long, clockConfirmed: Boolean): JSONObject {
+        val counted = count(trustedNow, clockConfirmed)
+        // Before the state is saved, because that says that it was reported. Twice is better than never.
+        counted.stringOrNull("tamper_kind")?.let { kind ->
+            events.add(
+                kind,
+                counted.stringOrNull("tamper_severity") ?: "HIGH_TAMPER",
+                "Time in apps is not measured",
+                counted.optJSONObject("tamper_metadata"),
+            )
+        }
+        store.save(counted.getJSONObject("state"))
+        return counted
+    }
+
     /** Take over the answer that Rust [verified], or `null` when there was none. */
+    @Synchronized
     fun settle(verified: JSONObject?) {
         val last = sent ?: return
         sent = null
@@ -86,13 +105,14 @@ internal class VigilUsage(
         }
     }
 
-    private fun count(trustedNow: Long): JSONObject {
+    private fun count(trustedNow: Long, clockConfirmed: Boolean): JSONObject {
         val reading = JSONObject()
             .put("wall_ms", source.wallMs())
             .put("monotonic_ms", source.monotonicMs())
             .put("boot_count", source.bootCount())
             .put("utc_offset_min", source.utcOffsetMin())
             .put("trusted_now", trustedNow)
+            .put("clock_confirmed", clockConfirmed)
         val request = JSONObject().put("reading", reading)
         val plan = try {
             request.putOpt("state", store.load())

@@ -263,7 +263,7 @@ impl<U: Fn(&AppLimit) -> Option<LimitUsage>> Forecast<'_, U> {
 }
 
 /// The local midnight at or before `ts`.
-fn local_midnight(ts: u64, utc_offset_min: i32) -> u64 {
+pub(crate) fn local_midnight(ts: u64, utc_offset_min: i32) -> u64 {
     let since = i64::try_from(ts)
         .unwrap_or(i64::MAX)
         .saturating_add(i64::from(utc_offset_min) * 60)

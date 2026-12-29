@@ -284,7 +284,8 @@ that it does not know the setting.
 `apps.limits` is an optional list of `AppLimit`s. It is left out of the payload when empty, so a policy
 without limits is written, hashed and signed exactly as before the field existed. A client older than the
 field ignores it. The Linux daemon measures and reports limits and enforces none. The Android app enforces only the
-`blocked_schedules` of a strict limit, for named apps and the category `gambling` ([platforms.md](./platforms.md#blocked-hours-on-android)).
+`blocked_schedules` and the `daily_budget_minutes` of a strict limit, for named apps and the category `gambling`
+([hours](./platforms.md#blocked-hours-on-android), [budgets](./platforms.md#daily-budgets-on-android)).
 
 | Field | Content |
 | --- | --- |
@@ -736,8 +737,8 @@ A device sends none before a heartbeat response had `reads_category_reports`, fo
 ### Whether app limits are enforced
 
 A device can say whether it enforces the strict [app limits](#app-limits) and curfews of its policy:
-`APP_LIMIT_NOT_ENFORCED` if it could not, and `APP_LIMITS_ENFORCED` once it can. Only the Linux daemon sends them, and
-[platforms](platforms.md#linux) says when. The metadata of both is an `AppLimitReport` (`crates/vigil-core/src/limit_reports.rs`):
+`APP_LIMIT_NOT_ENFORCED` if it could not, and `APP_LIMITS_ENFORCED` once it can. The [Linux daemon](platforms.md#linux) and
+the [Android app](platforms.md#daily-budgets-on-android) send them. The metadata of both is an `AppLimitReport` (`crates/vigil-core/src/limit_reports.rs`):
 
 | Field | Values |
 | --- | --- |
@@ -789,10 +790,12 @@ metadata of both is an `AppBlockReport` (`crates/vigil-core/src/app_blocks.rs`).
 | `not_blocked` | The same for installed apps that can be opened, although the policy blocks them and no grant opens them |
 
 - **Both lists are left out if the phone could not find out**, which is not the same as empty. That is also so if it did not know
-  [what hour it is](./platforms.md#blocked-hours-on-android), and an app with blocked hours is installed.
-- `APPS_BLOCKED` with two empty lists says that no such app is installed, that a grant opens it, or that it is outside its blocked hours.
+  [what hour it is](./platforms.md#blocked-hours-on-android), and an app with blocked hours is installed, or could not read the time in
+  apps for [a daily budget](./platforms.md#daily-budgets-on-android).
+- `APPS_BLOCKED` with two empty lists says that no such app is installed, that a grant opens it, that it is outside its blocked hours, or
+  that its daily budget is not used up.
 - The app sends a report when the policy has a new version or the answer changes, and not with each heartbeat. So
-  there is one when blocked hours begin and one when they end, if such an app is installed. If somebody
+  there is one when blocked hours begin and one when they end, if such an app is installed, and the same for a used up budget and the new day. If somebody
   else opened an app that Vigil had blocked, it sends one report about that and one after it blocked the app again. It sends
   none while the policy blocks no app at any hour.
 - A report that does not fit its kind counts as unreadable.
