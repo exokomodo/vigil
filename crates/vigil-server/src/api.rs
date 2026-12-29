@@ -3995,7 +3995,9 @@ mod tests {
     fn a_session_that_just_ended_hands_out_nothing() {
         const T0: u64 = 1_797_753_600;
         let db = Database::open_in_memory([7; 32]).expect("db");
-        db.create_moderator("mod_ally", "ally", "ally", "no password", "pk", "key", T0)
+        // No password has this hash, so nobody can sign in with one.
+        let no_hash = Uuid::new_v4().to_string();
+        db.create_moderator("mod_ally", "ally", "ally", &no_hash, "pk", "key", T0)
             .expect("moderator");
         db.create_moderator_session("session", "mod_ally", T0, T0 + 900)
             .expect("session");
