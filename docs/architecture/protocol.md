@@ -283,7 +283,8 @@ that it does not know the setting.
 
 `apps.limits` is an optional list of `AppLimit`s. It is left out of the payload when empty, so a policy
 without limits is written, hashed and signed exactly as before the field existed. A client older than the
-field ignores it. The Linux daemon measures and reports limits and enforces none. The Android app enforces
+field ignores it. The Linux daemon measures and reports limits, and [closes the apps](./platforms.md#closing-apps-on-linux) of
+strict ones if the helper for that is set up. The Android app enforces
 strict limits for named apps and the category `gambling`
 ([hours](./platforms.md#blocked-hours-on-android), [budgets](./platforms.md#daily-budgets-on-android), [opens and cool-downs](./platforms.md#opens-and-cool-downs-on-android)).
 
