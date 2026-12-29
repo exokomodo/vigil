@@ -89,7 +89,12 @@ pub const KNOWN_BROWSERS: &[KnownBrowser] = &[
         &["microsoft-edge", "microsoft-edge-stable"],
         &["com.microsoft.Edge"],
     ),
-    browser("Ecosia", None, &["ecosia-browser"], &["org.ecosia.Browser"]),
+    browser(
+        "Ecosia",
+        None,
+        &["ecosia-browser", "ecosiabrowser"],
+        &["org.ecosia.Browser"],
+    ),
     browser(
         "Epiphany (GNOME Web)",
         None,
@@ -210,7 +215,7 @@ pub fn is_closed_in_strict(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::close_denied::{check_close_denied, closes_denied_app};
-    use crate::process_names::kept_by_linux;
+    use crate::process_names::{app_id_text, kept_by_linux};
     use crate::profiles::{StarterProfileKind, build_starter_policy};
     use crate::usage::AppId;
     use crate::usage_collect::identify_app;
@@ -250,10 +255,19 @@ mod tests {
     #[test]
     fn a_browser_that_runs_under_another_name_is_still_the_one_that_is_meant() {
         let strict = starter(StarterProfileKind::Strict);
+        let named = |name: &str| app(&app_id_text(name));
         for (process, package, class, closes) in [
             ("epiphany", None, Some("org.gnome.Epiphany"), true),
             ("epiphany-browse", None, None, true),
             ("yandex_browser", None, None, true),
+            ("ecosiabrowser", None, None, true),
+            ("mullvadbrowser.", None, Some("Mullvad Browser"), true),
+            (
+                "mullvadbrowser.",
+                Some("net.mullvad.MullvadBrowser"),
+                None,
+                true,
+            ),
             ("firefox.real", None, Some("Tor_Browser"), true),
             (
                 "firefox.real",
@@ -268,8 +282,8 @@ mod tests {
             ("firefox", Some("org.mozilla.firefox"), None, false),
             ("opera", None, Some("Opera"), false),
         ] {
-            let (package, class) = (package.map(app), class.map(app));
-            let found = identify_app(&app(process), package.as_ref(), class.as_ref(), &strict);
+            let (package, class) = (package.map(app), class.map(named));
+            let found = identify_app(&named(process), package.as_ref(), class.as_ref(), &strict);
             let found = found.as_str();
             assert_eq!(closes_denied_app(&strict, found), closes, "{process}");
         }

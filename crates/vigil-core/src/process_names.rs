@@ -54,19 +54,25 @@ pub(crate) fn cut_by_linux(name: &str) -> Option<&[u8]> {
 }
 
 /// The text of an app ID made of the name of a process or the class of a window. Characters that an app ID cannot hold
-/// become `_`.
+/// become `_`. So does a dot with nothing before it or after it, such as the last one of `mullvadbrowser.`, which is what
+/// Linux keeps of `mullvadbrowser.real`.
 #[must_use]
 pub fn app_id_text(name: &str) -> String {
-    let keep = |c: char| c.is_ascii_alphanumeric() || "-_+!.".contains(c);
-    name.trim()
-        .chars()
-        .map(|c| if keep(c) { c } else { '_' })
-        .collect()
+    let keep = |c: char| c.is_ascii_alphanumeric() || "-_+!".contains(c);
+    let mut text = String::with_capacity(name.len());
+    let mut chars = name.trim().chars().peekable();
+    while let Some(c) = chars.next() {
+        let is_between = !text.is_empty() && !text.ends_with('.') && chars.peek().is_some();
+        let kept = keep(c) || (c == '.' && is_between);
+        text.push(if kept { c } else { '_' });
+    }
+    text
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::AppId;
 
     const LINUX: AppNames = AppNames::LinuxProcesses;
 
@@ -105,6 +111,55 @@ mod tests {
         // A blank at the cut is not part of an app ID.
         assert!(LINUX.means("some long names x", "some_long_names"));
         assert!(LINUX.means("abcdefghijklmn op", "abcdefghijklmn"));
+    }
+
+    #[test]
+    fn a_dot_stays_only_between_two_parts() {
+        for (name, text) in [
+            ("mullvadbrowser.", "mullvadbrowser_"),
+            (".hidden", "_hidden"),
+            ("a..b", "a._b"),
+            ("a...b", "a._.b"),
+            ("a.", "a_"),
+            ("a..", "a._"),
+            ("a. ", "a_"),
+            ("a.b", "a.b"),
+            ("org.mozilla.firefox", "org.mozilla.firefox"),
+            ("firefox.real", "firefox.real"),
+        ] {
+            assert_eq!(app_id_text(name), text, "{name}");
+            assert!(AppId::try_from(text.to_owned()).is_ok(), "{name}");
+        }
+        assert_eq!(app_id_text("..."), "_._");
+        assert_eq!(app_id_text(""), "");
+    }
+
+    #[test]
+    fn a_name_that_is_an_app_id_stays_as_it_is() {
+        for name in [
+            "a.b.c",
+            "notepad++.exe",
+            "x_.y",
+            "Calculator_8we!App",
+            "-.-a",
+        ] {
+            assert!(AppId::try_from(name.to_owned()).is_ok(), "{name}");
+            assert_eq!(app_id_text(name), name);
+        }
+    }
+
+    #[test]
+    fn a_long_name_that_linux_cuts_after_a_dot_means_what_is_left_of_it() {
+        for (rule, app) in [
+            ("mullvadbrowser.real", "mullvadbrowser_"),
+            ("a.program..with.dots", "a.program._with"),
+        ] {
+            let comm = String::from_utf8_lossy(&rule.as_bytes()[..15]).into_owned();
+            assert_eq!(app_id_text(&comm), app);
+            assert!(LINUX.means(rule, app), "{rule}");
+            assert_eq!(name_in_rules(&rules(&[rule], &[], &[]), app), Some(rule));
+        }
+        assert!(!LINUX.means("mullvadbrowser", "mullvadbrowser_"));
     }
 
     fn strings(names: &[&str]) -> Vec<String> {

@@ -43,6 +43,7 @@ deny = []
 deny = [
     # Ecosia
     "ecosia-browser",
+    "ecosiabrowser",
     "org.ecosia.Browser",
     # Epiphany (GNOME Web)
     "epiphany",

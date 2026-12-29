@@ -23,6 +23,10 @@ pub const SENSITIVE_APP_ID: &str = "vigil.sensitive";
 /// front. It does not say which browser. `BROWSER_APP_ID` in `browser-ext/src/usage.ts` is the same.
 pub const UNNAMED_BROWSER_APP_ID: &str = "web-browser";
 
+/// The app ID for an app that is in front, but whose name leaves nothing that an app ID can hold, for example because all
+/// of it is in another script. Several apps can have it.
+pub const UNNAMED_APP_ID: &str = "unnamed-app";
+
 /// Web browsers, matched as [`matches_any_pattern`] does.
 const BROWSERS: &[&str] = &[
     UNNAMED_BROWSER_APP_ID,

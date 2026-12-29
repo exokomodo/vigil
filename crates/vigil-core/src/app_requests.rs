@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::policy::{LimitMode, PolicyBundle, targets_app};
 use crate::process_names::AppNames;
-use crate::usage_collect::{SENSITIVE_APP_ID, UNNAMED_BROWSER_APP_ID};
+use crate::usage_collect::{SENSITIVE_APP_ID, UNNAMED_APP_ID, UNNAMED_BROWSER_APP_ID};
 
 /// What a policy does about an app. This says nothing about whether a device carries it out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -76,7 +76,7 @@ pub fn apps_to_ask_for<'a>(
 fn is_one_app(app: &str) -> bool {
     !app.is_empty()
         && !app.starts_with("category:")
-        && ![SENSITIVE_APP_ID, UNNAMED_BROWSER_APP_ID].contains(&app)
+        && ![SENSITIVE_APP_ID, UNNAMED_APP_ID, UNNAMED_BROWSER_APP_ID].contains(&app)
 }
 
 #[cfg(test)]
@@ -137,6 +137,7 @@ mod tests {
             ("steam", "games"),
             (UNNAMED_BROWSER_APP_ID, "browsers"),
             (SENSITIVE_APP_ID, "browsers"),
+            (UNNAMED_APP_ID, "browsers"),
         ];
         let found = apps_to_ask_for(&policy, used);
         assert_eq!(found.keys().collect::<Vec<_>>(), ["firefox"]);

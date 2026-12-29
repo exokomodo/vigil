@@ -11,7 +11,7 @@ use vigil_core::AppId;
 /// scope that has the ID in its name.
 #[must_use]
 pub fn app_of_process(process: &Path) -> Option<AppId> {
-    let cgroup = fs::read_to_string(process.join("cgroup")).ok()?;
+    let cgroup = read_text(&process.join("cgroup"))?;
     let id = cgroup.lines().find_map(|line| {
         let scope = line.rsplit('/').next()?.strip_prefix("app-flatpak-")?;
         Some(scope.strip_suffix(".scope")?.rsplit_once('-')?.0)
@@ -36,11 +36,10 @@ pub fn app_that_sees_itself_as(
         .map(|entry| entry.path())
         .filter(|process| fs::metadata(process).is_ok_and(|of| of.uid() == account))
         .filter(|process| {
-            fs::read_to_string(process.join("status"))
-                .is_ok_and(|status| inner_pid(&status) == Some(pid))
+            read_text(&process.join("status")).is_some_and(|text| inner_pid(&text) == Some(pid))
         })
         .filter_map(|process| {
-            let name = fs::read_to_string(process.join("comm")).ok()?;
+            let name = read_text(&process.join("comm"))?;
             Some((app_of_process(&process)?.into(), name.trim_end().to_owned()))
         })
         .collect();
@@ -51,6 +50,13 @@ pub fn app_that_sees_itself_as(
     let (app, name) = found.pop_first()?;
     let app = AppId::try_from(app).ok()?;
     found.is_empty().then_some((name, app))
+}
+
+/// The text of a file in `/proc`. Linux can cut the name of a process inside a character, and then its bytes are not all
+/// text. Those are replaced.
+fn read_text(file: &Path) -> Option<String> {
+    let bytes = fs::read(file).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The number that a process with numbers of its own sees, from `/proc/<pid>/status`.
@@ -146,5 +152,20 @@ mod tests {
         assert_eq!(app(55, account, None), None);
         assert_eq!(app(900, account, None), None, "not a number inside an app");
         assert_eq!(app(7, account + 1, None), None, "of another account");
+    }
+
+    #[test]
+    fn a_flatpak_app_is_found_if_its_name_is_cut_inside_a_character() {
+        let dir = proc_dir();
+        let account = fs::metadata(dir.path()).expect("directory").uid();
+        let process = dir.path().join("1400");
+        // `калькулятор` after 15 bytes.
+        let name = &"калькулятор".as_bytes()[..15];
+        let status = [b"Name:\t", name, b"\nNSpid:\t1400\t7\n"].concat();
+        fs::write(process.join("comm"), [name, b"\n"].concat()).expect("comm");
+        fs::write(process.join("status"), status).expect("status");
+        let (name, app) = app_that_sees_itself_as(dir.path(), 7, account, None).expect("found");
+        assert_eq!(name, "калькул\u{fffd}");
+        assert_eq!(app.as_str(), "com.github.iwalton3.jellyfin-media-player");
     }
 }

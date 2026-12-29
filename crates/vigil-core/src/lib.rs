@@ -312,6 +312,7 @@ pub use usage::{
     UsageEventName, UsageHour, UsagePeriod, UsageRecord, UsageReport, read_usage_report,
 };
 pub use usage_collect::{
-    SENSITIVE_APP_ID, UNNAMED_BROWSER_APP_ID, UsageAggregator, categorize_app, reported_attributes,
+    SENSITIVE_APP_ID, UNNAMED_APP_ID, UNNAMED_BROWSER_APP_ID, UsageAggregator, categorize_app,
+    reported_attributes,
 };
 pub use use_reports::UseReports;

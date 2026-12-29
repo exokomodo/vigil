@@ -34,6 +34,10 @@ const PATIENCE: Duration = Duration::from_secs(1);
 /// The longest message that is read.
 const MAX_REPORT_BYTES: u64 = 1024;
 
+/// The longest class of a window that is told, in characters. A longer one is no app ID, and the report has to stay shorter
+/// than [`MAX_REPORT_BYTES`].
+const MAX_CLASS_CHARS: usize = 128;
+
 /// Keep the latest report of every session in `reports`. Runs until its task is aborted.
 pub async fn receive_sessions(listener: UnixListener, reports: SessionReports) {
     serve_each(listener, |mut stream, peer| {
@@ -186,6 +190,7 @@ impl DaemonLink<'_> {
 
     fn send(&self, front: SessionFront) -> io::Result<bool> {
         let session = self.session.clone();
+        let front = without_long_class(front);
         let report = SessionReport { session, front };
         let mut stream = std::os::unix::net::UnixStream::connect(self.socket)?;
         stream.set_write_timeout(Some(PATIENCE))?;
@@ -197,6 +202,17 @@ impl DaemonLink<'_> {
             .shutdown(Shutdown::Write)
             .and_then(|()| stream.take(MAX_REPORT_BYTES).read_to_end(&mut answer));
         Ok(heard.is_ok() && answer == CLOSE_WINDOW.as_bytes())
+    }
+}
+
+/// `front`, without the class of the window if that is too long to be told. The process still says which app it is.
+fn without_long_class(front: SessionFront) -> SessionFront {
+    match front {
+        SessionFront::Window { pid, class } => SessionFront::Window {
+            pid,
+            class: class.filter(|class| class.chars().count() <= MAX_CLASS_CHARS),
+        },
+        front => front,
     }
 }
 
@@ -355,6 +371,28 @@ mod tests {
         assert_eq!(report, br#"{"session":"3","front":"nothing"}"#);
         assert!(!link.tell(SessionFront::Nothing, Ok(())));
         assert!(link.failing, "nobody listens any more");
+    }
+
+    #[test]
+    fn a_window_with_a_long_class_is_told_without_it() {
+        let window = |class: Option<String>| SessionFront::Window {
+            pid: u32::MAX,
+            class,
+        };
+        // Each of these takes six bytes in the report.
+        let longest = window(Some("\u{1}".repeat(MAX_CLASS_CHARS)));
+        assert_eq!(without_long_class(longest.clone()), longest);
+        let report = SessionReport {
+            session: "c".repeat(64),
+            front: longest,
+        };
+        let json = serde_json::to_vec(&report).expect("json");
+        assert!(json.len() < usize::try_from(MAX_REPORT_BYTES).expect("a small number"));
+
+        let too_long = window(Some("a".repeat(MAX_CLASS_CHARS + 1)));
+        assert_eq!(without_long_class(too_long), window(None));
+        let idle = SessionFront::Idle;
+        assert_eq!(without_long_class(idle.clone()), idle);
     }
 
     #[test]

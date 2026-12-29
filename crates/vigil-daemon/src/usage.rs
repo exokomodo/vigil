@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use vigil_core::{AppId, app_id_text, is_account_of_a_person};
+use vigil_core::{AppId, UNNAMED_APP_ID, app_id_text, is_account_of_a_person};
 
 #[cfg(target_os = "linux")]
 use crate::flatpak::app_that_sees_itself_as;
@@ -332,7 +332,7 @@ pub fn sample_foreground(
         return Some((sample, None));
     };
     let sample = ForegroundSample {
-        app: Some(app_id_from_name(&process.name)?),
+        app: Some(app_of_process_name(&process.name)),
         package: process.package.clone(),
         window_class,
         idle: false,
@@ -357,7 +357,7 @@ fn sample_by_inner_pid(
     let class = window_class.as_ref();
     let (process, package) = app_that_sees_itself_as(Path::new("/proc"), pid, account, class)?;
     Some(ForegroundSample {
-        app: Some(app_id_from_name(&process)?),
+        app: Some(app_of_process_name(&process)),
         package: Some(package),
         window_class,
         idle: false,
@@ -396,7 +396,7 @@ fn sample_of_session(
         return None;
     }
     Some(ForegroundSample {
-        app: Some(app_id_from_name(&process.name)?),
+        app: Some(app_of_process_name(&process.name)),
         package: process.package.clone(),
         window_class: class.as_deref().and_then(app_id_from_name),
         ..nobody(false)
@@ -450,7 +450,7 @@ fn no_input_for_a_while(since_input: Option<Duration>) -> Option<bool> {
     since_input.map(|since| since >= MIN_IDLE)
 }
 
-/// The standard output of a command that succeeded within a few seconds.
+/// The standard output of a command that succeeded within a few seconds. A byte that is not text is replaced.
 pub(crate) fn run(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new("timeout")
         .arg("5")
@@ -461,8 +461,7 @@ pub(crate) fn run(program: &str, args: &[&str]) -> Option<String> {
     output
         .status
         .success()
-        .then(|| String::from_utf8(output.stdout).ok())
-        .flatten()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// The offset that `date +%z` prints, such as `+0530`, in minutes, if a time zone can have it.
@@ -517,9 +516,16 @@ fn parse_window_class(text: &str) -> Option<AppId> {
     app_id_from_name(class.strip_prefix('"')?.strip_suffix('"')?)
 }
 
-/// An app ID made of a process name or a window class. Characters that an app ID cannot hold become `_`.
+/// An app ID made of a process name or a window class, see [`app_id_text`]. `None` if that leaves no letter or digit, or if
+/// it is too long.
 fn app_id_from_name(name: &str) -> Option<AppId> {
     AppId::try_from(app_id_text(name)).ok()
+}
+
+/// The app ID of a process called `name`. Something is in front, whatever it is called, so there always is one.
+fn app_of_process_name(name: &str) -> AppId {
+    let unnamed = || AppId::try_from(UNNAMED_APP_ID.to_owned()).expect("a constant app ID");
+    app_id_from_name(name).unwrap_or_else(unnamed)
 }
 
 #[cfg(test)]
@@ -656,6 +662,52 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn an_app_is_in_front_whatever_its_process_is_called() {
+        use std::io::Write as _;
+        use std::os::unix::fs::MetadataExt as _;
+        use std::process::{Command, Stdio};
+
+        let account = std::fs::metadata("/proc/self").expect("self").uid();
+        // The shell gives itself the name, says so, and waits until its input ends.
+        let script = r#"IFS= read -r name; printf %s "$name" > /proc/$$/comm; echo; read -r _"#;
+        for (name, app) in [
+            ("mullvadbrowser.real", "mullvadbrowser_"),
+            ("a..b", "a._b"),
+            ("...", UNNAMED_APP_ID),
+            ("калькулятор", UNNAMED_APP_ID),
+        ] {
+            let mut child = Command::new("sh")
+                .args(["-c", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("a shell");
+            let mut input = child.stdin.take().expect("input");
+            writeln!(input, "{name}").expect("a name");
+            let mut said = String::new();
+            let output = child.stdout.take().expect("output");
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(output), &mut said)
+                .expect("named");
+            let arrived = Arrived {
+                front: SessionFront::Window {
+                    pid: child.id(),
+                    class: Some("Some Window.".to_owned()),
+                },
+                process: FrontProcess::open(child.id()),
+                at: Instant::now(),
+            };
+            let sample = sample_of_session(account, &arrived, 60);
+            drop(input);
+            child.wait().expect("it ends");
+            let sample = sample.expect("something is in front");
+            assert_eq!(sample.app.as_ref().map(AppId::as_str), Some(app), "{name}");
+            let class = sample.window_class.as_ref().map(AppId::as_str);
+            assert_eq!(class, Some("Some_Window_"));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn a_session_is_told_once_to_close_the_window_that_was_meant() {
         let mut child = crate::held_process::start_sleep();
         let (pid, own) = (child.id(), std::process::id());
@@ -774,6 +826,7 @@ mod tests {
             (r#"WM_CLASS(STRING) = "a", "My App""#, Some("My_App")),
             (r#"WM_CLASS(STRING) = "alone""#, None),
             (r#"WM_CLASS(STRING) = "", """#, None),
+            (r#"WM_CLASS(STRING) = "a", "My.App.""#, Some("My.App_")),
             ("WM_CLASS:  not found.", None),
             ("_NET_WM_PID(CARDINAL) = 1234", None),
             ("", None),
@@ -791,6 +844,25 @@ mod tests {
         assert_eq!(id("Web Content").as_deref(), Some("Web_Content"));
         assert_eq!(id("kworker/0:1").as_deref(), Some("kworker_0_1"));
         assert_eq!(id("").as_deref(), None);
-        assert_eq!(id("a..b").as_deref(), None);
+        assert_eq!(id("a..b").as_deref(), Some("a._b"));
+        assert_eq!(id("mullvadbrowser.\n").as_deref(), Some("mullvadbrowser_"));
+        assert_eq!(id(&"a".repeat(65)), None);
+    }
+
+    #[test]
+    fn every_process_has_an_app_id() {
+        for (name, app) in [
+            ("firefox", "firefox"),
+            ("mullvadbrowser.", "mullvadbrowser_"),
+            (".", UNNAMED_APP_ID),
+            ("...", UNNAMED_APP_ID),
+            ("", UNNAMED_APP_ID),
+            (" ", UNNAMED_APP_ID),
+            ("微信", UNNAMED_APP_ID),
+            ("калькул\u{fffd}", UNNAMED_APP_ID),
+            ("игра2", "____2"),
+        ] {
+            assert_eq!(app_of_process_name(name).as_str(), app, "{name}");
+        }
     }
 }

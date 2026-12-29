@@ -20,7 +20,7 @@ use tokio::sync::watch;
 use vigil_core::{
     ALLY_REQUEST_NOTE, AppId, AppLimit, AppSchedule, AppsConfig, CloseOrder, CloserAnswer,
     CloserRefusal, GrantScope, LimitMode, LimitProblemReason, StarterProfileKind, Weekday,
-    build_starter_policy, sign_grant,
+    app_id_text, build_starter_policy, sign_grant,
 };
 use vigil_daemon::ally_requests::ally_calls;
 use vigil_daemon::app_closing::{CloseJob, Look, TIME_TO_CLOSE};
@@ -355,7 +355,7 @@ impl Device {
         package: Option<&str>,
         class: Option<&str>,
     ) {
-        let id = |name: &str| AppId::try_from(name.to_owned()).expect("app id");
+        let id = |name: &str| AppId::try_from(app_id_text(name)).expect("app id");
         self.agent.begin_look(Look {
             uptime: START + self.now * 100,
             front: Some(front),
@@ -1642,6 +1642,14 @@ async fn strict_rules_close_a_browser_without_settings_and_the_ally_hears_of_it(
     for (process, class, told, only_window) in [
         ("falkon", "org.kde.falkon", "falkon", false),
         ("yandex_browser", "Yandex-browser", "yandex_browser", false),
+        ("ecosiabrowser", "Ecosia-browser", "ecosiabrowser", false),
+        // What Linux keeps of the name.
+        (
+            "mullvadbrowser.",
+            "Mullvad Browser",
+            "mullvadbrowser.real",
+            false,
+        ),
         ("firefox.real", "Tor_Browser", "Tor_Browser", true),
     ] {
         for (kind, closes) in [
@@ -1670,6 +1678,20 @@ async fn strict_rules_close_a_browser_without_settings_and_the_ally_hears_of_it(
             assert_eq!(named_to_the_ally(&mut device).await, expected);
         }
     }
+}
+
+#[tokio::test]
+async fn time_counts_for_an_app_whose_name_is_cut_after_a_dot() {
+    let mut device = Device::with_apps(AppsConfig::default()).await;
+    let browser = Program::start("mullvadbrowser.", 0);
+    device.looks(5, Some(&browser));
+    device.beat().await;
+    let now = device.world.clock.now_unix_ts();
+    let usage = &device.world.state.db;
+    let usage = usage.read_usage("usr_sam", &UsageQuery::default(), now);
+    let apps = usage.expect("usage").expect("user").apps;
+    let mut apps = apps.iter().filter(|app| app.app_id == "mullvadbrowser_");
+    assert!(apps.next().is_some_and(|app| app.foreground_seconds >= 60));
 }
 
 #[tokio::test]
