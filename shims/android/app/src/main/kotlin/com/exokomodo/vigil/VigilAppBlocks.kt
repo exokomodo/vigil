@@ -13,6 +13,9 @@ import org.json.JSONObject
 /** As `AppState` in `vigil-core`, which has one more for no answer. */
 internal enum class VigilAppState { ABSENT, OPEN, SUSPENDED }
 
+/** As `AppBlockStatus` in `vigil-core`: what the ally sees about the blocked apps. */
+internal enum class VigilAppBlockStatus { NO_RULES, IN_PLACE, NOT_BLOCKED, UNKNOWN }
+
 /** What Android knows and does about apps. Each function throws if Android gives no answer. */
 internal interface VigilPhoneApps {
     fun state(name: String): VigilAppState
@@ -59,6 +62,11 @@ internal class VigilAppBlocks(
     /** Whether the server reads reports about limits, by its last answer. */
     @Volatile
     var serverReadsLimits = false
+
+    /** By the last check since the app started. For any thread, also while a check runs. */
+    @Volatile
+    var status = VigilAppBlockStatus.UNKNOWN
+        private set
 
     /** The device is released, so nothing is suspended any more. */
     private var ended = false
@@ -146,6 +154,8 @@ internal class VigilAppBlocks(
             queue(answer)
             keep(answer.getJSONObject("state"), done)
         }
+        status = VigilAppBlockStatus.entries.find { it.name.lowercase() == answer.stringOrNull("status") }
+            ?: VigilAppBlockStatus.UNKNOWN
         for (at in 0 until notices.length()) attempt("a notice") { tell(notices.getJSONObject(at)) }
         checkBudgetsIn(again)
         return if (answer.isNull("check_again_in_secs")) null else answer.getLong("check_again_in_secs")
@@ -244,6 +254,7 @@ internal class VigilAppBlocks(
     /** Rust gave no answer, or Android did not say what is suspended. So nobody knows whether apps are blocked. */
     private fun report(failure: Throwable) {
         log("blocked apps were not checked: ${failure.javaClass.simpleName}")
+        status = VigilAppBlockStatus.UNKNOWN
         if (failureReported) return
         failureReported = true
         val metadata = JSONObject().put("policy_version", VigilRuntimeState.policy()?.version ?: 0L)

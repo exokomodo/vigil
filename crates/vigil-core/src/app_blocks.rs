@@ -127,6 +127,20 @@ impl AppBlockReport {
     }
 }
 
+/// What the ally sees about the blocked apps, for the person who uses the phone. It names no app either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppBlockStatus {
+    /// The policy blocks no app that a phone can block.
+    NoRules,
+    /// No app that is to be blocked now can be opened.
+    InPlace,
+    /// At least one can.
+    NotBlocked,
+    /// The phone could not find out, or has not reported about this policy yet.
+    Unknown,
+}
+
 /// What Android says about one app that [`AppBlocks::to_ask_about`] named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -768,6 +782,31 @@ impl AppBlocks {
         let mut names: BTreeSet<String> = blocked.into_names().collect();
         names.extend(self.ours.iter().cloned());
         names
+    }
+
+    /// How the apps stand by the last report. Like the console, it goes by a report about this version of the policy only.
+    #[must_use]
+    pub fn status(&self, policy: &PolicyBundle) -> AppBlockStatus {
+        if AppRules::new(policy)
+            .blocked(Hour::Unknown, None, &[])
+            .is_empty()
+        {
+            return AppBlockStatus::NoRules;
+        }
+        let report = self.reported.as_ref();
+        match report.filter(|report| report.policy_version == policy.policy_version) {
+            Some(AppBlockReport {
+                blocked: Some(_),
+                not_blocked: Some(open),
+                ..
+            }) if open.is_empty() => AppBlockStatus::InPlace,
+            Some(AppBlockReport {
+                not_blocked: Some(_),
+                blocked: Some(_),
+                ..
+            }) => AppBlockStatus::NotBlocked,
+            _ => AppBlockStatus::Unknown,
+        }
     }
 
     /// Say what to do about `apps`, and take it over into the state.
@@ -1418,6 +1457,35 @@ mod tests {
         fn is_open(&self, app: &str) -> bool {
             self.apps[app].is_empty()
         }
+
+        fn status(&self) -> AppBlockStatus {
+            let saved = self.saved.as_deref().unwrap_or("{}");
+            let state: AppBlocks = serde_json::from_str(saved).expect("state");
+            state.status(&self.policy)
+        }
+    }
+
+    #[test]
+    fn the_status_is_what_the_last_report_about_this_policy_says() {
+        let mut phone = Phone::new(policy(), &[BET, GAME]);
+        assert_eq!(phone.status(), AppBlockStatus::Unknown);
+        phone.check();
+        assert_eq!(phone.status(), AppBlockStatus::InPlace);
+
+        phone.policy.policy_version += 1;
+        assert_eq!(phone.status(), AppBlockStatus::Unknown);
+        phone.refuses.push(GAME.to_owned());
+        phone.apps.get_mut(GAME).expect("installed").clear();
+        phone.check();
+        assert_eq!(phone.status(), AppBlockStatus::NotBlocked);
+
+        phone.silent_about.push(GAME.to_owned());
+        phone.check();
+        phone.check();
+        assert_eq!(phone.status(), AppBlockStatus::Unknown);
+
+        phone.policy.apps = AppsConfig::default();
+        assert_eq!(phone.status(), AppBlockStatus::NoRules);
     }
 
     #[test]
@@ -2432,6 +2500,23 @@ mod tests {
         phone.clock = changed_clock(phone.clock.trusted_now());
         phone.check();
         assert!(!phone.is_open(GAME));
+    }
+
+    #[test]
+    fn the_status_counts_a_strict_budget_as_a_rule_before_it_is_used_up() {
+        let mut phone = phone_with(vec![budget(&[GAME], 10, LimitMode::Strict)]);
+        assert_eq!(phone.status(), AppBlockStatus::Unknown);
+        spend(&mut phone, 5, Some(GAME));
+        phone.check();
+        assert!(phone.is_open(GAME));
+        assert_eq!(phone.status(), AppBlockStatus::InPlace);
+        spend(&mut phone, 600, Some(GAME));
+        phone.check();
+        assert!(!phone.is_open(GAME));
+        assert_eq!(phone.status(), AppBlockStatus::InPlace);
+
+        let soft = phone_with(vec![budget(&[GAME], 10, LimitMode::Soft)]);
+        assert_eq!(soft.status(), AppBlockStatus::NoRules);
     }
 
     #[test]

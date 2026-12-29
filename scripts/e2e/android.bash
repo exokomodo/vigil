@@ -273,6 +273,10 @@ wait_for "the server accepted a heartbeat with policy version 1" 180 \
 wait_for "it reports that Android keeps the VPN on and blocks traffic outside of it" 90 \
   device '.protection_tier == "TIER_2_HARDENED"'
 wait_for "its locks switched adb off" 60 adb_is_off
+says() { [[ -f screen.txt ]] && grep -qF "$1" screen.txt; }
+# By the same measurements as the heartbeat, and each lock is asked about on its own.
+wait_for "the start screen says that the filter and all locks are in place" 120 says "Protected. The filter and all"
+! says "Missing:" || fail "the start screen names a missing part all the same"
 wait_for "with policy 1 both names resolve through the VPN, and UDP gets an answer" 120 \
   reported "${before}" '.vpn and .allowed == "resolved" and .denied == "resolved" and .udp'
 # From a round that was reported from inside the VPN, so the relay carried them.
@@ -393,7 +397,6 @@ asked() { api mod/requests | jq -e --arg scope "domain:${denied}" 'length == 1 a
 wait_for "the request that was typed on the phone reached the ally, with the name of the site only" 60 asked
 # The usual wait is 15 minutes. An answer to a request must not take that long.
 wait_for "a heartbeat follows the request" 30 device ".last_heartbeat_seq > ${seq}"
-says() { grep -qF "$1" screen.txt; }
 wait_for "the phone says that it waits for an answer" 60 says "Waiting for your ally"
 before=$(($(newest_round) + 1))
 wait_for "asking opened nothing" 30 reported "${before}" '.denied == "refused"'

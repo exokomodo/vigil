@@ -11,11 +11,34 @@ import org.json.JSONObject
 /** One lock that a Device Owner sets. All functions may throw. */
 internal class VigilLock(
     val name: String,
+    /** What the start screen calls it. */
+    val text: Int,
     val isInPlace: () -> Boolean,
     val set: () -> Unit,
     /** Takes it off after a release. `null` for one that Android takes off itself, or that is only a setting. */
     val lift: (() -> Unit)? = null,
 )
+
+/** What Android says about the locks of a Device Owner. The heartbeat and the start screen both go by this. */
+internal class VigilMeasuredLocks(
+    val isDeviceOwner: Boolean,
+    /** Whether each lock is in place, by its [VigilLock.text]. `null` if Android does not say. */
+    val inPlace: Map<Int, Boolean?>,
+) {
+    /** Whether this app is Device Owner and each lock is in place. One that is missing counts more than one that is not known. */
+    val areAllInPlace: Boolean?
+        get() = when {
+            !isDeviceOwner || false in inPlace.values -> false
+            null in inPlace.values -> null
+            else -> true
+        }
+
+    internal companion object {
+        /** Read back each of [locks]. One that cannot be read does not hide the others. */
+        fun of(locks: List<VigilLock>) =
+            VigilMeasuredLocks(true, locks.associate { it.text to runCatching(it.isInPlace).getOrNull() })
+    }
+}
 
 /**
  * Sets locks, and reports those that fail and those that were removed.

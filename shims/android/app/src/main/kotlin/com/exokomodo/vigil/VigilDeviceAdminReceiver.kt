@@ -49,19 +49,19 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
     }
 
     companion object {
-        /** Hardened Tier 2 Device Owner user restrictions (Design 0001 Section 2.4). */
-        val TIER2_USER_RESTRICTIONS: List<String> = listOf(
-            UserManager.DISALLOW_CONFIG_PRIVATE_DNS,
-            UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY,
-            UserManager.DISALLOW_SAFE_BOOT,
-            UserManager.DISALLOW_DEBUGGING_FEATURES,
-            UserManager.DISALLOW_CONFIG_VPN,
-            UserManager.DISALLOW_CONFIG_DATE_TIME,
-            UserManager.DISALLOW_ADD_USER,
+        /** Hardened Tier 2 Device Owner user restrictions (Design 0001 Section 2.4), with what the start screen calls them. */
+        private val TIER2_USER_RESTRICTIONS: Map<String, Int> = mapOf(
+            UserManager.DISALLOW_CONFIG_PRIVATE_DNS to R.string.lock_private_dns,
+            UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY to R.string.lock_unknown_sources,
+            UserManager.DISALLOW_SAFE_BOOT to R.string.lock_safe_boot,
+            UserManager.DISALLOW_DEBUGGING_FEATURES to R.string.lock_debugging,
+            UserManager.DISALLOW_CONFIG_VPN to R.string.lock_vpn_settings,
+            UserManager.DISALLOW_CONFIG_DATE_TIME to R.string.lock_date_time,
+            UserManager.DISALLOW_ADD_USER to R.string.lock_users,
         ) + if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            listOf(UserManager.DISALLOW_ADD_PRIVATE_PROFILE)
+            mapOf(UserManager.DISALLOW_ADD_PRIVATE_PROFILE to R.string.lock_private_space)
         } else {
-            emptyList()
+            emptyMap()
         }
 
         /**
@@ -69,9 +69,9 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
          * missing. The SDK has no constant for the second one.
          */
         @Suppress("DEPRECATION")
-        private val ANDROID_USER_RESTRICTIONS: List<String> = listOf(
-            UserManager.DISALLOW_ADD_MANAGED_PROFILE,
-            "no_add_clone_profile",
+        private val ANDROID_USER_RESTRICTIONS: Map<String, Int> = mapOf(
+            UserManager.DISALLOW_ADD_MANAGED_PROFILE to R.string.lock_work_profile,
+            "no_add_clone_profile" to R.string.lock_app_copies,
         )
 
         private const val ALWAYS_ON_VPN = "always_on_vpn"
@@ -105,10 +105,12 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
             return keeper(context.applicationContext).setMissing(tier2Locks(context, dpm))
         }
 
-        /** Whether this app is Device Owner and Android has every lock that [applyTier2HardeningLocks] sets. */
-        internal fun areTier2LocksInPlace(context: Context): Boolean {
+        /** Whether this app is Device Owner, and which of the locks that [applyTier2HardeningLocks] sets Android has. */
+        internal fun measureTier2Locks(context: Context): VigilMeasuredLocks {
             val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-            return dpm.isDeviceOwnerApp(context.packageName) && tier2Locks(context, dpm).all { it.isInPlace() }
+            // Only a Device Owner may ask about them.
+            if (!dpm.isDeviceOwnerApp(context.packageName)) return VigilMeasuredLocks(false, emptyMap())
+            return VigilMeasuredLocks.of(tier2Locks(context, dpm))
         }
 
         /** Whether this app is Device Owner, which Android requires for [countOtherProfiles]. */
@@ -141,6 +143,7 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
                 // "Block connections without VPN" is on.
                 VigilLock(
                     ALWAYS_ON_VPN,
+                    R.string.lock_filter,
                     {
                         dpm.getAlwaysOnVpnPackage(admin) == context.packageName &&
                             dpm.isAlwaysOnVpnLockdownEnabled(admin)
@@ -150,22 +153,30 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
                 ),
                 VigilLock(
                     "uninstall_blocked",
+                    R.string.lock_uninstall,
                     { dpm.isUninstallBlocked(admin, context.packageName) },
                     { dpm.setUninstallBlocked(admin, context.packageName, true) },
                     { dpm.setUninstallBlocked(admin, context.packageName, false) },
                 ),
                 // Automatic network time, so that wall-clock edits cannot defeat curfews and grants.
-                VigilLock("auto_time", { dpm.getAutoTimeEnabled(admin) }, { dpm.setAutoTimeEnabled(admin, true) }),
-            ) + TIER2_USER_RESTRICTIONS.map { restriction ->
+                VigilLock(
+                    "auto_time",
+                    R.string.lock_auto_time,
+                    { dpm.getAutoTimeEnabled(admin) },
+                    { dpm.setAutoTimeEnabled(admin, true) },
+                ),
+            ) + TIER2_USER_RESTRICTIONS.map { (restriction, text) ->
                 VigilLock(
                     restriction,
+                    text,
                     { dpm.getUserRestrictions(admin).getBoolean(restriction) },
                     { dpm.addUserRestriction(admin, restriction) },
                     { dpm.clearUserRestriction(admin, restriction) },
                 )
-            } + ANDROID_USER_RESTRICTIONS.map { restriction ->
+            } + ANDROID_USER_RESTRICTIONS.map { (restriction, text) ->
                 VigilLock(
                     restriction,
+                    text,
                     { users.hasUserRestriction(restriction) },
                     { dpm.addUserRestriction(admin, restriction) },
                 )

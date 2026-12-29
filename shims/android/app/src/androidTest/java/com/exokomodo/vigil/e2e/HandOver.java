@@ -24,7 +24,7 @@ import java.nio.charset.StandardCharsets;
 /**
  * Gives the Vigil app the settings from a QR code the way Android's setup does at its end, which `adb` cannot. Later, when
  * the computer says so, it fills in the app's pages for a request to the ally and for an offline code, and tells the computer
- * what they and the app's notifications say.
+ * what they, the start screen before them and the app's notifications say.
  *
  * It runs in the process of the Vigil app, and never finishes, because Android would end that process with it. It uses the
  * views of the page only, and none of the app's own code.
@@ -32,6 +32,7 @@ import java.nio.charset.StandardCharsets;
 public final class HandOver extends Instrumentation {
     private static final String TAG = "VigilHandOver";
     private static final int TIMEOUT_MS = 5_000;
+    private static final int MOST_LOOKS = 120;
     private Bundle settings;
 
     @Override
@@ -52,12 +53,26 @@ public final class HandOver extends Instrumentation {
                         .setClassName(getTargetContext(), "com.exokomodo.vigil.VigilProvisioningActivity")
                         .putExtra(DevicePolicyManager.EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE, extras)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        lookAtTheStartScreen();
         String address = "";
         while (address.isEmpty()) {
             pause();
             address = exchange("GET /ask", "");
         }
         ask(address);
+    }
+
+    /** Until it says that all is in place, or for two minutes. Then it closes, so that the test app is in front again. */
+    private void lookAtTheStartScreen() {
+        Activity page = open("VigilUsageAccessActivity");
+        for (int look = 0; look < MOST_LOOKS; look++) {
+            pause();
+            StringBuilder shown = new StringBuilder();
+            runOnMainSync(() -> read(find(page, "protection"), shown));
+            tellWhatStandsIn(page.findViewById(android.R.id.content));
+            if (shown.toString().startsWith("Protected.")) break;
+        }
+        runOnMainSync(page::finish);
     }
 
     private void ask(String address) {
@@ -119,7 +134,9 @@ public final class HandOver extends Instrumentation {
         return page.findViewById(page.getResources().getIdentifier(name, "id", page.getPackageName()));
     }
 
+    /** What can be seen, so nothing of a part that is hidden. */
     private static void read(View view, StringBuilder into) {
+        if (view.getVisibility() != View.VISIBLE) return;
         if (view instanceof TextView) {
             // Without what only says where a line may break, and nobody can see.
             into.append(((TextView) view).getText().toString().replace("\u200B", "")).append('\n');

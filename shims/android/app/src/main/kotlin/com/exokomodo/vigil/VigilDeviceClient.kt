@@ -85,8 +85,8 @@ internal class VigilMeasuredHealth(
     val tunnelRunning: Boolean?,
     /** Whether Android runs this app as the always-on VPN and blocks what goes around it. */
     val lockedDown: Boolean?,
-    /** Whether this app is Device Owner and each of its locks is in place. */
-    val deviceOwnerLocks: Boolean?,
+    /** Whether this app is Device Owner, and which of its locks are in place. */
+    val locks: VigilMeasuredLocks?,
     /** Whether DNS queries get answers. */
     val dnsAnswers: Boolean?,
 ) {
@@ -106,7 +106,7 @@ internal class VigilMeasuredHealth(
         return JSONObject()
             .putOpt("network_filter_active", filters(hasPolicy))
             .putOpt("dns_proxy_active", dns)
-            .putOpt("device_owner_or_mdm_active", deviceOwnerLocks)
+            .putOpt("device_owner_or_mdm_active", locks?.areAllInPlace)
             .put("local_ai_state", "disabled")
     }
 }

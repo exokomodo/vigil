@@ -462,6 +462,33 @@ class VigilAppBlocksTest {
     }
 
     @Test
+    fun `the start screen knows of the apps what the ally was told`() {
+        assertEquals(VigilAppBlockStatus.UNKNOWN, blocks.status)
+        run()
+        assertEquals(VigilAppBlockStatus.IN_PLACE, blocks.status)
+        restart()
+        assertEquals("not looked yet", VigilAppBlockStatus.UNKNOWN, blocks.status)
+        phone.roles["launcher"] = listOf(GAME)
+        phone.installed.getValue(GAME).clear()
+        run()
+        assertEquals(VigilAppBlockStatus.NOT_BLOCKED, blocks.status)
+        phone.silent += BET
+        run()
+        run()
+        assertEquals(VigilAppBlockStatus.UNKNOWN, blocks.status)
+        server.policy = ally.policy(2)
+        run()
+        assertEquals(VigilAppBlockStatus.NO_RULES, blocks.status)
+    }
+
+    @Test
+    fun `if the apps could not be checked the start screen does not know either`() {
+        phone.givesSuspended = false
+        run()
+        assertEquals(VigilAppBlockStatus.UNKNOWN, blocks.status)
+    }
+
+    @Test
     fun `without a policy nothing happens`() {
         assertEquals(null, blocks.check())
         assertTrue(phone.isOpen(BET))

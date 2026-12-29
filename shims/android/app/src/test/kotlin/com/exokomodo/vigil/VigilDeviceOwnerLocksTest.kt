@@ -30,6 +30,7 @@ class VigilDeviceOwnerLocksTest {
 
     private fun lock(name: String) = VigilLock(
         name,
+        name.hashCode(),
         { name in inPlace },
         {
             setCalls += name
@@ -60,11 +61,11 @@ class VigilDeviceOwnerLocksTest {
         assertTrue(setMissing())
         setCalls.clear()
         val locks = listOf("vpn", "no_add_user", "stuck").map { name ->
-            VigilLock(name, { name == "stuck" || name in inPlace }, { setCalls += name }, {
+            VigilLock(name, 0, { name == "stuck" || name in inPlace }, { setCalls += name }, {
                 if (name == "vpn") throw SecurityException("no")
                 inPlace -= name
             })
-        } + VigilLock("only_a_setting", { true }, { })
+        } + VigilLock("only_a_setting", 0, { true }, { })
         assertEquals(listOf("vpn", "stuck"), keeper.lift(locks))
         assertFalse("no_add_user" in inPlace)
         assertFalse(setMissing())
@@ -131,9 +132,23 @@ class VigilDeviceOwnerLocksTest {
     }
 
     @Test
+    fun `each lock is measured, and one that cannot be read hides no other`() {
+        fun lock(text: Int, isInPlace: () -> Boolean) = VigilLock("lock", text, isInPlace, { error("nothing is set") })
+        val fine = lock(1) { true }
+        val unreadable = lock(2) { error("no answer") }
+        val missing = lock(3) { false }
+        assertEquals(true, VigilMeasuredLocks.of(listOf(fine)).areAllInPlace)
+        assertEquals(null, VigilMeasuredLocks.of(listOf(fine, unreadable)).areAllInPlace)
+        val all = VigilMeasuredLocks.of(listOf(fine, unreadable, missing))
+        assertEquals(mapOf(1 to true, 2 to null, 3 to false), all.inPlace)
+        assertEquals(false, all.areAllInPlace)
+        assertEquals(false, VigilMeasuredLocks(false, emptyMap()).areAllInPlace)
+    }
+
+    @Test
     fun `a lock that cannot be read is set, and reported if it still cannot be read`() {
         var sets = 0
-        val unreadable = VigilLock("vpn", { error("no answer") }, { sets++ })
+        val unreadable = VigilLock("vpn", 0, { error("no answer") }, { sets++ })
         assertFalse(keeper.setMissing(listOf(unreadable)))
         assertEquals(1, sets)
         assertEquals(listOf("Device Owner locks are not in place: vpn (IllegalStateException)"), reports)

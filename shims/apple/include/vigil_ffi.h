@@ -378,8 +378,9 @@ char *vigil_ffi_list_apps_to_check(const char *request_json);
  * Show data.notices of an answer without acted: { kind, minutes_left, closes }, with kind "ends_soon" or
  * "used_up" for a daily budget, "last_open" or "too_many_opens" for opens a day, and "too_soon" for a cool-down.
  * Also check again after data.check_budgets_in_secs seconds in which the phone was awake.
+ * status is what the last report says, for the user: "no_rules", "in_place", "not_blocked" or "unknown".
  * Request JSON: { policy, grants?, grant_uses?, offline_opening?, trusted_now, clock_tampered?, clock_confirmed?, utc_offset_min?, usage?, reads_limit_reports?, state?, apps, roles, acted? }
- * Response data: { state, suspend, open, grant_to_begin, check_again_in_secs, check_budgets_in_secs, notices, limit_report: { tamper_kind, tamper_severity, tamper_metadata }, tamper_kind, tamper_severity, tamper_metadata }
+ * Response data: { state, suspend, open, grant_to_begin, check_again_in_secs, check_budgets_in_secs, notices, limit_report: { tamper_kind, tamper_severity, tamper_metadata }, tamper_kind, tamper_severity, tamper_metadata, status }
  */
 char *vigil_ffi_check_apps(const char *request_json);
 

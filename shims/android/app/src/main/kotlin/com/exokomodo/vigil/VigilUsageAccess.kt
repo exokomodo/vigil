@@ -148,13 +148,23 @@ class VigilUsageAccessActivity : Activity() {
     }
 
     private fun showStatus() {
-        val protection = protectionOf(
-            isSetUp = VigilProvisioning.pinnedModeratorPk(this) != null,
-            // DNS is not asked about here, because that can take seconds.
-            health = VigilAndroidFacts(this).health(dnsAnswers = null),
-            hasPolicy = VigilRuntimeState.policy() != null,
-        )
+        // DNS is not asked about here, because that can take seconds.
+        val health = VigilAndroidFacts(this).health(dnsAnswers = null)
+        val hasPolicy = VigilRuntimeState.policy() != null
+        val isSetUp = VigilProvisioning.pinnedModeratorPk(this) != null
+        val protection = protectionOf(isSetUp, VigilHeartbeatReceiver.isReleased(this), health, hasPolicy)
         setNewText(R.id.protection, getString(protection.text))
+        val gaps = gapsOf(health, hasPolicy)
+            .takeIf { protection == VigilProtection.NOT_PROTECTED || protection == VigilProtection.UNKNOWN }
+        val apps = appsTextOf(protection, hasPolicy, VigilHeartbeatReceiver.appBlockStatus())
+        val details = listOfNotNull(
+            gaps?.let { listOfParts(R.string.status_missing, it.missing) },
+            gaps?.let { listOfParts(R.string.status_not_known, it.unknown) },
+            gaps?.let { listOfParts(R.string.status_steps, it.steps) },
+            apps?.let(::getString),
+        )
+        setNewText(R.id.gaps, details.joinToString("\n\n"))
+        show(R.id.gaps, details.isNotEmpty())
         show(R.id.ask, protection != VigilProtection.NOT_SET_UP)
         show(R.id.offline_code, protection != VigilProtection.NOT_SET_UP)
         val contact = VigilHeartbeatReceiver.lastContactUnixSecs(this)?.let {
@@ -163,6 +173,10 @@ class VigilUsageAccessActivity : Activity() {
         }
         setNewText(R.id.last_contact, contact ?: getString(R.string.status_no_contact))
     }
+
+    /** [heading] with [parts] below it, or `null` if there are none. */
+    private fun listOfParts(heading: Int, parts: List<Int>): String? =
+        parts.takeIf { it.isNotEmpty() }?.joinToString("", getString(heading)) { "\n• ${getString(it)}" }
 
     /** Only once each time the page comes to the front, because it does not change. */
     private fun showAlly() {
@@ -180,10 +194,11 @@ class VigilUsageAccessActivity : Activity() {
             VigilFilterState.WORKING -> R.string.filter_working
             VigilFilterState.STARTING -> R.string.filter_starting
             VigilFilterState.STUCK -> R.string.filter_stuck
+            VigilFilterState.NO_RULES -> R.string.filter_no_rules
             VigilFilterState.NOT_SET_UP -> R.string.filter_not_set_up
         }
         setNewText(R.id.filter_state, getString(text))
-        show(R.id.try_again, state == VigilFilterState.STARTING || state == VigilFilterState.STUCK)
+        show(R.id.try_again, state != VigilFilterState.WORKING && state != VigilFilterState.NOT_SET_UP)
     }
 
     private fun show(view: Int, visible: Boolean) {
