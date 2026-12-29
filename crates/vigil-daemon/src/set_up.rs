@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use vigil_core::{MIN_RELEASE_THRESHOLD, ModeratorPublicKey, ReleaseKeyHolders};
 
-use crate::state::{holds_device, read_release_proof};
+use crate::enrolled_device;
+use crate::state::{holds_device, read_exit_proof, read_release_proof};
 use crate::status::{DNS_PROBE_TIMEOUT, probe_dns_proxy};
 use crate::system_restore::{
     RESOLV_CONF, RESOLV_CONF_BEFORE, VIGIL_RESOLV_CONF, exists, is_vigil_resolv_conf,
@@ -418,7 +419,9 @@ impl<'a> Setup<'a> {
             return Err(SetupError::AlreadyJoined);
         }
         // One that cannot be read is there as well.
-        if !matches!(read_release_proof(self.state_dir), Ok(None)) {
+        let is_released = !matches!(read_release_proof(self.state_dir), Ok(None))
+            || !matches!(read_exit_proof(self.state_dir), Ok(None));
+        if is_released {
             return Err(SetupError::Released);
         }
         if exists(&self.at(RESOLV_CONF_BEFORE)) && !self.has_vigil_resolver() {
@@ -451,6 +454,10 @@ impl<'a> Setup<'a> {
             self.system.start_daemon().map_err(SetupError::NotStarted)?;
         }
         joined();
+        // Without it the computer works, and what is said after an exit is only less certain.
+        if let Err(err) = enrolled_device::replace(self.root, self.state_dir) {
+            tracing::warn!(error = %err, "could not note which device this is");
+        }
         self.remove_token().map_err(file)?;
         if !self.wait_for(|| self.system.answers_lookups()) {
             return Err(SetupError::NoAnswer);

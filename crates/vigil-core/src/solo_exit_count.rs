@@ -18,7 +18,8 @@ use crate::offline_opening::SinceBoot;
 use crate::protocol::{ServerPublicKey, VerifiedHeartbeatAnswer};
 use crate::solo_exit::{
     DAY_SECS, ExitNotice, ExitReceipt, ExitReport, ExitStep, SignedExitMessage, SoloExitError,
-    check_receipt_covers, exit_wait_secs, new_exit_id, read_exit_receipt, verify_exit_receipt,
+    check_chain, check_receipt_covers, exit_wait_secs, new_exit_id, read_exit_receipt,
+    verify_exit_receipt,
 };
 
 /// How long before its end the last day of a wait is announced, and how long it lasts from the receipt for that.
@@ -282,24 +283,9 @@ impl SoloExit {
         if self.declared.device_id != device_id {
             return Err(SoloExitError::AnotherDevice);
         }
-        self.declared.check()?;
-        let mut fits = self.declared.step == ExitStep::Declared;
-        let mut previous = &self.declared;
-        for notice in &self.later {
-            notice.check()?;
-            let expected = ExitNotice {
-                step: notice.step,
-                device_unix_ts: notice.device_unix_ts,
-                previous_sha256: Some(previous.sha256()?),
-                ..self.declared.clone()
-            };
-            fits &= *notice == expected
-                && previous.step.is_running()
-                && (notice.step != ExitStep::LastDay || previous.step == ExitStep::Declared);
-            previous = notice;
-        }
+        check_chain(self.notices())?;
 
-        fits &= self.receipts.len() == self.receipt_steps.len();
+        let mut fits = self.receipts.len() == self.receipt_steps.len();
         let mut received = Vec::new();
         for (message, step) in self.receipts.iter().zip(&self.receipt_steps) {
             let notice = self.notices().find(|notice| notice.step == *step);

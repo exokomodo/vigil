@@ -27,7 +27,8 @@
 //!   `desktop_front`, `session_bus`);
 //! - Setting up a Linux computer with the file from the console (`set_up`);
 //! - The exit of a person who leaves alone, and the clock that counts it (`solo_exit`). Nobody can start one yet;
-//! - Putting back the settings of a released Linux system (`system_restore`);
+//! - Root's record of which device a Linux computer is (`enrolled_device`);
+//! - Putting back the settings of a Linux system after a release or an exit (`system_restore`);
 //! - What `vigil-daemon status` reports about the running daemon (`status`, `linux_status`);
 //! - Samples of the foreground app and idle state, for usage reports (`usage`);
 //! - Pictures of that time for a desktop bar (`usage_chart`);
@@ -55,6 +56,8 @@ pub mod denied_apps;
 #[cfg(target_os = "linux")]
 pub mod desktop_front;
 pub mod dns_proxy;
+#[cfg(target_os = "linux")]
+pub mod enrolled_device;
 pub mod extension_setup;
 pub mod extension_watch;
 pub mod firewall;

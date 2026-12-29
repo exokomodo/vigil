@@ -1,5 +1,5 @@
-//! After a release that the device verified, root puts the settings of the system back. Without one, it touches
-//! nothing.
+//! After a release or an exit that the device verified, root puts the settings of the system back. Without one, it
+//! touches nothing.
 #![cfg(target_os = "linux")]
 
 #[expect(dead_code, reason = "the other tests use the rest")]
@@ -12,11 +12,16 @@ use std::path::{Path, PathBuf};
 use common::cosigned;
 use common::{Link, T0, UPTIME, World};
 use serde_json::{Value, json};
-use vigil_core::{ModeratorKeypair, TYPE_A, build_query};
+use vigil_core::{
+    DeviceKeypair, EnrolledDevice, ExitNotice, ExitReceipt, ExitStep, ExitWay, ModeratorKeypair,
+    ServerKeypair, SignedExitMessage, SoloExitError, SoloExitProof, TYPE_A, build_query,
+    exit_wait_secs, sign_exit_notice, sign_exit_receipt,
+};
+use vigil_daemon::enrolled_device::{self, DEVICE_RECORD, NoteError};
 use vigil_daemon::extension_setup::EXTENSION_FILES;
 use vigil_daemon::state::{ReleaseProof, read_release_proof};
 use vigil_daemon::system_restore::{
-    CheckedRelease, Outcome, RELEASE_LOG, RESOLV_CONF_BEFORE, RestoreRefused, RestoreReport,
+    CheckedEnd, Outcome, RELEASE_LOG, RESOLV_CONF_BEFORE, RestoreRefused, RestoreReport,
     SystemRestore,
 };
 use vigil_daemon::templates::{
@@ -118,14 +123,14 @@ fn proof() -> ReleaseProof {
     }
 }
 
-fn check(proof: &ReleaseProof) -> Result<CheckedRelease, RestoreRefused> {
+fn check(proof: &ReleaseProof) -> Result<CheckedEnd, RestoreRefused> {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = StateStore::open(dir.path()).expect("open");
     store.save_release_proof(proof).expect("save");
-    CheckedRelease::read(dir.path())
+    CheckedEnd::read(dir.path(), dir.path())
 }
 
-fn released() -> CheckedRelease {
+fn released() -> CheckedEnd {
     check(&proof()).expect("a good release")
 }
 
@@ -135,7 +140,7 @@ async fn only_a_reported_release_that_the_device_verified_lets_root_restore_anyt
     world.publish_policy(1);
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path();
-    let refusal = |dir: &Path| CheckedRelease::read(dir).expect_err("no release");
+    let refusal = |dir: &Path| CheckedEnd::read(dir, dir).expect_err("no release");
     assert!(matches!(refusal(dir), RestoreRefused::NoRelease(_)));
 
     let mut agent = world.enroll(dir).await;
@@ -187,7 +192,7 @@ async fn only_a_reported_release_that_the_device_verified_lets_root_restore_anyt
 
     world.set_link(Link::Up).await;
     agent.finish_release(now).await.expect("reported");
-    CheckedRelease::read(dir).expect("released");
+    CheckedEnd::read(dir, dir).expect("released");
     drop(agent);
 
     // A new device is not covered by the release of the old one, even if its state is lost.
@@ -233,14 +238,14 @@ fn root_checks_the_release_again() {
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("release.json");
     fs::write(&file, "{}").expect("write");
-    let refusal = CheckedRelease::read(dir.path()).expect_err("not a release");
+    let refusal = CheckedEnd::read(dir.path(), dir.path()).expect_err("not a release");
     assert!(matches!(refusal, RestoreRefused::State(_)));
     // Not even a good one is read through a link.
     let real = dir.path().join("elsewhere");
     fs::write(&real, serde_json::to_vec(&good).expect("json")).expect("write");
     fs::remove_file(&file).expect("remove");
     symlink(&real, &file).expect("link");
-    let refusal = CheckedRelease::read(dir.path()).expect_err("a link");
+    let refusal = CheckedEnd::read(dir.path(), dir.path()).expect_err("a link");
     assert!(matches!(refusal, RestoreRefused::State(_)));
 }
 
@@ -427,4 +432,352 @@ fn a_firefox_policy_from_before_comes_back_and_one_of_somebody_else_stays() {
     computer.write(&before, FIREFOX_POLICY_TEMPLATE);
     assert!(computer.restore().is_complete());
     assert!(!computer.at(FIREFOX).exists() && !computer.at(&before).exists());
+}
+
+/// The keys of a device and its server.
+struct Keys {
+    device: DeviceKeypair,
+    server: ServerKeypair,
+}
+
+impl Keys {
+    fn new() -> Self {
+        Self {
+            device: DeviceKeypair::generate(),
+            server: ServerKeypair::generate(),
+        }
+    }
+
+    /// The proof of an exit that `device_id` finished, as the daemon keeps it.
+    fn proof(&self, device_id: &str, way: ExitWay) -> SoloExitProof {
+        const DAY: u64 = 86_400;
+        let steps = [
+            (ExitStep::Declared, T0),
+            (ExitStep::LastDay, T0 + 13 * DAY),
+            (ExitStep::Finished, T0 + 14 * DAY),
+        ];
+        let mut previous: Option<ExitNotice> = None;
+        let mut proof = SoloExitProof {
+            device_id: device_id.to_owned(),
+            device_pk_b64: self.device.public_key().to_base64url(),
+            server_pk_b64: self.server_key(),
+            way,
+            notices: Vec::new(),
+            receipts: Vec::new(),
+        };
+        for (step, at) in steps {
+            if way == ExitWay::WithoutServer && step == ExitStep::LastDay {
+                continue;
+            }
+            let notice = ExitNotice {
+                exit_id: format!("exit_{}", "0a".repeat(16)),
+                device_id: device_id.to_owned(),
+                step,
+                wait_secs: exit_wait_secs(None),
+                device_unix_ts: at,
+                previous_sha256: previous.map(|notice| notice.sha256().expect("digest")),
+            };
+            let signed = sign_exit_notice(&notice, &self.device).expect("sign");
+            proof.notices.push(signed);
+            if way == ExitWay::AfterTheWait {
+                proof.receipts.push(self.receipt(&notice, at));
+            }
+            previous = Some(notice);
+        }
+        proof
+    }
+
+    fn receipt(&self, notice: &ExitNotice, received_at: u64) -> SignedExitMessage {
+        let receipt = ExitReceipt {
+            exit_id: notice.exit_id.clone(),
+            device_id: notice.device_id.clone(),
+            step: notice.step,
+            notice_sha256: notice.sha256().expect("digest"),
+            received_at,
+            allies_told: 1,
+        };
+        sign_exit_receipt(&receipt, &self.server).expect("sign")
+    }
+
+    fn server_key(&self) -> String {
+        self.server.public_key().to_base64url()
+    }
+}
+
+impl Computer {
+    fn state_dir(&self) -> PathBuf {
+        self.at("/var/lib/vigil")
+    }
+
+    fn store(&self) -> StateStore {
+        fs::create_dir_all(self.at("/var/lib")).expect("directory");
+        StateStore::open(&self.state_dir()).expect("open")
+    }
+
+    /// The state of a device, as far as root reads it.
+    fn enroll(&self, device_id: &str, server_key: &str) {
+        drop(self.store());
+        let state = json!({ "format": 3, "device_id": device_id, "server_pk_b64": server_key });
+        fs::write(self.state_dir().join("state.json"), state.to_string()).expect("write");
+    }
+
+    fn forget(&self) {
+        fs::remove_file(self.state_dir().join("state.json")).expect("remove");
+    }
+
+    fn note(&self) -> Result<(), NoteError> {
+        enrolled_device::note(self.root.path(), &self.state_dir())
+    }
+
+    fn record(&self) -> Option<EnrolledDevice> {
+        enrolled_device::read(self.root.path()).expect("record")
+    }
+
+    fn end(&self) -> Result<CheckedEnd, RestoreRefused> {
+        CheckedEnd::read(&self.state_dir(), self.root.path())
+    }
+
+    #[track_caller]
+    fn refusal(&self) -> RestoreRefused {
+        self.end().expect_err("it was accepted")
+    }
+}
+
+#[test]
+fn an_exit_restores_what_a_release_restores_and_says_what_it_rests_on() {
+    let expected: Vec<_> = Computer::protected().restore().steps;
+    for (way, recorded, evidence, says) in [
+        (
+            ExitWay::AfterTheWait,
+            true,
+            "server_confirmed",
+            "The server of this computer signed",
+        ),
+        (
+            ExitWay::AfterTheWait,
+            false,
+            "server_key_unconfirmed",
+            "only the service says that it was the server of this computer",
+        ),
+        (
+            ExitWay::WithoutServer,
+            true,
+            "device_only",
+            "Nothing else confirms that these days had passed",
+        ),
+        (
+            ExitWay::WithoutServer,
+            false,
+            "device_only",
+            "The allies may not have heard of it",
+        ),
+    ] {
+        let computer = Computer::protected();
+        let keys = Keys::new();
+        if recorded {
+            computer.enroll("dev_1", &keys.server_key());
+            computer.note().expect("noted");
+            let refusal = computer.refusal();
+            assert!(matches!(refusal, RestoreRefused::StillEnrolled(_)));
+            computer.forget();
+        }
+        assert!(matches!(computer.refusal(), RestoreRefused::NoRelease(_)));
+        let store = computer.store();
+        store
+            .save_exit_proof(&keys.proof("dev_1", way))
+            .expect("save");
+        let end = computer.end().expect("a finished exit");
+        let explanation = end.explanation().expect("an exit is explained");
+        assert!(explanation.contains(says), "{evidence}");
+
+        let system = computer.system();
+        assert!(!system.is_recorded(&end));
+        let mut report = system.run(&end, T0 + 60);
+        assert!(report.is_complete());
+        report.steps.retain(|step| step.what != DEVICE_RECORD);
+        assert_eq!(report.steps, expected);
+        system.record(&report).expect("record");
+        assert!(system.is_recorded(&end));
+
+        // The same once more, as after an interruption.
+        let again = system.run(&computer.end().expect("still there"), T0 + 120);
+        assert!(again.is_complete());
+        assert!(again.steps.iter().all(|s| s.outcome != Outcome::Restored));
+
+        let entry: Value = serde_json::from_str(&computer.read(RELEASE_LOG)).expect("json");
+        assert_eq!(entry["exit_id"], format!("exit_{}", "0a".repeat(16)));
+        assert_eq!(entry["evidence"], evidence);
+        assert_eq!(entry["end_has_receipt"], way == ExitWay::AfterTheWait);
+        assert!(entry["release_id"].is_null());
+    }
+    assert!(released().explanation().is_none());
+}
+
+#[test]
+fn a_restoration_that_was_interrupted_is_finished_by_the_next_one() {
+    let computer = Computer::protected();
+    let proof = Keys::new().proof("dev_1", ExitWay::AfterTheWait);
+    computer.store().save_exit_proof(&proof).expect("save");
+    // It got this far.
+    computer.firewall.flush_vigil_table().expect("flush");
+    let before = computer.at(RESOLV_CONF_BEFORE);
+    fs::rename(before, computer.at(RESOLV_CONF)).expect("rename");
+    fs::remove_file(computer.at(CHROMIUM_BROWSERS[0].path)).expect("remove");
+
+    let end = computer.end().expect("a finished exit");
+    assert!(!computer.system().is_recorded(&end));
+    let report = computer.system().run(&end, T0 + 60);
+    assert!(report.is_complete());
+    assert_eq!(computer.read(RESOLV_CONF), "nameserver 192.0.2.1\n");
+    assert_eq!(outcome(&report, POLKIT_RULE), Some(Outcome::Restored));
+}
+
+#[test]
+fn an_exit_that_does_not_hold_restores_nothing() {
+    let computer = Computer::protected();
+    let keys = Keys::new();
+    let good = keys.proof("dev_1", ExitWay::AfterTheWait);
+    let store = computer.store();
+    let refused = |proof: &SoloExitProof| {
+        store.save_exit_proof(proof).expect("save");
+        computer.refusal()
+    };
+
+    let mut changed = good.clone();
+    changed.notices[2].payload_jcs.push(' ');
+    let mut without_receipts = good.clone();
+    without_receipts.receipts.clear();
+    let mut unfinished = good.clone();
+    unfinished.notices.pop();
+    unfinished.receipts.pop();
+    let mut foreign = good.clone();
+    foreign.receipts = Keys::new().proof("dev_1", good.way).receipts;
+    for bad in [changed, without_receipts, unfinished, foreign] {
+        assert!(matches!(refused(&bad), RestoreRefused::InvalidExit(_)));
+    }
+
+    let file = computer.state_dir().join("solo-exit.json");
+    let whole = serde_json::to_vec(&good).expect("json");
+    for damaged in [&b""[..], b"{}", &whole[..whole.len() / 2]] {
+        fs::write(&file, damaged).expect("write");
+        assert!(matches!(computer.refusal(), RestoreRefused::State(_)));
+    }
+    // Not even a good one is read through a link.
+    let real = computer.state_dir().join("elsewhere");
+    fs::write(&real, &whole).expect("write");
+    fs::remove_file(&file).expect("remove");
+    symlink(&real, &file).expect("link");
+    assert!(matches!(computer.refusal(), RestoreRefused::State(_)));
+}
+
+#[test]
+fn an_exit_of_another_device_or_server_than_the_recorded_one_is_refused() {
+    let computer = Computer::protected();
+    let keys = Keys::new();
+    computer.enroll("dev_1", &keys.server_key());
+    computer.note().expect("noted");
+    computer.forget();
+    let store = computer.store();
+    for way in [ExitWay::AfterTheWait, ExitWay::WithoutServer] {
+        let other_device = keys.proof("dev_2", way);
+        store.save_exit_proof(&other_device).expect("save");
+        assert!(matches!(
+            computer.refusal(),
+            RestoreRefused::NotThisDevice(SoloExitError::AnotherDevice)
+        ));
+        let other_server = Keys::new().proof("dev_1", way);
+        store.save_exit_proof(&other_server).expect("save");
+        assert!(matches!(
+            computer.refusal(),
+            RestoreRefused::NotThisDevice(SoloExitError::AnotherServer)
+        ));
+    }
+
+    // A record that is damaged, or that others can write to, is not taken for a missing one.
+    let good = keys.proof("dev_1", ExitWay::AfterTheWait);
+    store.save_exit_proof(&good).expect("save");
+    computer.end().expect("the right one");
+    let record = computer.at(DEVICE_RECORD);
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o666)).expect("mode");
+    assert!(matches!(computer.refusal(), RestoreRefused::State(_)));
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).expect("mode");
+    fs::write(&record, "{").expect("write");
+    assert!(matches!(computer.refusal(), RestoreRefused::State(_)));
+}
+
+#[test]
+fn with_a_release_and_an_exit_both_have_to_hold() {
+    let computer = Computer::protected();
+    let store = computer.store();
+    let keys = Keys::new();
+    let good = keys.proof("dev_1", ExitWay::WithoutServer);
+    store.save_release_proof(&proof()).expect("save");
+    store.save_exit_proof(&good).expect("save");
+    let end = computer.end().expect("both are good");
+    assert!(end.explanation().is_none(), "the release counts");
+
+    let other = keys.proof("dev_2", ExitWay::WithoutServer);
+    store.save_exit_proof(&other).expect("save");
+    assert!(matches!(computer.refusal(), RestoreRefused::MixedUp));
+    let mut damaged = good.clone();
+    damaged.notices.pop();
+    store.save_exit_proof(&damaged).expect("save");
+    assert!(matches!(computer.refusal(), RestoreRefused::InvalidExit(_)));
+
+    let mut release = proof();
+    release.release.signatures.pop().expect("signature");
+    store.save_release_proof(&release).expect("save");
+    store.save_exit_proof(&good).expect("save");
+    assert!(matches!(computer.refusal(), RestoreRefused::Invalid(_)));
+}
+
+#[test]
+fn the_record_changes_only_after_the_device_in_it_has_ended() {
+    let computer = Computer::protected();
+    let keys = Keys::new();
+    computer.store();
+    computer.note().expect("nothing to note");
+    assert_eq!(computer.record(), None);
+
+    computer.enroll("dev_1", &keys.server_key());
+    computer.note().expect("noted");
+    let first = computer.record().expect("a record");
+    assert_eq!(first.device_id, "dev_1");
+    assert_eq!(first.server_pk_b64, keys.server_key());
+    let mode = fs::metadata(computer.at(DEVICE_RECORD)).expect("record");
+    assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+    computer.note().expect("the same");
+
+    let next = Keys::new();
+    for (device_id, key) in [
+        ("dev_2", keys.server_key()),
+        ("dev_1", next.server_key()),
+        ("dev_2", next.server_key()),
+    ] {
+        computer.enroll(device_id, &key);
+        assert!(matches!(computer.note(), Err(NoteError::AnotherDevice)));
+        assert_eq!(computer.record().as_ref(), Some(&first));
+    }
+    for (device_id, key) in [("no ID", next.server_key()), ("dev_2", "no key".to_owned())] {
+        computer.enroll(device_id, &key);
+        assert!(matches!(computer.note(), Err(NoteError::Malformed)));
+    }
+
+    // The first device leaves, and another one is enrolled.
+    computer.forget();
+    let exit = keys.proof("dev_1", ExitWay::AfterTheWait);
+    computer.store().save_exit_proof(&exit).expect("save");
+    let system = computer.system();
+    let report = system.run(&computer.end().expect("an exit"), T0 + 60);
+    system.record(&report).expect("record");
+    computer.enroll("dev_2", &next.server_key());
+    computer.note().expect("noted");
+    assert_eq!(computer.record().expect("a record").device_id, "dev_2");
+
+    // Even if the new state is lost and the old proof is put back.
+    computer.forget();
+    assert!(matches!(
+        computer.refusal(),
+        RestoreRefused::NotThisDevice(SoloExitError::AnotherDevice)
+    ));
 }

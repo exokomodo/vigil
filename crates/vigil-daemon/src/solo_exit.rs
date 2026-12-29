@@ -211,25 +211,6 @@ impl SoloExits {
     }
 }
 
-/// The notices of a finished exit and the receipts for them, so that they can be checked again after the device has been
-/// forgotten. It holds no secret. Nothing reads it yet.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SoloExitProof {
-    /// The device that its person left.
-    pub device_id: String,
-    /// The key that signed the notices.
-    pub device_pk_b64: String,
-    /// The key that signed the receipts.
-    pub server_pk_b64: String,
-    /// How the device says that the person left. After a wait without the server there may be no receipts.
-    pub way: ExitWay,
-    /// Every notice, oldest first.
-    pub notices: Vec<SignedExitMessage>,
-    /// The receipts that the device got.
-    pub receipts: Vec<SignedExitMessage>,
-}
-
 /// Where the time since the start of the device comes from.
 #[derive(Debug, Clone, Default)]
 pub(crate) enum RunningClock {

@@ -21,7 +21,7 @@ EOF
 fi
 
 rm -rf "$state"
-rm -f "$settings" /etc/systemd/system/multi-user.target.wants/vigil-daemon.service
+rm -f "$settings" /etc/vigil/enrolled-device.json /etc/systemd/system/multi-user.target.wants/vigil-daemon.service
 [ ! -d /etc/vigil ] || rmdir --ignore-fail-on-non-empty /etc/vigil
 for policy in $firefox_policies; do
     if [ -f "$policy" ] && echo "@FIREFOX_SHA256@  $policy" | sha256sum --check --status; then

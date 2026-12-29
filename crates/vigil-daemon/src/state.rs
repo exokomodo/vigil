@@ -6,11 +6,14 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::extension_watch::{ExtensionStates, PictureStates};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
+use vigil_core::EnrolledDevice;
 use vigil_core::{
     AnswerRecord, BrowserProblem, CategoryReport, CosignedEnvelope, DeviceClock, DevicePublicKey,
     GrantUses, JournalError, OfflineTries, ReleaseError, ReleaseGrant, ReleaseKeyHolders,
-    SignedEnvelope, UsageAggregator, UseReports, verify_release,
+    SignedEnvelope, SoloExitProof, UsageAggregator, UseReports, verify_release,
 };
 
 use crate::ally_requests::AllyRequests;
@@ -22,7 +25,7 @@ use crate::learning_week::LearningWeek;
 use crate::limit_watch::LimitWatch;
 use crate::notices::Notices;
 use crate::outbox::Outbox;
-use crate::solo_exit::{SoloExitProof, SoloExits};
+use crate::solo_exit::SoloExits;
 use crate::usage_today::UsageDay;
 use crate::warnings::Warned;
 
@@ -66,6 +69,10 @@ const TEMPORARY_EXIT_PROOF_FILE: &str = "solo-exit.json.tmp";
 /// Far more than a release with every possible signature takes.
 const MAX_PROOF_BYTES: u64 = 256 * 1024;
 
+/// Far more than a state takes, with the reports of a long time without the server.
+#[cfg(target_os = "linux")]
+const MAX_STATE_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Errors from [`StateStore`].
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
@@ -91,7 +98,7 @@ pub enum StateError {
         reason: String,
     },
 
-    /// The proof of a release is not something this version wrote.
+    /// The proof of a release or an exit, or root's record of the device, is not something this version wrote.
     #[error("{path} cannot be read ({reason})")]
     UnreadableProof {
         /// The file.
@@ -716,21 +723,57 @@ pub fn holds_device(dir: &Path) -> bool {
 ///
 /// Returns [`StateError`] if the file exists but cannot be used.
 pub fn read_release_proof(dir: &Path) -> Result<Option<ReleaseProof>, StateError> {
-    let path = dir.join(PROOF_FILE);
+    read_kept(&dir.join(PROOF_FILE), MAX_PROOF_BYTES)
+}
+
+/// Read the proof of a finished exit that is kept in `dir`. It is not checked yet. `None` means that there is none.
+///
+/// # Errors
+///
+/// Returns [`StateError`] if the file exists but cannot be used.
+pub fn read_exit_proof(dir: &Path) -> Result<Option<SoloExitProof>, StateError> {
+    read_kept(&dir.join(EXIT_PROOF_FILE), MAX_PROOF_BYTES)
+}
+
+/// Which device is enrolled from `dir`, for the record that root keeps. `None` if there is none.
+///
+/// # Errors
+///
+/// Returns [`StateError`] if the file exists but cannot be used.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_enrolled_device(dir: &Path) -> Result<Option<EnrolledDevice>, StateError> {
+    /// The rest of the state does not matter here.
+    #[derive(Deserialize)]
+    struct Identity {
+        device_id: String,
+        server_pk_b64: String,
+    }
+    let identity = read_kept(&dir.join(STATE_FILE), MAX_STATE_BYTES)?;
+    Ok(identity.map(|identity: Identity| EnrolledDevice {
+        device_id: identity.device_id,
+        server_pk_b64: identity.server_pk_b64,
+    }))
+}
+
+/// Read a JSON file of at most `max_bytes`. Root reads some from a directory that belongs to another account, so this
+/// follows no link, and an error quotes nothing from the file.
+pub(crate) fn read_kept<T: DeserializeOwned>(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Option<T>, StateError> {
     let unreadable = |reason: &str| StateError::UnreadableProof {
-        path: path.clone(),
+        path: path.to_owned(),
         reason: reason.to_owned(),
     };
-    // Root reads this from a directory that belongs to another account, so it follows no link.
-    let metadata = match fs::symlink_metadata(&path) {
+    let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io_error(&path, e)),
+        Err(e) => return Err(io_error(path, e)),
     };
-    if !metadata.is_file() || metadata.len() > MAX_PROOF_BYTES {
+    if !metadata.is_file() || metadata.len() > max_bytes {
         return Err(unreadable("not a file that Vigil wrote"));
     }
-    let raw = fs::read(&path).map_err(|e| io_error(&path, e))?;
+    let raw = fs::read(path).map_err(|e| io_error(path, e))?;
     serde_json::from_slice(&raw)
         .map(Some)
         .map_err(|e| unreadable(&format!("invalid at line {}", e.line())))

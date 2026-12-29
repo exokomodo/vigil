@@ -15,14 +15,14 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use vigil_core::{
     DevicePublicKey, ExitNotice, ExitReceipt, ExitStep, ExitWay, GrantScope, PolicyBundle,
-    ServerKeypair, SignedExitMessage, SinceBoot, SoloExitError, StarterProfileKind, TYPE_A,
-    build_query, build_starter_policy, sign_exit_notice, sign_exit_receipt, verify_exit_notice,
-    verify_exit_receipt,
+    ServerKeypair, SignedExitMessage, SinceBoot, SoloExitError, SoloExitProof, StarterProfileKind,
+    TYPE_A, build_query, build_starter_policy, sign_exit_notice, sign_exit_receipt,
+    verify_exit_notice, verify_exit_receipt,
 };
 
 use self::common::{Link, T0, UPTIME, USER, World};
 use crate::agent::{DaemonAgent, DaemonError};
-use crate::solo_exit::{RunningClock, SoloExitProof};
+use crate::solo_exit::RunningClock;
 use crate::state::{StateError, uncounted_release};
 
 const HOUR: u64 = 3_600;
@@ -310,6 +310,68 @@ async fn an_exit_survives_a_restart_at_every_step_and_protection_lasts_until_the
 
     let refused = laptop.declare().await;
     assert!(matches!(refused, Err(DaemonError::InvalidState(_))));
+}
+
+/// Root's step, for files below a directory of its own.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn root_accepts_what_the_daemon_leaves_after_either_way_out_and_nothing_before() {
+    use crate::enrolled_device;
+    use crate::system_restore::{CheckedEnd, EndedBy, RestoreRefused};
+    use vigil_core::ExitEvidence;
+
+    for way in [ExitWay::AfterTheWait, ExitWay::WithoutServer] {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(root.path().join("etc/vigil")).expect("directory");
+        let mut laptop = Laptop::declared(None).await;
+        enrolled_device::note(root.path(), laptop.dir.path()).expect("noted");
+        let read = |laptop: &Laptop| CheckedEnd::read(laptop.dir.path(), root.path());
+        if way == ExitWay::AfterTheWait {
+            laptop.beat_daily(14).await;
+        } else {
+            laptop.world.set_link(Link::Down).await;
+            for _ in 0..30 {
+                laptop.day_without_server().await;
+            }
+            // Until the server knows, root waits, as after a release.
+            let result = laptop.confirm().await;
+            assert!(laptop.agent.is_released(), "{result:?}");
+            let refusal = read(&laptop).expect_err("not reported");
+            assert!(matches!(refusal, RestoreRefused::StillEnrolled(_)));
+            laptop.world.set_link(Link::Up).await;
+        }
+        let refusal = read(&laptop).expect_err("a device");
+        assert!(matches!(refusal, RestoreRefused::StillEnrolled(_)));
+        if way == ExitWay::AfterTheWait {
+            assert_eq!(laptop.confirm().await.expect("confirm"), way);
+        } else {
+            let reported = laptop.agent.finish_release(laptop.wall).await;
+            reported.expect("reported");
+        }
+
+        let end = read(&laptop).expect("a finished exit");
+        let EndedBy::Exit {
+            evidence,
+            end_has_receipt,
+            ..
+        } = end.ended_by()
+        else {
+            panic!("not an exit");
+        };
+        let expected = match way {
+            ExitWay::AfterTheWait => ExitEvidence::ServerConfirmed,
+            ExitWay::WithoutServer => ExitEvidence::DeviceOnly,
+        };
+        assert_eq!((*evidence, *end_has_receipt), (expected, true));
+
+        // Another device is enrolled here. The exit of this one is gone, also if its state is lost.
+        laptop.agent.store = None;
+        let next = World::new().await;
+        drop(Box::pin(next.enroll(laptop.dir.path())).await);
+        std::fs::remove_file(laptop.path("state.json")).expect("remove");
+        let refusal = read(&laptop).expect_err("another device");
+        assert!(matches!(refusal, RestoreRefused::NoRelease(_)));
+    }
 }
 
 #[tokio::test]

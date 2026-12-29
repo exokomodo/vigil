@@ -1229,13 +1229,13 @@ the daemon has ended all the same, but does not send the report again. It keeps 
 **Restoring the system.** The daemon's account cannot change the resolver or the browser policies. When it accepts a
 release, it keeps the signed release and the key holders it was checked with in `release.json` in the state
 directory. The unit's `ExecStopPost` runs `vigil-daemon restore-system` as root each time the daemon ends
-(`system_restore.rs`). It does nothing while the directory holds a device, or if there is no such release, and it
-verifies the release again before it changes anything. The files it may change are fixed. A resolver, a browser
+(`system_restore.rs`). While the directory holds a device, it restores nothing and only [notes which device that is](#restoring-the-system-after-an-exit).
+It does nothing if there is neither such a release nor a finished exit, and it verifies either again before it changes anything. The files it may change are fixed. A resolver, a browser
 policy or a Polkit rule whose contents are not what this version of Vigil installs is reported and left alone. It also
 removes the link that starts the unit with the computer, which the daemon's account cannot. A state that is missing
-without a verified release leaves the unit enabled, so it fails and is restarted where everybody can see it. The result goes to the system journal and to
+without a verified release or exit leaves the unit enabled, so it fails and is restarted where everybody can see it. The result goes to the system journal and to
 `/var/log/vigil-releases.jsonl`. The [Linux guide](../linux-hardening.md#7-after-a-release) lists each setting.
-Enrolling again removes `release.json`.
+Enrolling again removes `release.json` and `solo-exit.json`.
 
 **Health.** What the daemon measures for each heartbeat is listed in [protocol.md](./protocol.md#health-flags).
 
@@ -1291,7 +1291,7 @@ Its spec is in `crates/vigil-daemon/rpm/`.
 The daemon can count, save, report and finish [the exit of a person who leaves alone](./protocol.md#leaving-alone)
 (`crates/vigil-daemon/src/agent/solo_exit.rs` and `src/solo_exit.rs`). **Nothing can start one yet.** The functions that start,
 cancel and confirm an exit are compiled only for the unit tests, and a documentation test checks that the crate as programs
-use it does not have them. The commands for them, and restoring the system after an exit, are later steps of
+use it does not have them. The commands for them are a later step of
 [#29](https://github.com/exokomodo/vigil/issues/29). `vigil-core` makes every decision.
 
 - **Filtering, heartbeats, events and gap detection go on** until the end is confirmed and saved, also in a pause.
@@ -1309,7 +1309,37 @@ use it does not have them. The commands for them, and restoring the system after
   it. It is forgotten if a server refuses a heartbeat as one that it cannot read (400, 401 or 422).
 - **After the end,** the daemon sends the last notice and then the report that releases the device. It tries for as long as after a
   release, also after a restart. Then it writes the notices, the receipts and the way out to `solo-exit.json` in the state
-  directory (`SoloExitProof`), and deletes the saved device. Nothing reads that file yet. Enrolling again removes it.
+  directory (`SoloExitProof`), and deletes the saved device. Root's step then restores the system.
+
+##### Restoring the system after an exit
+
+`restore-system` restores the same settings as after a release. `SoloExitProof::verify` in
+`crates/vigil-core/src/solo_exit_proof.rs` first checks the signatures, that the notices are one unbroken chain of one exit of
+one device with `finished` as its last step, that each receipt covers its notice, and that the receipts fit the way out.
+After the ordinary wait there must be receipts for `declared` and `last_day` with the wait between them. If anything is missing,
+damaged or from elsewhere, nothing is restored, and the output says why.
+
+**Root's record.** `solo-exit.json` belongs to the daemon's account, and so does the server key in it. So root keeps
+`/etc/vigil/enrolled-device.json` with the device ID and the server key (`enrolled_device.rs`), which only root can read and
+change. `set-up` writes it. On every other computer, also one that was enrolled before this version, the step after the daemon's
+next stop does. An exit of another device or server is refused. The record is replaced only after its device was released or
+left, or by `set-up`. If the state was lost and the computer enrolled again by hand, the journal says at each stop that the record
+does not fit, and an administrator has to delete it.
+
+| What the output and `evidence` in the log say | When | What it rests on |
+| --- | --- | --- |
+| `server_confirmed` | After the wait, and the record fits | The server signed that it had the notices of the start and of the last day |
+| `server_key_unconfirmed` | After the wait, and there is no record | The same, but only the daemon says which key is the server's |
+| `device_only` | Without the server | **Only the daemon says that the 30 days had passed.** The allies may not have heard of it |
+
+All three restore the system. Protection has ended by then, and without a resolver the computer could look nothing up. The
+second case has no less behind it than the third. The output also says whether the server signed that it has the notice of the end.
+
+- **The record is a copy of the daemon's state.** It shows that nothing was exchanged later, not that the state was right when it was copied.
+- **With a release and an exit side by side,** both have to be valid and for the same device. The release then counts.
+- **After an interruption** the next run does the rest. The step after a stop does nothing more once the log has the exit.
+- **Root waits until the server has taken the end,** as after a release. If the server never comes back, the daemon goes on
+  passing lookups on unfiltered, and the browser policies, the resolver and the Polkit rule stay. How that should end is open.
 
 #### SELinux
 

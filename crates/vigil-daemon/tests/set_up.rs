@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use uuid::Uuid;
-use vigil_core::ModeratorKeypair;
+use vigil_core::{ModeratorKeypair, ServerKeypair};
+use vigil_daemon::enrolled_device::{self, DEVICE_RECORD};
 use vigil_daemon::set_up::{
     DAEMON_ENV, Finished, Settings, SettingsError, SettingsFile, Setup, SetupError, System,
 };
@@ -106,7 +107,10 @@ impl Computer {
     }
 
     fn join(&self) {
-        fs::write(self.state_dir().join("state.json"), "{}").expect("write");
+        let key = ServerKeypair::from_secret_bytes(&[7; 32]);
+        let key = key.public_key().to_base64url();
+        let state = serde_json::json!({ "device_id": "dev_new", "server_pk_b64": key });
+        fs::write(self.state_dir().join("state.json"), state.to_string()).expect("write");
     }
 
     fn set_up(&self) -> (Result<Finished, SetupError>, bool) {
@@ -207,6 +211,21 @@ fn a_computer_joins_and_then_sends_its_lookups_to_vigil() {
     );
     assert_eq!(computer.read(RESOLV_CONF), VIGIL_RESOLVER);
     assert_eq!(computer.read(RESOLV_CONF_BEFORE), OLD_RESOLVER);
+    assert_eq!(recorded(&computer), "dev_new");
+}
+
+fn recorded(computer: &Computer) -> String {
+    let record = enrolled_device::read(computer.root.path()).expect("readable");
+    record.expect("a record").device_id
+}
+
+#[test]
+fn a_setup_replaces_the_record_of_a_device_whose_state_was_lost() {
+    let computer = Computer::new();
+    let old = r#"{"device_id":"dev_old","server_pk_b64":"another"}"#;
+    fs::write(computer.at(DEVICE_RECORD), old).expect("write");
+    computer.set_up().0.expect("set up");
+    assert_eq!(recorded(&computer), "dev_new");
 }
 
 #[test]
@@ -235,12 +254,15 @@ fn a_computer_that_joined_or_was_released_is_left_alone() {
         Err(SetupError::AlreadyJoined)
     ));
 
-    let released = Computer::new();
-    let proof = released.state_dir().join("release.json");
-    fs::write(proof, "it cannot be read").expect("write");
-    assert!(matches!(released.set_up().0, Err(SetupError::Released)));
+    let [released, left] = ["release.json", "solo-exit.json"].map(|name| {
+        let computer = Computer::new();
+        let proof = computer.state_dir().join(name);
+        fs::write(proof, "it cannot be read").expect("write");
+        assert!(matches!(computer.set_up().0, Err(SetupError::Released)));
+        computer
+    });
 
-    for computer in [computer, released] {
+    for computer in [computer, released, left] {
         assert!(
             !computer.at(DAEMON_ENV).exists(),
             "the settings were written"

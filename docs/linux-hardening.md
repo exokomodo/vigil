@@ -55,6 +55,7 @@ section 4 describe by hand. So continue with the [content categories](#content-c
 | `/usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com` | An extension for [screen time in GNOME](#screen-time-in-a-wayland-session). It is off until a user turns it on |
 | `/usr/libexec/vigil-set-up-window`, `com.exokomodo.vigil.set-up.desktop` and `com.exokomodo.vigil.set-up.xml` | The window for [the file from the console](#set-up-with-the-file-from-the-console), and what binds files that end in `.vigil` to it |
 | `/etc/vigil/daemon.env` | The settings, readable by `root` only. Created once and never replaced |
+| `/etc/vigil/enrolled-device.json` | Which device this is and the key of its server, readable by `root` only. Written by `root` after the computer joined |
 | `/var/lib/vigil` | The device's key and unsent reports, readable by `_vigil` only |
 | `policies/managed/vigil.json` below the directories of Chromium, Chrome, Brave, Edge, Vivaldi, Opera, Whale and Chromium from Flatpak in [section 4](#managed-browser-policies) | Browser policies. `dpkg` asks before it replaces a file that differs |
 | `/etc/<name>/policies/policies.json` for Firefox, LibreWolf, Zen, Waterfox and Floorp, and the file for Firefox from Flatpak | Browser policies. A file that is exactly what an earlier version of Vigil wrote is replaced. Any other one is left alone, also one behind a link, and the package says so. Merge the policies in `/usr/share/vigil-daemon/firefox-policies.json` into it |
@@ -702,7 +703,7 @@ Execute every check below from the **non-`sudo` daily user** account. `dig` and 
 | `/etc/polkit-1/rules.d/50-vigil-lockdown.rules` | Removed, also one that an earlier version installed |
 | The sockets of `vigil-closer` and `vigil-rights-check` | Stopped with the daemon |
 | The start of the service with the computer | Disabled |
-| The unit, the programs, `/etc/vigil/daemon.env`, a copied category list, and the packaged Polkit rule | They stay, and the output says how to remove them. `sudo apt purge vigil-daemon` removes all of them but the list. On Fedora, `sudo dnf remove vigil-daemon` does that, and on Arch Linux `sudo pacman -R vigil-daemon` |
+| The unit, the programs, `/etc/vigil/daemon.env`, `/etc/vigil/enrolled-device.json`, a copied category list, and the packaged Polkit rule | They stay, and the output says how to remove them. `sudo apt purge vigil-daemon` removes all of them but the list. On Fedora, `sudo dnf remove vigil-daemon` does that, and on Arch Linux `sudo pacman -R vigil-daemon` |
 | The `_vigil` account, empty directories, `nftables.service`, and the group changes of [section 1](#1-threat-posture--account-separation-mandatory-for-tier-2) | They stay. Vigil does not mention them |
 
 What users set up in their own accounts stays too: the ring in the desktop bar, the start of `report-foreground` and `show-notices`, and the GNOME extension that is turned on. They do nothing without the daemon.

@@ -502,6 +502,19 @@ Here the server decides, not the device. The release names version 0 of the key 
 An offline code can pause filtering, but not release a device. A device that will never reach its server again cannot
 be released with signatures.
 
+### What root checks after an exit
+
+A person cannot [leave alone](./protocol.md#leaving-alone) yet. After a finished exit, root would restore the system of a Linux
+computer [from the proof that the daemon leaves](./platforms.md#restoring-the-system-after-an-exit). Compared with a release:
+
+- **No key holder signs an exit.** The device key signs its notices, and it lay in the daemon's state directory.
+- **Only the server's receipts come from outside,** and they show that the server had the notices, not that an ally read them.
+  Root compares the server key with a record of its own.
+- **An exit without the server has nothing from outside behind it.** Root restores the system because the daemon says so, and
+  the output and the log say that.
+
+This decides nothing for the server, which [checks an exit by its own record](./server.md#leaving-alone).
+
 ### Versions that do not match
 
 | Daemon | Server | What happens |

@@ -14,8 +14,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use common::{cosigned, random};
 use serde_json::Value;
 use vigil_core::{
-    CategoryListState, CategoryReport, ModeratorKeypair, PolicyBundle, ReleaseKeyHolders,
-    StarterProfileKind, build_nxdomain_response, build_starter_policy, sign_policy,
+    CategoryListState, CategoryReport, DeviceKeypair, ExitNotice, ExitStep, ExitWay,
+    ModeratorKeypair, PolicyBundle, ReleaseKeyHolders, SoloExitProof, StarterProfileKind,
+    build_nxdomain_response, build_starter_policy, exit_wait_secs, sign_exit_notice, sign_policy,
 };
 use vigil_daemon::StateStore;
 use vigil_daemon::browser_link::listen;
@@ -346,6 +347,46 @@ fn a_release_that_does_not_pass_the_check_is_none() {
     let mut proof = signed_release(now());
     proof.device_id = "dev_other".to_owned();
     computer.store().save_release_proof(&proof).expect("save");
+    let (json, _) = computer.status();
+    assert_eq!(json["state"], "attention");
+    assert_eq!(json["release"], "unknown");
+}
+
+#[test]
+fn a_computer_whose_person_left_alone() {
+    let computer = Computer::new("inactive", false);
+    let device = DeviceKeypair::generate();
+    let declared = ExitNotice {
+        exit_id: format!("exit_{}", "0a".repeat(16)),
+        device_id: "dev_left".to_owned(),
+        step: ExitStep::Declared,
+        wait_secs: exit_wait_secs(None),
+        device_unix_ts: now(),
+        previous_sha256: None,
+    };
+    let finished = ExitNotice {
+        step: ExitStep::Finished,
+        previous_sha256: Some(declared.sha256().expect("digest")),
+        ..declared.clone()
+    };
+    let sign = |notice| sign_exit_notice(notice, &device).expect("sign");
+    let mut proof = SoloExitProof {
+        device_id: declared.device_id.clone(),
+        device_pk_b64: device.public_key().to_base64url(),
+        server_pk_b64: DeviceKeypair::generate().public_key().to_base64url(),
+        way: ExitWay::WithoutServer,
+        notices: vec![sign(&declared), sign(&finished)],
+        receipts: Vec::new(),
+    };
+    computer.store().save_exit_proof(&proof).expect("save");
+    assert_eq!(computer.status().0["state"], "released");
+
+    // A release beside it does not hide that something is wrong with it.
+    let release = signed_release(now());
+    computer.store().save_release_proof(&release).expect("save");
+    assert_eq!(computer.status().0["state"], "released");
+    proof.notices.pop();
+    computer.store().save_exit_proof(&proof).expect("save");
     let (json, _) = computer.status();
     assert_eq!(json["state"], "attention");
     assert_eq!(json["release"], "unknown");

@@ -1338,24 +1338,32 @@ fn says_yes(question: &str) -> Result<bool, String> {
     Ok(answer.trim().eq_ignore_ascii_case("yes"))
 }
 
-/// Restore the settings below `root` if the device was released, and say what became of each.
+/// Restore the settings below `root` if the device was released or its person left alone, and say what became of each.
 #[cfg(target_os = "linux")]
 fn restore_system(state_dir: &Path, after_stop: bool, root: &Path) -> Result<ExitCode, String> {
     use vigil_daemon::system_restore::{
-        CheckedRelease, Outcome, RELEASE_LOG, RestoreRefused, SystemRestore,
+        CheckedEnd, Outcome, RELEASE_LOG, RestoreRefused, SystemRestore,
     };
 
-    let release = match CheckedRelease::read(state_dir) {
-        Err(RestoreRefused::StillEnrolled(_) | RestoreRefused::NoRelease(_)) if after_stop => {
+    let end = match CheckedEnd::read(state_dir, root) {
+        Err(RestoreRefused::StillEnrolled(_)) if after_stop => {
+            // The next stop tries again, and the service goes on without it.
+            if let Err(err) = vigil_daemon::enrolled_device::note(root, state_dir) {
+                eprintln!("could not note which device this is: {err}");
+            }
             return Ok(ExitCode::SUCCESS);
         }
-        release => release.map_err(|e| format!("nothing was changed: {e}"))?,
+        Err(RestoreRefused::NoRelease(_)) if after_stop => return Ok(ExitCode::SUCCESS),
+        end => end.map_err(|e| format!("nothing was changed: {e}"))?,
     };
     let system = SystemRestore::new(root, &NftablesBackend);
-    if after_stop && system.is_recorded(&release) {
+    if after_stop && system.is_recorded(&end) {
         return Ok(ExitCode::SUCCESS);
     }
-    let report = system.run(&release, unix_now());
+    if let Some(explanation) = end.explanation() {
+        println!("{explanation}");
+    }
+    let report = system.run(&end, unix_now());
     for step in &report.steps {
         let outcome = match step.outcome {
             Outcome::Restored => "restored",
