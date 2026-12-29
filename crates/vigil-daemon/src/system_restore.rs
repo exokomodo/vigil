@@ -502,8 +502,19 @@ impl<'a> SystemRestore<'a> {
         let not_restored = |detail: String| Step::new(RESOLV_CONF, Outcome::NotRestored, detail);
         let current = self.at(RESOLV_CONF);
         let before = self.at(RESOLV_CONF_BEFORE);
-        let has_earlier = exists(&before)
-            && !fs::read_to_string(&before).is_ok_and(|text| is_vigil_resolv_conf(&text));
+        // A link is never Vigil's file, even if the program that writes the other end was told to name Vigil there.
+        let has_earlier = before.is_symlink()
+            || exists(&before)
+                && !fs::read_to_string(&before).is_ok_and(|text| is_vigil_resolv_conf(&text));
+        let written_by_another = || {
+            Step::new(
+                RESOLV_CONF,
+                Outcome::NotRestored,
+                "it is the link from before, but the program that writes the file behind it still names 127.0.0.1, where \
+                 Vigil answered. Unless another resolver runs there, change that setting. If none is named here, look at the \
+                 settings of resolvconf and of the DHCP client. Then restart the network",
+            )
+        };
 
         if exists(&current) {
             let text = match fs::read_to_string(&current) {
@@ -528,12 +539,15 @@ impl<'a> SystemRestore<'a> {
         } else if !has_earlier {
             return Step::new(RESOLV_CONF, Outcome::NothingToDo, "there is no such file");
         }
+        if !has_earlier && current.is_symlink() {
+            return written_by_another();
+        }
         if !has_earlier {
             return not_restored(format!(
                 "nothing answers lookups any more, and there is no earlier file in {RESOLV_CONF_BEFORE}; run: \
                  chattr -i {RESOLV_CONF}, then name a resolver that works, or with systemd-resolved run: \
-                 ln -sf ../run/systemd/resolve/stub-resolv.conf {RESOLV_CONF}. If a setting of NetworkManager is named here \
-                 too, change that one first, because it can write this file again"
+                 ln -sf ../run/systemd/resolve/stub-resolv.conf {RESOLV_CONF}. If another DNS setting is named \
+                 here too, change that one first, because its program can write this file again"
             ));
         }
         // The guide makes the file immutable. Where that is not possible, neither is this, and the rename decides.
@@ -544,6 +558,12 @@ impl<'a> SystemRestore<'a> {
             .stderr(Stdio::null())
             .status();
         match fs::rename(&before, &current) {
+            Ok(())
+                if current.is_symlink()
+                    && fs::read_to_string(&current).is_ok_and(|t| is_vigil_resolv_conf(&t)) =>
+            {
+                written_by_another()
+            }
             Ok(()) => Step::new(RESOLV_CONF, Outcome::Restored, "the earlier file is back"),
             Err(err) => Step::failed(RESOLV_CONF, &err),
         }

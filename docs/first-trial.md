@@ -76,8 +76,9 @@ Do the steps in this order. If you remove the firewall rules first, Vigil puts t
    echo "nameserver 9.9.9.9" | sudo tee /etc/resolv.conf
    ```
 
-   If you set this in NetworkManager or `systemd-resolved` during the setup, change it back there.
-   Vigil never sets it there itself.
+   If you set this in another place during the setup, such as NetworkManager, `systemd-resolved` or
+   `/etc/network/interfaces`, change it back there. Vigil never sets it there itself.
+   [What to run after the change](linux-hardening.md#7-after-a-release) depends on the program.
 
 4. Open a website. If it still fails, restart the computer and try once more. If it fails then too, the cause is
    probably not Vigil.

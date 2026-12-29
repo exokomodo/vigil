@@ -1246,12 +1246,33 @@ without a verified release or exit leaves the unit enabled, so it fails and is r
 `/var/log/vigil-releases.jsonl`. The [Linux guide](../linux-hardening.md#7-after-a-release) lists each setting.
 Enrolling again removes `release.json` and `solo-exit.json`.
 
-**DNS settings that a person made.** Vigil writes `/etc/resolv.conf` and no other DNS setting. NetworkManager and
-`systemd-resolved` can name `127.0.0.1` only because somebody set that by hand, so nobody knows what was there before.
+**DNS settings that a person made.** Vigil writes `/etc/resolv.conf` and no other DNS setting. NetworkManager,
+`systemd-resolved`, `systemd-networkd`, `ifupdown` and `ifcfg` files can name `127.0.0.1` only because somebody set that by
+hand, so nobody knows what was there before.
 `dns_leftovers.rs` looks for it after the end of Vigil, never on an enrolled device, and changes nothing. It gives the command
 that undoes it. A file that cannot be read is `not_checked`, and then the restoration does not count as complete.
 Connection files can hold passwords, so only the UUID, the name and the DNS lines are used. The name is shown on the
-terminal of root and is in no log. [What is looked at](../linux-hardening.md#7-after-a-release) is in the guide.
+terminal of root and is in no log. The same goes for the name of a network file that is about one Wi-Fi network or that
+could not be read. If the earlier `/etc/resolv.conf` was a link, and the file behind it still names `127.0.0.1`, the link is
+put back and reported as `not_restored`, because some program still writes that address.
+[What is looked at](../linux-hardening.md#7-after-a-release) is in the guide.
+
+What each program does with `127.0.0.1` once nothing answers there, and after the printed change, was tried in
+containers with a DHCP and DNS server of their own:
+
+| Setup | Tried with | While `127.0.0.1` stays |
+| --- | --- | --- |
+| `systemd-networkd` with `systemd-resolved` | Debian 13 | No names with a fixed address or `UseDNS=no`. With DHCP the server of the network is asked too, so names work. An edit counts after `networkctl reload` |
+| `systemd-networkd` through netplan | Debian 13 | No names with a fixed address. An edit in `/etc/netplan` counts after `netplan apply` |
+| `ifupdown` alone | Debian 13 | `dns-nameservers` has no effect, because nothing reads it |
+| `ifupdown` with `resolvconf`, `openresolv` or `systemd-resolved` | Debian 13 | No names. An edit counts after `ifdown` and `ifup` |
+| `ifcfg` files, read by NetworkManager | AlmaLinux 8 and 9 | No names. The `nmcli` commands rewrite the file |
+| `ifcfg` files, read by the older `network-scripts` | AlmaLinux 8 | No names, except with DHCP and `PEERDNS=no`, where nothing is written. An edit counts after `ifdown` and `ifup` |
+
+From the documentation only: `systemd-networkd` without `systemd-resolved` uses `DNS=` for nothing.
+**Not looked at:** `dhclient.conf`, `dhcpcd.conf`, the `head`, `base` and `tail` files of `resolvconf`,
+`resolvconf.conf` of `openresolv`, and `netconfig` of openSUSE. The first two and `resolvconf.conf` were tried and can also
+leave a computer without names.
 
 **Health.** What the daemon measures for each heartbeat is listed in [protocol.md](./protocol.md#health-flags).
 

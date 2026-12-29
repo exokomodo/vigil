@@ -269,7 +269,7 @@ printf "nameserver 127.0.0.1\noptions edns0\n" | sudo tee /etc/resolv.conf
 sudo chattr +i /etc/resolv.conf
 ```
 
-Vigil itself changes no other DNS setting. If you set the DNS server in `systemd-resolved` or NetworkManager instead, write down what was there. [After a release](#7-after-a-release) Vigil finds that setting and says how to undo it, but does not change it.
+Vigil itself changes no other DNS setting. If you set the DNS server in another place instead, such as `systemd-resolved` or NetworkManager, write down what was there. [After a release](#7-after-a-release) Vigil finds that setting and says how to undo it, but does not change it.
 
 ### Content Categories
 
@@ -700,7 +700,7 @@ Execute every check below from the **non-`sudo` daily user** account. `dig` and 
 | --- | --- |
 | Firewall tables `inet vigil` and `inet vigil_connections` | Removed |
 | `/etc/resolv.conf` | The file kept in `/etc/vigil/resolv.conf.before` is back, if the settings are still those of [section 4](#system-resolver) |
-| DNS set by hand in NetworkManager or `systemd-resolved` | It stays. If it still names `127.0.0.1`, the output says where and with which command to undo it |
+| DNS set by hand in NetworkManager, `systemd-resolved`, `systemd-networkd`, `/etc/network/interfaces` or an `ifcfg` file | It stays. If it still names `127.0.0.1`, the output says where and with which command to undo it |
 | Browser policies | Removed if they are what this version installs, with or without a search engine. For the Firefox browsers, what an earlier version installed counts too. A Firefox policy from before, kept as `policies.json.before-vigil`, is back |
 | Files of the browser extension | Removed for every browser. The extension itself stays, so remove it in the browser |
 | `/etc/polkit-1/rules.d/50-vigil-lockdown.rules` | Removed, also one that an earlier version installed |
@@ -718,7 +718,21 @@ sudo journalctl -u vigil-daemon.service
 sudo vigil-daemon restore-system
 ```
 
-**If lookups fail afterwards**, run that second command in a terminal. It looks for `127.0.0.1` in the IPv4 DNS servers of the saved NetworkManager connections, in NetworkManager's global DNS settings, and in the settings of `systemd-resolved` with their drop-in files. For each one it prints the command that takes it out. In a terminal it also shows the name of the connection. The journal and the record have only its UUID, because the name is often that of a Wi-Fi network. If another DNS program of yours answers at `127.0.0.1`, leave the setting as it is. `COULD NOT BE CHECKED` means that a file could not be read, so look at that one yourself. Settings elsewhere, such as in `systemd-networkd`, `/etc/network/interfaces` or older `ifcfg` files, are not looked at.
+**If lookups fail afterwards**, run that second command in a terminal. It looks for `127.0.0.1` in the IPv4 DNS servers of the saved NetworkManager connections, in NetworkManager's global DNS settings, in the settings of `systemd-resolved` with their drop-in files, in the `.network` files of `systemd-networkd` with theirs, in `/etc/network/interfaces` with the files that it includes, and in `ifcfg` files. For each one it prints what to run or change. In a terminal it also shows the name of the connection, or the path of a file that is about one Wi-Fi network. The journal and the record do not have these names. They have the UUID of a connection and the directory of a file. If another DNS program of yours answers at `127.0.0.1`, leave the setting as it is. `COULD NOT BE CHECKED` means that a file could not be read, so look at that one yourself.
+
+**What the person has to do** depends on the program, because an edit alone changes nothing yet:
+
+| Where `127.0.0.1` is set | Take it out, then run |
+| --- | --- |
+| `DNS=` in `/etc/systemd/network` | `networkctl reload` |
+| `/etc/netplan` | `netplan apply` |
+| `dns-nameservers` in `/etc/network/interfaces` | `ifdown` and `ifup` for the interface, or restart the computer |
+| An `ifcfg` file that NetworkManager reads | `nmcli connection modify` instead of an edit, then `nmcli connection up` |
+| An `ifcfg` file that the older network scripts read | `ifdown` and `ifup` for the interface |
+
+If the network gives the computer no DNS server by itself, for example because its address is fixed, write the address of one that works in its place, often that of the router. `ifdown` cuts a remote session, so do it at the computer.
+
+**If nothing was found and lookups still fail**, an earlier `/etc/resolv.conf` can be out of date because the computer has changed networks since. Restart the computer. The settings of the DHCP client (`/etc/dhcp/dhclient.conf`, `/etc/dhcpcd.conf`), `/etc/resolvconf.conf`, `/etc/resolvconf/resolv.conf.d` and `netconfig` of openSUSE are not looked at, so see whether one of them names `127.0.0.1`. The [table of what was tried](architecture/platforms.md#linux) has the details.
 
 The record is in `/var/log/vigil-releases.jsonl`, which only `root` can read: the device, the release, the time, and what became of each setting. The server learns of the release itself, but not of this list, because the device's key is gone by then.
 
