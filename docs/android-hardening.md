@@ -171,7 +171,8 @@ block_end_local = "00:00"
 timezone = "UTC"
 ```
 
-Start and end at the same time mean the whole day. **It has to be every day and all day.** The app ignores a curfew with a gap.
+Start and end at the same time mean the whole day. With other days or times, the apps are
+blocked [only in those hours](./architecture/platforms.md#blocked-hours-on-android), by the local time of the phone.
 
 - The app stays on the phone, in grey, and cannot be opened. Money and open bets in the account
   stay as they are, but cannot be reached while the app is blocked. Take the money out first, or agree on how to reach it.
@@ -179,7 +180,8 @@ Start and end at the same time mean the whole day. **It has to be every day and 
 - Vigil never blocks an app that the phone needs, one that came with it, or one for banking, health or passwords, also if
   you name it. The console then says "Not blocked". [Platforms](./architecture/platforms.md#blocked-apps-on-android) lists them.
 - An hour's grant for the app opens it, and Vigil blocks it again afterwards. While the phone sleeps, that can be about 9 minutes late.
-- "None found" in the console means that no app on the list and none that you named is installed. It does not mean that there is no
+- "None now" in the console means that no app on the list and none that you named is installed, that a grant opens it, or that it is
+  outside its blocked hours. It does not mean that there is no
   betting app on the phone.
 
 ---

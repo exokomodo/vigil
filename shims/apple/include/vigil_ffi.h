@@ -184,7 +184,7 @@ char *vigil_ffi_verify_key_holder_change(const char *request_json);
  * the device was started again, because the monotonic clock began anew and that is not always noticed. monotonic_secs has to come from a clock that also counts
  * during sleep, and always from the same one. clock_verified stays false until the server has answered.
  * Request JSON: { high_water_unix_ts, confirmed_unix_ts, monotonic_secs, wall_unix_ts }
- * Response data: { clock, trusted_now, clock_tampered, clock_verified, high_water_unix_ts, confirmed_unix_ts, tamper_kind, tamper_severity, tamper_metadata }
+ * Response data: { clock, trusted_now, clock_tampered, clock_verified, clock_confirmed, high_water_unix_ts, confirmed_unix_ts, tamper_kind, tamper_severity, tamper_metadata }
  */
 char *vigil_ffi_resume_clock(const char *request_json);
 
@@ -194,7 +194,7 @@ char *vigil_ffi_resume_clock(const char *request_json);
  * Store data.clock in place of the one passed in, and save data.high_water_unix_ts and data.confirmed_unix_ts
  * together. Report a tamper_kind.
  * Request JSON: { clock, monotonic_secs, wall_unix_ts }
- * Response data: { clock, trusted_now, clock_tampered, clock_verified, high_water_unix_ts, confirmed_unix_ts, tamper_kind, tamper_severity, tamper_metadata }
+ * Response data: { clock, trusted_now, clock_tampered, clock_verified, clock_confirmed, high_water_unix_ts, confirmed_unix_ts, tamper_kind, tamper_severity, tamper_metadata }
  */
 char *vigil_ffi_check_clock(const char *request_json);
 
@@ -204,7 +204,7 @@ char *vigil_ffi_check_clock(const char *request_json);
  * data.trusted_now and data.clock_tampered on to the evaluation and grant functions. The next check_clock finds what
  * has to be reported.
  * Request JSON: { clock, monotonic_secs, wall_unix_ts }
- * Response data: { clock, trusted_now, clock_tampered, clock_verified, high_water_unix_ts, confirmed_unix_ts, tamper_kind, tamper_severity, tamper_metadata }
+ * Response data: { clock, trusted_now, clock_tampered, clock_verified, clock_confirmed, high_water_unix_ts, confirmed_unix_ts, tamper_kind, tamper_severity, tamper_metadata }
  */
 char *vigil_ffi_peek_clock(const char *request_json);
 
@@ -367,8 +367,11 @@ char *vigil_ffi_list_apps_to_check(const char *request_json);
  * 1. If data.grant_to_begin is not null, begin that use, save it, drop this answer and ask again.
  * 2. Queue the event, save data.state, and only then suspend data.suspend and open data.open.
  * 3. If there was something to do, look at the apps again and call this with that state and acted = true.
- * Check again after data.check_again_in_secs, because a grant has ended then.
- * Request JSON: { policy, grants?, grant_uses?, offline_opening?, trusted_now, clock_tampered?, state?, apps, roles, acted? }
+ * Check again after data.check_again_in_secs, because a grant has ended then, or blocked hours can begin or end.
+ * clock_confirmed is that of the clock. utc_offset_min is by how many minutes local time is ahead of UTC at trusted_now.
+ * Leave it out if Android does not say. Without one of the two, nobody knows what hour it is: an app with blocked hours
+ * is not opened then, and from the second such check in a row on it is suspended.
+ * Request JSON: { policy, grants?, grant_uses?, offline_opening?, trusted_now, clock_tampered?, clock_confirmed?, utc_offset_min?, state?, apps, roles, acted? }
  * Response data: { state, suspend, open, grant_to_begin, check_again_in_secs, tamper_kind, tamper_severity, tamper_metadata }
  */
 char *vigil_ffi_check_apps(const char *request_json);

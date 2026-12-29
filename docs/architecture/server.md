@@ -805,7 +805,7 @@ left out, and `not_covered` is `null` when the report cannot be read. `category_
 version of the policy, and if a device that reported "Enforced" is missing now. No client sends these reports yet, so
 every real device shows "Unknown".
 `app_blocks` is the same for the [report about blocked apps](./protocol.md#blocked-apps), and the console shows it for Android
-phones: "Blocked", "None found", "Not blocked" or "Unknown". It is unknown for the same reasons, and for every phone that is missing.
+phones: "Blocked", "None now", "Not blocked" or "Unknown". It is unknown for the same reasons, and for every phone that is missing.
 `unnamed_connections` is the same for the [report about connections without a site name](./protocol.md#connections-to-addresses-without-a-name),
 and the console shows it for Linux and Android. It is the number of the last report, with "At least" before it if the device did not count
 all the time, or "Unknown": if there is no report, if the device could not count, and if it is missing now. It alerts nobody.

@@ -1,6 +1,6 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
-// Apps that the policy blocks at every hour. Rust names those to look at and decides, and Android suspends them.
+// Apps that the policy blocks, at every hour or at some. Rust names those to look at and decides, and Android suspends them.
 //
 // Nothing here uses an Android class directly, so the tests run it with a stand-in for the phone.
 
@@ -26,6 +26,9 @@ internal interface VigilPhoneApps {
     /** The apps with this role, by the names in `PhoneRoles` of `vigil-core`. An empty list is an answer. */
     fun holders(role: String): List<String>
 
+    /** By how many minutes local time is ahead of UTC at [unixSecs]. */
+    fun utcOffsetMin(unixSecs: Long): Int
+
     /** Lifting affects only what this app suspended. An app that Android refuses is no error. */
     fun setSuspended(names: List<String>, suspended: Boolean)
 }
@@ -50,7 +53,10 @@ internal class VigilAppBlocks(
     /** The device is released, so nothing is suspended any more. */
     private var ended = false
 
-    /** Check now. Returns the seconds after which what opens an app has ended, or `null` if there is none. */
+    /**
+     * Check now. Returns the seconds after which it has to be done again, because blocked hours can begin or end then or
+     * what opens an app has ended. `null` if there is no such time.
+     */
     @Synchronized
     fun check(): Long? {
         if (ended) return null
@@ -147,6 +153,8 @@ internal class VigilAppBlocks(
                     .putOpt("offline_opening", now.offlineOpeningJson?.let(::JSONObject))
                     .put("trusted_now", now.trustedNowUnixSecs)
                     .put("clock_tampered", now.clockTampered)
+                    .put("clock_confirmed", now.clockConfirmed)
+                    .putOpt("utc_offset_min", attempt("the time zone") { phone.utcOffsetMin(now.trustedNowUnixSecs) })
                     .putOpt("state", state)
                     .put("apps", JSONArray(names.map(::look)))
                     .put("roles", roles())

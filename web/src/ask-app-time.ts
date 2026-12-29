@@ -59,7 +59,31 @@ function closesApps(summary: AppSummary, known: DeviceApps, device: OwnDevice): 
   return device.deadman_state === "missing" ? null : true;
 }
 
+const PHONE_LIMITS =
+  "A phone closes only apps that your rules name and gambling apps on Vigil's list, and only during a curfew or the blocked hours of a strict limit. It does not enforce minutes a day, opens a day or a break between uses.";
+
+/** What a phone last reported about the apps that it has to block, or null if that is unknown for the rules in force. */
+function phoneBlocks(summary: AppSummary, known: DeviceApps, device: OwnDevice): "open" | "blocked" | "none" | null {
+  const report = summary.app_blocks?.find(({ device_id }) => device_id === device.id)?.report;
+  if (!report || report.policy_version !== known.policy_version || device.deadman_state === "missing") return null;
+  if (!report.blocked || !report.not_blocked) return null;
+  if (report.not_blocked.length > 0) return "open";
+  return report.blocked.length > 0 ? "blocked" : "none";
+}
+
+function phoneLimitText(summary: AppSummary, known: DeviceApps, device: OwnDevice): string {
+  const state = phoneBlocks(summary, known, device);
+  if (state === "open") {
+    return `Your rules limit this app. This phone last reported that at least one blocked app can still be opened. ${PHONE_LIMITS} ${MAY_OPEN}`;
+  }
+  if (state === null) {
+    return `Your rules limit this app. It is unknown whether this device enforces that. ${PHONE_LIMITS} ${MAY_OPEN}`;
+  }
+  return `Your rules limit this app. ${PHONE_LIMITS} ${MAY_OPEN}`;
+}
+
 function limitText(summary: AppSummary, known: DeviceApps, device: OwnDevice): string {
+  if (device.platform === "android") return phoneLimitText(summary, known, device);
   const closes = closesApps(summary, known, device);
   if (closes === false) {
     return `Your rules limit this app. This device last reported that it only measures the time and does not reliably close apps. ${MAY_OPEN}`;
@@ -81,14 +105,11 @@ function blockText(summary: AppSummary, known: DeviceApps, device: OwnDevice): s
     }
     if (closes) return "Your rules block this app, and this device reported that it can close it.";
   }
-  const report = summary.app_blocks?.find(({ device_id }) => device_id === device.id)?.report;
-  const isCurrent = report && report.policy_version === known.policy_version && device.deadman_state !== "missing";
-  if (isCurrent && report.blocked && report.not_blocked) {
-    if (report.not_blocked.length > 0) {
-      return `Your rules block this app. This device last reported that at least one blocked app can still be opened. ${MAY_OPEN}`;
-    }
-    if (report.blocked.length > 0) return "Your rules block this app, and this device reported that it blocks such apps.";
+  const state = phoneBlocks(summary, known, device);
+  if (state === "open") {
+    return `Your rules block this app. This device last reported that at least one blocked app can still be opened. ${MAY_OPEN}`;
   }
+  if (state === "blocked") return "Your rules block this app, and this device reported that it blocks such apps.";
   return `Your rules block this app. It is unknown whether this device does. ${MAY_OPEN}`;
 }
 

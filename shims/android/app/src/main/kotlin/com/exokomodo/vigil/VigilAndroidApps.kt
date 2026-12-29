@@ -15,6 +15,7 @@ import android.provider.Telephony
 import android.telecom.TelecomManager
 import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.InputMethodManager
+import java.util.TimeZone
 
 internal class VigilAndroidApps(private val context: Context) : VigilPhoneApps {
     private val policies = context.getSystemService(DevicePolicyManager::class.java)
@@ -53,6 +54,8 @@ internal class VigilAndroidApps(private val context: Context) : VigilPhoneApps {
                 .map { it.resolveInfo.serviceInfo.packageName }
         else -> throw IllegalArgumentException("no such role")
     }
+
+    override fun utcOffsetMin(unixSecs: Long): Int = TimeZone.getDefault().getOffset(unixSecs * 1_000L) / 60_000
 
     override fun setSuspended(names: List<String>, suspended: Boolean) {
         // It returns those that did not change. They are looked at again anyway.

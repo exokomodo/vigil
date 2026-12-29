@@ -470,25 +470,25 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     const html = (report, changes) =>
       appBlocksHtml({ device_id: "dev_1", reported_at: TS, report }, { ...device, ...changes }, LONDON);
     const fine = { policy_version: 2, blocked: ["gambling", "named"], not_blocked: [] };
-    assert.match(html(fine), /badge-ok">Blocked<.*Vigil's list and apps that the policy names.*not covered.*23 Dec 2026/);
+    assert.match(html(fine), /badge-ok">Blocked<.*Vigil's list and apps that the policy names.*not covered.*does not enforce minutes a day.*23 Dec 2026/);
 
     const unknown = [
       [appBlocksHtml(undefined, device), /has not reported.*websites does not block apps/],
       [html(null), /could not be read/],
       [html(fine, { active_policy_version: 3 }), /version 2 of the policy/],
       [html(fine, { deadman_state: "missing" }), /silent/],
-      [html({ policy_version: 2 }), /could not find out/],
+      [html({ policy_version: 2 }), /could not find out, or did not know what time/],
       [html({ policy_version: 2, not_blocked: [] }), /could not find out/],
       [html({ policy_version: 2, blocked: ["named"] }), /could not find out/],
     ];
     for (const [shown, why] of unknown) {
       assert.match(shown, />Unknown</);
       assert.match(shown, why);
-      assert.doesNotMatch(shown, /badge-ok|>Blocked<|>None found</);
+      assert.doesNotMatch(shown, /badge-ok|>Blocked<|>None now</);
     }
 
     const none = html({ ...fine, blocked: [] });
-    assert.match(none, /badge-info">None found<.*is not covered/);
+    assert.match(none, /badge-info">None now<.*outside its blocked hours.*is not covered.*does not enforce minutes a day/);
     assert.doesNotMatch(none, /badge-ok/);
 
     const open = html({ ...fine, blocked: ["named"], not_blocked: ["<img src=x>"] });

@@ -207,6 +207,88 @@ class VigilAppBlocksTest {
         assertFalse(phone.isOpen(GAME))
     }
 
+    /** The next full hour from now on, so that it lies ahead. */
+    private fun nextHour(): Long = (facts.wall / 3_600 + 1) * 3_600
+
+    /** A policy that blocks the game with a limit and gambling apps with a curfew, for an hour from [begin] on. */
+    private fun hourPolicy(version: Long, begin: Long): JSONObject {
+        fun clock(secs: Long) = "%02d:%02d".format(secs / 3_600 % 24, secs / 60 % 60)
+        val window = "\"block_end_local\":\"${clock(begin + 3_600)}\",\"block_start_local\":\"${clock(begin)}\"," +
+            "\"days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\"sat\",\"sun\"]"
+        return ally.policy(
+            version,
+            apps = "{\"deny\":[],\"limits\":[{\"apps\":[\"$GAME\"],\"blocked_schedules\":[{$window}],\"id\":\"hour\"," +
+                "\"mode\":\"strict\"}],\"schedules\":[{\"apps\":[\"category:gambling\"],$window,\"id\":\"curfew\"," +
+                "\"timezone\":\"UTC\"}]}",
+        )
+    }
+
+    @Test
+    fun `apps close when their hours begin and open when they end`() {
+        val begin = nextHour()
+        server.policy = hourPolicy(1, begin)
+        server.initialPolicy = server.policy
+        facts.pass(begin - 300 - facts.wall)
+        run()
+        assertTrue(phone.isOpen(BET))
+        // The alarm comes for the beginning, and not only for the next heartbeat.
+        facts.pass(begin - 100 - facts.wall)
+        val wait = checkNotNull(client.run())
+        assertTrue("$wait", wait in 100L..105L)
+        facts.pass(wait)
+        assertEquals(listOf("APPS_BLOCKED [gambling,named] []"), run())
+        assertFalse(phone.isOpen(BET))
+        assertFalse(phone.isOpen(GAME))
+        assertTrue(phone.isOpen(OTHER))
+        assertNoNames()
+        facts.pass(begin + 3_603 - facts.wall)
+        assertEquals(listOf("APPS_BLOCKED [] []"), run())
+        assertTrue(phone.isOpen(BET))
+        assertTrue(phone.isOpen(GAME))
+    }
+
+    @Test
+    fun `a new time zone counts at the next check and an unknown one closes and is reported`() {
+        val begin = nextHour() + 2 * 3_600
+        server.policy = hourPolicy(1, begin)
+        server.initialPolicy = server.policy
+        run()
+        assertTrue(phone.isOpen(GAME))
+        phone.utcOffsetMin = (begin - facts.wall).toInt() / 60 + 1
+        blocks.check()
+        assertFalse(phone.isOpen(GAME))
+        phone.utcOffsetMin = 0
+        blocks.check()
+        assertTrue(phone.isOpen(GAME))
+        run()
+        phone.utcOffsetMin = null
+        assertEquals(listOf("APP_NOT_BLOCKED ? ?"), run() + run())
+        assertFalse(phone.isOpen(GAME))
+        assertFalse(phone.isOpen(BET))
+        assertEquals(emptyList<String>(), run())
+    }
+
+    @Test
+    fun `after a restart without a connection nothing opens by the clock of the phone`() {
+        val begin = facts.wall / 3_600 * 3_600
+        server.policy = hourPolicy(1, begin)
+        server.initialPolicy = server.policy
+        run()
+        assertFalse(phone.isOpen(GAME))
+        restart()
+        // By the clock of the phone the hour is over, and there is no server to confirm that.
+        facts.wall += 2 * 3_600
+        repeat(3) {
+            server.next += { VigilReply.NotConnected("test") }
+            client.run()
+            facts.pass(60)
+            assertFalse(phone.isOpen(GAME))
+        }
+        run()
+        assertTrue(phone.isOpen(GAME))
+        assertTrue(phone.isOpen(BET))
+    }
+
     @Test
     fun `an app that the phone needs stays open and is reported`() {
         phone.roles["launcher"] = listOf(GAME)
@@ -216,10 +298,19 @@ class VigilAppBlocksTest {
 
     @Test
     fun `without an answer about a role nothing is suspended`() {
-        phone.roles.remove("keyboards")
-        assertEquals(listOf("APP_NOT_BLOCKED [] [gambling,named]"), run())
-        assertTrue(phone.isOpen(BET))
-        assertNoNames()
+        val all = phone.roles.toMap()
+        val reports = all.keys.flatMap { role ->
+            phone.roles.putAll(all)
+            phone.roles.remove(role)
+            val sent = run()
+            assertTrue(role, phone.isOpen(BET))
+            assertTrue(role, phone.isOpen(GAME))
+            assertNoNames()
+            sent
+        }
+        assertEquals("told once", listOf("APP_NOT_BLOCKED [] [gambling,named]"), reports)
+        phone.roles.putAll(all)
+        assertEquals(listOf("APPS_BLOCKED [gambling,named] []"), run())
     }
 
     @Test

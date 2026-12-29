@@ -57,6 +57,8 @@ internal object VigilRuntimeState {
         val offlineOpeningJson: String?,
         val trustedNowUnixSecs: Long,
         val clockTampered: Boolean,
+        /** Whether the server has said what time it is since the app started. */
+        val clockConfirmed: Boolean,
     )
 
     private class Enforced(val policy: VigilVerifiedPolicy, val listPath: String?)
@@ -237,6 +239,7 @@ internal object VigilRuntimeState {
             offlineOpeningJson = offlineOpeningNow()?.toString(),
             trustedNowUnixSecs = reading.getLong("trusted_now"),
             clockTampered = reading.getBoolean("clock_tampered"),
+            clockConfirmed = reading.getBoolean("clock_confirmed"),
         )
     }
 

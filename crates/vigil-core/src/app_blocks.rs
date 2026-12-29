@@ -1,10 +1,14 @@
-//! Which apps on a phone the signed policy blocks at every hour, and which of them Vigil may suspend.
+//! Which apps on a phone the signed policy blocks now, and which of them Vigil may suspend.
 //!
 //! The phone never hands over a list of its apps. [`AppBlocks::to_ask_about`] says which names it has to look at, and
 //! [`AppBlocks::check`] what to do with them. A report says which kind of rule applied, and never names an app.
 //!
 //! Denying the site category `gambling` is about websites and blocks no app. An ally blocks apps with `apps.deny`, or
-//! with a curfew or the blocked hours of a strict limit that leave no minute of the week open.
+//! with a curfew or the blocked hours of a strict limit. Daily budgets, the number of opens, cool-downs, soft limits and
+//! every category but gambling block nothing here.
+//!
+//! The hours are judged like on Linux, by trusted time and the time zone of the device. If the phone does not know what
+//! hour it is, an app that could be blocked now is never opened for that reason.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,8 +20,8 @@ use crate::device_clock::ANCHOR_MARGIN_SECS;
 use crate::grant_use::GrantUses;
 use crate::offline_opening::RunningOpening;
 use crate::policy::{
-    AppSchedule, LimitMode, LimitSchedule, PolicyBundle, PolicyEvaluator, UnlockGrant, WEEK,
-    blocked_minutes,
+    AppSchedule, LimitMode, LimitSchedule, LocalTimeContext, PolicyBundle, PolicyEvaluator,
+    UnlockGrant, WEEK, any_window_is_active, blocked_minutes,
 };
 use crate::process_names::AppNames;
 use crate::sensitive_apps::{
@@ -33,6 +37,13 @@ const OWN_PACKAGE: &str = "com.exokomodo.vigil";
 
 /// From this many failed checks in a row on, the state counts as unknown. One can be a short failure.
 const FAILED_CHECKS: u32 = 2;
+
+/// The phone checks again at least this often while the policy has blocked hours. Every change to or from summer time
+/// falls on a half hour of UTC, so none is missed.
+const HALF_HOUR_SECS: u64 = 1_800;
+
+/// When to check again after the first check at which nobody knew what hour it is.
+const UNKNOWN_HOUR_SECS: u64 = 60;
 
 /// The package names in `data/gambling-apps.txt`.
 fn gambling_apps() -> impl Iterator<Item = &'static str> {
@@ -203,6 +214,18 @@ pub struct GrantsNow<'a> {
     pub opening: Option<&'a RunningOpening>,
 }
 
+/// The grants, and what the phone knows about its local time.
+#[derive(Debug, Clone, Copy)]
+pub struct PhoneNow<'a> {
+    /// The grants, and trusted time.
+    pub grants: GrantsNow<'a>,
+    /// Whether the server has said what time it is since the app started. Until then, trusted time comes from the clock
+    /// of the phone.
+    pub clock_confirmed: bool,
+    /// By how many minutes local time is ahead of UTC at that time. `None` if Android does not say.
+    pub utc_offset_min: Option<i32>,
+}
+
 /// What the phone has to do now.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct AppBlockSteps {
@@ -212,7 +235,8 @@ pub struct AppBlockSteps {
     pub open: Vec<String>,
     /// A single-use grant that would open an app that is installed. Its use has to begin first.
     pub grant_to_begin: Option<String>,
-    /// When the first grant that opens a blocked app ends. The phone has to check again then.
+    /// When the first grant that opens a blocked app ends, or blocked hours can begin or end. The phone has to check
+    /// again then.
     pub check_again_in_secs: Option<u64>,
     /// What to report now, if anything.
     pub report: Option<AppBlockReport>,
@@ -232,20 +256,24 @@ pub struct AppBlocks {
     failed: u32,
 }
 
-/// The names and `category:` tags that a curfew or a strict limit of `policy` covers at every hour.
-fn all_week_targets(policy: &PolicyBundle) -> impl Iterator<Item = &str> {
+/// The names and `category:` tags of each curfew and each strict limit of `policy`, with the hours that it blocks.
+fn blocked_hours(policy: &PolicyBundle) -> impl Iterator<Item = (&[String], Vec<LimitSchedule>)> {
     let apps = &policy.apps;
-    let curfews = apps.schedules.iter().map(|curfew| {
-        let window = LimitSchedule::from(curfew);
-        (&curfew.apps, vec![window])
-    });
+    let curfews = apps
+        .schedules
+        .iter()
+        .map(|curfew| (&curfew.apps[..], vec![LimitSchedule::from(curfew)]));
     let limits = apps
         .limits
         .iter()
         .filter(|limit| limit.mode == LimitMode::Strict)
-        .map(|limit| (&limit.apps, limit.blocked_schedules.clone()));
-    curfews
-        .chain(limits)
+        .map(|limit| (&limit.apps[..], limit.blocked_schedules.clone()));
+    curfews.chain(limits)
+}
+
+/// The names and `category:` tags that a curfew or a strict limit of `policy` covers at every hour.
+fn all_week_targets(policy: &PolicyBundle) -> impl Iterator<Item = &str> {
+    blocked_hours(policy)
         .filter(|(_, windows)| !blocked_minutes(windows).contains(&false))
         .flat_map(|(targets, _)| targets)
         .map(|target| target.trim())
@@ -321,31 +349,191 @@ pub fn block_app(policy: &mut PolicyBundle, name: &str) -> Result<(), AppNameErr
     Ok(())
 }
 
-/// The apps that `policy` blocks at every hour, with the rules that do. Grants are not looked at.
-fn blocked_apps(policy: &PolicyBundle) -> BTreeMap<String, BTreeSet<AppRule>> {
-    let mut found: BTreeMap<String, BTreeSet<AppRule>> = BTreeMap::new();
-    let mut add = |name: &str, rule| {
-        found.entry(name.to_owned()).or_default().insert(rule);
-    };
-    for name in &policy.apps.deny {
-        // `apps.deny` takes names only. A category there blocks nothing anywhere.
-        if !name.trim().is_empty() && !name.contains(':') {
-            add(name.trim(), AppRule::Named);
+/// What a check knows about the hour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hour {
+    /// The clock was tampered with, and the policy says to block then.
+    FailClosed,
+    /// Nobody can say.
+    Unknown,
+    /// This is the best that the phone knows, and `is_sure` says whether that is enough to open an app.
+    At {
+        now: u64,
+        utc_offset_min: i32,
+        is_sure: bool,
+    },
+}
+
+impl Hour {
+    fn new(policy: &PolicyBundle, now: PhoneNow<'_>) -> Self {
+        let clock = now.grants.clock;
+        // As in `PolicyEvaluator`.
+        if clock.is_tampered() && policy.enforcement.fail_closed_on_clock_tamper {
+            return Self::FailClosed;
+        }
+        let known = now
+            .utc_offset_min
+            .filter(|offset| (-720..=840).contains(offset));
+        known.map_or(Self::Unknown, |utc_offset_min| Self::At {
+            now: clock.trusted_now(),
+            utc_offset_min,
+            is_sure: now.clock_confirmed,
+        })
+    }
+}
+
+/// The apps that a policy blocks at some hour. Grants are not looked at.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Blocked {
+    /// Those that are blocked now, with the rules that do.
+    now: BTreeMap<String, BTreeSet<AppRule>>,
+    /// Those of which nobody knows whether they are.
+    unknown: BTreeSet<String>,
+    /// Those that are not blocked now.
+    later: BTreeSet<String>,
+}
+
+impl Blocked {
+    fn add(&mut self, name: &str, rule: AppRule, is_blocked: Option<bool>) {
+        let name = name.to_owned();
+        match is_blocked {
+            Some(true) => {
+                self.now.entry(name).or_default().insert(rule);
+            }
+            None => {
+                self.unknown.insert(name);
+            }
+            Some(false) => {
+                self.later.insert(name);
+            }
         }
     }
-    for target in all_week_targets(policy) {
-        match target_category(target) {
-            Some(category) if category.eq_ignore_ascii_case(AppCategory::Gambling.as_str()) => {
-                for name in gambling_apps() {
-                    add(name, AppRule::Gambling);
+
+    /// Whether the policy blocks no app at any hour.
+    fn is_empty(&self) -> bool {
+        self.now.is_empty() && self.unknown.is_empty() && self.later.is_empty()
+    }
+
+    fn into_names(self) -> impl Iterator<Item = String> {
+        let now = self.now.into_keys();
+        now.chain(self.unknown).chain(self.later)
+    }
+}
+
+/// One curfew or strict limit that blocks an app on a phone at some hour.
+#[derive(Debug)]
+struct HourRule<'a> {
+    apps: Vec<(&'a str, AppRule)>,
+    /// `None` if it blocks at every hour.
+    windows: Option<Vec<LimitSchedule>>,
+}
+
+impl HourRule<'_> {
+    /// Whether it blocks at `hour`. `None` if that is not known.
+    fn is_blocked(&self, hour: Hour) -> Option<bool> {
+        let Some(windows) = &self.windows else {
+            return Some(true);
+        };
+        match hour {
+            Hour::FailClosed => Some(true),
+            Hour::Unknown => None,
+            Hour::At {
+                now,
+                utc_offset_min,
+                is_sure,
+            } => {
+                let local = LocalTimeContext::from_unix(now, utc_offset_min);
+                let is_active = any_window_is_active(windows, local);
+                (is_active || is_sure).then_some(is_active)
+            }
+        }
+    }
+}
+
+/// All that a policy says about blocked apps and that a phone carries out.
+#[derive(Debug)]
+struct AppRules<'a> {
+    denied: Vec<&'a str>,
+    by_hour: Vec<HourRule<'a>>,
+}
+
+impl<'a> AppRules<'a> {
+    fn new(policy: &'a PolicyBundle) -> Self {
+        // `apps.deny` takes names only. A category there blocks nothing anywhere.
+        let denied = policy.apps.deny.iter().map(|name| name.trim());
+        let by_hour = blocked_hours(policy).filter_map(|(targets, windows)| {
+            let mut apps = Vec::new();
+            for target in targets.iter().map(|target| target.trim()) {
+                match target_category(target) {
+                    Some(category)
+                        if category.eq_ignore_ascii_case(AppCategory::Gambling.as_str()) =>
+                    {
+                        apps.extend(gambling_apps().map(|name| (name, AppRule::Gambling)));
+                    }
+                    Some(_) => {}
+                    None if target.is_empty() => {}
+                    None => apps.push((target, AppRule::Named)),
                 }
             }
-            Some(_) => {}
-            None if target.is_empty() => {}
-            None => add(target, AppRule::Named),
+            let minutes = blocked_minutes(&windows);
+            let windows = minutes.contains(&false).then_some(windows);
+            (!apps.is_empty() && minutes.contains(&true)).then_some(HourRule { apps, windows })
+        });
+        Self {
+            denied: denied
+                .filter(|name| !name.is_empty() && !name.contains(':'))
+                .collect(),
+            by_hour: by_hour.collect(),
         }
     }
-    found
+
+    fn blocked(&self, hour: Hour) -> Blocked {
+        let mut found = Blocked::default();
+        for name in &self.denied {
+            found.add(name, AppRule::Named, Some(true));
+        }
+        for rule in &self.by_hour {
+            let is_blocked = rule.is_blocked(hour);
+            for (name, kind) in &rule.apps {
+                found.add(name, *kind, is_blocked);
+            }
+        }
+        found
+    }
+
+    /// The seconds until blocked hours can begin or end. `None` if there are none, or the hour is not known.
+    ///
+    /// It looks no further than the next half hour, because the time zone can change then.
+    fn next_change(&self, hour: Hour) -> Option<u64> {
+        let Hour::At {
+            now,
+            utc_offset_min,
+            ..
+        } = hour
+        else {
+            return None;
+        };
+        let windows: Vec<_> = self
+            .by_hour
+            .iter()
+            .filter_map(|rule| rule.windows.as_deref())
+            .collect();
+        if windows.is_empty() {
+            return None;
+        }
+        let active_at = |at| -> Vec<bool> {
+            let local = LocalTimeContext::from_unix(at, utc_offset_min);
+            let active = windows.iter().map(|w| any_window_is_active(w, local));
+            active.collect()
+        };
+        let before = active_at(now);
+        let mut at = now - now % 60 + 60;
+        while !at.is_multiple_of(HALF_HOUR_SECS) && active_at(at) == before {
+            at += 60;
+        }
+        // Trusted time may stand still for a moment first.
+        Some(at - now + ANCHOR_MARGIN_SECS)
+    }
 }
 
 impl AppBlocks {
@@ -355,7 +543,8 @@ impl AppBlocks {
     /// done that.
     #[must_use]
     pub fn to_ask_about(&self, policy: &PolicyBundle) -> BTreeSet<String> {
-        let mut names: BTreeSet<String> = blocked_apps(policy).into_keys().collect();
+        let blocked = AppRules::new(policy).blocked(Hour::Unknown);
+        let mut names: BTreeSet<String> = blocked.into_names().collect();
         names.extend(self.ours.iter().cloned());
         names
     }
@@ -366,40 +555,68 @@ impl AppBlocks {
     /// something to do, it then looks at the apps again and calls this with `acted`, which gives the report about the
     /// result and nothing more to do.
     ///
+    /// If nobody knows what hour it is, what is suspended stays so, and an app that could be blocked now is suspended from
+    /// the second such check in a row on. The first one is often only a phone that has just started, and lasts seconds.
+    ///
     /// `is_first` says that no saved state could be read. Every suspended app that the policy does not block is then to
     /// be opened. Android lifts only the suspensions of the app that asks, so those of others stay.
     pub fn check(
         &mut self,
         policy: &PolicyBundle,
-        now: GrantsNow<'_>,
+        now: PhoneNow<'_>,
         apps: &[PhoneApp],
         roles: &PhoneRoles,
         is_first: bool,
         acted: bool,
     ) -> AppBlockSteps {
-        let blocked = blocked_apps(policy);
-        let grants = Lifts::new(policy, now);
+        let hour = Hour::new(policy, now);
+        let app_rules = AppRules::new(policy);
+        let blocked = app_rules.blocked(hour);
+        let grants = Lifts::new(policy, now.grants);
+        let grant_ends = grants.next_end(blocked.now.keys().chain(&blocked.unknown));
         let mut steps = AppBlockSteps {
-            check_again_in_secs: grants.next_end(blocked.keys()),
+            check_again_in_secs: grant_ends
+                .into_iter()
+                .chain(app_rules.next_change(hour))
+                .min(),
             ..AppBlockSteps::default()
         };
         let mut found = Found::default();
         for app in apps {
             let was_ours = self.ours.contains(&app.name);
-            let rule = blocked.get(&app.name).filter(|_| !grants.lift(&app.name));
+            let is_lifted = grants.lift(&app.name);
+            let rule = blocked.now.get(&app.name).filter(|_| !is_lifted);
+            let hour_matters = rule.is_none() && !is_lifted && blocked.unknown.contains(&app.name);
             match app.state {
                 AppState::Absent => {
                     self.ours.remove(&app.name);
                     continue;
                 }
                 AppState::Unknown => {
-                    found.is_unknown |= rule.is_some();
+                    found.is_unknown |= rule.is_some() || hour_matters;
                     continue;
                 }
                 AppState::Open | AppState::Suspended => {}
             }
             let is_open = app.state == AppState::Open;
             let may = roles.may_suspend(app);
+            if hour_matters && may != MaySuspend::Never {
+                found.is_unknown = true;
+                if steps.grant_to_begin.is_none() {
+                    steps.grant_to_begin = grants.to_begin(&app.name);
+                }
+                if is_open && !was_ours && self.failed + 1 < FAILED_CHECKS {
+                    let again = steps.check_again_in_secs.unwrap_or(UNKNOWN_HOUR_SECS);
+                    steps.check_again_in_secs = Some(again.min(UNKNOWN_HOUR_SECS));
+                } else if acted && is_open {
+                    // As below: suspending it failed.
+                    self.ours.remove(&app.name);
+                } else if may == MaySuspend::Yes && !acted && (is_open || !was_ours) {
+                    self.ours.insert(app.name.clone());
+                    steps.suspend.push(app.name.clone());
+                }
+                continue;
+            }
             let Some(rule) = rule.filter(|_| may != MaySuspend::Never) else {
                 if let Some(rule) = rule {
                     found.not_blocked.extend(rule);
@@ -561,6 +778,11 @@ mod tests {
         }
     }
 
+    /// Without knowing what hour it is.
+    fn blocked_by(policy: &PolicyBundle) -> Blocked {
+        AppRules::new(policy).blocked(Hour::Unknown)
+    }
+
     fn starter(kind: StarterProfileKind) -> PolicyBundle {
         build_starter_policy(kind, "pol_a", "usr_a", Some("dev_a".to_owned()), NOW, 90)
     }
@@ -619,6 +841,8 @@ mod tests {
         grants: Vec<UnlockGrant>,
         uses: GrantUses,
         clock: ClockHealth,
+        clock_confirmed: bool,
+        utc_offset_min: Option<i32>,
         opening: Option<RunningOpening>,
         saved: Option<String>,
         last: AppBlockSteps,
@@ -637,6 +861,8 @@ mod tests {
                 grants: Vec::new(),
                 uses: GrantUses::default(),
                 clock: ClockHealth::Verified { trusted_now: NOW },
+                clock_confirmed: true,
+                utc_offset_min: Some(0),
                 opening: None,
                 saved: None,
                 last: AppBlockSteps::default(),
@@ -677,11 +903,15 @@ mod tests {
                     serde_json::from_str(json).expect("state")
                 });
             let apps = self.look(&state);
-            let now = GrantsNow {
-                grants: &self.grants,
-                uses: &self.uses,
-                clock: self.clock,
-                opening: self.opening.as_ref(),
+            let now = PhoneNow {
+                grants: GrantsNow {
+                    grants: &self.grants,
+                    uses: &self.uses,
+                    clock: self.clock,
+                    opening: self.opening.as_ref(),
+                },
+                clock_confirmed: self.clock_confirmed,
+                utc_offset_min: self.utc_offset_min,
             };
             let is_first = self.saved.is_none();
             let steps = state.check(&self.policy, now, &apps, &self.roles, is_first, acted);
@@ -759,20 +989,20 @@ mod tests {
     fn denying_the_websites_blocks_no_app() {
         let mut policy = policy_with(AppsConfig::default());
         policy.categories.deny = vec!["gambling".to_owned()];
-        assert!(blocked_apps(&policy).is_empty());
+        assert!(blocked_by(&policy).is_empty());
         for kind in [
             StarterProfileKind::Standard,
             StarterProfileKind::Strict,
             StarterProfileKind::Focus,
         ] {
             let policy = starter(kind);
-            assert!(blocked_apps(&policy).is_empty(), "{kind}");
+            assert!(blocked_by(&policy).is_empty(), "{kind}");
         }
     }
 
     #[test]
     fn only_a_rule_that_leaves_no_minute_open_blocks() {
-        let blocks = |apps: AppsConfig| blocked_apps(&policy_with(apps)).contains_key(BET);
+        let blocks = |apps: AppsConfig| blocked_by(&policy_with(apps)).now.contains_key(BET);
         let schedule = |start, end| AppsConfig {
             schedules: vec![curfew(&["category:Gambling"], start, end)],
             ..AppsConfig::default()
@@ -824,7 +1054,7 @@ mod tests {
         block_app_category(&mut policy, AppCategory::Gambling);
         assert!(blocks_app_category(&policy, AppCategory::Gambling));
         assert!(!blocks_app_category(&policy, AppCategory::Social));
-        assert!(blocked_apps(&policy)[BET].contains(&AppRule::Gambling));
+        assert!(blocked_by(&policy).now[BET].contains(&AppRule::Gambling));
         let schedules = &policy.apps.schedules;
         assert_eq!(schedules.len(), 2);
         assert_ne!(schedules[0].id, schedules[1].id);
@@ -841,7 +1071,7 @@ mod tests {
             assert_eq!(block_app(&mut policy, name), Ok(()));
         }
         assert_eq!(policy.apps.deny, [GAME]);
-        assert!(blocked_apps(&policy)[GAME].contains(&AppRule::Named));
+        assert!(blocked_by(&policy).now[GAME].contains(&AppRule::Named));
 
         let category = block_app(&mut policy, "category:gambling");
         assert!(matches!(category, Err(AppNameError::Category(_))));
@@ -1175,5 +1405,380 @@ mod tests {
             None,
             "no name of an app is read"
         );
+    }
+
+    /// Thursday 2026-12-17 00:00 UTC.
+    const MIDNIGHT: u64 = NOW - NOW % 86_400;
+    const HOUR: u64 = 3_600;
+
+    fn at(ts: u64) -> ClockHealth {
+        ClockHealth::Verified { trusted_now: ts }
+    }
+
+    fn changed_clock(trusted_now: u64) -> ClockHealth {
+        ClockHealth::Tampered {
+            reason: ClockTamperReason::WallDriftExceeded { drift_secs: 3_600 },
+            trusted_now,
+            detected_wall_ts: trusted_now + 3_600,
+        }
+    }
+
+    fn limit(apps: &[&str], mode: LimitMode, start: &str, end: &str) -> AppLimit {
+        AppLimit {
+            id: "hours".to_owned(),
+            apps: apps.iter().map(|&app| app.to_owned()).collect(),
+            daily_budget_minutes: None,
+            blocked_schedules: vec![LimitSchedule::from(&curfew(&[], start, end))],
+            max_opens_per_day: None,
+            cool_down_minutes: None,
+            include_websites: false,
+            mode,
+        }
+    }
+
+    /// Blocks gambling apps and the game from 22:00 to 07:00, the game with a limit.
+    fn night() -> PolicyBundle {
+        policy_with(AppsConfig {
+            schedules: vec![curfew(&["category:gambling"], "22:00", "07:00")],
+            limits: vec![limit(&[GAME], LimitMode::Strict, "22:00", "07:00")],
+            ..AppsConfig::default()
+        })
+    }
+
+    /// A phone with the policy of [`night`], at `ts`.
+    fn phone_at(ts: u64) -> Phone {
+        let mut phone = Phone::new(night(), &[BET, GAME, "org.example.other"]);
+        phone.clock = at(ts);
+        phone
+    }
+
+    const BOTH: &str = r#"APPS_BLOCKED ["gambling","named"] []"#;
+    const NONE: &str = "APPS_BLOCKED [] []";
+
+    #[test]
+    fn apps_close_when_their_hours_begin_and_open_when_they_end_over_midnight() {
+        let ten = MIDNIGHT + 22 * HOUR;
+        let mut phone = phone_at(ten - 1);
+        assert_eq!(phone.check(), NONE);
+        assert!(phone.is_open(BET) && phone.is_open(GAME));
+        assert_eq!(phone.last.check_again_in_secs, Some(3));
+
+        phone.clock = at(ten);
+        assert_eq!(phone.check(), BOTH);
+        assert!(!phone.is_open(BET) && !phone.is_open(GAME));
+        assert!(phone.is_open("org.example.other"));
+        for later in [2 * HOUR - 1, 2 * HOUR, 9 * HOUR - 1] {
+            phone.clock = at(ten + later);
+            assert_eq!(phone.check(), "", "{later}");
+            assert!(!phone.is_open(BET) && !phone.is_open(GAME), "{later}");
+        }
+
+        phone.clock = at(ten + 9 * HOUR);
+        assert_eq!(phone.check(), NONE);
+        assert!(phone.is_open(BET) && phone.is_open(GAME));
+    }
+
+    #[test]
+    fn a_night_that_begins_on_a_listed_day_goes_on_into_the_next_day() {
+        let mut phone = phone_at(MIDNIGHT + 23 * HOUR);
+        phone.policy.apps.schedules[0].days = vec![crate::policy::Weekday::Thu];
+        for (hours, is_open) in [(23, false), (30, false), (31, true), (47, true), (-1, true)] {
+            phone.clock = at(MIDNIGHT.saturating_add_signed(hours * 3_600));
+            phone.check();
+            assert_eq!(phone.is_open(BET), is_open, "{hours}");
+        }
+    }
+
+    #[test]
+    fn the_phone_blocks_at_each_minute_what_the_evaluator_of_linux_denies() {
+        let two = |mode| {
+            let mut limit = limit(&[GAME], mode, "09:15", "12:00");
+            limit.blocked_schedules.push(LimitSchedule {
+                days: vec![crate::policy::Weekday::Sat],
+                block_start_local: "23:59".to_owned(),
+                block_end_local: "23:58".to_owned(),
+            });
+            limit
+        };
+        let policy = policy_with(AppsConfig {
+            schedules: vec![curfew(&["category:Gambling", GAME], "22:30", "06:30")],
+            limits: vec![
+                two(LimitMode::Strict),
+                limit(&[BET], LimitMode::Soft, "08:00", "20:00"),
+            ],
+            ..AppsConfig::default()
+        });
+        let evaluator = PolicyEvaluator::new(policy.clone());
+        let rules = AppRules::new(&policy);
+        for utc_offset_min in [-720, -210, 0, 345, 840] {
+            for minute in 0..7 * 1_440 {
+                let now = MIDNIGHT + minute * 60 + 59;
+                let hour = Hour::At {
+                    now,
+                    utc_offset_min,
+                    is_sure: true,
+                };
+                let blocked = rules.blocked(hour);
+                assert!(blocked.unknown.is_empty());
+                let local = Some(LocalTimeContext::from_unix(now, utc_offset_min));
+                for (app, categories) in [(GAME, &[][..]), (BET, &["gambling"][..])] {
+                    let decision = evaluator.evaluate_app(app, categories, at(now), local);
+                    let is_denied = matches!(decision, crate::Decision::Deny(_));
+                    assert_eq!(blocked.now.contains_key(app), is_denied, "{app} {minute}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_next_check_comes_at_each_change_and_each_half_hour() {
+        let next = |ts, offset| {
+            let hour = Hour::At {
+                now: ts,
+                utc_offset_min: offset,
+                is_sure: true,
+            };
+            AppRules::new(&night())
+                .next_change(hour)
+                .map(|secs| ts + secs - ANCHOR_MARGIN_SECS)
+        };
+        let ten = MIDNIGHT + 22 * HOUR;
+        assert_eq!(next(ten - 600, 0), Some(ten));
+        assert_eq!(next(ten, 0), Some(ten + 1_800));
+        assert_eq!(
+            next(MIDNIGHT + 12 * HOUR + 61, 0),
+            Some(MIDNIGHT + 12 * HOUR + 1_800)
+        );
+        // 07:00 in Kathmandu is no half hour of UTC.
+        let seven = MIDNIGHT + 7 * HOUR - 345 * 60;
+        assert_eq!(next(seven - 1, 345), Some(seven));
+        assert_eq!(next(seven - 899, 345), Some(seven));
+
+        let hour = Hour::At {
+            now: NOW,
+            utc_offset_min: 0,
+            is_sure: true,
+        };
+        assert_eq!(
+            AppRules::new(&policy()).next_change(hour),
+            None,
+            "blocked at every hour"
+        );
+        assert_eq!(
+            AppRules::new(&policy_with(AppsConfig::default())).next_change(hour),
+            None
+        );
+    }
+
+    #[test]
+    fn a_change_to_or_from_summer_time_and_a_new_time_zone_count_at_once() {
+        // Berlin goes from +1 to +2 at 01:00 UTC, so 02:00 is skipped, and later back.
+        for (before, after, start, closed_before) in [
+            (60, 120, "03:00", false),
+            (120, 60, "03:00", false),
+            (120, 60, "02:00", true),
+        ] {
+            let change = MIDNIGHT + HOUR;
+            let mut phone = phone_at(change - 1_200);
+            phone.policy.apps.schedules = vec![curfew(&[BET], start, "03:30")];
+            phone.utc_offset_min = Some(before);
+            phone.check();
+            assert_eq!(!phone.is_open(BET), closed_before, "{start}");
+            assert_eq!(
+                phone.last.check_again_in_secs,
+                Some(1_200 + ANCHOR_MARGIN_SECS)
+            );
+            phone.clock = at(change);
+            phone.utc_offset_min = Some(after);
+            phone.check();
+            let closes = after == 120 || start == "02:00";
+            assert_eq!(!phone.is_open(BET), closes, "{start}");
+        }
+
+        // Noon in UTC is night in Auckland.
+        let mut phone = phone_at(MIDNIGHT + 12 * HOUR);
+        phone.check();
+        assert!(phone.is_open(BET));
+        phone.utc_offset_min = Some(780);
+        phone.check();
+        assert!(!phone.is_open(BET));
+    }
+
+    #[test]
+    fn budgets_opens_breaks_soft_limits_and_other_kinds_block_no_app_on_a_phone() {
+        let mut uses = limit(&[GAME], LimitMode::Strict, "22:00", "07:00");
+        uses.blocked_schedules.clear();
+        uses.daily_budget_minutes = Some(1);
+        uses.max_opens_per_day = Some(1);
+        uses.cool_down_minutes = Some(1);
+        let mut phone = Phone::new(
+            policy_with(AppsConfig {
+                schedules: vec![curfew(&["category:games"], "00:00", "23:59")],
+                limits: vec![uses, limit(&[GAME], LimitMode::Soft, "00:00", "23:59")],
+                ..AppsConfig::default()
+            }),
+            &[BET, GAME],
+        );
+        for (clock, offset) in [
+            (at(NOW), Some(0)),
+            (at(NOW), None),
+            (changed_clock(NOW), Some(0)),
+        ] {
+            phone.clock = clock;
+            phone.utc_offset_min = offset;
+            assert_eq!(phone.check(), "");
+            assert_eq!(phone.last, AppBlockSteps::default());
+        }
+    }
+
+    #[test]
+    fn a_policy_that_comes_within_its_hours_blocks_at_once_and_one_that_expired_goes_on() {
+        let mut phone = phone_at(MIDNIGHT + 23 * HOUR);
+        let night = std::mem::replace(&mut phone.policy, policy_with(AppsConfig::default()));
+        assert_eq!(phone.check(), "");
+        phone.policy = night;
+        assert_eq!(phone.check(), BOTH);
+        assert!(!phone.is_open(BET) && !phone.is_open(GAME));
+
+        phone.policy.expires_at = NOW;
+        phone.clock = at(MIDNIGHT + (24 * 365 + 23) * HOUR);
+        assert_eq!(phone.check(), "");
+        assert!(!phone.is_open(BET) && !phone.is_open(GAME));
+        phone.clock = at(MIDNIGHT + (24 * 365 + 12) * HOUR);
+        phone.check();
+        assert!(phone.is_open(BET) && phone.is_open(GAME));
+    }
+
+    #[test]
+    fn after_a_restart_nothing_opens_until_the_server_says_what_time_it_is() {
+        let mut phone = phone_at(MIDNIGHT + 23 * HOUR);
+        phone.check();
+        // The clock of the phone says noon, and nobody confirms that.
+        phone.clock = at(MIDNIGHT + 36 * HOUR);
+        phone.clock_confirmed = false;
+        assert_eq!(phone.check(), "", "it has just started");
+        assert_eq!(phone.check(), "APP_NOT_BLOCKED ? ?");
+        assert_eq!(phone.check(), "");
+        assert!(!phone.is_open(BET) && !phone.is_open(GAME));
+        phone.clock_confirmed = true;
+        assert_eq!(phone.check(), NONE);
+        assert!(phone.is_open(BET) && phone.is_open(GAME));
+    }
+
+    #[test]
+    fn an_open_app_closes_if_the_time_stays_unknown_and_at_once_in_its_hours() {
+        type Forget = fn(&mut Phone);
+        let forget: [Forget; 3] = [
+            |phone| phone.clock_confirmed = false,
+            |phone| phone.utc_offset_min = None,
+            |phone| phone.utc_offset_min = Some(100_000),
+        ];
+        for forget in forget {
+            let mut phone = phone_at(MIDNIGHT + 12 * HOUR);
+            phone.check();
+            forget(&mut phone);
+            assert_eq!(phone.check(), "");
+            assert!(
+                phone.is_open(BET),
+                "for the seconds until the server answers"
+            );
+            assert_eq!(phone.last.check_again_in_secs, Some(UNKNOWN_HOUR_SECS));
+            assert_eq!(phone.check(), "APP_NOT_BLOCKED ? ?");
+            assert!(!phone.is_open(BET) && !phone.is_open(GAME));
+            assert!(phone.is_open("org.example.other"));
+        }
+
+        let mut phone = phone_at(MIDNIGHT + 23 * HOUR);
+        phone.clock_confirmed = false;
+        assert_eq!(phone.check(), BOTH);
+        assert!(!phone.is_open(BET) && !phone.is_open(GAME));
+    }
+
+    #[test]
+    fn with_the_hour_unknown_the_state_can_be_lost_and_what_the_phone_needs_stays_open() {
+        let mut phone = phone_at(MIDNIGHT + 23 * HOUR);
+        phone.check();
+        phone.saved = None;
+        phone.clock_confirmed = false;
+        phone.clock = at(MIDNIGHT + 36 * HOUR);
+        phone.check();
+        assert!(!phone.is_open(BET), "it is taken over and not opened");
+        phone.clock_confirmed = true;
+        phone.check();
+        assert!(phone.is_open(BET));
+
+        phone.clock_confirmed = false;
+        phone.roles.launcher = Some(vec![GAME.to_owned()]);
+        phone.check();
+        phone.check();
+        assert!(phone.is_open(GAME) && !phone.is_open(BET));
+
+        // A suspension that fails is tried again, and does not look like one that somebody undid.
+        let mut phone = phone_at(MIDNIGHT + 12 * HOUR);
+        phone.utc_offset_min = None;
+        phone.refuses = vec![BET.to_owned()];
+        for _ in 0..3 {
+            phone.check();
+        }
+        assert_eq!(phone.last.suspend, [BET]);
+        phone.utc_offset_min = Some(0);
+        assert_eq!(phone.check(), NONE);
+        assert!(phone.is_open(BET) && phone.is_open(GAME));
+    }
+
+    #[test]
+    fn a_changed_clock_closes_apps_at_once_if_the_policy_says_so() {
+        let mut phone = phone_at(MIDNIGHT + 12 * HOUR);
+        phone.clock = changed_clock(MIDNIGHT + 12 * HOUR);
+        phone.policy.enforcement.fail_closed_on_clock_tamper = false;
+        phone.check();
+        assert!(phone.is_open(BET), "by the time that the server confirmed");
+        phone.policy.enforcement.fail_closed_on_clock_tamper = true;
+        assert_eq!(phone.check(), BOTH);
+        assert!(!phone.is_open(BET) && !phone.is_open(GAME));
+    }
+
+    #[test]
+    fn a_grant_opens_an_app_within_its_hours_and_only_there_a_single_use_begins() {
+        let ten = MIDNIGHT + 22 * HOUR;
+        let scope = GrantScope::AllowApp(BET.to_owned());
+        let mut once = grant("grt_1", scope, 86_400, true);
+        let mut phone = phone_at(ten - HOUR);
+        phone.grants = vec![once.clone()];
+        phone.check();
+        assert_eq!(phone.last.grant_to_begin, None, "it is open anyway");
+        phone.clock = at(ten);
+        phone.check();
+        assert_eq!(phone.last.grant_to_begin.as_deref(), Some("grt_1"));
+
+        once.single_use = false;
+        once.expires_at = ten + 600;
+        phone.grants = vec![once];
+        phone.check();
+        assert!(phone.is_open(BET) && !phone.is_open(GAME));
+        assert_eq!(phone.last.check_again_in_secs, Some(603));
+        // It also counts if Android does not say what the local time is.
+        phone.utc_offset_min = None;
+        for _ in 0..2 {
+            phone.check();
+        }
+        assert!(phone.is_open(BET) && !phone.is_open(GAME));
+        phone.utc_offset_min = Some(0);
+        phone.clock = at(ten + 601);
+        phone.check();
+        assert!(!phone.is_open(BET));
+    }
+
+    #[test]
+    fn a_failure_within_the_hours_is_reported_and_outside_of_them_there_is_none() {
+        let mut phone = phone_at(MIDNIGHT + 23 * HOUR);
+        phone.refuses = vec![BET.to_owned()];
+        assert_eq!(phone.check(), r#"APP_NOT_BLOCKED ["named"] ["gambling"]"#);
+        phone.clock = at(MIDNIGHT + 36 * HOUR);
+        assert_eq!(phone.check(), NONE);
+        phone.silent_about = vec![BET.to_owned()];
+        for _ in 0..2 {
+            assert_eq!(phone.check(), "");
+        }
     }
 }

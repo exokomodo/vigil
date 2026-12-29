@@ -189,7 +189,7 @@ internal class VigilDeviceClient(
         log = log,
     )
 
-    /** When the last check of the apps wants the next one, because what opens an app has ended then. */
+    /** When the last check of the apps wants the next one: blocked hours can begin or end, or what opens an app has ended. */
     private var checkAppsInSecs: Long? = null
 
     /** Failures since the last good answer. */

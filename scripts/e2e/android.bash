@@ -137,6 +137,43 @@ node "${scripts}/android.mjs" "${work}" >front.log 2>&1 &
 wait_for "the phone's side of this computer is ready" 10 test -s ports.json
 port_of() { jq -r ".$1" ports.json; }
 
+# Make $1.apk, the app org.example.$1. It has no code of its own: its one screen is an empty one of Android's, which opens
+# from its icon and for the action $2 too, if there is one.
+make_app() {
+  local tools platform also=""
+  tools=$(printf '%s\n' "${sdk}"/build-tools/* | sort -V | tail -n 1)
+  platform=$(printf '%s\n' "${sdk}"/platforms/android-*/android.jar | sort -V | tail -n 1)
+  if [[ -n ${2:-} ]]; then
+    also="<intent-filter>
+                <action android:name=\"$2\" />
+                <category android:name=\"android.intent.category.DEFAULT\" />
+            </intent-filter>"
+  fi
+  cat >"$1.xml" <<MANIFEST
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.example.$1">
+    <application android:hasCode="false" android:label="$1">
+        <activity android:name="android.app.Activity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            ${also}
+        </activity>
+    </application>
+</manifest>
+MANIFEST
+  "${tools}/aapt2" link -I "${platform}" --manifest "$1.xml" --min-sdk-version 33 --target-sdk-version 34 -o "$1.unaligned"
+  "${tools}/zipalign" 4 "$1.unaligned" "$1.apk"
+  "${tools}/apksigner" sign --key app.pk8 --cert app.crt "$1.apk"
+}
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=Test apps" -keyout app.pem -out app.crt 2>/dev/null
+openssl pkcs8 -topk8 -nocrypt -outform DER -in app.pem -out app.pk8
+# The app that Vigil is to block for a while.
+make_app game
+# Every real phone has an app for its settings, and this image has none. Vigil suspends no app as long as Android does not say
+# which one that is, because it could be the one to suspend.
+make_app settings android.settings.SETTINGS
+
 # --- Phone ---
 
 step "Start a new phone"
@@ -162,6 +199,13 @@ wait_for "Android has started" 300 booted
 # Just after its start, the phone can refuse a connection, so this asks until it is done.
 is_root() { [[ $(adb shell id -u) == 0 ]] || { adb root >/dev/null; return 1; }; }
 wait_for "the test is root on it" 60 is_root
+
+# Far from the time zone of this computer and with odd minutes, so that hours in any other one would be noticed.
+zone=Asia/Kathmandu
+adb shell settings put global auto_time_zone 0
+adb shell cmd alarm set-timezone "${zone}" >/dev/null
+has_zone() { [[ $(adb shell date +%z) == +0545 ]]; }
+wait_for "its time zone is ${zone}" 10 has_zone
 
 # Trust the certificate authority. The apps get what the process that starts them sees. Its number is from init, because
 # an app that has just started has the same name for a moment.
@@ -191,13 +235,20 @@ reported() {
 adb shell settings put global cached_apps_freezer disabled
 adb install "${app}" >/dev/null
 adb install "${probe}" >/dev/null
+adb install game.apk >/dev/null
+adb install settings.apk >/dev/null
 ok "the app and the test app are installed"
 adb shell am start -W -n com.exokomodo.vigil.test/com.exokomodo.vigil.e2e.ProbeActivity --es host 10.0.2.2 \
   --es allowed "${allowed}" --es denied "${denied}" --ei reports "$(port_of reports)" \
   --ei greetings "$(port_of greetings)" --ei echo "$(port_of echo)" >/dev/null
+opens_settings() {
+  adb shell cmd package resolve-activity --brief -a android.settings.SETTINGS -c android.intent.category.DEFAULT |
+    grep -q "^org\.example\.settings/"
+}
+wait_for "the phone says which app is for its settings" 10 opens_settings
 # Without this, a network that does not work would look like a block.
 wait_for "before Vigil is set up, both names resolve and nothing goes through a VPN" 90 \
-  reported 0 '.vpn == false and .allowed == "resolved" and .denied == "resolved" and .udp'
+  reported 0 '.vpn == false and .allowed == "resolved" and .denied == "resolved" and .udp and .game == "open"'
 
 step "Set up Vigil"
 adb shell dpm set-device-owner com.exokomodo.vigil/.VigilDeviceAdminReceiver >/dev/null
@@ -265,6 +316,35 @@ done
 ok "the relay carries TLS connections to the allowed site only"
 wait_for "the phone says that its list has sites for one denied category, and none for another" 90 categories \
   '.policy_version == 2 and .list == "in_use" and (.not_blocked | index("adult") == null and index("proxy-bypass") != null)'
+
+step "Block an app for two minutes"
+# A full minute, late enough for the phone to have the rules by then: it asks for them once a minute.
+begin=$((($(date +%s) + 100 + 59) / 60 * 60))
+end=$((begin + 120))
+sed -i -e 's/^policy_version = 2$/policy_version = 3/' -e 's/^policy_id = .*/policy_id = "pol_with_hours"/' policy.toml
+cat >>policy.toml <<LIMIT
+
+[[apps.limits]]
+id = "two-minutes"
+apps = ["org.example.game"]
+mode = "strict"
+
+[[apps.limits.blocked_schedules]]
+days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+block_start_local = "$(TZ=${zone} date -d "@${begin}" +%H:%M)"
+block_end_local = "$(TZ=${zone} date -d "@${end}" +%H:%M)"
+LIMIT
+publish 3
+wait_for "the phone has the rules before the hours begin" "$((begin - $(date +%s) - 5))" device ".active_policy_version == 3"
+app_blocks() { api mod/dashboard | jq -e ".app_blocks[0].report | .policy_version == 3 and .not_blocked == [] and $1"; }
+before=$(newest_round)
+wait_for "the app is still open" "$((begin - $(date +%s)))" reported "${before}" '.game == "open"'
+wait_for "the app is suspended when the hours begin" "$((begin - $(date +%s) + 90))" reported "${before}" '.game == "suspended"'
+(($(date +%s) >= begin)) || fail "the app was suspended too early"
+wait_for "the ally sees that it is blocked" "$((end - $(date +%s)))" app_blocks '.blocked == ["named"]'
+wait_for "the app is open again when the hours end" "$((end - $(date +%s) + 90))" reported "$(newest_round)" '.game == "open"'
+(($(date +%s) >= end)) || fail "the app was opened too early"
+wait_for "the ally sees that too" 90 app_blocks '.blocked == []'
 
 step "Ask the ally for the blocked name"
 # As a person would paste it. The page must not go out with it.
