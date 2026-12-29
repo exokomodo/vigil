@@ -5,6 +5,7 @@ import {
   categoriesOf, cellText, changeText, columnsOfWeek, columnsOfWeeks, gapsText, goalCell, goalCounts, goalLines,
   noChangeText, setupTrends, silentText, together, totalText,
 } from "../dist/trends.js";
+import { serverRequest } from "../dist/server-request.js";
 
 const DATES = ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27"];
 const day = (n, state, categories) => ({ date: DATES[n], state, categories, hours_measured: null });
@@ -134,7 +135,7 @@ class StandInElement {
   find(text) { return this.textContent === text ? this : this.children.map((child) => child.find(text)).find(Boolean); }
 }
 
-function page(t, answers) {
+function page(t, answers, send) {
   const elements = new Map();
   const byId = (id) => {
     if (!elements.has(id)) elements.set(id, new StandInElement());
@@ -151,7 +152,7 @@ function page(t, answers) {
     if (answer instanceof Error) throw answer;
     return answer;
   };
-  return { byId, asked, said, trends: setupTrends({ request, setStatus: (text) => said.push(text) }) };
+  return { byId, asked, said, trends: setupTrends({ request: send ?? request, setStatus: (text) => said.push(text) }) };
 }
 
 test("the cards show the time and the goals, and a goal can be saved and removed", async (t) => {
@@ -174,6 +175,18 @@ test("the cards show the time and the goals, and a goal can be saved and removed
   byId("user-goals-list").find("Remove").listeners.click();
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(asked[3], ["DELETE", "/api/v1/user/usr_sam/goals/goal_1", null]);
+  assert.match(byId("user-goals-list").shown(), /You have no goal/);
+});
+
+test("a goal that the server removed is said to be removed, and the goals are loaded again", async (t) => {
+  // The answer of `remove_goal` in crates/vigil-server/src/trends.rs, which its own test checks.
+  const answers = [Response.json(TRENDS), Response.json({ removed: true }), Response.json({ ...TRENDS, goals: [] })];
+  t.mock.method(globalThis, "fetch", async () => answers.shift());
+  const { byId, said, trends } = page(t, [], (path, init) => serverRequest(path, init ?? {}, "token"));
+  await trends.show("usr_sam", (id) => id);
+  byId("user-goals-list").find("Remove").listeners.click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(said, ["Goal removed"]);
   assert.match(byId("user-goals-list").shown(), /You have no goal/);
 });
 

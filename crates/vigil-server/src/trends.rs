@@ -435,7 +435,7 @@ async fn remove_goal(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path((user_id, goal_id)): Path<(String, String)>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     authenticate_this_user(&state, &headers, &user_id)?;
     enforce_user_rate_limit(&state, "goal_change", &user_id, GOAL_CHANGE_LIMIT)?;
     let now = state.clock.now_unix_ts();
@@ -453,7 +453,7 @@ async fn remove_goal(
         )?;
         Ok(())
     })?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(serde_json::json!({ "removed": true })))
 }
 
 #[cfg(test)]
