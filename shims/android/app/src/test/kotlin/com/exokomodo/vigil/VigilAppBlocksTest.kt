@@ -151,6 +151,40 @@ class VigilAppBlocksTest {
         assertTrue(phone.isOpen(GAME))
     }
 
+    @Test
+    fun `an app closes between its uses and after its last open of the day`() {
+        val limit = "{\"apps\":[\"$GAME\"],\"cool_down_minutes\":10,\"id\":\"play\",\"max_opens_per_day\":2,\"mode\":\"strict\"}"
+        server.initialPolicy = ally.policy(1, apps = "{\"limits\":[$limit]}")
+        server.policy = server.initialPolicy
+        run()
+        usage.open(GAME)
+        passAndCheck(60)
+        assertEquals(60L, budgetsIn)
+        usage.close(GAME)
+        usage.open(OTHER)
+        passAndCheck(50)
+        assertTrue(phone.isOpen(GAME))
+        assertEquals(10L, budgetsIn)
+        passAndCheck(10)
+        assertFalse(phone.isOpen(GAME))
+        // Also after a restart of the app. The time of the server is known again with its first answer.
+        restart()
+        run()
+        assertFalse(phone.isOpen(GAME))
+        passAndCheck(600)
+        assertTrue(phone.isOpen(GAME))
+        assertEquals(emptyList<VigilBudgetText>(), notices)
+        usage.close(OTHER)
+        usage.open(GAME)
+        passAndCheck(5)
+        assertEquals(listOf(VigilBudgetText.LAST_OPEN), notices)
+        usage.close(GAME)
+        usage.open(OTHER)
+        passAndCheck(1_200)
+        assertFalse(phone.isOpen(GAME))
+        assertNoNamesOfBlocked()
+    }
+
     /** Time in apps has names, by design. Nothing else does. */
     private fun assertNoNamesOfBlocked() {
         val texts = server.received.flatMap { it.takeIf { "events" in it.body.keySet() }?.events.orEmpty() }.map { "$it" } + log

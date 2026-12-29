@@ -1,6 +1,7 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
-// Tells the user that the daily time for an app on the screen is nearly used up, or that it is.
+// Tells the user that the daily time for an app on the screen is nearly used up, or that it is, and
+// what a limit says about how often it opens.
 
 package com.exokomodo.vigil
 
@@ -10,12 +11,18 @@ import android.app.NotificationManager
 import android.content.Context
 import org.json.JSONObject
 
-/** What a notification says about a daily budget. */
+/** What a notification says about a limit. */
 internal enum class VigilBudgetText(val title: Int, val text: Int) {
     ENDS_SOON(R.string.budget_soon, R.string.budget_soon_text),
     ENDS_SOON_ONLY_TOLD(R.string.budget_soon, R.string.budget_only_told),
     USED_UP(R.string.budget_used_up, R.string.budget_used_up_text),
     USED_UP_ONLY_TOLD(R.string.budget_used_up, R.string.budget_only_told),
+    LAST_OPEN(R.string.opens_last, R.string.opens_last_text),
+    LAST_OPEN_ONLY_TOLD(R.string.opens_last, R.string.budget_only_told),
+    TOO_MANY_OPENS(R.string.opens_used_up, R.string.budget_used_up_text),
+    TOO_MANY_OPENS_ONLY_TOLD(R.string.opens_used_up, R.string.budget_only_told),
+    TOO_SOON(R.string.opens_too_soon, R.string.opens_too_soon_text),
+    TOO_SOON_ONLY_TOLD(R.string.opens_too_soon, R.string.budget_only_told),
 }
 
 /** By a [notice] of `vigil_ffi_check_apps`. `null` for one that this version does not know. */
@@ -24,6 +31,9 @@ internal fun budgetTextOf(notice: JSONObject): VigilBudgetText? {
     return when (notice.getString("kind")) {
         "ends_soon" -> if (closes) VigilBudgetText.ENDS_SOON else VigilBudgetText.ENDS_SOON_ONLY_TOLD
         "used_up" -> if (closes) VigilBudgetText.USED_UP else VigilBudgetText.USED_UP_ONLY_TOLD
+        "last_open" -> if (closes) VigilBudgetText.LAST_OPEN else VigilBudgetText.LAST_OPEN_ONLY_TOLD
+        "too_many_opens" -> if (closes) VigilBudgetText.TOO_MANY_OPENS else VigilBudgetText.TOO_MANY_OPENS_ONLY_TOLD
+        "too_soon" -> if (closes) VigilBudgetText.TOO_SOON else VigilBudgetText.TOO_SOON_ONLY_TOLD
         else -> null
     }
 }

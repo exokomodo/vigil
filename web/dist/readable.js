@@ -82,7 +82,7 @@ const LIMIT_PROBLEMS = {
 const PHONE_LIMIT_PROBLEMS = {
     no_answer: "Android did not say whether an app is closed.",
     refused: "At least one app stays open, because the phone needs it or Vigil never blocks it.",
-    still_running: "The phone cannot enforce all of a rule. It does not close other kinds of apps than gambling, does not count websites, and does not enforce opens a day or a break between uses. It still closes the apps that the rule names.",
+    still_running: "The phone cannot enforce all of a rule. It does not close other kinds of apps than gambling, and does not count websites. It still closes the apps that the rule names.",
     foreground_unknown: "The phone does not measure time in apps, so it cannot hold a daily limit. The apps that such a limit names are closed meanwhile.",
 };
 const ACTING_ROLES = new Set(["primary", "backup", "quorum_cosigner"]);
@@ -612,7 +612,7 @@ export function appBlocksHtml(blocks, device, format = {}) {
     if (!report)
         return unknown(`The report could not be read. ${when}`);
     if (report.policy_version !== device.active_policy_version) {
-        return unknown(`The last report was about version ${report.policy_version} of the policy. A phone reports only if the policy blocks apps by name, or with a curfew, blocked hours or a daily limit. ${when}`);
+        return unknown(`The last report was about version ${report.policy_version} of the policy. A phone reports only if the policy blocks apps by name, or with a curfew, blocked hours or a limit on use. ${when}`);
     }
     if (device.deadman_state === "missing") {
         return unknown(`The phone is silent, so its last report may no longer be true. ${when}`);
@@ -624,9 +624,9 @@ export function appBlocksHtml(blocks, device, format = {}) {
         const others = blocked.length > 0 ? ` Blocked: ${names(blocked)}.` : "";
         return line("badge-bad", "Not blocked", `At least one installed app can still be opened: ${names(open)}. Vigil never blocks an app that the phone needs, or one for passwords, banking or health.${others} ${when}`);
     }
-    const limit = "An app that is neither on Vigil's list nor named in the policy is not covered. A phone does not enforce opens a day or a break between uses.";
+    const limit = "An app that is neither on Vigil's list nor named in the policy is not covered.";
     if (blocked.length === 0) {
-        return line("badge-info", "None now", `When the phone looked, there was no app to block: none is installed, a grant opens it, it is outside its blocked hours, or its daily time is not used up. ${limit} ${when}`);
+        return line("badge-info", "None now", `When the phone looked, there was no app to block: none is installed, a grant opens it, it is outside its blocked hours, or no limit on its use is reached. ${limit} ${when}`);
     }
     return line("badge-ok", "Blocked", `Installed and blocked: ${names(blocked)}. ${limit} ${when}`);
 }

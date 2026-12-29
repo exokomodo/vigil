@@ -339,7 +339,7 @@ block_end_local = "$(TZ=${zone} date -d "@${end}" +%H:%M)"
 LIMIT
 publish 3
 wait_for "the phone has the rules before the hours begin" "$((begin - $(date +%s) - 5))" device ".active_policy_version == 3"
-api_says_blocked() { api mod/dashboard | jq -e '.app_blocks[0].report | .policy_version == 4 and .blocked == ["named"]'; }
+api_says_blocked() { api mod/dashboard | jq -e '.app_blocks[0].report | .policy_version == 5 and .blocked == ["named"]'; }
 app_blocks() { api mod/dashboard | jq -e ".app_blocks[0].report | .policy_version == 3 and .not_blocked == [] and $1"; }
 before=$(newest_round)
 wait_for "the app is still open" "$((begin - $(date +%s)))" reported "${before}" '.game == "open"'
@@ -350,9 +350,24 @@ wait_for "the app is open again when the hours end" "$((end - $(date +%s) + 90))
 (($(date +%s) >= end)) || fail "the app was opened too early"
 wait_for "the ally sees that too" 90 app_blocks '.blocked == []'
 
+step "Close an app when it may not be opened again today"
+# Nothing can open the game. The pages of Vigil were opened, and the limit lets only one of its apps be opened, once.
+sed -e 's/^policy_version = 3$/policy_version = 4/' -e 's/^policy_id = .*/policy_id = "pol_with_opens"/' \
+  without-limit.toml >policy.toml
+cat >>policy.toml <<LIMIT
+
+[[apps.limits]]
+id = "one-open"
+apps = ["org.example.game", "category:system"]
+max_opens_per_day = 1
+mode = "strict"
+LIMIT
+publish 4
+wait_for "the app is suspended because the one open is used" 240 reported "$(newest_round)" '.game == "suspended"'
+
 step "Close an app when its daily time is used up"
 # Nothing can open the game, so the pages of Vigil, which are in front all the time, use up the minute with it.
-sed -e 's/^policy_version = 3$/policy_version = 4/' -e 's/^policy_id = .*/policy_id = "pol_with_a_budget"/' \
+sed -e 's/^policy_version = 3$/policy_version = 5/' -e 's/^policy_id = .*/policy_id = "pol_with_a_budget"/' \
   without-limit.toml >policy.toml
 cat >>policy.toml <<LIMIT
 
@@ -362,10 +377,10 @@ apps = ["org.example.game", "category:system"]
 daily_budget_minutes = 1
 mode = "strict"
 LIMIT
-publish 4
+publish 5
 wait_for "the app is suspended once the minute is used up" 240 reported "$(newest_round)" '.game == "suspended"'
 wait_for "the ally sees that it is blocked" 90 api_says_blocked
-limits() { api mod/dashboard | jq -e ".limit_enforcement[0].report | .policy_version == 4 and $1"; }
+limits() { api mod/dashboard | jq -e ".limit_enforcement[0].report | .policy_version == 5 and $1"; }
 wait_for "and that the phone does not enforce the limit for the other apps of it" 90 \
   limits '.limit_id == "one-minute" and .problem == "still_running"'
 

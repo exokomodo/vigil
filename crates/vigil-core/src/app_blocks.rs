@@ -4,11 +4,12 @@
 //! [`AppBlocks::check`] what to do with them. A report says which kind of rule applied, and never names an app.
 //!
 //! Denying the site category `gambling` is about websites and blocks no app. An ally blocks apps with `apps.deny`, or
-//! with a curfew, or with the blocked hours or the daily budget of a strict limit. The number of opens, cool-downs, soft limits
-//! and every category but gambling block nothing here. If a strict rule has one of these, the phone reports that it does not
-//! enforce the rule.
+//! with a curfew, or with a strict limit. Soft limits and every category but gambling block nothing here. If a strict rule has
+//! such a category, or counts websites, the phone reports that it does not enforce all of the rule.
 //!
-//! Budgets are held against what [`AndroidUsage`] counted. If nobody knows that, a strict one counts as used up.
+//! Budgets, opens and the wait between uses are held against what [`AndroidUsage`] counted. If nobody knows that, a strict limit
+//! counts as reached. As on Linux, the opens and the wait decide only when an app opens. An app that is open goes on, unless
+//! it was opened when it should not have been. Android closes no app by itself at that moment, so the next check does.
 //!
 //! The hours are judged like on Linux, by trusted time and the time zone of the device. If the phone does not know what
 //! hour it is, an app that could be blocked now is never opened for that reason.
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::android_usage::AndroidUsage;
 use crate::antibypass::{TamperEventKind, TelemetrySeverity};
 use crate::app_time::local_midnight;
+use crate::app_uses::{AppUses, DeniedUse, Opening};
 use crate::clock::ClockHealth;
 use crate::device_clock::ANCHOR_MARGIN_SECS;
 use crate::grant_use::GrantUses;
@@ -34,7 +36,7 @@ use crate::sensitive_apps::{
     BASELINE_BANKING_APPS, BASELINE_HEALTHCARE_APPS, BASELINE_LOCK_SCREEN_APPS,
     BASELINE_PASSWORD_MANAGERS, matches_any_pattern,
 };
-use crate::usage::AppCategory;
+use crate::usage::{AppCategory, AppId};
 
 const GAMBLING_APPS: &str = include_str!("../../../data/gambling-apps.txt");
 
@@ -257,16 +259,23 @@ pub enum BudgetNoticeKind {
     EndsSoon,
     /// It is used up.
     UsedUp,
+    /// The app was opened for the last time that the limit allows today.
+    LastOpen,
+    /// The app was opened more often than the limit allows.
+    TooManyOpens,
+    /// The app was opened before the wait since the last use was over.
+    TooSoon,
 }
 
-/// What the user has to be told about the daily budget of an app on the screen.
+/// What the user has to be told about the limit of an app on the screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BudgetNotice {
     /// What it says.
     pub kind: BudgetNoticeKind,
-    /// The minutes that are left, rounded up.
+    /// The minutes that are left of the budget, or of the wait for [`BudgetNoticeKind::TooSoon`], rounded up. 0 for the
+    /// opens.
     pub minutes_left: u64,
-    /// Whether the phone closes the app when the budget is used up. Otherwise it only tells.
+    /// Whether the phone closes the app because of the limit. Otherwise it only tells.
     pub closes: bool,
 }
 
@@ -288,7 +297,7 @@ pub struct AppBlockSteps {
     pub limit_report: Option<AppLimitReport>,
     /// What to tell the user now.
     pub notices: Vec<BudgetNotice>,
-    /// When to check again because of a daily budget. Only time in which the phone is awake counts, because nobody uses an
+    /// When to check again because of a limit on use. Only time in which the phone is awake counts, because nobody uses an
     /// app otherwise.
     pub check_budgets_in_secs: Option<u64>,
 }
@@ -298,6 +307,13 @@ pub struct AppBlockSteps {
 struct Told {
     day: i64,
     used_up: bool,
+}
+
+/// For which use the user was told something about opens or the wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct ToldOpen {
+    day: i64,
+    began: u64,
 }
 
 /// What Vigil suspended on this phone and reported about it. The phone keeps it across restarts.
@@ -318,28 +334,43 @@ pub struct AppBlocks {
     /// What the user was told, by the ID and the minutes of the limit.
     #[serde(default)]
     told: BTreeMap<String, Told>,
+    /// The use that the user was last told about, by the ID of the limit and what was said about its opens or its wait.
+    #[serde(default)]
+    told_opens: BTreeMap<String, ToldOpen>,
+    /// The uses of today that began although a strict limit did not allow it.
+    #[serde(default)]
+    denied_uses: Vec<DeniedUse>,
 }
 
-/// Whether `policy` has a daily budget, so that a check needs the time in apps.
+/// Whether `policy` has a limit on use, so that a check needs the time in apps.
 #[must_use]
 pub fn needs_usage(policy: &PolicyBundle) -> bool {
-    budgets(policy).next().is_some()
+    limits_on_use(policy).next().is_some()
 }
 
-/// Each limit of `policy` with a daily budget.
-fn budgets(policy: &PolicyBundle) -> impl Iterator<Item = &AppLimit> {
-    let limits = policy.apps.limits.iter();
-    limits.filter(|limit| limit.daily_budget_minutes.is_some())
+/// Each limit of `policy` with a daily budget, a number of opens or a cool-down.
+fn limits_on_use(policy: &PolicyBundle) -> impl Iterator<Item = &AppLimit> {
+    policy
+        .apps
+        .limits
+        .iter()
+        .filter(|limit| limit.needs_usage())
 }
 
-/// `limit` with its daily budget as the only rule.
-fn only_budget(limit: &AppLimit) -> AppLimit {
+/// `limit` without its blocked hours, which [`HourRule`] looks at.
+fn only_use(limit: &AppLimit) -> AppLimit {
     AppLimit {
         blocked_schedules: Vec::new(),
-        max_opens_per_day: None,
-        cool_down_minutes: None,
         ..limit.clone()
     }
+}
+
+/// `limit` with nothing but its number of opens and its cool-down. `None` if it has neither.
+fn only_opens(limit: &AppLimit) -> Option<AppLimit> {
+    (limit.max_opens_per_day.is_some() || limit.cool_down_minutes.is_some()).then(|| AppLimit {
+        daily_budget_minutes: None,
+        ..only_use(limit)
+    })
 }
 
 /// The first curfew or strict limit of `policy` of which a phone cannot carry out all.
@@ -360,10 +391,7 @@ fn beyond_a_phone(policy: &PolicyBundle) -> Option<&str> {
                 && limit.daily_budget_minutes.is_some()
                 && limit.apps.iter().any(has_category);
             limit.mode == LimitMode::Strict
-                && (limit.max_opens_per_day.is_some()
-                    || limit.cool_down_minutes.is_some()
-                    || counts_websites
-                    || limit.apps.iter().any(is_other_category))
+                && (counts_websites || limit.apps.iter().any(is_other_category))
         })?;
         Some(limit.id.as_str())
     })
@@ -563,24 +591,45 @@ impl HourRule<'_> {
     }
 }
 
-/// One strict limit whose daily budget blocks an app on a phone once it is used up.
+/// One strict limit that blocks an app on a phone by how it was used.
 #[derive(Debug)]
-struct BudgetRule<'a> {
+struct UseRule<'a> {
     apps: Vec<(&'a str, AppRule)>,
-    /// With nothing but the budget.
+    /// Without its blocked hours.
     limit: AppLimit,
 }
 
-impl BudgetRule<'_> {
-    /// Whether it blocks now. `None` if the time in apps could not be read this time.
-    fn is_blocked(&self, hour: Hour, usage: Option<&AndroidUsage>) -> Option<bool> {
+impl UseRule<'_> {
+    /// Whether it blocks `app` now. `None` if the time in apps could not be read this time.
+    fn is_blocked(
+        &self,
+        app: &str,
+        hour: Hour,
+        usage: Option<&AndroidUsage>,
+        denied: &[DeniedUse],
+    ) -> Option<bool> {
         if hour == Hour::FailClosed {
             return Some(true);
         }
-        // Neither the hour nor the time matters to a budget.
-        let used = usage?.used_today(&self.limit);
-        Some(self.limit.reached(used, 0, None).is_some())
+        let used = usage?.usage_for(&self.limit, app, denied);
+        let at = used.map_or(0, |(_, opening)| opening.at);
+        let used = used.map(|(used, _)| used);
+        // The hour does not matter without blocked hours.
+        Some(self.limit.reached(used, at, None).is_some())
     }
+}
+
+/// What `limit`, as [`only_opens`] gives it, says about the use of `app` that goes on, and when that began.
+fn denied_when_opened(
+    limit: &AppLimit,
+    app: &str,
+    usage: &AndroidUsage,
+    denied: &[DeniedUse],
+) -> Option<(LimitKind, Opening)> {
+    let (used, opening) = usage.usage_for(limit, app, denied)?;
+    opening.running_since?;
+    let kind = limit.reached(Some(used), opening.at, None)?;
+    Some((kind, opening))
 }
 
 /// The apps that a phone looks at for `targets`.
@@ -604,7 +653,7 @@ fn apps_of(targets: &[String]) -> Vec<(&str, AppRule)> {
 struct AppRules<'a> {
     denied: Vec<&'a str>,
     by_hour: Vec<HourRule<'a>>,
-    by_budget: Vec<BudgetRule<'a>>,
+    by_use: Vec<UseRule<'a>>,
 }
 
 impl<'a> AppRules<'a> {
@@ -617,14 +666,14 @@ impl<'a> AppRules<'a> {
             let windows = minutes.contains(&false).then_some(windows);
             (!apps.is_empty() && minutes.contains(&true)).then_some(HourRule { apps, windows })
         });
-        let by_budget = budgets(policy)
+        let by_use = limits_on_use(policy)
             .filter(|limit| limit.mode == LimitMode::Strict)
-            .map(|limit| BudgetRule {
+            .map(|limit| UseRule {
                 apps: apps_of(&limit.apps),
-                limit: only_budget(limit),
+                limit: only_use(limit),
             });
         Self {
-            by_budget: by_budget.filter(|rule| !rule.apps.is_empty()).collect(),
+            by_use: by_use.filter(|rule| !rule.apps.is_empty()).collect(),
             denied: denied
                 .filter(|name| !name.is_empty() && !name.contains(':'))
                 .collect(),
@@ -632,7 +681,7 @@ impl<'a> AppRules<'a> {
         }
     }
 
-    fn blocked(&self, hour: Hour, usage: Option<&AndroidUsage>) -> Blocked {
+    fn blocked(&self, hour: Hour, usage: Option<&AndroidUsage>, denied: &[DeniedUse]) -> Blocked {
         let mut found = Blocked::default();
         for name in &self.denied {
             found.add(name, AppRule::Named, Some(true));
@@ -643,23 +692,23 @@ impl<'a> AppRules<'a> {
                 found.add(name, *kind, is_blocked);
             }
         }
-        for rule in &self.by_budget {
-            let is_blocked = rule.is_blocked(hour, usage);
+        for rule in &self.by_use {
             for (name, kind) in &rule.apps {
+                let is_blocked = rule.is_blocked(name, hour, usage, denied);
                 found.add(name, *kind, is_blocked);
             }
         }
         found
     }
 
-    /// Whether an app with this name is one that a used up budget of `limit` closes.
+    /// Whether an app with this name is one that `limit` closes by how it was used.
     fn closes_for(&self, limit: &AppLimit, app: &str) -> bool {
-        let mut rules = self.by_budget.iter();
+        let mut rules = self.by_use.iter();
         rules
             .any(|rule| rule.limit.id == limit.id && rule.apps.iter().any(|(name, _)| *name == app))
     }
 
-    /// The seconds until a new day begins, which opens what a budget closed.
+    /// The seconds until a new day begins, which opens what was used too long or too often.
     fn next_day(&self, hour: Hour) -> Option<u64> {
         let Hour::At {
             now,
@@ -670,7 +719,7 @@ impl<'a> AppRules<'a> {
             return None;
         };
         let midnight = local_midnight(now, utc_offset_min) + SECS_PER_DAY;
-        (!self.by_budget.is_empty()).then(|| midnight - now + ANCHOR_MARGIN_SECS)
+        (!self.by_use.is_empty()).then(|| midnight - now + ANCHOR_MARGIN_SECS)
     }
 
     /// The seconds until blocked hours can begin or end. `None` if there are none, or the hour is not known.
@@ -715,7 +764,7 @@ impl AppBlocks {
     /// done that.
     #[must_use]
     pub fn to_ask_about(&self, policy: &PolicyBundle) -> BTreeSet<String> {
-        let blocked = AppRules::new(policy).blocked(Hour::Unknown, None);
+        let blocked = AppRules::new(policy).blocked(Hour::Unknown, None, &[]);
         let mut names: BTreeSet<String> = blocked.into_names().collect();
         names.extend(self.ours.iter().cloned());
         names
@@ -743,7 +792,7 @@ impl AppBlocks {
     ) -> AppBlockSteps {
         let hour = Hour::new(policy, now);
         let app_rules = AppRules::new(policy);
-        let blocked = app_rules.blocked(hour, now.usage);
+        let blocked = app_rules.blocked(hour, now.usage, &self.denied_uses);
         let grants = Lifts::new(policy, now.grants);
         let grant_ends = grants.next_end(blocked.now.keys().chain(&blocked.unknown));
         let mut steps = AppBlockSteps {
@@ -821,6 +870,7 @@ impl AppBlocks {
                 steps.suspend.push(app.name.clone());
             }
         }
+        self.note_denied_uses(&app_rules, now.usage, apps, |app| grants.lift(app));
         let is_done = steps.suspend.is_empty() && steps.open.is_empty();
         // Before that, only what somebody else undid is news.
         if !blocked.is_empty() && (is_done || (found.was_undone && !found.is_unknown)) {
@@ -845,7 +895,96 @@ impl AppBlocks {
         steps
     }
 
-    /// Say what the user has to know about the budgets of the apps on the screen, and when to look at them again.
+    /// Remember which uses began although a strict limit did not allow it. One that was closed for that was only an attempt, as on
+    /// Linux. It counts as no open and begins no new wait.
+    fn note_denied_uses(
+        &mut self,
+        rules: &AppRules<'_>,
+        usage: Option<&AndroidUsage>,
+        apps: &[PhoneApp],
+        is_lifted: impl Fn(&str) -> bool,
+    ) {
+        let Some(usage) = usage else {
+            return;
+        };
+        usage.tidy(&mut self.denied_uses);
+        for rule in &rules.by_use {
+            let Some(limit) = only_opens(&rule.limit) else {
+                continue;
+            };
+            for app in apps {
+                if !rule.apps.iter().any(|(name, _)| *name == app.name) {
+                    continue;
+                }
+                let found = denied_when_opened(&limit, &app.name, usage, &self.denied_uses);
+                let Some((_, opening)) = found else {
+                    continue;
+                };
+                let was_closed = app.state == AppState::Suspended && !opening.has_left;
+                let is_lifted = is_lifted(&app.name);
+                if is_lifted || was_closed {
+                    AppUses::note_denied(&mut self.denied_uses, &app.name, opening.at, is_lifted);
+                }
+            }
+        }
+    }
+
+    /// Say what the user has to know about the opens and the wait of `limit`, as [`only_opens`] gives it. `visible` are its apps on
+    /// the screen that no grant opens. Returns when to look again.
+    fn follow_opens(
+        &mut self,
+        limit: &AppLimit,
+        usage: &AndroidUsage,
+        today: i64,
+        visible: &[AppId],
+        notices: &mut Vec<BudgetNotice>,
+        closes: impl Fn(&AppLimit, &str) -> bool,
+    ) -> u64 {
+        for app in visible.iter().map(AppId::as_str) {
+            let Some((used, opening)) = usage.usage_for(limit, app, &self.denied_uses) else {
+                continue;
+            };
+            let Some(began) = opening.running_since else {
+                continue;
+            };
+            let kind = match limit.reached(Some(used), opening.at, None) {
+                Some(LimitKind::MaxOpens) => BudgetNoticeKind::TooManyOpens,
+                Some(LimitKind::CoolDown) => BudgetNoticeKind::TooSoon,
+                _ if limit.max_opens_per_day == Some(opening.opens_before + 1) => {
+                    BudgetNoticeKind::LastOpen
+                }
+                _ => continue,
+            };
+            let told = ToldOpen { day: today, began };
+            let before = self
+                .told_opens
+                .insert(format!("{}:{kind:?}", limit.id), told);
+            // Each time for the wait, and once a day for the rest.
+            let is_new = match kind {
+                BudgetNoticeKind::TooSoon => before != Some(told),
+                _ => before.is_none_or(|before| before.day != today),
+            };
+            if !is_new {
+                continue;
+            }
+            let wait_secs = u64::from(limit.cool_down_minutes.unwrap_or_default()) * 60;
+            let opens_at = opening.last_ended_at.map_or(0, |ended| ended + wait_secs);
+            notices.push(BudgetNotice {
+                kind,
+                minutes_left: if kind == BudgetNoticeKind::TooSoon {
+                    opens_at.saturating_sub(usage.steady_now()).div_ceil(60)
+                } else {
+                    0
+                },
+                closes: closes(limit, app),
+            });
+        }
+        // Somebody can open an app at any time, so there is no longer wait than this.
+        let ends = usage.next_end(limit).map(|secs| secs.max(1));
+        ends.unwrap_or(COUNT_AGAIN_SECS).min(COUNT_AGAIN_SECS)
+    }
+
+    /// Say what the user has to know about the limits on use of the apps on the screen, and when to look at them again.
     ///
     /// `closes` is whether a used up budget closes an app, and `is_lifted` whether a grant opens it.
     fn follow_budgets(
@@ -858,6 +997,7 @@ impl AppBlocks {
     ) {
         if !needs_usage(policy) {
             self.told.clear();
+            self.told_opens.clear();
             return;
         }
         let Some((usage, today)) = now.usage.and_then(|u| Some((u, u.budget_day()?))) else {
@@ -865,17 +1005,28 @@ impl AppBlocks {
             return;
         };
         self.told.retain(|_, told| told.day == today);
+        self.told_opens.retain(|_, told| told.day == today);
         let mut again = usage.is_waiting().then_some(COUNT_AGAIN_SECS);
-        for limit in budgets(policy).map(only_budget) {
+        for limit in limits_on_use(policy).map(only_use) {
             let Some(used) = usage.used_today(&limit) else {
                 // So that the app opens soon after the user gave access again.
                 again = Some(again.map_or(COUNT_AGAIN_SECS, |again| again.min(COUNT_AGAIN_SECS)));
                 continue;
             };
-            let budget_secs = u64::from(limit.daily_budget_minutes.unwrap_or_default()) * 60;
+            let mut visible = usage.visible_apps(&limit);
+            if let Some(opens) = only_opens(&limit) {
+                let unlifted = visible.iter().filter(|app| !is_lifted(app.as_str()));
+                let unlifted: Vec<AppId> = unlifted.cloned().collect();
+                let notices = &mut steps.notices;
+                let wait = self.follow_opens(&opens, usage, today, &unlifted, notices, &closes);
+                again = Some(again.map_or(wait, |again| again.min(wait)));
+            }
+            let Some(minutes) = limit.daily_budget_minutes else {
+                continue;
+            };
+            let budget_secs = u64::from(minutes) * 60;
             let left = budget_secs.saturating_sub(used.foreground_secs_today);
             let is_used_up = limit.reached(Some(used), 0, None) == Some(LimitKind::DailyBudget);
-            let mut visible = usage.visible_apps(&limit);
             if !is_used_up {
                 let next = left
                     .checked_sub(WARN_BEFORE_SECS)
@@ -923,7 +1074,7 @@ impl AppBlocks {
         found: &Found,
     ) -> Option<AppLimitReport> {
         blocked_hours(policy).next()?;
-        let mut strict = budgets(policy).filter(|limit| limit.mode == LimitMode::Strict);
+        let mut strict = limits_on_use(policy).filter(|limit| limit.mode == LimitMode::Strict);
         let is_lasting = self.failed >= FAILED_CHECKS;
         let unmeasured = strict.find(|limit| match usage {
             Some(usage) => usage.used_today(limit).is_none(),
@@ -1086,7 +1237,7 @@ mod tests {
 
     /// Without knowing what hour it is.
     fn blocked_by(policy: &PolicyBundle) -> Blocked {
-        AppRules::new(policy).blocked(Hour::Unknown, None)
+        AppRules::new(policy).blocked(Hour::Unknown, None, &[])
     }
 
     fn starter(kind: StarterProfileKind) -> PolicyBundle {
@@ -1828,7 +1979,7 @@ mod tests {
                     utc_offset_min,
                     is_sure: true,
                 };
-                let blocked = rules.blocked(hour, None);
+                let blocked = rules.blocked(hour, None, &[]);
                 assert!(blocked.unknown.is_empty());
                 let local = Some(LocalTimeContext::from_unix(now, utc_offset_min));
                 for (app, categories) in [(GAME, &[][..]), (BET, &["gambling"][..])] {
@@ -1915,8 +2066,8 @@ mod tests {
     }
 
     #[test]
-    fn opens_breaks_soft_limits_and_other_kinds_block_no_app_on_a_phone() {
-        let mut uses = limit(&[GAME], LimitMode::Strict, "22:00", "07:00");
+    fn soft_limits_and_other_kinds_block_no_app_on_a_phone() {
+        let mut uses = limit(&[GAME], LimitMode::Soft, "22:00", "07:00");
         uses.blocked_schedules.clear();
         uses.max_opens_per_day = Some(1);
         uses.cool_down_minutes = Some(1);
@@ -1937,7 +2088,7 @@ mod tests {
             phone.utc_offset_min = offset;
             assert_eq!(phone.check(), "");
             assert_eq!((phone.last.suspend.len(), phone.is_open(GAME)), (0, true));
-            assert_eq!(phone.last.check_budgets_in_secs, None);
+            assert_eq!(phone.last.check_budgets_in_secs, Some(60));
         }
     }
 
@@ -1947,22 +2098,28 @@ mod tests {
     }
 
     fn measure(phone: &mut Phone, secs: u64, in_front: Option<&str>, access: bool, readable: bool) {
+        // 15 and 16 are the screen going on and off.
+        let events = match in_front {
+            Some(app) => vec![(15, "android"), (1, app)],
+            None => vec![(16, "android")],
+        };
+        record(phone, secs, &events, access, readable);
+    }
+
+    /// `events` happened at the last call, in this order.
+    fn record(phone: &mut Phone, secs: u64, events: &[(i32, &str)], access: bool, readable: bool) {
         use crate::android_usage::{AndroidEvent, AndroidReading};
         let before = phone.clock.trusted_now();
         let now = before + secs;
         phone.clock = at(now);
-        let event = |event_type, package: &str| AndroidEvent {
-            event_type,
+        let events = events.iter().map(|(event_type, package)| AndroidEvent {
+            event_type: *event_type,
             time_ms: before * 1_000,
-            package: package.to_owned(),
+            package: (*package).to_owned(),
             class: "Main".to_owned(),
             category: None,
-        };
-        // 15 and 16 are the screen going on and off.
-        let events = match in_front {
-            Some(app) => vec![event(15, "android"), event(1, app)],
-            None => vec![event(16, "android")],
-        };
+        });
+        let events: Vec<_> = events.collect();
         let reading = AndroidReading {
             wall_ms: now * 1_000,
             monotonic_ms: now * 1_000,
@@ -2066,6 +2223,215 @@ mod tests {
         assert_eq!(phone.check(), r#"APPS_BLOCKED ["named"] []"#);
         assert_eq!(told(&phone), [(UsedUp, 0, true)]);
         assert!(!phone.is_open(GAME) && phone.is_open(other));
+    }
+
+    const OTHER: &str = "org.example.other";
+    const HOME: &str = "org.example.launcher";
+
+    fn opens(apps: &[&str], most: u32, mode: LimitMode) -> AppLimit {
+        AppLimit {
+            daily_budget_minutes: None,
+            max_opens_per_day: Some(most),
+            ..budget(apps, 1, mode)
+        }
+    }
+
+    fn wait(apps: &[&str], minutes: u32, mode: LimitMode) -> AppLimit {
+        AppLimit {
+            daily_budget_minutes: None,
+            cool_down_minutes: Some(minutes),
+            ..budget(apps, 1, mode)
+        }
+    }
+
+    /// `app` takes the place of `before`, and is on the screen for `secs`.
+    fn switch(phone: &mut Phone, before: &str, app: &str, secs: u64) {
+        let events = [(2, before), (1, app), (23, before)];
+        record(phone, secs, &events, true, true);
+    }
+
+    #[test]
+    fn after_the_last_open_the_app_closes_once_it_was_left_and_opens_on_the_next_day() {
+        use BudgetNoticeKind::LastOpen;
+        let mut phone = phone_with(vec![opens(&[GAME], 2, LimitMode::Strict)]);
+        assert_eq!(phone.check(), NONE);
+        spend(&mut phone, 0, Some(HOME));
+        switch(&mut phone, HOME, GAME, 60);
+        phone.check();
+        assert_eq!(told(&phone), []);
+        switch(&mut phone, GAME, HOME, 120);
+        switch(&mut phone, HOME, GAME, 60);
+        phone.check();
+        assert_eq!(told(&phone), [(LastOpen, 0, true)]);
+        // As on Linux, an app that is open goes on.
+        spend(&mut phone, 3 * HOUR, Some(GAME));
+        assert_eq!(phone.check(), "");
+        assert!(phone.is_open(GAME));
+        assert_eq!(told(&phone), []);
+        switch(&mut phone, GAME, HOME, 50);
+        phone.check();
+        assert!(phone.is_open(GAME), "it can still come back");
+        assert_eq!(phone.last.check_budgets_in_secs, Some(10));
+        spend(&mut phone, 10, Some(HOME));
+        assert_eq!(phone.check(), r#"APPS_BLOCKED ["named"] []"#);
+        assert!(!phone.is_open(GAME) && phone.is_open(OTHER));
+
+        phone.clock_confirmed = false;
+        spend(&mut phone, 12 * HOUR, Some(HOME));
+        phone.check();
+        assert!(!phone.is_open(GAME), "nobody confirmed the new day");
+        phone.clock_confirmed = true;
+        spend(&mut phone, 1, Some(HOME));
+        assert_eq!(phone.check(), NONE);
+        assert!(phone.is_open(GAME));
+    }
+
+    #[test]
+    fn the_wait_begins_when_the_app_was_last_seen_and_an_attempt_does_not_prolong_it() {
+        let mut phone = phone_with(vec![wait(&[GAME], 10, LimitMode::Strict)]);
+        spend(&mut phone, 0, Some(HOME));
+        switch(&mut phone, HOME, GAME, 300);
+        phone.check();
+        assert_eq!(told(&phone), []);
+        switch(&mut phone, GAME, HOME, 65);
+        // It was opened again before the phone looked.
+        switch(&mut phone, HOME, GAME, 5);
+        assert_eq!(phone.check(), r#"APPS_BLOCKED ["named"] []"#);
+        assert!(!phone.is_open(GAME));
+        assert_eq!(told(&phone), [(BudgetNoticeKind::TooSoon, 9, true)]);
+        switch(&mut phone, GAME, HOME, 529);
+        phone.check();
+        assert!(!phone.is_open(GAME));
+        spend(&mut phone, 1, Some(HOME));
+        assert_eq!(phone.check(), NONE);
+        assert!(phone.is_open(GAME));
+        switch(&mut phone, HOME, GAME, 60);
+        phone.check();
+        assert!(phone.is_open(GAME));
+        assert_eq!(told(&phone), []);
+    }
+
+    #[test]
+    fn an_attempt_uses_no_open_but_one_that_a_grant_allowed_does() {
+        let mut rule = wait(&[GAME], 10, LimitMode::Strict);
+        rule.max_opens_per_day = Some(3);
+        for is_granted in [false, true] {
+            let mut phone = phone_with(vec![rule.clone()]);
+            spend(&mut phone, 0, Some(HOME));
+            switch(&mut phone, HOME, GAME, 60);
+            switch(&mut phone, GAME, HOME, 60);
+            switch(&mut phone, HOME, GAME, 5);
+            if is_granted {
+                let now = phone.clock.trusted_now();
+                let mut more = grant("grt_m", GrantScope::AllowApp(GAME.to_owned()), 0, false);
+                (more.not_before, more.expires_at) = (now, now + 60);
+                phone.grants = vec![more];
+            }
+            phone.check();
+            assert_eq!(phone.is_open(GAME), is_granted);
+            // The app closes when the grant ends, as with a budget.
+            spend(&mut phone, 65, Some(GAME));
+            phone.check();
+            assert!(!phone.is_open(GAME));
+            switch(&mut phone, GAME, HOME, 600);
+            phone.check();
+            assert!(phone.is_open(GAME));
+            switch(&mut phone, HOME, GAME, 10);
+            phone.check();
+            let last = [(BudgetNoticeKind::LastOpen, 0, true)];
+            assert_eq!(told(&phone), if is_granted { &last[..] } else { &[] });
+        }
+    }
+
+    #[test]
+    fn the_apps_of_one_limit_share_their_opens_and_their_wait() {
+        let mut phone = phone_with(vec![opens(&[GAME, OTHER], 1, LimitMode::Strict)]);
+        spend(&mut phone, 0, Some(HOME));
+        switch(&mut phone, HOME, GAME, 60);
+        phone.check();
+        assert!(phone.is_open(GAME) && !phone.is_open(OTHER));
+
+        let mut phone = phone_with(vec![wait(&[GAME, OTHER], 10, LimitMode::Strict)]);
+        spend(&mut phone, 0, Some(HOME));
+        switch(&mut phone, HOME, GAME, 60);
+        phone.check();
+        assert!(phone.is_open(GAME) && phone.is_open(OTHER));
+        // From one to the other, as on Linux.
+        switch(&mut phone, GAME, OTHER, 5);
+        phone.check();
+        assert!(phone.is_open(GAME), "it can still come back");
+        assert!(!phone.is_open(OTHER));
+
+        // Side by side, the first one goes on.
+        let mut phone = phone_with(vec![wait(&[GAME, OTHER], 10, LimitMode::Strict)]);
+        spend(&mut phone, 60, Some(GAME));
+        spend(&mut phone, 60, Some(OTHER));
+        phone.check();
+        assert!(phone.is_open(GAME) && phone.is_open(OTHER));
+        record(&mut phone, 60, &[(2, GAME), (23, GAME)], true, true);
+        phone.check();
+        assert!(!phone.is_open(GAME) && phone.is_open(OTHER));
+    }
+
+    #[test]
+    fn a_soft_limit_on_opens_and_a_soft_wait_only_tell() {
+        use BudgetNoticeKind::{LastOpen, TooManyOpens, TooSoon};
+        let mut phone = phone_with(vec![opens(&[GAME], 1, LimitMode::Soft)]);
+        spend(&mut phone, 0, Some(HOME));
+        for expected in [
+            &[(LastOpen, 0, false)][..],
+            &[(TooManyOpens, 0, false)],
+            &[],
+        ] {
+            switch(&mut phone, HOME, GAME, 60);
+            phone.check();
+            assert_eq!(told(&phone), expected);
+            assert!(phone.is_open(GAME));
+            switch(&mut phone, GAME, HOME, 60);
+        }
+        let mut phone = phone_with(vec![wait(&[GAME], 10, LimitMode::Soft)]);
+        spend(&mut phone, 0, Some(HOME));
+        for expected in [&[][..], &[(TooSoon, 9, false)], &[(TooSoon, 9, false)]] {
+            switch(&mut phone, HOME, GAME, 5);
+            phone.check();
+            assert_eq!(told(&phone), expected);
+            phone.check();
+            assert_eq!(told(&phone), []);
+            assert!(phone.is_open(GAME));
+            switch(&mut phone, GAME, HOME, 60);
+        }
+    }
+
+    #[test]
+    fn opens_that_nobody_counted_close_the_app_and_count_as_one() {
+        let limit = opens(&[GAME], 1, LimitMode::Strict);
+        let mut phone = phone_with(vec![limit.clone()]);
+        record(&mut phone, 60, &[(1, HOME)], false, true);
+        phone.check();
+        assert!(!phone.is_open(GAME));
+        spend(&mut phone, 60, Some(HOME));
+        phone.check();
+        assert!(!phone.is_open(GAME), "it may have been opened meanwhile");
+
+        let mut phone = phone_with(vec![limit]);
+        phone.check();
+        record(&mut phone, 5, &[], true, false);
+        phone.check();
+        assert!(phone.is_open(GAME));
+        record(&mut phone, 60, &[], true, false);
+        phone.check();
+        assert!(!phone.is_open(GAME));
+        phone.usage = None;
+        phone.check();
+        phone.check();
+        assert!(!phone.is_open(GAME));
+        phone.clock = changed_clock(phone.clock.trusted_now());
+        spend(&mut phone, 5, Some(HOME));
+        phone.check();
+        assert!(phone.is_open(GAME), "a new count");
+        phone.clock = changed_clock(phone.clock.trusted_now());
+        phone.check();
+        assert!(!phone.is_open(GAME));
     }
 
     #[test]
@@ -2173,16 +2539,8 @@ mod tests {
             include_websites: true,
             ..budget(&[GAME, "category:gambling"], 10, LimitMode::Strict)
         };
-        let opens = AppLimit {
-            max_opens_per_day: Some(3),
-            ..named()
-        };
-        let pause = AppLimit {
-            cool_down_minutes: Some(3),
-            ..named()
-        };
         let kinds = budget(&[GAME, "category:video"], 10, LimitMode::Strict);
-        for limit in [websites, opens, pause, kinds] {
+        for limit in [websites, kinds] {
             let mut phone = phone_with(vec![limit]);
             let expected = (Some("hours".to_owned()), still_running);
             assert_eq!(limits_of(&mut phone), Some(expected));
@@ -2195,6 +2553,8 @@ mod tests {
         for limit in [
             named(),
             budget(&["category:gambling"], 10, LimitMode::Strict),
+            opens(&[GAME], 3, LimitMode::Strict),
+            wait(&[GAME], 3, LimitMode::Strict),
         ] {
             assert_eq!(limits_of(&mut phone_with(vec![limit])), Some((None, None)));
         }
