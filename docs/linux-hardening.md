@@ -717,6 +717,16 @@ sudo vigil-daemon restore-system
 
 The record is in `/var/log/vigil-releases.jsonl`, which only `root` can read: the device, the release, the time, and what became of each setting. The server learns of the release itself, but not of this list, because the device's key is gone by then.
 
+**If the server is gone for good**, the report of the end can never be sent. The daemon filters nothing any more, but keeps the report and goes on trying, and `sudo vigil-daemon status` says that the server has not confirmed. The package treats the computer as enrolled until then. After an exit without the moderators, which [nobody can start yet](./architecture/platforms.md#leaving-alone-on-linux), the system is restored all the same, and the output says that the report was `NOT SENT`. Only in that case, and only if you are sure that the server will not come back, delete the report. Your allies then never hear from this computer that you left, so tell them yourself:
+
+```sh
+sudo systemctl stop vigil-daemon.service
+sudo rm /var/lib/vigil/state.json
+sudo vigil-daemon restore-system
+```
+
+The last command disables the service, and the package can be purged. After a release by the key holders, the system is not restored until the server has the report.
+
 **Installed by hand with an older version?** Print the unit [again](#3-install-the-systemd-unit-and-polkit-lockdown) and run `sudo systemctl daemon-reload`, or run the second command above yourself after the release. A device that was released before this version has no signed release to check, so its settings have to be changed back by hand.
 
 **To enroll the computer again**, purge the package (on Fedora and Arch Linux, remove it) and install it again, or repeat sections 2 to 4 by hand. Otherwise the browser policies stay away, and the service does not start with the computer.

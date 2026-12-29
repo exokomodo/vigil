@@ -16,6 +16,7 @@ if [ -e "$state/state.json" ]; then
     cat >&2 <<EOF
 vigil-daemon: this device was never released, so purging keeps its key and unsent reports in $state,
 its settings in $settings, and the policies of the Firefox browsers. Install the package again to continue as the same device.
+If you have left Vigil already, the server was not told yet. "After a Release" in the guide says what to do.
 EOF
     exit 0
 fi

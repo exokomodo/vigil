@@ -229,20 +229,38 @@ impl DaemonAgent {
         Ok(())
     }
 
-    /// Leave the proof of a finished exit where the step that restores the system can check it, before the state goes. A
-    /// full disk does not hold the person back.
-    pub(super) fn keep_exit_proof(&self, store: &StateStore) {
+    /// Leave the proof of a finished exit when protection has ended, if there is none yet. The server may never come back,
+    /// and root restores the system without it.
+    pub(super) fn keep_first_exit_proof(&mut self) {
+        if let Some(store) = self.store.clone()
+            && !store.has_exit_proof()
+        {
+            self.exit_proof_is_new = self.keep_exit_proof(&store);
+        }
+    }
+
+    /// Whether the daemon should end now and be started again, because only root can restore the system, and does that when
+    /// the daemon has ended. The report of the exit is saved, and the next run goes on with it. True once for each exit.
+    #[must_use]
+    pub const fn should_let_root_restore(&self) -> bool {
+        self.exit_proof_is_new
+    }
+
+    /// Leave the proof of a finished exit, with the receipts so far, where the step that restores the system can check it.
+    /// Returns whether there is one now. A full disk does not hold the person back.
+    pub(super) fn keep_exit_proof(&self, store: &StateStore) -> bool {
         let kept = match self.solo_exit_proof() {
-            Ok(None) => Ok(()),
+            Ok(None) => return false,
             Ok(Some(proof)) => store.save_exit_proof(&proof).map_err(DaemonError::from),
             Err(err) => Err(err.into()),
         };
-        if let Err(err) = kept {
+        kept.inspect_err(|err| {
             tracing::error!(
                 error = %err,
                 "could not keep the proof of the exit; the settings of the system have to be restored by hand"
             );
-        }
+        })
+        .is_ok()
     }
 
     fn solo_exit_proof(&self) -> Result<Option<SoloExitProof>, SoloExitError> {
