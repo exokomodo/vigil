@@ -26,8 +26,10 @@ const front = tls.createServer({ cert: readFileSync(file("tls.crt")), key: readF
 front.on("tlsClientError", (problem) => console.log(`TLS with the phone failed: ${problem.code}`));
 
 // One line for each report of the test app. The page for requests to the ally is filled in once the file "ask" says what
-// to ask for, and the page for offline codes with what stands in the file "code". What they show goes to screen.txt.
+// to ask for, and the page for offline codes with what stands in the file "code". The start screen closes once there is a
+// file "looked". What they show goes to screen.txt.
 const toType = new Map([
+  ["/looked", file("looked")],
   ["/ask", file("ask")],
   ["/code", file("code")],
 ]);

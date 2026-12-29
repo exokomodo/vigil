@@ -32,7 +32,6 @@ import java.nio.charset.StandardCharsets;
 public final class HandOver extends Instrumentation {
     private static final String TAG = "VigilHandOver";
     private static final int TIMEOUT_MS = 5_000;
-    private static final int MOST_LOOKS = 120;
     private Bundle settings;
 
     @Override
@@ -48,11 +47,16 @@ public final class HandOver extends Instrumentation {
         for (String name : settings.keySet()) {
             if (name.startsWith("vigil_")) extras.putString(name, settings.getString(name));
         }
+        // Android's setup cannot finish before this page has answered, so this waits for it as well. Without that,
+        // Android could put the start screen on top first, and then does not create this page until that one is closed.
+        ActivityMonitor setup = addMonitor("com.exokomodo.vigil.VigilProvisioningActivity", null, false);
         getTargetContext().startActivity(
                 new Intent(DevicePolicyManager.ACTION_ADMIN_POLICY_COMPLIANCE)
                         .setClassName(getTargetContext(), "com.exokomodo.vigil.VigilProvisioningActivity")
                         .putExtra(DevicePolicyManager.EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE, extras)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        setup.waitForActivity();
+        removeMonitor(setup);
         lookAtTheStartScreen();
         String address = "";
         while (address.isEmpty()) {
@@ -62,17 +66,15 @@ public final class HandOver extends Instrumentation {
         ask(address);
     }
 
-    /** Until it says that all is in place, or for two minutes. Then it closes, so that the test app is in front again. */
+    /** Until the computer has seen what it waits for, so that it never reads an old screen. Then the test app is in front again. */
     private void lookAtTheStartScreen() {
         Activity page = open("VigilUsageAccessActivity");
-        for (int look = 0; look < MOST_LOOKS; look++) {
-            pause();
-            StringBuilder shown = new StringBuilder();
-            runOnMainSync(() -> read(find(page, "protection"), shown));
+        while (exchange("GET /looked", "").isEmpty()) {
             tellWhatStandsIn(page.findViewById(android.R.id.content));
-            if (shown.toString().startsWith("Protected.")) break;
+            pause();
         }
         runOnMainSync(page::finish);
+        exchange("POST /screen", "");
     }
 
     private void ask(String address) {

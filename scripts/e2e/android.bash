@@ -274,9 +274,10 @@ wait_for "it reports that Android keeps the VPN on and blocks traffic outside of
   device '.protection_tier == "TIER_2_HARDENED"'
 wait_for "its locks switched adb off" 60 adb_is_off
 says() { [[ -f screen.txt ]] && grep -qF "$1" screen.txt; }
-# By the same measurements as the heartbeat, and each lock is asked about on its own.
+# By the same measurements as the heartbeat, and each lock is asked about on its own. The page stays open until "looked".
 wait_for "the start screen says that the filter and all locks are in place" 120 says "Protected. The filter and all"
 ! says "Missing:" || fail "the start screen names a missing part all the same"
+echo yes >looked
 wait_for "with policy 1 both names resolve through the VPN, and UDP gets an answer" 120 \
   reported "${before}" '.vpn and .allowed == "resolved" and .denied == "resolved" and .udp'
 # From a round that was reported from inside the VPN, so the relay carried them.
