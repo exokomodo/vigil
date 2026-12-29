@@ -612,19 +612,20 @@ one. [The block page](./platforms.md#asking-the-ally-from-the-block-page) has th
 
 ### Asking an ally for a site from the browser
 
-The Linux daemon can also send an [access request](./server.md#asking-for-access) for a site that is blocked because it is
-`not_listed`. To the server it is the same signed `POST /access-requests` as from any device. Only the messages on
-[the local socket](./platforms.md#linux) are its own. A message of the daemon has `"asks_sites": true` if the account at the other
-end may ask, and the extension may then send:
+The Linux daemon can also send an [access request](./server.md#asking-for-access) for a site that is blocked because it
+is `not_listed`. To the server it is the same signed `POST /access-requests` as from any device. Only the messages on
+[the local socket](./platforms.md#linux) are its own. A message of the daemon has `"asks_sites": true` if the account at
+the other end may ask, and the extension may then send:
 
 | The extension sends | Meaning |
 | --- | --- |
 | `{ "ask_site": { "host": "www.shop.example", "reason": "For work" } }` | The person pressed the button |
 | `{ "site_status": "www.shop.example" }` | What became of the last request of this account for that site |
 
-The answer to both is `{ "asked_site": { "state": "sent", "site": "*.shop.example", "asked_at": 1797600000, "is_new": true } }`, and
-only the connection that asked gets it. `site` is what is asked for: the host without a leading `www.` and everything under it, or
-the exact host if anybody can have a site under it. `is_new` is `false` if this question made no request.
+The answer to both is `{ "asked_site": { "state": "sent", "site": "*.shop.example", "asked_at": 1797600000, "is_new":
+true } }`, and only the connection that asked gets it. `site` is what is asked for: the host without a leading `www.`
+and everything under it, or the exact host if anybody can have a site under it. `is_new` is `false` if this question
+made no request.
 
 | `state` | Meaning |
 | --- | --- |
@@ -637,15 +638,16 @@ the exact host if anybody can have a site under it. `is_new` is `false` if this 
 | `not_askable` | The host is not blocked for being unlisted, is not the name of a website, or belongs to a site that is denied. Nothing is kept |
 | `unavailable` | This device cannot send it now, or not for this account. Nothing is kept |
 
-The daemon decides all of this itself, whatever the extension says. It asks for 30 days, the longest that a grant may last, and the
-ally can give less. A request that is `waiting` or `sent` is not made again for a day. The request opens nothing: only a grant or a
-policy that the ally signed does.
+The daemon decides all of this itself, whatever the extension says. It asks for 30 days, the longest that a grant may
+last, and the ally can give less. A request that is `waiting` or `sent` is not made again for a day. The request opens
+nothing: only a grant or a policy that the ally signed does.
 
-A request without an answer from the server may have arrived. Before the daemon sends it again, after the next heartbeat that the
-server acknowledged, it reads the requests that the server has for the device, so that the ally does not get one twice.
+A request without an answer from the server may have arrived. Before the daemon sends it again, after the next heartbeat
+that the server acknowledged, it reads the requests that the server has for the device, so that the ally does not get
+one twice.
 
-**Old and new versions.** An older daemon ends the connection over the question, so an extension asks only after `"asks_sites": true`.
-An older extension ignores that field. The server needs nothing new.
+**Old and new versions.** An older daemon ends the connection over the question, so an extension asks only after
+`"asks_sites": true`. An older extension ignores that field. The server needs nothing new.
 
 ## Heartbeats
 

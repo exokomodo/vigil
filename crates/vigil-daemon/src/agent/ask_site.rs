@@ -115,8 +115,8 @@ impl DaemonAgent {
         }
     }
 
-    /// Send the requests for sites that the server does not have, the oldest first, and forget the old ones it has. The next heartbeat that the server
-    /// acknowledges tries again.
+    /// Send the requests for sites that the server does not have, the oldest first, and forget the old ones it has. The
+    /// next heartbeat that the server acknowledges tries again.
     pub(super) async fn send_site_requests(&mut self, now: u64) {
         self.site_requests.forget_old(now);
         let waiting: Vec<_> = self.site_requests.waiting().cloned().collect();

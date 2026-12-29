@@ -46,6 +46,8 @@ let starts = 0;
  * `noError` is `chrome.runtime.lastError` when nothing went wrong: undefined in Chromium and null in Firefox.
  */
 async function startBackground(options = {}) {
+  // The script of the test before may still wait for a digest, and would then write into the storage of this one.
+  await checked();
   const { unsupported = false, isFirefox = false, installType = "development", noError } = options;
   const { local = {}, session = {} } = options;
   const reads = [];
@@ -1929,6 +1931,7 @@ test("without such a policy the daemon is asked about no host", async () => {
   await sendListed(browser, { policy: ally.signRules({ block_image_search: true }) });
   assert.equal(await judge(browser, "https://unlisted.test/"), null);
   await browser.navigate("https://unlisted.test/");
+  await checked();
   assert.deepEqual(asked(browser), []);
   assert.deepEqual(browser.session, {});
 });

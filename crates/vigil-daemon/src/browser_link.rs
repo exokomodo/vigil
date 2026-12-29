@@ -272,7 +272,8 @@ mod socket {
 
     /// Send `state` and the uses of its grants to everybody who connects, now and whenever they change, and tell
     /// `proxy` which uses begin. `links` has the open connections, `calls` takes what is asked of the ally,
-    /// `site_calls` which sites it is asked for, and `findings` what the extension recognised. Runs until its task is aborted, which ends the connections too.
+    /// `site_calls` which sites it is asked for, and `findings` what the extension recognised. Runs until its task is
+    /// aborted, which ends the connections too.
     pub async fn serve(
         listener: UnixListener,
         state: watch::Receiver<BrowserState>,
