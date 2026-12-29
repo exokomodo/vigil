@@ -12,7 +12,7 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 | `--bootstrap-token-file` | None | File holding the token that registers the [first moderator](./trust-and-keys.md#first-moderator) |
 | `--allow-alert-destination` | None | A local, private or unencrypted [alert destination](#where-alerts-may-go) that channels may use. Can be repeated |
 | `--mail-account-file` | None | JSON file with the [mail account](#email-from-the-servers-account) that alerts by email are sent from |
-| `--public-address` | None | Where moderators open this server, such as `https://vigil.example.org`. The alert for an access request then [links to its page](#the-page-for-one-request). `https` only, or `http` for a loopback address, and nothing after the host and port. The server does not start with another value |
+| `--public-address` | None | Where moderators open this server, such as `https://vigil.example.org`. The alert for an access request then [links to its page](#the-page-for-one-request), and the link of an [invitation](#inviting-a-moderator) starts with it. `https` only, or `http` for a loopback address, and nothing after the host and port. The server does not start with another value |
 | `--dns-queries-per-minute` | `3000` | DNS queries answered per minute for [one source address](#query-limit). 0 answers none |
 | `--fetch-lists` | `true` | Whether the server [fetches the lists of sites](#lists-that-the-server-fetches) itself. `false` turns that off |
 | `--usage-retention-days` | `90` | Days that [usage](#usage) is kept, from 1 to 3650. For this and the next two, a shorter time than before [applies after 14 days](#a-shorter-time) |
@@ -33,7 +33,7 @@ refuse a database that no server has used:
 | `delete-ally --email <address> --no-court-case`, `cancel-ally-deletion --email <address>` | Ask for the [deletion of an ally's account](#deleting-an-allys-account), or cancel one that waits |
 | `create-recovery-code --email <address>` | [Lets a moderator set a new password](#a-forgotten-password) who lost both the old one and the signing key |
 | `create-operator --name <name> --password-file <path>` | [Creates an account](#operator-accounts) that sees how the server is doing, and writes its password to a new file |
-| `remove-operator --name <name>` | Removes that account and ends its sessions |
+| `remove-operator --name <name>` | Removes that account, and ends its sessions and open invitations |
 | `replace-lost-keys` | [Moves the database to other keys](./trust-and-keys.md#lost-keys) |
 
 The server serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It runs as one
@@ -50,7 +50,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `tier_falls.rs` | [A lower protection tier](#a-lower-protection-tier) than in the last report |
 | `db/grant_uses.rs` | [Whether an approval for one use was used](#approvals-for-one-use) |
 | `db/grant_pickups.rs` | [Whether a device has a grant](#whether-the-device-has-the-grant), and when to ask it for the next heartbeat soon |
-| `public_address.rs` | The address that links in alerts start with |
+| `public_address.rs` | The address that links in alerts and invitations start with |
 | `block_suggestions.rs`, `db/block_suggestions.rs` | [What a user asks to have blocked](#suggesting-what-to-block), and the answer |
 | `bootstrap.rs` | The token that registers the first moderator |
 | `user_moderators.rs` | [Who is there for a user](#who-is-there-for-a-user) |
@@ -94,10 +94,11 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `key_checks.rs`, `db/key_checks.rs` | [Key check-ups](#key-check-up-routes): challenges, answers and who holds which key |
 | `operators.rs`, `db/operators.rs` | [Accounts of the people who run the server](#operator-accounts), and what they see |
 | `moderator_accounts.rs`, `sign_in_switch_alerts.rs`, `db/moderator_accounts.rs` | [The moderators' accounts for the operator](#turning-off-a-moderators-sign-in): the list, turning a sign-in off and on, and who is told |
+| `moderator_invitations.rs`, `db/moderator_invitations.rs` | [Invitations](#inviting-a-moderator) to an account as a moderator |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
 | `mdm.rs` | Apple MDM check-in and commands |
 | `mdm_signature.rs` | Verification of the `Mdm-Signature` CMS signature on Apple MDM requests |
-| `rate_limit.rs` | In-memory limits for user, device and enrollment routes, and moderator sign-in |
+| `rate_limit.rs` | In-memory limits for user, device and enrollment routes, moderator sign-in and invitations |
 | `web.rs` | Serves the files built into the binary from `web/dist/` |
 
 ## Data model
@@ -126,6 +127,7 @@ statements either, so a lost one stops deletions. What was kept without an end u
 Step 12 is `allow_schedule` in `db/record_deletion.rs`, which makes `record_deletions` again with its rows, so that a record can [end by itself](#a-record-that-ends-by-itself).
 Step 13 is `upgrade` in `db/moderator_accounts.rs`, which creates the table of the [sign-ins that are turned off](#turning-off-a-moderators-sign-in). It is not in
 the `CREATE` statements either: without it nobody can sign in, and an empty one in its place would let everybody in.
+Step 14 is `upgrade` in `db/moderator_invitations.rs`, which creates the table of [invitations](#inviting-a-moderator).
 The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
@@ -209,6 +211,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `usage_status` | When each device last reported usage, and how much of it was refused |
 | `operators` | [Operator accounts](#operator-accounts): name and Argon2id password hash |
 | `operator_sessions` | SHA-256 hashes of their session tokens, with expiry |
+| `moderator_invitations` | Hashes of the secrets of open [invitations](#inviting-a-moderator), each with its organization, its expiry and the operator who made it |
 | `key_check_challenges` | The open [key check-up](./trust-and-keys.md#key-check-ups) of each moderator, at most one. Answering it removes it |
 | `key_proofs` | When each signing key was last proven, by key ID |
 | `key_check_reminders` | How many [reminders](./trust-and-keys.md#reminders-of-a-check-up) the holder of each key got since it was last proven, and when the last one was |
@@ -228,12 +231,13 @@ All routes are registered in `build_router` in `api.rs`.
 
 | Group | Routes | Authentication |
 | --- | --- | --- |
-| Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign`, `/operator`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
+| Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign`, `/operator`, `/invitation`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
 | Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles`, `/api/v1/block-choices` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
 | Whether a record was deleted | `/api/v1/deleted-records/{id}` | None, because the session went with the record. The ID is random, and the answer is [a date](#asking-for-a-deletion) |
 | Licences of the lists of sites | `/lists`, `/lists/gpl-3.0.txt`, `/lists/texts/{sha256}`, `/lists/compiled/{sha256}` | None, because devices get these lists without anybody signing in. Nothing about a user. A list that a moderator uploaded is not found there. The original texts and the lists are limited to 30 downloads an hour together for each source address |
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
-| Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session, or in the same header the setup token of an [organization](#adding-an-organization) |
+| Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), or in the same header the setup token of an [organization](#adding-an-organization). A moderator session gets a 403, because everybody else is invited |
+| Accepting an invitation | `/api/v1/invitations/accept` | The secret of an [invitation](#inviting-a-moderator), in the body |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
 | Moderator recovery | `/api/v1/mod/recover/challenge` | None. It returns [a challenge](#a-forgotten-password), stores nothing and answers the same for an address without an account |
 | Moderator recovery | `/api/v1/mod/recover/key`, `/api/v1/mod/recover/code` | A challenge signed with the account's signing key, or a recovery code, in the body |
@@ -242,7 +246,7 @@ All routes are registered in `build_router` in `api.rs`.
 | Allies who leave | `/api/v1/mod/leaving-allies` | Moderator session, in a header. Only those who share a user with the caller |
 | Age of the last backup | `/api/v1/mod/last-backup` | Moderator session, in a header. No assignment, because it is about the server and not about a user. See [Age of the last backup](#age-of-the-last-backup) |
 | Operator sign-in | `/api/v1/operator/login` | Name and password of an [operator account](#operator-accounts) |
-| Operator | `/api/v1/operator/status`, `/api/v1/operator/moderators`, `/api/v1/operator/moderators/{moderator_id}/sign-in`, `/api/v1/operator/organizations`, `/api/v1/operator/logout` | Operator session, as `Authorization: Bearer` only. No other route accepts it |
+| Operator | `/api/v1/operator/status`, `/api/v1/operator/moderators`, `/api/v1/operator/moderators/{moderator_id}/sign-in`, `/api/v1/operator/organizations`, `/api/v1/operator/invitations`, `/api/v1/operator/invitations/{invitation_id}`, `/api/v1/operator/logout` | Operator session, as `Authorization: Bearer` only. No other route accepts it |
 | Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session, in a header |
 | Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID, and `Mdm-Signature` by the identity certificate pinned to the secret. See [Apple MDM](#apple-mdm) |
 | DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit) |
@@ -330,7 +334,7 @@ go only to the server's log, without user content. `tests/rejected_input.rs` che
 
 | Response | What the policy allows |
 | --- | --- |
-| `/`, `/request/{id}`, `/operator` | Scripts, styles, images, requests and form submissions, all to this server only. No inline script or style |
+| `/`, `/request/{id}`, `/operator`, `/invitation` | Scripts, styles, images, requests and form submissions, all to this server only. No inline script or style |
 | `/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign` | Their own scripts and styles, and no requests or form submissions |
 | `/lists` | Its style, and nothing else |
 | Everything else | Nothing |
@@ -471,7 +475,7 @@ An [operator](#operator-accounts) adds one at `/operator`, or with `vigilctl org
 `POST /api/v1/operator/organizations` with a `display_name`. The answer has the ID and a setup token. The server stores
 only the hash of the token. Whoever has it registers as the first moderator of the organization, by sending it in
 `X-Bootstrap-Token` to `/api/v1/mod/register`. It works once, within 7 days, and a registration that fails does not use
-it up. That moderator then [registers others](#moderator-sessions). A token that was lost cannot be replaced: add another
+it up. An operator then [invites the others](#inviting-a-moderator) with the ID. A token that was lost cannot be replaced: add another
 organization, and leave the one that nobody can join.
 
 The route refuses with 409 while the server has no moderator, because the
@@ -483,7 +487,7 @@ deletes one.
 `GET /api/v1/mod/organization` returns the `id` and `display_name` of the caller's own organization. The name is null
 for `org_default` while nobody has named it. Any moderator can change the name for all of them with `PATCH` and
 `{"display_name": …}`: 1 to 100 characters on one line. Two organizations can have the same name, so that a refusal does
-not say that there is another. The console shows the name under **Moderator Sign-In**, and `vigilctl organization show`
+not say that there is another. The console shows the name under **Moderator Sign-In**, with the ID for an [invitation](#inviting-a-moderator), and `vigilctl organization show`
 and `rename` do the same from a terminal.
 
 All moderators of an organization see `ORGANIZATION_CREATED` and `ORGANIZATION_RENAMED` in the audit log. Neither has
@@ -545,17 +549,16 @@ clears the summary.
 
 A session holds no permissions. Every request looks up the moderator's current role, so a moderator who
 becomes a `viewer`, or has no assignment, stays signed in and at once has only
-[what that role allows](#roles-and-routes). A moderator can [delete their own account](#deleting-an-allys-account). There is no way to disable one, and nobody can
-end another person's sessions directly, unless they recover the account. A change of a moderator's role [ends some of a user's](#what-outlasts-a-role).
+[what that role allows](#roles-and-routes). A moderator can [delete their own account](#deleting-an-allys-account). An operator can
+[turn off the sign-in](#turning-off-a-moderators-sign-in), which ends the sessions. Otherwise nobody can end another person's sessions, unless they recover the account. A change of a moderator's role [ends some of a user's](#what-outlasts-a-role).
 
 #### Passwords
 
 A new password needs at least 15 characters, the minimum that NIST SP 800-63B-4 sets
 where a password is the only factor. It must not be the account's email address. There are no other rules.
 The server answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
-working. A signed-in moderator can register another
-one in the console. The [first moderator](./trust-and-keys.md#first-moderator) registers with a token, in the console
-or through the API.
+working. The [first moderator](./trust-and-keys.md#first-moderator) registers with a token, in the console
+or through the API. Everybody else chooses a password with [an invitation](#inviting-a-moderator).
 
 ##### Changing a password
 
@@ -1206,7 +1209,7 @@ vigil-server create-operator --db vigil.db --name robin --password-file operator
 It writes a random password to a new file that only its owner can read, says where the file is, and stores the hash. The
 password is not printed, because the output of a command can end up in a log that is kept. If the file exists or cannot be
 written, no account is created, and without an account no file stays. Delete the file after signing in. A lost password cannot be changed: run `remove-operator`, which also
-ends the sessions, and create the account again. The server can keep running for both.
+ends the sessions and the [open invitations](#inviting-a-moderator) from that account, and create the account again. The server can keep running for both.
 
 The operator signs in at `/operator`. `GET /api/v1/operator/status` returns the server's version, start and time, whether [deleting on
 schedule](#what-is-deleted-on-schedule) works, the
@@ -1223,9 +1226,9 @@ Only [the list of moderators](#turning-off-a-moderators-sign-in) names anybody.
 - **An account belongs to the whole server** and to no [organization](#organizations). It shows nothing about one, not
   even its name or how many there are, and a new field must not either. The list of moderators has those of all
   organizations and does not say which belong together.
-- **An operator can [add an organization](#adding-an-organization)**, and gets the token for its first moderator. With it
-  they could register themselves in an organization that is still empty, and in no other. The token would then not work
-  for the person it was meant for.
+- **An operator can [add an organization](#adding-an-organization)**, and gets the token for its first moderator. Whoever
+  makes a token or an [invitation](#inviting-a-moderator) could use it themselves. That gives them an account that helps nobody, and
+  the link would then not work for the person it was meant for.
 - **A session lasts 12 hours** and counts only in the `Authorization` header. Signing out ends all sessions of the account.
 - **Failed sign-ins are limited** per name, like those of [moderators](#moderator-sessions).
 - **Moderators can see that an account was created or removed** (`OPERATOR_CREATED`, `OPERATOR_REMOVED`), because these
@@ -1233,8 +1236,46 @@ Only [the list of moderators](#turning-off-a-moderators-sign-in) names anybody.
 
 **An operator has no access to records through Vigil. This does not mean that they cannot read them.** Whoever controls
 the machine can [open the database](./private-data.md). An account is therefore useful for somebody who looks after the
-server without being a moderator, and no protection from whoever can run commands on it. Invitations and the rest of the
-role are planned in #39.
+server without being a moderator, and no protection from whoever can run commands on it. The rest of the role is
+planned in #39.
+
+### Inviting a moderator
+
+An operator is the only one who can add a moderator, apart from the first of a server or an organization. They do it at
+`/operator`, under **Invite a moderator**, and send the link to the person. The invited person opens it, and chooses their own password
+and [signing key](./trust-and-keys.md#moderator-signing-key). Nobody else ever knows them. The new moderator sees nobody's record until
+somebody [gives them a role](./trust-and-keys.md#assignment-rules).
+
+| Route | What it does |
+| --- | --- |
+| `POST /api/v1/operator/invitations` | Makes an invitation. `organization_id` is optional, and without it the person joins `org_default`. Returns `id`, `secret`, `expires_at` and `public_address`, the start of the link if `--public-address` is set. 409 while the server has no moderator, because the bootstrap token works only until there is one |
+| `GET /api/v1/operator/invitations` | The open ones: `id`, `created_at` and `expires_at`. No secret, and not which organization |
+| `DELETE /api/v1/operator/invitations/{invitation_id}` | Takes one back. 404 if it is not open |
+| `POST /api/v1/invitations/accept` | For the invited person: `secret`, `email`, `display_name`, `password` and `signing_pk_b64`. Returns the `moderator_id` |
+
+**The link is `https://vigil.example.org/invitation#invitation=<secret>`.** A browser never sends what is after the `#`, so the secret is in no
+server log, proxy or referrer. The page takes it out of the address at once, keeps it only in memory and sends it in the body of one request. The server
+stores only a hash.
+
+The part after the `#` has the form of a query string, `name=value` joined with `&`. The page reads `invitation`, ignores every other name, and never
+sends one. So there is room for a second secret that the server must not get, which #38 needs to hand over a key: it can be `&key=<second secret>`.
+
+**An invitation ends** when it is used, after 7 days, when an operator takes it back, or when the operator who made it is removed with
+`remove-operator`. That is also how a lost password is replaced. Signing out does not end it.
+
+- **A secret that is unknown, used, taken back or expired gets the same 401**, before anything else in the request is looked at. The page then says that the link
+  does not work.
+- **Attempts are limited** to 10 in 5 minutes for each secret, like sign-ins for each email address. A wrong secret cannot be found by guessing.
+- **An address or a key that has an account already gets a 409** that does not say which of the two it was. Only somebody with an open invitation can
+  see it. The invitation stays open.
+- **Accepting is one transaction.** Of two people who use a link at the same moment, one gets an account.
+- **Whoever opens the link first can use it.** The operator should send it in a way that only the person can read. `MODERATOR_REGISTERED` and
+  `MODERATOR_INVITATION_USED` show that it was used.
+
+The log has `MODERATOR_INVITED`, `MODERATOR_INVITATION_TAKEN_BACK` and `MODERATOR_INVITATION_USED` with the ID of the invitation. Every moderator of that
+organization sees them, and nobody in another one. `OPERATOR_REMOVED` has the number of invitations that ended with the account.
+
+**Without an operator account nobody can be invited.** Whoever has the machine makes one with [`create-operator`](#operator-accounts).
 
 ### Turning off a moderator's sign-in
 
@@ -2869,8 +2910,8 @@ A request for a code to an email address is logged as `ALERT_EMAIL_CODE_REQUESTE
 Moderators' sign-ins, sign-outs and check-ins are logged as `MODERATOR_LOGIN`, `MODERATOR_LOGOUT` and
 `MODERATOR_CHECK_IN_CREATED`. The entry for a check-in, also for `USER_CHECK_IN_CREATED`, has its ID, and neither the mood
 nor the note. A
-`MODERATOR_REGISTERED` entry names the moderator whose session was used, or for the first moderator the new account
-itself. Every read of a user's usage or week of time use is logged, and for each kind of record
+`MODERATOR_REGISTERED` entry names the new account itself. In one from before schema version 14 it can be the moderator who created the
+account. Every read of a user's usage or week of time use is logged, and for each kind of record
 [the first view of a day](#who-opened-a-record).
 
 ### Who sees which entries

@@ -49,6 +49,8 @@ pub enum Refusal {
     },
     /// A request for the metrics without the metrics token. Goes to the server log.
     MetricsToken,
+    /// An invitation that does not work. Goes to the server log.
+    Invitation,
 }
 
 impl Refusal {
@@ -59,7 +61,8 @@ impl Refusal {
             Self::BootstrapToken
             | Self::MdmCredentials
             | Self::MdmRequest { .. }
-            | Self::MetricsToken => RECORDED_PER_WINDOW,
+            | Self::MetricsToken
+            | Self::Invitation => RECORDED_PER_WINDOW,
             Self::ReleasedDevice { .. }
             | Self::DnsQueryLimit
             | Self::DeviceRequestLimit { .. }
@@ -175,6 +178,9 @@ fn write_refusal(db: &Database, refusal: &Refusal, now: u64) -> Result<(), DbErr
         Refusal::MetricsToken => {
             tracing::warn!("refused a request for the metrics: missing or invalid metrics token");
         }
+        Refusal::Invitation => {
+            tracing::warn!("refused an invitation that is unknown, used, taken back or expired");
+        }
     }
     Ok(())
 }
@@ -226,6 +232,9 @@ fn write_count(db: &Database, refusal: &Refusal, count: u64, now: u64) -> Result
                 count,
                 "refused further requests for the metrics without a valid metrics token"
             );
+        }
+        Refusal::Invitation => {
+            tracing::warn!(count, "refused further invitations that do not work");
         }
     }
     Ok(())

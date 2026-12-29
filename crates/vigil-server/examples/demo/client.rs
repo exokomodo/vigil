@@ -28,6 +28,9 @@ pub const MODERATOR_PASSWORD: &str = "vigil-demo-password";
 /// The second moderator, who signs releases together with the first. The password is the same.
 pub const COSIGNER_EMAIL: &str = "cosigner@vigil.example";
 
+/// Who runs the server. The password is made with the account, on the server.
+pub const OPERATOR_NAME: &str = "operator";
+
 const HEARTBEAT_PATH: &str = "/api/v1/heartbeat";
 
 const RELEASE_SYNC_PATH: &str = "/api/v1/release/sync";
@@ -157,6 +160,22 @@ impl Api {
             return Err(reason.into());
         }
         decode::<Value>(response).await.map(drop)
+    }
+
+    /// Sign in as the person who runs the server and invite a moderator. Returns the secret of the invitation.
+    pub async fn invite_moderator(&self, operator_password: &str) -> Result<String> {
+        let session: Value = send(
+            self.request(Method::POST, "/api/v1/operator/login")
+                .json(&json!({ "name": OPERATOR_NAME, "password": operator_password })),
+        )
+        .await?;
+        let made: Value = send(
+            self.request(Method::POST, "/api/v1/operator/invitations")
+                .bearer_auth(text(&session, "token")?)
+                .json(&json!({})),
+        )
+        .await?;
+        text(&made, "secret")
     }
 
     pub async fn sign_in_moderator(&self) -> Result<Moderator> {
@@ -343,15 +362,21 @@ impl Moderator {
             .map(drop)
     }
 
-    /// Register a second moderator who may sign releases for the user.
-    pub async fn add_cosigner(&self, user_id: &str) -> Result<Moderator> {
+    /// Accept `invitation`, the secret of one, as a second moderator who may sign releases for the user.
+    pub async fn add_cosigner(&self, user_id: &str, invitation: &str) -> Result<Moderator> {
         let body = json!({
+            "secret": invitation,
             "email": COSIGNER_EMAIL,
             "display_name": "Riley (demo co-signer)",
             "password": MODERATOR_PASSWORD,
             "signing_pk_b64": cosigner_keypair().public_key().to_base64url(),
         });
-        self.post::<Value>("/api/v1/mod/register", &body).await?;
+        send::<Value>(
+            self.api
+                .request(Method::POST, "/api/v1/invitations/accept")
+                .json(&body),
+        )
+        .await?;
         let cosigner = self.api.sign_in(COSIGNER_EMAIL, cosigner_keypair()).await?;
         let body = json!({
             "moderator_id": cosigner.id,

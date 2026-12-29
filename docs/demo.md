@@ -19,7 +19,7 @@ make serve/server   # Terminal 1: new database in the system's temporary directo
 make demo/seed      # Terminal 2
 ```
 
-`make demo/seed` works once per server, because it registers the first moderator. That needs the server's [bootstrap token](./architecture/trust-and-keys.md#first-moderator), so `make serve/server` creates one in `target/bootstrap-token-<port>`, and the seed reads it from there. `make serve/server` uses a new database and new keys each time, so seed again after each restart. Neither of the two fetches [lists of sites](./architecture/server.md#lists-that-the-server-fetches) from their publishers.
+`make demo/seed` works once per server, because it registers the first moderator. That needs the server's [bootstrap token](./architecture/trust-and-keys.md#first-moderator), so `make serve/server` creates one in `target/bootstrap-token-<port>`, and the seed reads it from there. It also makes an [operator account](./architecture/server.md#operator-accounts), whose password is in a file beside the database, because the second moderator needs [an invitation](./architecture/server.md#inviting-a-moderator). `make serve/server` uses a new database and new keys each time, so seed again after each restart. Neither of the two fetches [lists of sites](./architecture/server.md#lists-that-the-server-fetches) from their publishers.
 
 ## What the seed creates
 
@@ -27,6 +27,7 @@ make demo/seed      # Terminal 2
 | --- | --- |
 | Moderator | `moderator@vigil.example` / `vigil-demo-password` |
 | Second release key holder | `cosigner@vigil.example` / `vigil-demo-password` |
+| Operator, at `/operator` | `operator`, with the random password that the seed prints |
 | Protected user, "Sam (demo user)" | The single-use code that the seed prints. It expires after 15 minutes. Create another with **Create Sign-In Code** in the console. |
 
 All can sign out in the console. **Sign Out Everywhere** also ends their sessions on other devices.

@@ -51,6 +51,7 @@ async fn every_kind_of_response_has_the_headers() {
         ("/pause-sign", StatusCode::OK),
         ("/request/req_1", StatusCode::OK),
         ("/operator", StatusCode::OK),
+        ("/invitation", StatusCode::OK),
         ("/assets/app.js", StatusCode::OK),
         ("/assets/styles.css", StatusCode::OK),
         ("/assets/favicon.svg", StatusCode::OK),
@@ -89,6 +90,10 @@ async fn the_console_may_use_this_server_only() {
             include_str!("../../../web/dist/request-page.js"),
         ),
         ("/operator", include_str!("../../../web/dist/operator.js")),
+        (
+            "/invitation",
+            include_str!("../../../web/dist/invitation-page.js"),
+        ),
     ] {
         let (_, headers, page) = get(path).await;
         assert_eq!(
@@ -115,7 +120,7 @@ async fn the_console_may_use_this_server_only() {
 
 // The text on the page comes from the person who asks, and the page holds the moderator's session.
 #[test]
-fn the_pages_for_one_request_and_for_operators_never_read_text_as_html() {
+fn the_pages_outside_the_console_never_read_text_as_html() {
     for script in [
         include_str!("../../../web/dist/request-page.js"),
         include_str!("../../../web/dist/request-details.js"),
@@ -124,6 +129,10 @@ fn the_pages_for_one_request_and_for_operators_never_read_text_as_html() {
         include_str!("../../../web/dist/elements.js"),
         include_str!("../../../web/dist/operator.js"),
         include_str!("../../../web/dist/operator-status.js"),
+        include_str!("../../../web/dist/operator-invitations.js"),
+        include_str!("../../../web/dist/invitation-page.js"),
+        include_str!("../../../web/dist/accept-invitation.js"),
+        include_str!("../../../web/dist/new-account.js"),
     ] {
         for name in [
             "innerHTML",

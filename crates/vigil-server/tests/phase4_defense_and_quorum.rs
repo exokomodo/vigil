@@ -25,6 +25,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::Client;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use uuid::Uuid;
 use vigil_core::{
     AntiBypassConfig, AppsConfig, BlocklistBuilder, BlocklistRef, CLASS_IN, CategoriesConfig,
     CosignedEnvelope, CosignedKind, DeviceKeypair, DnsHeader, DnsMessage, DnsQuestion, DnsRecord,
@@ -812,28 +813,23 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
         .expect("tok1")
         .to_owned();
 
-    let reg2: serde_json::Value = http
-        .post(format!("{base_url}/api/v1/mod/register"))
-        .bearer_auth(&mod1_tok)
-        .json(&serde_json::json!({
-            "email": "cosigner@exokomodo.test",
-            "display_name": "Backup Cosigner",
-            "password": "pw-cosigner-456",
-            "signing_pk_b64": mod2_kp.public_key().to_base64url(),
-        }))
-        .send()
-        .await
-        .expect("reg2")
-        .json()
-        .await
-        .expect("reg2 json");
-    let mod2_id = reg2["moderator"]["id"]
-        .as_str()
-        .expect("mod2 id")
-        .to_owned();
+    let mod2_id = "mod_2".to_owned();
+    let mod2_password = Uuid::new_v4().simple().to_string();
+    state
+        .db
+        .create_moderator(
+            &mod2_id,
+            "cosigner@exokomodo.test",
+            "Backup Cosigner",
+            &mod2_password,
+            &mod2_kp.public_key().to_base64url(),
+            mod2_kp.public_key().key_id(),
+            t0,
+        )
+        .expect("moderator");
     let mod2_tok = http
         .post(format!("{base_url}/api/v1/mod/login"))
-        .json(&serde_json::json!({ "email": "cosigner@exokomodo.test", "password": "pw-cosigner-456" }))
+        .json(&serde_json::json!({ "email": "cosigner@exokomodo.test", "password": mod2_password }))
         .send()
         .await
         .expect("login2")
@@ -844,28 +840,22 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
         .expect("tok2")
         .to_owned();
 
-    let reg3: serde_json::Value = http
-        .post(format!("{base_url}/api/v1/mod/register"))
-        .bearer_auth(&mod1_tok)
-        .json(&serde_json::json!({
-            "email": "outsider@exokomodo.test",
-            "display_name": "Unassigned Mod",
-            "password": "pw-outsider-789",
-            "signing_pk_b64": mod3_kp.public_key().to_base64url(),
-        }))
-        .send()
-        .await
-        .expect("reg3")
-        .json()
-        .await
-        .expect("reg3 json");
-    let _mod3_id = reg3["moderator"]["id"]
-        .as_str()
-        .expect("mod3 id")
-        .to_owned();
+    let mod3_password = Uuid::new_v4().simple().to_string();
+    state
+        .db
+        .create_moderator(
+            "mod_3",
+            "outsider@exokomodo.test",
+            "Unassigned Mod",
+            &mod3_password,
+            &mod3_kp.public_key().to_base64url(),
+            mod3_kp.public_key().key_id(),
+            t0,
+        )
+        .expect("moderator");
     let mod3_tok = http
         .post(format!("{base_url}/api/v1/mod/login"))
-        .json(&serde_json::json!({ "email": "outsider@exokomodo.test", "password": "pw-outsider-789" }))
+        .json(&serde_json::json!({ "email": "outsider@exokomodo.test", "password": mod3_password }))
         .send()
         .await
         .expect("login3")

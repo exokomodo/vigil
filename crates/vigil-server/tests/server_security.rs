@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use reqwest::Client;
+use uuid::Uuid;
 use vigil_core::{
     AntiBypassConfig, AppsConfig, CategoriesConfig, DeviceKeypair, DomainsConfig,
     EnforcementConfig, HealthFlags, HeartbeatPayload, KeywordsConfig, LocalAiConfig,
@@ -73,27 +74,26 @@ async fn enforces_device_signatures_monotonic_seq_and_moderator_assignments() {
         .expect("login1 json");
     let mod1_token = login1["token"].as_str().expect("token1").to_owned();
 
-    let reg2 = http
-        .post(format!("{base_url}/api/v1/mod/register"))
-        .bearer_auth(&mod1_token)
-        .json(&serde_json::json!({
-            "email": "backup@exokomodo.test",
-            "display_name": "Backup Mod",
-            "password": "password-two-456",
-            "signing_pk_b64": mod2_kp.public_key().to_base64url(),
-        }))
-        .send()
-        .await
-        .expect("reg2");
-    assert_eq!(reg2.status(), StatusCode::CREATED);
-    let reg2_json: serde_json::Value = reg2.json().await.expect("reg2 json");
-    let mod2_id = reg2_json["moderator"]["id"].as_str().expect("mod2 id");
+    let mod2_id = "mod_2";
+    let mod2_password = Uuid::new_v4().simple().to_string();
+    state
+        .db
+        .create_moderator(
+            mod2_id,
+            "backup@exokomodo.test",
+            "Backup Mod",
+            &mod2_password,
+            &mod2_kp.public_key().to_base64url(),
+            mod2_kp.public_key().key_id(),
+            t0,
+        )
+        .expect("moderator");
 
     let login2: serde_json::Value = http
         .post(format!("{base_url}/api/v1/mod/login"))
         .json(&serde_json::json!({
             "email": "backup@exokomodo.test",
-            "password": "password-two-456",
+            "password": mod2_password,
         }))
         .send()
         .await

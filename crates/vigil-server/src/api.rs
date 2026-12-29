@@ -302,6 +302,17 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/request/{id}", get(web::request_page))
         .route("/assets/request-page.js", get(web::request_page_js))
         .route("/operator", get(web::operator_page))
+        .route("/invitation", get(web::invitation_page))
+        .route("/assets/invitation-page.js", get(web::invitation_page_js))
+        .route(
+            "/assets/accept-invitation.js",
+            get(web::accept_invitation_js),
+        )
+        .route("/assets/new-account.js", get(web::new_account_js))
+        .route(
+            "/assets/operator-invitations.js",
+            get(web::operator_invitations_js),
+        )
         .route("/assets/operator.js", get(web::operator_js))
         .route(
             "/assets/operator-moderators.js",
@@ -484,6 +495,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::backups::routes())
         .merge(crate::operators::routes())
         .merge(crate::moderator_accounts::routes())
+        .merge(crate::moderator_invitations::routes())
         .merge(crate::organizations::routes())
         .merge(crate::record_copy::routes())
         .merge(release::routes())
@@ -572,6 +584,8 @@ struct RegisterModeratorResp {
     moderator: ModeratorRecord,
 }
 
+/// Register the first moderator of the server or of an organization (`POST /api/v1/mod/register`), with the token for it.
+/// Everybody else needs an [invitation](crate::moderator_invitations), so that nobody knows the password of another.
 async fn mod_register(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -580,14 +594,15 @@ async fn mod_register(
     let is_first = state.db.count_moderators()? == 0;
     // A token that is not valid gets the answer that a request without one gets.
     let setup_token = organization_setup_token(&state, &headers)?;
-    let registered_by = if is_first {
+    if is_first {
         authenticate_bootstrap(&state, &headers)?;
-        None
-    } else if setup_token.is_some() {
-        None
-    } else {
-        Some(authenticate_moderator(&state, &headers)?)
-    };
+    } else if setup_token.is_none() {
+        authenticate_moderator(&state, &headers)?;
+        return Err(ApiError::Forbidden(
+            "a moderator cannot create an account for somebody else; whoever runs this server can invite them"
+                .to_owned(),
+        ));
+    }
 
     check_new_password(&req.password, &req.email)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -597,9 +612,8 @@ async fn mod_register(
     let mod_id = format!("mod_{}", Uuid::new_v4().simple());
 
     let public_key = pubkey.to_base64url();
-    // Whoever is registered by a moderator joins that moderator's organization.
-    let moderator = match (&registered_by, setup_token) {
-        (None, Some(token)) => state.db.create_moderator_with_setup_token(
+    let moderator = match setup_token {
+        Some(token) => state.db.create_moderator_with_setup_token(
             token,
             &mod_id,
             &req.email,
@@ -609,17 +623,7 @@ async fn mod_register(
             pubkey.key_id(),
             now,
         ),
-        (None, None) => state.db.create_first_moderator(
-            &mod_id,
-            &req.email,
-            &req.display_name,
-            &req.password,
-            &public_key,
-            pubkey.key_id(),
-            now,
-        ),
-        (Some(caller), _) => state.db.create_moderator_in(
-            &caller.organization_id,
+        None => state.db.create_first_moderator(
             &mod_id,
             &req.email,
             &req.display_name,
@@ -632,7 +636,7 @@ async fn mod_register(
 
     state.db.append_audit_log(
         "moderator",
-        registered_by.as_ref().map_or(&mod_id, |caller| &caller.id),
+        &mod_id,
         "MODERATOR_REGISTERED",
         Some(&mod_id),
         &serde_json::json!({ "key_id": moderator.signing_key_id }),

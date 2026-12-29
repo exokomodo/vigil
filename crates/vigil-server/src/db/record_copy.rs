@@ -816,6 +816,7 @@ pub const LEFT_OUT: &[LeftOut] = &[
             "list_source_failures.*",
             "list_sources.*",
             "list_texts.*",
+            "moderator_invitations.*",
             "operator_sessions.*",
             "operators.*",
             "organization_setup_tokens.*",

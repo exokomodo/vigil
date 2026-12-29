@@ -44,6 +44,24 @@
         <div id="moderator-accounts"></div>
       </section>
       <section class="card">
+        <h2>Invite a moderator</h2>
+        <p class="muted">The link lets one person create an account. They choose their own password and signing key, which you never see. They can help nobody until somebody who helps a person gives them a role.</p>
+        <form id="invite-form" method="post" class="form-stack">
+          <details class="details-box">
+            <summary>For an organization that you added</summary>
+            <label>ID of the organization <input id="invite-organization" name="organization_id" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="org_..." /></label>
+            <p class="muted field-note">Its moderators see the ID in the console, below the name. Leave this empty if the server is not shared.</p>
+          </details>
+          <button type="submit" class="btn">Make an Invitation</button>
+        </form>
+        <div id="invited" hidden>
+          <p>Send this link to the person in a message that nobody else can read. Whoever opens it first can use it. It works once, until <span id="invited-until"></span>, and is not shown again.</p>
+          <div class="held-secret"><code id="invited-link"></code></div>
+        </div>
+        <h3>Open invitations</h3>
+        <div id="invitations"></div>
+      </section>
+      <section class="card">
         <h2>Add an organization</h2>
         <p class="muted">Only for a server that is shared by groups who must not see each other, such as two churches. Each has its own moderators, people and devices. This page never shows which organizations there are.</p>
         <form id="organization-form" method="post" class="form-stack">
@@ -53,6 +71,7 @@
         <div id="organization-created" hidden>
           <p>Give this setup token to the first moderator of the organization. They choose <strong>Create your account with a setup token</strong> in the console. It works once, until <span id="organization-expires"></span>, and is not shown again.</p>
           <div class="held-secret"><code id="organization-token"></code></div>
+          <p>Its ID is <code id="organization-id"></code>. You need it to invite more moderators to it. They see it in the console too.</p>
           <p class="muted"><a href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#add-another-organization">How the moderator registers with it</a></p>
         </div>
       </section>

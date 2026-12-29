@@ -20,7 +20,10 @@ use vigil_core::{
     sign_device_request, sign_grant, sign_policy,
 };
 use vigil_server::clock::{ManualServerClock, ServerClock};
-use vigil_server::db::{AccessRequestRecord, Database, NewDevice, NewHeartbeat, UnlockGrantRecord};
+use vigil_server::db::{
+    AccessRequestRecord, DEFAULT_ORGANIZATION, Database, ModeratorInvitation, NewDevice,
+    NewHeartbeat, UnlockGrantRecord,
+};
 use vigil_server::deadman::sweep_deadman_switch;
 use vigil_server::destination::{DestinationPolicy, HostResolver};
 use vigil_server::grant_limits::{MAX_START_DELAY_SECS, MAX_TRAVEL_WINDOW_SECS};
@@ -614,13 +617,28 @@ async fn what_a_moderator_types_stays_out_of_the_audit_log() {
     let h = harness();
     let typed = random();
     let email = format!("{typed}@example.test");
-    let register = json!({
+    let secret = random();
+    h.state
+        .db
+        .in_transaction(|tx| {
+            tx.insert_operator("opr_robin", "robin", &random(), T0)?;
+            let invitation = ModeratorInvitation {
+                id: "inv_1".to_owned(),
+                organization_id: DEFAULT_ORGANIZATION.to_owned(),
+                created_at: T0,
+                expires_at: T0 + DAY,
+            };
+            tx.insert_moderator_invitation(&invitation, &secret, "opr_robin")
+        })
+        .expect("invitation");
+    let accept = json!({
+        "secret": secret,
         "email": email,
         "display_name": typed,
         "password": random(),
         "signing_pk_b64": ModeratorKeypair::generate().public_key().to_base64url(),
     });
-    let (status, _) = h.post(PRIMARY, "mod/register", &register).await;
+    let (status, _) = h.post(PRIMARY, "invitations/accept", &accept).await;
     assert_eq!(status, StatusCode::CREATED);
 
     let domain = GrantScope::AllowDomain(format!("{typed}.example.test"));
@@ -664,7 +682,7 @@ async fn what_a_moderator_types_stays_out_of_the_audit_log() {
         json!({ "device_id": SAM_LAPTOP, "scope": "allow_domain" })
     );
     assert!(details("GRANT_PINNED_KEY_UNKNOWN")["moderator_key_id"].is_string());
-    assert_eq!(entries.len(), 6);
+    assert_eq!(entries.len(), 7);
     for entry in &entries {
         let clean = !entry.details_json.contains(&typed)
             && entry.target_id.as_ref().is_none_or(|t| !t.contains(&typed));

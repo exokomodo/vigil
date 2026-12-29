@@ -1,7 +1,6 @@
-// Registers other moderators, shows who is there for a person, and gives them a role.
+// Shows who is there for a person, and gives them a role.
 
 import { reportFailure } from "./failure-messages.js";
-import { looksLikeVigilKey } from "./key-text.js";
 import type { KnownUser } from "./publish-rules.js";
 import { canModeratorAct, escapeHtml, namedHtml, roleBadgeHtml, roleLabel } from "./readable.js";
 
@@ -19,54 +18,7 @@ export interface AssignedModerator {
   role: string;
 }
 
-export interface NewModerator {
-  name: string;
-  email: string;
-  publicKey: string;
-  password: string;
-}
-
-// MIN_PASSWORD_CHARS in crates/vigil-server/src/login.rs.
-export const SHORTEST_PASSWORD = 15;
-
-const SIGNING_KEY =
-  "That is a signing key, which nobody else may have. It was not sent. Ask for the public key instead, and if somebody sent you their signing key, they have to create a new one.";
-const NOT_A_PUBLIC_KEY =
-  "The public key has 43 letters, digits, hyphens or underscores. The other person finds it on the last step of creating their key.";
-const BAD_PASSWORD = `The password needs at least ${SHORTEST_PASSWORD} characters, and it cannot be the email address.`;
 const NO_ID = "Choose a person, and enter the ID of the moderator. It starts with mod_.";
-
-/** Registers an account, and returns its ID. It gives access to nobody's record. */
-export async function registerModerator(
-  { name, email, publicKey, password }: NewModerator,
-  page: ModeratorsConsole
-): Promise<string | null> {
-  const displayName = name.trim();
-  const address = email.trim();
-  const key = publicKey.trim();
-  let problem: string | null = null;
-  if (looksLikeVigilKey(key) || looksLikeVigilKey(password)) problem = SIGNING_KEY;
-  else if (displayName === "") problem = "Enter the name of the new moderator.";
-  else if (!/^[A-Za-z0-9_-]{43}$/.test(key)) problem = NOT_A_PUBLIC_KEY;
-  else if ([...password].length < SHORTEST_PASSWORD || password.trim().toLowerCase() === address.toLowerCase()) {
-    problem = BAD_PASSWORD;
-  }
-  if (problem !== null) {
-    page.setStatus(problem, true);
-    return null;
-  }
-  try {
-    const { moderator } = await page.request<{ moderator: { id: string } }>("/api/v1/mod/register", {
-      method: "POST",
-      body: JSON.stringify({ email: address, display_name: displayName, password, signing_pk_b64: key }),
-    });
-    page.setStatus(`Registered ${displayName}. They can sign in, and see nobody yet. Now give them a role`);
-    return moderator.id;
-  } catch (err) {
-    page.setStatus(reportFailure("register_moderator", err), true);
-    return null;
-  }
-}
 
 /** Gives a moderator a role for a person. Asks first if they have another one, because that takes something away. */
 export async function giveRole(
@@ -121,12 +73,6 @@ function find<T extends HTMLElement>(id: string): T {
 }
 
 export function setupModerators(page: ModeratorsConsole) {
-  const registerForm = find<HTMLFormElement>("moderator-form");
-  const name = find<HTMLInputElement>("moderator-name");
-  const email = find<HTMLInputElement>("moderator-email");
-  const publicKey = find<HTMLInputElement>("moderator-key");
-  const password = find<HTMLInputElement>("moderator-password");
-  const registerButton = find<HTMLButtonElement>("moderator-submit-btn");
   const roleForm = find<HTMLFormElement>("role-form");
   const person = find<HTMLSelectElement>("role-person");
   const moderator = find<HTMLInputElement>("role-moderator");
@@ -143,7 +89,6 @@ export function setupModerators(page: ModeratorsConsole) {
   function clear(): void {
     session++;
     moderatorId = null;
-    registerForm.reset();
     roleForm.reset();
   }
 
@@ -179,7 +124,6 @@ export function setupModerators(page: ModeratorsConsole) {
     if (moderatorId !== null && moderatorId !== signedInId) clear();
     moderatorId = signedInId;
     users = known;
-    registerButton.disabled = false;
     const previous = person.value;
     const options = users.map(({ id, display_name }) => new Option(display_name, id));
     person.replaceChildren(...(options.length > 0 ? options : [new Option("Add a person first", "")]));
@@ -190,7 +134,6 @@ export function setupModerators(page: ModeratorsConsole) {
   function showUnavailable(): void {
     latestLoad++;
     users = [];
-    registerButton.disabled = true;
     person.replaceChildren(new Option("Not loaded", ""));
     say("Not loaded, so it is not known who is there for this person.");
   }
@@ -209,23 +152,6 @@ export function setupModerators(page: ModeratorsConsole) {
     };
   }
 
-  async function submitRegister(): Promise<void> {
-    const startedIn = session;
-    registerButton.disabled = true;
-    const id = await registerModerator(
-      { name: name.value, email: email.value, publicKey: publicKey.value, password: password.value },
-      thisSession()
-    );
-    if (startedIn !== session) return;
-    registerButton.disabled = false;
-    if (looksLikeVigilKey(publicKey.value)) publicKey.value = "";
-    if (looksLikeVigilKey(password.value)) password.value = "";
-    if (id === null) return;
-    registerForm.reset();
-    moderator.value = id;
-    moderator.focus();
-  }
-
   async function submitRole(): Promise<void> {
     const startedIn = session;
     roleButton.disabled = true;
@@ -237,5 +163,5 @@ export function setupModerators(page: ModeratorsConsole) {
   }
 
   person.addEventListener("change", () => void load());
-  return { registerForm, roleForm, show, showUnavailable, clear, submitRegister, submitRole };
+  return { roleForm, show, showUnavailable, clear, submitRole };
 }

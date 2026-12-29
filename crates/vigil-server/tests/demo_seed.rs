@@ -15,13 +15,15 @@ use vigil_core::OfflineAction;
 use vigil_server::bootstrap::BootstrapToken;
 use vigil_server::db::Database;
 use vigil_server::deadman::spawn_deadman_scheduler;
+use vigil_server::operators::create_operator;
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
 
-use crate::client::{Api, MODERATOR_EMAIL, MODERATOR_PASSWORD};
+use crate::client::{Api, MODERATOR_EMAIL, MODERATOR_PASSWORD, OPERATOR_NAME, unix_now};
 
 struct Server {
     base_url: String,
     bootstrap_token: String,
+    operator_password: String,
     http: Client,
     tasks: [tokio::task::JoinHandle<()>; 2],
 }
@@ -37,6 +39,10 @@ impl Drop for Server {
 impl Server {
     async fn start() -> Self {
         let db = Database::open_in_memory(generate_master_key()).expect("db");
+        let dir = tempfile::tempdir().expect("directory");
+        let file = dir.path().join("password");
+        create_operator(&db, OPERATOR_NAME, &file, unix_now()).expect("operator");
+        let operator_password = std::fs::read_to_string(&file).expect("password");
         let (token, bootstrap_token) = BootstrapToken::generate();
         let state = Arc::new(AppState::new(db).with_bootstrap_token(token));
         let (addr, server) =
@@ -47,6 +53,7 @@ impl Server {
         Self {
             base_url: format!("http://{addr}"),
             bootstrap_token,
+            operator_password: operator_password.trim().to_owned(),
             http: Client::new(),
             tasks: [server, scheduler],
         }
@@ -177,7 +184,7 @@ fn check_event_kinds(events: &Value) {
 async fn seeded_server_shows_every_state_in_the_console() {
     let server = Server::start().await;
     let api = Api::new(&server.base_url).expect("api");
-    let seeded = seed::seed(&api, &server.bootstrap_token)
+    let seeded = seed::seed(&api, &server.bootstrap_token, &server.operator_password)
         .await
         .expect("seed");
     assert!(seeded.to_string().contains(&server.base_url));
@@ -265,7 +272,7 @@ async fn seeded_server_shows_every_state_in_the_console() {
         BTreeSet::from(["moderator", "user"])
     );
 
-    let again = seed::seed(&api, &server.bootstrap_token)
+    let again = seed::seed(&api, &server.bootstrap_token, &server.operator_password)
         .await
         .err()
         .expect("second seed fails");

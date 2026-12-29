@@ -512,6 +512,7 @@ const askAppTime = setupAskAppTime(askConsole);
 const organization = setupOrganization({
   box: byId<HTMLDivElement>("mod-organization"),
   text: byId<HTMLParagraphElement>("mod-organization-text"),
+  note: byId<HTMLParagraphElement>("mod-organization-note"),
   change: byId<HTMLDetailsElement>("mod-organization-change"),
   input: byId<HTMLInputElement>("organization-name"),
   request: (init) => apiFetch<Organization>("/api/v1/mod/organization", init),
@@ -1941,7 +1942,6 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(addDevice.personForm, addDevice.submitPerson);
   onSubmit(addDevice.deviceForm, addDevice.submitDevice);
   onSubmit(firstAccount.form, firstAccount.submit);
-  onSubmit(moderators.registerForm, moderators.submitRegister);
   onSubmit(moderators.roleForm, moderators.submitRole);
   onSubmit(alertChannels.form, alertChannels.submit);
   onSubmit(alertChannels.emailForm, alertChannels.submitEmail);

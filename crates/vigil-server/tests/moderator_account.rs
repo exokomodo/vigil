@@ -1,4 +1,4 @@
-//! Which passwords a new moderator may choose, and how the session cookie is protected.
+//! Which passwords a first moderator may choose, and how the session cookie is protected.
 
 use std::sync::Arc;
 
@@ -71,19 +71,15 @@ impl Harness {
         self.app.clone().oneshot(request).await.expect("response")
     }
 
-    /// Register with the bootstrap token, or with `session` once a moderator exists.
-    async fn register(&self, session: Option<&str>, email: &str, password: &str) -> StatusCode {
+    /// Register with the bootstrap token.
+    async fn register(&self, email: &str, password: &str) -> StatusCode {
         let body = json!({
             "email": email,
             "display_name": "Ally",
             "password": password,
             "signing_pk_b64": ModeratorKeypair::generate().public_key().to_base64url(),
         });
-        let request = post("/api/v1/mod/register");
-        let request = match session {
-            Some(session) => request.header(header::AUTHORIZATION, format!("Bearer {session}")),
-            None => request.header(BOOTSTRAP_TOKEN_HEADER, &self.bootstrap),
-        };
+        let request = post("/api/v1/mod/register").header(BOOTSTRAP_TOKEN_HEADER, &self.bootstrap);
         let request = request.body(Body::from(body.to_string())).expect("request");
         self.send(request).await.status()
     }
@@ -97,19 +93,12 @@ impl Harness {
     /// Register a moderator and return the `Set-Cookie` header of their sign-in.
     async fn session_cookie(&self) -> String {
         let password = random();
-        let status = self.register(None, ALLY, &password).await;
+        let status = self.register(ALLY, &password).await;
         assert_eq!(status, StatusCode::CREATED);
         let response = self.sign_in(ALLY, &password).await;
         assert_eq!(response.status(), StatusCode::OK);
         let cookie = response.headers()[header::SET_COOKIE].to_str();
         cookie.expect("cookie").to_owned()
-    }
-
-    async fn session_token(&self, password: &str) -> String {
-        let response = self.sign_in(ALLY, password).await;
-        let cookie = response.headers()[header::SET_COOKIE].to_str();
-        let (_, token) = pair(cookie.expect("cookie")).split_once('=').expect("pair");
-        token.to_owned()
     }
 
     fn moderators(&self) -> u64 {
@@ -123,36 +112,26 @@ fn pair(cookie: &str) -> &str {
 }
 
 #[tokio::test]
-async fn a_short_password_is_refused_for_the_first_and_for_later_moderators() {
+async fn a_short_password_is_refused() {
     let h = harness();
     for chars in [0, 1, MIN_PASSWORD_CHARS - 1] {
-        let status = h.register(None, ALLY, &password_of(chars)).await;
+        let status = h.register(ALLY, &password_of(chars)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{chars} characters");
     }
     assert_eq!(h.moderators(), 0);
 
-    let password = password_of(MIN_PASSWORD_CHARS);
-    let status = h.register(None, ALLY, &password).await;
+    let status = h.register(ALLY, &password_of(MIN_PASSWORD_CHARS)).await;
     assert_eq!(status, StatusCode::CREATED);
-    let session = h.session_token(&password).await;
-    let short = password_of(MIN_PASSWORD_CHARS - 1);
-    for (password, expected) in [
-        (short, StatusCode::BAD_REQUEST),
-        (random(), StatusCode::CREATED),
-    ] {
-        let status = h.register(Some(&session), &random(), &password).await;
-        assert_eq!(status, expected);
-    }
-    assert_eq!(h.moderators(), 2);
+    assert_eq!(h.moderators(), 1);
 }
 
 #[tokio::test]
 async fn length_is_counted_in_characters_and_not_bytes() {
     let h = harness();
     let wide = |chars| password_of(chars).replace(|_: char| true, "\u{e9}");
-    let status = h.register(None, ALLY, &wide(MIN_PASSWORD_CHARS - 1)).await;
+    let status = h.register(ALLY, &wide(MIN_PASSWORD_CHARS - 1)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let status = h.register(None, ALLY, &wide(MIN_PASSWORD_CHARS)).await;
+    let status = h.register(ALLY, &wide(MIN_PASSWORD_CHARS)).await;
     assert_eq!(status, StatusCode::CREATED);
 }
 
@@ -161,7 +140,7 @@ async fn the_email_address_of_the_account_is_refused_as_its_password() {
     let h = harness();
     let email = format!("{}@example.test", random());
     for same in [email.clone(), email.to_uppercase(), format!(" {email} ")] {
-        let status = h.register(None, &email, &same).await;
+        let status = h.register(&email, &same).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
     assert_eq!(h.moderators(), 0);

@@ -628,19 +628,25 @@ fn an_mdm_command_cannot_put_an_entry_in_the_log_of_another_organization() {
 }
 
 #[tokio::test]
-async fn new_moderators_and_users_join_the_organization_of_whoever_adds_them() {
+async fn new_moderators_join_the_organization_of_their_invitation_and_users_that_of_whoever_adds_them()
+ {
     let h = harness();
+    let operator = h.operator();
     for side in [&h.ours, &h.theirs] {
+        let organization = json!({ "organization_id": side.organization });
+        let (status, invited) = h.post(&operator, INVITATIONS, &organization).await;
+        assert_eq!(status, StatusCode::CREATED, "{invited}");
         let key = ModeratorKeypair::generate().public_key().to_base64url();
         let body = json!({
+            "secret": invited["secret"],
             "email": format!("new@{}.example", side.organization),
             "display_name": "New",
             "password": random(),
             "signing_pk_b64": key,
         });
-        let (status, answer) = h.post(side, "mod/register", &body).await;
+        let (status, answer) = h.post(side, "invitations/accept", &body).await;
         assert_eq!(status, StatusCode::CREATED, "{answer}");
-        let id = answer["moderator"]["id"].as_str().expect("id").to_owned();
+        let id = answer["moderator_id"].as_str().expect("id").to_owned();
         let stored = h.state.db.get_moderator_by_id(&id).expect("db");
         assert_eq!(stored.expect("stored").organization_id, side.organization);
         let body = json!({ "moderator_id": id, "user_id": side.user, "role": "backup" });
@@ -768,6 +774,7 @@ fn audit_entries_carry_the_organization_they_are_about() {
     assert_eq!(found, expected);
 }
 
+const INVITATIONS: &str = "operator/invitations";
 const ORGANIZATIONS: &str = "operator/organizations";
 
 impl Harness {

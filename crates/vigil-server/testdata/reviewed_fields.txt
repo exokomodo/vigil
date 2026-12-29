@@ -319,6 +319,12 @@ column moderator_assignments.created_at INTEGER clear
 column moderator_assignments.moderator_id TEXT clear
 column moderator_assignments.role TEXT clear
 column moderator_assignments.user_id TEXT clear
+column moderator_invitations.created_at INTEGER clear
+column moderator_invitations.expires_at INTEGER clear
+column moderator_invitations.id TEXT clear
+column moderator_invitations.operator_id TEXT clear
+column moderator_invitations.organization_id TEXT clear
+column moderator_invitations.token_hash TEXT clear
 column moderator_recovery_codes.change_id INTEGER clear
 column moderator_recovery_codes.code_hash TEXT clear
 column moderator_recovery_codes.expires_at INTEGER clear
@@ -541,6 +547,12 @@ column weekly_reviews.reminded_at INTEGER clear
 column weekly_reviews.reviewed_at INTEGER clear
 column weekly_reviews.user_id TEXT clear
 column weekly_reviews.week_end_day INTEGER clear
+field AcceptReq.display_name: String
+field AcceptReq.email: String
+field AcceptReq.password: String
+field AcceptReq.secret: String
+field AcceptReq.signing_pk_b64: String
+field AcceptedResp.moderator_id: String
 field AccessRequest.requested_scope: String
 field AccessRequest.user_reason: String
 field AccessRequestRecord.device_id: String
@@ -940,6 +952,10 @@ field Identity.server_pk_b64: String
 field InTheWay.user_ids: Vec<String>
 field InterruptStep::Known.0: InterruptPrompt
 field InterruptStep::Unknown.0: String
+field InviteReq.organization_id: Option<String>
+field InvitedResp.id: String
+field InvitedResp.public_address: Option<String>
+field InvitedResp.secret: String
 field IssueOfflineChallengeRequest.device_id: String
 field IssueOfflineChallengeResponse.challenge: String
 field JournalUpload.body_b64: String
@@ -1169,6 +1185,7 @@ field OfflineCodeResp.device_id: String
 field OfflineCodeResp.response_code: String
 field OfflineOpening.boot: String
 field OfflineTries.0: VecDeque<u64>
+field OpenInvitationItem.id: String
 field OperationalStatus.dns_proxy_addr: Option<SocketAddr>
 field OperationalStatus.service_state: Option<String>
 field OperatorLoginReq.name: String

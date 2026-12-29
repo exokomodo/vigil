@@ -1,4 +1,4 @@
-//! The address at which people reach this server, for links in alerts.
+//! The address at which people reach this server, for links in alerts and invitations.
 
 use std::str::FromStr;
 
@@ -28,6 +28,12 @@ pub struct PublicAddress {
 }
 
 impl PublicAddress {
+    /// The start of every link, without a slash at the end.
+    #[must_use]
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
     /// The page for one access request. The link holds the ID and gives no access.
     #[must_use]
     pub fn request_page(&self, request_id: &str) -> String {

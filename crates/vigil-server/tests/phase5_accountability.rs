@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use reqwest::Client;
+use uuid::Uuid;
 use vigil_core::{
     DeviceKeypair, HealthFlags, HeartbeatPayload, ModeratorKeypair, ProtectionTier, ServerKeypair,
     TelemetryCounters, TelemetrySeverity, sign_device_request, sign_heartbeat,
@@ -14,12 +15,12 @@ use vigil_server::db::Database;
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
 
-async fn login_mod(http: &Client, base_url: &str, email: &str) -> String {
+async fn login_mod(http: &Client, base_url: &str, email: &str, password: &str) -> String {
     let resp = http
         .post(format!("{base_url}/api/v1/mod/login"))
         .json(&serde_json::json!({
             "email": email,
-            "password": "correct horse battery staple!",
+            "password": password,
         }))
         .send()
         .await
@@ -34,7 +35,8 @@ async fn register_and_login(
     base_url: &str,
     email: &str,
     name: &str,
-    (header, credential): (&str, &str),
+    password: &str,
+    bootstrap_token: &str,
 ) -> (String, String) {
     let mod_kp = ModeratorKeypair::generate();
     let reg_req = http
@@ -42,10 +44,10 @@ async fn register_and_login(
         .json(&serde_json::json!({
             "email": email,
             "display_name": name,
-            "password": "correct horse battery staple!",
+            "password": password,
             "signing_pk_b64": mod_kp.public_key().to_base64url(),
         }))
-        .header(header, credential);
+        .header(BOOTSTRAP_TOKEN_HEADER, bootstrap_token);
     let reg = reg_req.send().await.expect("register");
     assert_eq!(reg.status(), StatusCode::CREATED);
     let reg_json: serde_json::Value = reg.json().await.expect("reg json");
@@ -54,7 +56,7 @@ async fn register_and_login(
         .expect("mod id")
         .to_owned();
 
-    let token = login_mod(http, base_url, email).await;
+    let token = login_mod(http, base_url, email, password).await;
     (mod_id, token)
 }
 
@@ -163,22 +165,31 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
     assert!(js_body.contains("/check-ins"));
 
     // 3. Register primary + unassigned moderators and create user.
+    let mod1_password = Uuid::new_v4().simple().to_string();
     let (_mod1_id, mod1_tok) = register_and_login(
         &http,
         &base_url,
         "ally1@example.org",
         "Primary Ally",
-        (BOOTSTRAP_TOKEN_HEADER, &bootstrap_token),
+        &mod1_password,
+        &bootstrap_token,
     )
     .await;
-    let (_mod2_id, mod2_tok) = register_and_login(
-        &http,
-        &base_url,
-        "ally2@example.org",
-        "Unassigned Ally",
-        ("X-Moderator-Token", &mod1_tok),
-    )
-    .await;
+    let mod2_kp = ModeratorKeypair::generate();
+    let mod2_password = Uuid::new_v4().simple().to_string();
+    state
+        .db
+        .create_moderator(
+            "mod_2",
+            "ally2@example.org",
+            "Unassigned Ally",
+            &mod2_password,
+            &mod2_kp.public_key().to_base64url(),
+            mod2_kp.public_key().key_id(),
+            t0,
+        )
+        .expect("moderator");
+    let mod2_tok = login_mod(&http, &base_url, "ally2@example.org", &mod2_password).await;
 
     let user: serde_json::Value = http
         .post(format!("{base_url}/api/v1/mod/users"))
@@ -348,7 +359,7 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
     // 6. Advance 3 days cleanly -> clean_streak_days == 3, Tier 1 triage present, score == 85.
     let t_day3 = clock.advance(3 * 86_400);
     assert_eq!(send_hb(9, t_day3).await, StatusCode::OK);
-    let mod1_tok_day3 = login_mod(&http, &base_url, "ally1@example.org").await;
+    let mod1_tok_day3 = login_mod(&http, &base_url, "ally1@example.org", &mod1_password).await;
     let digest_day3_resp = http
         .get(format!(
             "{base_url}/api/v1/mod/users/{user_id}/digest?days=7"
@@ -390,7 +401,7 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
 
     // 8. Advance 2 more days -> streak recovers to 2.
     clock.advance(2 * 86_400);
-    let mod1_tok_day5 = login_mod(&http, &base_url, "ally1@example.org").await;
+    let mod1_tok_day5 = login_mod(&http, &base_url, "ally1@example.org", &mod1_password).await;
     let summary_resp = http
         .get(format!("{base_url}/api/v1/user/{user_id}/summary"))
         .bearer_auth(&user_tok)

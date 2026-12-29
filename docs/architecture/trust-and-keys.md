@@ -288,7 +288,8 @@ from the checkpoint that is being checked, or from the server at the time of the
 ## First moderator
 
 While the `moderators` table is empty, `POST /api/v1/mod/register` needs a bootstrap token in the
-`X-Bootstrap-Token` header. After that, it needs an existing moderator's session.
+`X-Bootstrap-Token` header. After that, an operator [invites](./server.md#inviting-a-moderator) everybody else. A moderator
+cannot create an account for somebody else, because they would then know its password.
 
 The token comes from one of three places:
 

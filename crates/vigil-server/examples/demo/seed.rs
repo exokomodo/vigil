@@ -11,8 +11,8 @@ use vigil_core::{
 };
 
 use crate::client::{
-    Api, COSIGNER_EMAIL, Device, MODERATOR_EMAIL, MODERATOR_PASSWORD, Moderator, Result, event,
-    key_holders, unix_now,
+    Api, COSIGNER_EMAIL, Device, MODERATOR_EMAIL, MODERATOR_PASSWORD, Moderator, OPERATOR_NAME,
+    Result, event, key_holders, unix_now,
 };
 
 const USER_NAME: &str = "Sam (demo user)";
@@ -28,6 +28,7 @@ pub struct Seeded {
     pub base_url: String,
     pub user_id: String,
     pub login_code: String,
+    pub operator_password: String,
 }
 
 impl fmt::Display for Seeded {
@@ -46,11 +47,16 @@ impl fmt::Display for Seeded {
                   (single use, 15 minutes; create another in the console)
   User ID:        {user}
 
+  Server status:  {url}/operator
+  Name:           {OPERATOR_NAME}
+  Password:       {operator_password}
+
 For a device that sends heartbeats, run this in another terminal:
   make demo/device SERVER_PORT={port}",
             url = self.base_url,
             code = self.login_code,
             user = self.user_id,
+            operator_password = self.operator_password,
             port = self.base_url.rsplit(':').next().unwrap_or_default(),
         )
     }
@@ -79,15 +85,17 @@ async fn shorten_grace(
     moderator.publish_policy(&policy).await
 }
 
-/// Fill a fresh server through its HTTP API.
-pub async fn seed(api: &Api, bootstrap_token: &str) -> Result<Seeded> {
+/// Fill a fresh server through its HTTP API. It has an operator account already, because only the
+/// command line of the server can make one.
+pub async fn seed(api: &Api, bootstrap_token: &str, operator_password: &str) -> Result<Seeded> {
     api.wait_until_ready().await?;
     api.register_moderator(bootstrap_token).await?;
     let moderator = api.sign_in_moderator().await?;
     let user = moderator
         .create_user(USER_NAME, "sam@vigil.example")
         .await?;
-    let cosigner = moderator.add_cosigner(&user.id).await?;
+    let invitation = api.invite_moderator(operator_password).await?;
+    let cosigner = moderator.add_cosigner(&user.id, &invitation).await?;
     cosigner.prove_key().await?;
     moderator
         .publish_policy(&build_starter_policy(
@@ -116,6 +124,7 @@ pub async fn seed(api: &Api, bootstrap_token: &str) -> Result<Seeded> {
         base_url: api.base_url().to_owned(),
         login_code: moderator.create_login_code(&user.id).await?,
         user_id: user.id,
+        operator_password: operator_password.to_owned(),
     })
 }
 

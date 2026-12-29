@@ -5,6 +5,7 @@ const CONSOLE_PAGE: &str = include_str!("../../../web/dist/index.html");
 const KEY_SETUP_PAGE: &str = include_str!("../../../web/dist/key-setup.html");
 const REQUEST_PAGE: &str = include_str!("../../../web/dist/request.html");
 const OPERATOR_PAGE: &str = include_str!("../../../web/dist/operator.html");
+const INVITATION_PAGE: &str = include_str!("../../../web/dist/invitation.html");
 
 fn opening_tags_in<'a>(page: &'a str, element: &str) -> Vec<&'a str> {
     page.split(&format!("<{element} "))
@@ -86,15 +87,6 @@ const INPUTS: &[[&str; 4]] = &[
     ["person-name", "person_name", "text", "off"],
     ["device-name", "device_name", "text", "off"],
     ["device-own-key", "public_key", "text", "off"],
-    ["moderator-name", "moderator_name", "text", "off"],
-    ["moderator-email", "moderator_email", "email", "off"],
-    ["moderator-key", "moderator_public_key", "text", "off"],
-    [
-        "moderator-password",
-        "moderator_password",
-        "password",
-        "new-password",
-    ],
     ["role-moderator", "role_moderator", "text", "off"],
     ["limits-file", "limits_rules", "file", "off"],
     ["limit-id", "limit_id", "text", "off"],
@@ -131,7 +123,7 @@ fn every_input_says_what_it_holds() {
 
 #[test]
 fn every_control_has_an_id_and_a_name() {
-    for page in [CONSOLE_PAGE, REQUEST_PAGE, OPERATOR_PAGE] {
+    for page in [CONSOLE_PAGE, REQUEST_PAGE, OPERATOR_PAGE, INVITATION_PAGE] {
         for element in ["input", "select", "textarea"] {
             for tag in opening_tags_in(page, element) {
                 assert_ne!(attribute(tag, "id"), "", "<{element} {tag}>");
@@ -161,6 +153,13 @@ fn only_a_password_or_a_key_is_marked_as_one() {
         passwords(OPERATOR_PAGE),
         [["operator-password", "current-password"]]
     );
+    assert_eq!(
+        passwords(INVITATION_PAGE),
+        [
+            ["invitation-password", "new-password"],
+            ["invitation-repeated", "new-password"],
+        ]
+    );
     for tag in opening_tags("input") {
         if attribute(tag, "autocomplete") == "one-time-code" {
             assert_eq!(attribute(tag, "type"), "text", "<input {tag}>");
@@ -182,10 +181,7 @@ fn every_form_with_a_password_of_an_account_names_that_account() {
                 .find(|tag| attribute(tag, "autocomplete") == value);
             found.copied()
         };
-        // The password of a moderator who is being registered is not the one of the signed-in account.
-        if form.starts_with("id=\"moderator-form\"")
-            || (with("current-password").is_none() && with("new-password").is_none())
-        {
+        if with("current-password").is_none() && with("new-password").is_none() {
             continue;
         }
         accounts += 1;
@@ -218,10 +214,16 @@ fn sign_in_accepts_passwords_from_before_the_length_rule() {
 #[test]
 fn no_form_can_put_its_values_in_the_url() {
     let forms = opening_tags("form");
-    assert_eq!(forms.len(), 36);
+    assert_eq!(forms.len(), 35);
     let operator_forms = opening_tags_in(OPERATOR_PAGE, "form");
-    assert_eq!(operator_forms.len(), 2);
-    for form in forms.into_iter().chain(operator_forms) {
+    assert_eq!(operator_forms.len(), 3);
+    let invitation_forms = opening_tags_in(INVITATION_PAGE, "form");
+    assert_eq!(invitation_forms.len(), 1);
+    for form in forms
+        .into_iter()
+        .chain(operator_forms)
+        .chain(invitation_forms)
+    {
         assert_eq!(attribute(form, "method"), "post", "<form {form}>");
     }
 }

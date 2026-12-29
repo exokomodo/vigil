@@ -12,8 +12,9 @@ use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
 /// Every link of the console that leads away from this server. A browser opens one only after a click.
-const LINKS_AWAY: [&str; 2] = [
+const LINKS_AWAY: [&str; 3] = [
     "https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#6-practise-a-restore",
+    "https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#add-a-second-moderator",
     "https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#add-another-organization",
 ];
 
@@ -55,7 +56,9 @@ async fn every_file_of_the_console_comes_from_this_server() {
     let (_, _, console) = get("/").await;
     let (_, _, request_page) = get("/request/req_1").await;
     let (_, _, operator_page) = get("/operator").await;
-    let mut paths: Vec<String> = [&console, &request_page, &operator_page]
+    let (_, _, invitation_page) = get("/invitation").await;
+    let pages = [&console, &request_page, &operator_page, &invitation_page];
+    let mut paths: Vec<String> = pages
         .into_iter()
         .flat_map(|page| quoted_after(page, "src=\"").chain(quoted_after(page, "href=\"")))
         .map(str::to_owned)
@@ -87,6 +90,7 @@ async fn every_file_of_the_console_comes_from_this_server() {
     assert!(paths.contains(&"/assets/passcode.js".to_owned()));
     assert!(paths.contains(&"/assets/request-details.js".to_owned()));
     assert!(paths.contains(&"/assets/operator-status.js".to_owned()));
+    assert!(paths.contains(&"/assets/new-account.js".to_owned()));
 }
 
 #[tokio::test]

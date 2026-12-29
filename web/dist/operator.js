@@ -3,6 +3,8 @@
 import { button, textEl } from "./elements.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
+import { invitationLink } from "./accept-invitation.js";
+import { invite, takeBack } from "./operator-invitations.js";
 import { switchSignIn } from "./operator-moderators.js";
 import { statusLines } from "./operator-status.js";
 import { localTime } from "./readable.js";
@@ -26,6 +28,11 @@ const password = byId("operator-password");
 const session = byId("operator-session");
 const fields = byId("operator-fields");
 const moderators = byId("moderator-accounts");
+const invitations = byId("invitations");
+const inviteForm = byId("invite-form");
+const inviteOrganization = byId("invite-organization");
+const invited = byId("invited");
+const invitedLink = byId("invited-link");
 const organizationForm = byId("organization-form");
 const organizationName = byId("organization-name");
 const created = byId("organization-created");
@@ -37,13 +44,19 @@ function forgetSetupToken() {
     created.hidden = true;
     setupToken.textContent = "";
 }
+function forgetLink() {
+    invited.hidden = true;
+    invitedLink.textContent = "";
+}
 function setSession(token) {
     sessionToken = token;
     forgetSetupToken();
+    forgetLink();
     if (token === null) {
         sessionStorage.removeItem(TOKEN_KEY);
         fields.replaceChildren();
         moderators.replaceChildren();
+        invitations.replaceChildren();
     }
     else {
         sessionStorage.setItem(TOKEN_KEY, token);
@@ -111,6 +124,79 @@ async function loadModerators() {
         return false;
     }
 }
+const invitationsPage = {
+    request: (path, init) => serverRequest(path, init ?? {}, sessionToken),
+    confirm: (question) => window.confirm(question),
+    setStatus,
+    reload: loadInvitations,
+    failed: endedSession,
+};
+function showInvitations(open) {
+    if (open.length === 0) {
+        invitations.replaceChildren(textEl("p", "There is no open invitation.", "muted"));
+        return;
+    }
+    invitations.replaceChildren(...open.map((invitation) => {
+        const row = textEl("div", "", "card-row held-row");
+        const when = document.createElement("div");
+        const made = localTime(invitation.created_at);
+        when.append(textEl("strong", `Made ${made}`), textEl("div", `Works until ${localTime(invitation.expires_at)}`, "muted"));
+        const end = button("Take Back", async () => {
+            // The link on the page may be the one that stops working.
+            if (await takeBack(invitation, invitationsPage))
+                forgetLink();
+        });
+        end.setAttribute("aria-label", `Take back the invitation made ${made}`);
+        const actions = textEl("div", "", "actions");
+        actions.append(end);
+        row.append(when, actions);
+        return row;
+    }));
+}
+async function loadInvitations() {
+    const token = sessionToken;
+    try {
+        const answer = await serverRequest("/api/v1/operator/invitations", {}, token);
+        if (sessionToken !== token)
+            return false;
+        showInvitations(answer.invitations);
+        return true;
+    }
+    catch (err) {
+        if (sessionToken !== token)
+            return false;
+        const failure = reportFailure("load_invitations", err);
+        invitations.replaceChildren(textEl("p", "It is unknown which invitations are open, because the list could not be loaded."));
+        endedSession(err);
+        setStatus(failure, true);
+        return false;
+    }
+}
+// The link is shown once. The server has only a hash of its secret.
+async function makeInvitation() {
+    const token = sessionToken;
+    forgetLink();
+    const made = await invite(inviteOrganization.value, {
+        ...invitationsPage,
+        // An answer to the last session says nothing in this one.
+        setStatus: (message, isError) => {
+            if (sessionToken === token)
+                setStatus(message, isError);
+        },
+        failed: (err) => {
+            if (sessionToken === token)
+                endedSession(err);
+        },
+    });
+    if (made === null || sessionToken !== token)
+        return;
+    invitedLink.textContent = invitationLink(made.public_address ?? location.origin, made.secret);
+    byId("invited-until").textContent = localTime(made.expires_at);
+    invited.hidden = false;
+    inviteForm.reset();
+    if (await loadInvitations())
+        setStatus("Made an invitation. Its link is below");
+}
 async function load() {
     const token = sessionToken;
     try {
@@ -118,7 +204,7 @@ async function load() {
         if (sessionToken !== token)
             return;
         show(status);
-        if (await loadModerators())
+        if ((await loadModerators()) && (await loadInvitations()))
             setStatus("This is how the server is doing now");
     }
     catch (err) {
@@ -153,10 +239,11 @@ async function addOrganization() {
     const token = sessionToken;
     forgetSetupToken();
     try {
-        const { setup_token, expires_at } = await serverRequest("/api/v1/operator/organizations", { method: "POST", body: JSON.stringify({ display_name: organizationName.value.trim() }) }, token);
+        const { id, setup_token, expires_at } = await serverRequest("/api/v1/operator/organizations", { method: "POST", body: JSON.stringify({ display_name: organizationName.value.trim() }) }, token);
         if (sessionToken !== token)
             return;
         setupToken.textContent = setup_token;
+        byId("organization-id").textContent = id;
         byId("organization-expires").textContent = localTime(expires_at);
         created.hidden = false;
         organizationForm.reset();
@@ -192,6 +279,16 @@ form.addEventListener("submit", (ev) => {
     signingIn = true;
     void signIn().finally(() => {
         signingIn = false;
+    });
+});
+let inviting = false;
+inviteForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (inviting)
+        return;
+    inviting = true;
+    void makeInvitation().finally(() => {
+        inviting = false;
     });
 });
 let adding = false;

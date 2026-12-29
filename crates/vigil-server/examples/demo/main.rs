@@ -7,7 +7,7 @@ mod client;
 mod seed;
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,9 +15,10 @@ use clap::{Args, Parser, Subcommand};
 use vigil_server::bootstrap::BootstrapToken;
 use vigil_server::db::Database;
 use vigil_server::deadman::spawn_deadman_scheduler;
+use vigil_server::operators::create_operator;
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
 
-use crate::client::{Api, Result};
+use crate::client::{Api, OPERATOR_NAME, Result, unix_now};
 
 #[derive(Debug, Parser)]
 #[command(name = "demo", about = "Try the Vigil server with realistic data")]
@@ -54,6 +55,9 @@ struct SeedArgs {
     /// File holding the token that the server was started with.
     #[arg(long, value_name = "PATH")]
     bootstrap_token_file: PathBuf,
+    /// File holding the password of the operator account named "operator".
+    #[arg(long, value_name = "PATH")]
+    operator_password_file: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -76,19 +80,29 @@ async fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Up { port } => up(port).await,
         Command::Seed(args) => {
-            let path = &args.bootstrap_token_file;
-            let token = std::fs::read_to_string(path)
-                .map_err(|err| format!("cannot read {}: {err}", path.display()))?;
+            let token = read_line(&args.bootstrap_token_file)?;
+            let operator_password = read_line(&args.operator_password_file)?;
             let api = Api::new(&args.target.url)?;
-            println!("{}", seed::seed(&api, token.trim()).await?);
+            println!("{}", seed::seed(&api, &token, &operator_password).await?);
             Ok(())
         }
         Command::Device(args) => run_device(&args).await,
     }
 }
 
+fn read_line(path: &Path) -> Result<String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| format!("cannot read {}: {err}", path.display()))?;
+    Ok(text.trim().to_owned())
+}
+
 async fn up(port: u16) -> Result<()> {
     let db = Database::open_in_memory(generate_master_key())?;
+    let directory = tempfile::tempdir()?;
+    let password_file = directory.path().join("operator-password");
+    create_operator(&db, OPERATOR_NAME, &password_file, unix_now())?;
+    let operator_password = read_line(&password_file)?;
+    drop(directory);
     let (token, token_text) = BootstrapToken::generate();
     let state = Arc::new(AppState::new(db).with_bootstrap_token(token));
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
@@ -99,7 +113,8 @@ async fn up(port: u16) -> Result<()> {
 
     println!("Bootstrap token, used up by the seed: {token_text}");
     println!("Seeding http://{bound}, which takes a few seconds...");
-    let seeded = seed::seed(&Api::new(&format!("http://{bound}"))?, &token_text).await?;
+    let api = Api::new(&format!("http://{bound}"))?;
+    let seeded = seed::seed(&api, &token_text, &operator_password).await?;
     println!("\n{seeded}\nPress Ctrl-C to stop the server; its data goes with it.");
     server.await?;
     Ok(())

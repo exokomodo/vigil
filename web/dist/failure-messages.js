@@ -75,6 +75,28 @@ const WORDINGS = {
             429: "The sign-in was not turned on. It was changed too often in the last hour. Wait, then try again.",
         },
     },
+    load_invitations: {
+        failed: "The open invitations could not be loaded.",
+        byStatus: { 401: "Your session has ended. Sign in again." },
+    },
+    invite_moderator: {
+        failed: "No invitation was made.",
+        secret: true,
+        noAnswer: "The Vigil server did not answer, so there may be an invitation whose link nobody has. Nobody can use that one. Check your internet connection, press Check Again to take it back, then make another.",
+        byStatus: {
+            401: "No invitation was made, because your session has ended. Sign in again.",
+            404: "No invitation was made, because no organization has this ID. Its moderators see the ID in the console.",
+            409: "No invitation was made. The first moderator of this server has to register before that, with the setup token.",
+        },
+    },
+    take_back_invitation: {
+        failed: "The invitation was not taken back.",
+        noAnswer: "The Vigil server did not answer, so it is not known whether the invitation was taken back. Check your internet connection, then press Check Again.",
+        byStatus: {
+            401: "The invitation was not taken back, because your session has ended. Sign in again.",
+            404: "The invitation was not taken back, because it is not open any more. If you did not expect that, press Check Again and see who has an account.",
+        },
+    },
     add_organization: {
         failed: "The organization was not added.",
         secret: true,
@@ -505,14 +527,15 @@ const WORDINGS = {
             409: "Your account was not created. Somebody already has this email address or public key, or used the setup token a moment ago. If you have an account, sign in with it.",
         },
     },
-    register_moderator: {
-        failed: "The moderator was not registered.",
-        view: "mod",
-        unsure: "the moderator was registered. Try again: if the email address is in use, they were",
+    accept_invitation: {
+        failed: "Your account was not created.",
+        noAnswer: "The Vigil server did not answer, so your account may exist already. Check your internet connection, then try to sign in to the console with the new password. If that does not work, open the link again.",
         secret: true,
         byStatus: {
-            400: "The moderator was not registered. Check the public key and the email address, and use a password of at least 15 characters.",
-            409: "The moderator was not registered. Somebody already has this email address or public key. If it is the same person, ask them for their moderator ID and give them a role below.",
+            400: "Your account was not created. Check your name, the public key and the email address, and use a password of at least 15 characters.",
+            401: "This invitation does not work. A link works once and for 7 days, and it can be taken back. If you have created your account already, sign in to the console. Otherwise ask the person who runs the server for a new link.",
+            409: "Your account was not created, because this email address or this public key cannot be used. If you have an account here, sign in with it. Otherwise use another address, or create a new key.",
+            429: "Your account was not created. There were too many attempts with this link. Wait a few minutes, then try again.",
         },
     },
     give_role: {

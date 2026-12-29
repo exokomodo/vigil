@@ -9,7 +9,7 @@ not part of the homepage.
 
 | | Console | Homepage |
 | --- | --- | --- |
-| Source | `web/src/*.ts`, `web/dist/index.html`, `web/dist/request.html`, `web/dist/key-setup.html`, `web/dist/rules-setup.html`, `web/dist/rules-renew.html`, `web/dist/pause-sign.html`, `web/dist/operator.html`, `web/dist/styles.css`, `web/dist/favicon.svg` | `site/index.html`, with its CSS inside |
+| Source | `web/src/*.ts`, `web/dist/index.html`, `web/dist/request.html`, `web/dist/key-setup.html`, `web/dist/rules-setup.html`, `web/dist/rules-renew.html`, `web/dist/pause-sign.html`, `web/dist/operator.html`, `web/dist/invitation.html`, `web/dist/styles.css`, `web/dist/favicon.svg` | `site/index.html`, with its CSS inside |
 | Build step | `make build/web`, then rebuild the server | None |
 | Served by | `vigil-server`, which embeds the files in `web/dist/` | nginx, after a merge to `main` ([how](../docs/site-deployment.md)) |
 | Look at it with | `make demo` | `make serve/site` |
@@ -95,6 +95,13 @@ button, so its failures have wordings of their own in `failure-messages.ts`.
 
 `web/src/operator.ts` is the page at `/operator` for [whoever runs the server](../docs/architecture/server.md#operator-accounts).
 It must not show or fetch a record, or touch the console's session. It loads no module of a console section.
+
+## Invitation page
+
+`web/src/invitation-page.ts` is the page at `/invitation`, for somebody who has no account yet. The secret is after the `#` of the link.
+The page takes it out of the address before anything else, and must not store it, show it, or send it in anything but the body of the one
+request. [`server.md`](../docs/architecture/server.md#inviting-a-moderator) has the format of the link and the room in it for a second secret,
+which must never be sent. It loads no module of a console section.
 
 ## Key setup page
 
