@@ -32,12 +32,24 @@ const answer = (body, { status = 200, type = "text/html; charset=utf-8", ...head
   response.end(body);
 };
 
+const FIELDS_WITH_CODE = ["'", "&quot;", "`", "\\", "${", "&lt;/script>", "\u2028"]
+  .map((end) => `<input type="text" name="${end}); document.body.remove(); (${end}">`)
+  .join("");
+
 /** Stand-ins, each with what the tool has to make of it. */
-const PAGES = {
+const PAGES = new Map(Object.entries({
   adult: ["found", answer(adultHtml())],
   "wrong-letters": ["found", answer(Buffer.concat([Buffer.from(adultHtml()), Buffer.from([0xff, 0xfe, 0xc3, 0x28, 0x80])]))],
   "half-letters": ["found", answer(adultHtml(`<script>document.body.append("\\ud800 ${MARKER}")</script>`))],
-  scripted: ["found", answer(html(`<script>setTimeout(() => (document.body.innerHTML = ${JSON.stringify(adultHtml())}), 500)</script>`))],
+  scripted: [
+    "found",
+    answer(
+      html(`<template>${adultHtml()}</template>
+        <script>setTimeout(() => document.body.append(document.querySelector("template").content), 500)</script>`),
+    ),
+  ],
+  // What a page calls its fields goes to the gate and back into the page, and must not become code there.
+  "code-in-names": ["found", answer(adultHtml(FIELDS_WITH_CODE))],
   dialogs: ["found", answer(adultHtml(`<script>alert("${MARKER}"); confirm("${MARKER}"); console.error("${MARKER}")</script>`))],
   throws: ["found", answer(adultHtml(`<script>window.open("/popup-${MARKER}"); throw new Error("${MARKER}")</script>`))],
   moves: ["found", answer(html(`<script>location.href = "/adult"</script>`))],
@@ -71,14 +83,16 @@ const PAGES = {
   "around-and-around": ["unanswered", answer("", { status: 302, Location: "/around-and-around" })],
   silent: ["unanswered", () => {}],
   busy: ["unanswered", answer(adultHtml("<script>for (;;);</script>"))],
-};
+}));
 const WORKER = answer(`fetch("/worker.png").then((got) => got.blob()).then(() => fetch("/got-it"));`, { type: "text/javascript" });
 /** What pages ask for. A picture that arrives would be a fault. */
-const FILES = {
+const FILES = new Map(Object.entries({
   frame: answer(html('<img src="/in-frame.png"><video src="/in-frame.webm" autoplay></video>')),
   "worker.js": WORKER,
   "service-worker.js": WORKER,
-};
+}));
+/** The stand-in that an address with this name shows. Some are there more than once, with a number. */
+const pageOf = (name) => PAGES.get(name.replace(/-\d+$/, ""));
 
 /** A web server and a folder for one test, so that the tests can run at the same time. */
 async function place(t) {
@@ -88,8 +102,8 @@ async function place(t) {
     const name = request.url.slice(1);
     asked.push(name);
     for (const listener of listeners) listener(name);
-    const [, reply] = PAGES[name.replace(/-\d+$/, "")] ?? [undefined, FILES[name]];
-    if (reply) reply(response);
+    const reply = pageOf(name)?.[1] ?? FILES.get(name);
+    if (typeof reply === "function") reply(response);
     else if (/png$/.test(name)) answer(PICTURE, { type: "image/png" })(response);
     else if (/webm$|ogg$/.test(name)) answer(PICTURE, { type: "video/webm" })(response);
     else answer("", { status: 404 })(response);
@@ -108,8 +122,8 @@ async function place(t) {
   // A service worker needs a page with a certificate, or this exception.
   const secure = new URL(addressOf("pictures")).origin;
   const flags = `${process.env.CI ? "--no-sandbox" : ""} --unsafely-treat-insecure-origin-as-secure=${secure} --host-resolver-rules="MAP * 127.0.0.1:${server.address().port}" --disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable`;
-  fs.writeFileSync(browser, `#!/bin/sh\nexec "${process.env.CHROMIUM || "chromium"}" "$@" ${flags}\n`, { mode: 0o755 });
-  return { asked, folder, browser, listeners };
+  fs.writeFileSync(browser, `#!/bin/sh\nexec "$REAL_CHROMIUM" "$@" ${flags}\n`, { mode: 0o755 });
+  return { asked, folder, browser, listeners, port: server.address().port };
 }
 
 const addressOf = (name) => `http://${name}.${MARKER}-${name}.example/${name}`;
@@ -130,6 +144,7 @@ async function run({ folder, listeners, ...rest }, lines, { browser = rest.brows
       XDG_RUNTIME_DIR: path.join(folder, "run"),
       LIST: file,
       CHROMIUM: browser,
+      REAL_CHROMIUM: process.env.CHROMIUM || "chromium",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -177,7 +192,7 @@ async function countPages(t, names, filler) {
   const { out, err, status } = await run(here, ["# a remark", "", ...list, list[0]]);
   assert.equal(err, "");
   assert.equal(status, 0);
-  const kinds = list.map((address) => PAGES[address.split("/").at(-1).replace(/-\d+$/, "")][0]);
+  const kinds = list.map((address) => pageOf(address.split("/").at(-1))[0]);
   const number = (kind) => kinds.filter((other) => other === kind).length;
   const expected = report({
     sites: list.length,
@@ -198,7 +213,7 @@ const SLOW = ["silent", "busy", "around-and-around"];
 // Each run has a browser, and three at once are enough for a small computer.
 describe("in a browser", { concurrency: 3 }, () => {
   test("every kind of page is counted, and only the numbers come out", async (t) => {
-    const asked = await countPages(t, Object.keys(PAGES).filter((name) => !SLOW.includes(name)));
+    const asked = await countPages(t, [...PAGES.keys()].filter((name) => !SLOW.includes(name)));
     assert.ok(asked.includes("frame"), "the frame was not opened, so this proves nothing about its pictures");
     for (const name of ["script.png", "script.webm", "worker.js", "service-worker.js", "worker.png"]) {
       assert.ok(asked.includes(name), "a script did not run, so this proves nothing about its pictures");
@@ -229,6 +244,14 @@ describe("in a browser", { concurrency: 3 }, () => {
     assert.equal(err, "The browser ended too early. There is no result.\n");
     assert.equal(status, 1);
   });
+});
+
+test("the web server of this test knows only its own pages", async (t) => {
+  const { port } = await place(t);
+  for (const name of ["constructor", "__proto__", "toString", "hasOwnProperty-1", "nothing"]) {
+    assert.equal((await fetch(`http://127.0.0.1:${port}/${name}`)).status, 404);
+  }
+  assert.equal((await fetch(`http://127.0.0.1:${port}/adult-1`)).status, 200);
 });
 
 test("without a browser that works, nothing is opened", async (t) => {

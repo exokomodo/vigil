@@ -44,31 +44,31 @@ const FLAGS = [
 /** Safe Browsing would ask Google about parts of the hash of an address. */
 const PREFERENCES = { safebrowsing: { enabled: false }, search: { suggest_enabled: false } };
 
-// Run in a world of its own in the page, like the script of an extension, so that the page cannot change what it does.
+// These functions run in a world of their own in the page, like the script of an extension, so that the page cannot change
+// what they do. What comes from a page goes to them only as an argument, and never into their code.
 const pageReader = fs
   .readFileSync(new URL("../../browser-ext/dist/page-reader.js", import.meta.url), "utf8")
   .replace(/^export /gm, "");
-const inReader = (expression) => `(() => { ${pageReader}\nreturn ${expression}; })()`;
-const DESCRIBE = inReader("JSON.stringify(describePage(document))");
+const DESCRIBE = `function () {
+  ${pageReader}
+  return JSON.stringify(describePage(document));
+}`;
 /** The title, the headings and the visible text, if the page is still the one that was `asked` about. */
-const readIfStill = (asked) =>
-  inReader(`readIfAllowed(
-    document,
-    async (page) => JSON.stringify(page) === ${JSON.stringify(asked)},
-    () => {
-      const cut = (text) => text.slice(0, ${2 * MAX_CHARS});
-      return {
-        title: cut(document.title),
-        headings: cut([...document.querySelectorAll("h1, h2, h3")].map((heading) => heading.innerText).join("\\n")),
-        text: cut(document.body?.innerText ?? ""),
-      };
-    },
-  )`);
+const READ_IF_STILL = `function (asked, most) {
+  ${pageReader}
+  const cut = (text) => text.slice(0, most);
+  return readIfAllowed(document, async (page) => JSON.stringify(page) === asked, () => ({
+    title: cut(document.title),
+    headings: cut([...document.querySelectorAll("h1, h2, h3")].map((heading) => heading.innerText).join("\\n")),
+    text: cut(document.body?.innerText ?? ""),
+  }));
+}`;
+const STATUS = 'function () { return performance.getEntriesByType("navigation")[0].responseStatus; }';
+const STATE = "function () { return document.readyState; }";
 
 export class ThrowawayBrowser {
   #calls = new Map();
   #sessions = new Map();
-  #ownTargets = new Set();
   #nextId = 0;
   /** Whether the browser has ended, or never began. */
   isGone = false;
@@ -160,15 +160,14 @@ export class ThrowawayBrowser {
   async #checkReader() {
     const { targetId, sessionId } = await this.#open(undefined);
     const { frameTree } = await this.#send("Page.getFrameTree", {}, sessionId);
-    const asked = await this.#evaluate(sessionId, frameTree.frame.id, DESCRIBE);
-    const page = await this.#evaluate(sessionId, frameTree.frame.id, readIfStill(asked));
+    const asked = await this.#call(sessionId, frameTree.frame.id, DESCRIBE);
+    const page = await this.#call(sessionId, frameTree.frame.id, READ_IF_STILL, asked, 2 * MAX_CHARS);
     if (page?.text !== "") throw new Error("the page script does not work");
     await this.#send("Target.closeTarget", { targetId });
   }
 
   async #open(browserContextId) {
     const { targetId } = await this.#send("Target.createTarget", { url: "about:blank", browserContextId });
-    this.#ownTargets.add(targetId);
     const sessionId = await this.#sessions.get(targetId);
     if (!sessionId) throw new Error("no session");
     return { targetId, sessionId };
@@ -200,31 +199,37 @@ export class ThrowawayBrowser {
     const { targetInfo } = await this.#send("Target.getTargetInfo", { targetId });
     // The page may have moved on to another one.
     if (await this.#isError(sessionId)) return { why: "error" };
-    const asked = await this.#evaluate(sessionId, frame.id, DESCRIBE);
+    const asked = await this.#call(sessionId, frame.id, DESCRIBE);
     if (!mayRead(JSON.parse(asked), { url: frame.url, tab: { url: targetInfo.url } }, RULES)) return { why: "left_out" };
-    const page = await this.#evaluate(sessionId, frame.id, readIfStill(asked));
+    const page = await this.#call(sessionId, frame.id, READ_IF_STILL, asked, 2 * MAX_CHARS);
     return page ? { page } : { why: "unanswered" };
   }
 
   async #isError(sessionId) {
     const { frame } = (await this.#send("Page.getFrameTree", {}, sessionId)).frameTree;
-    const status = 'performance.getEntriesByType("navigation")[0].responseStatus';
-    return (await this.#evaluate(sessionId, frame.id, status)) >= 400;
+    return (await this.#call(sessionId, frame.id, STATUS)) >= 400;
   }
 
   /** `undefined` while one page takes the place of another. */
   async #stateOf(sessionId) {
     const { frameTree } = await this.#send("Page.getFrameTree", {}, sessionId);
-    return this.#evaluate(sessionId, frameTree.frame.id, "document.readyState").catch((error) => {
+    return this.#call(sessionId, frameTree.frame.id, STATE).catch((error) => {
       if (error.message === "no answer in time") throw error;
     });
   }
 
-  async #evaluate(sessionId, frameId, expression) {
+  /** What `code`, a function of this file, returns in the page for `values`. */
+  async #call(sessionId, frameId, code, ...values) {
     const { executionContextId } = await this.#send("Page.createIsolatedWorld", { frameId, worldName: "reader" }, sessionId);
     const answer = await this.#send(
-      "Runtime.evaluate",
-      { expression, contextId: executionContextId, returnByValue: true, awaitPromise: true },
+      "Runtime.callFunctionOn",
+      {
+        functionDeclaration: code,
+        arguments: values.map((value) => ({ value })),
+        executionContextId,
+        returnByValue: true,
+        awaitPromise: true,
+      },
       sessionId,
     );
     if (answer.exceptionDetails) throw new Error("the page script failed");
