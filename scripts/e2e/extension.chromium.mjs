@@ -60,7 +60,8 @@ function unlessGone(call) {
 
 /**
  * A browser whose extension has `settings` as its managed settings, if any, and may start `helper`. The extension
- * is loaded from its directory, as somebody does by hand, or a policy installs it from a package.
+ * is loaded from its directory, as somebody does by hand, or a policy installs it from a package. Without a `helper`,
+ * the files for both are there already. Every name leads to `port`, or without one to where the system finds it.
  */
 export class Browser {
   static async start(settings, helper, port, { byPolicy = false } = {}) {
@@ -70,19 +71,21 @@ export class Browser {
       // By default the browser keeps DevTools away from the pages of an extension that a policy installed.
       DeveloperToolsAvailability: 1,
     };
-    await mkdir(POLICIES, { recursive: true });
-    await writeFile(
-      join(POLICIES, "vigil.json"),
-      JSON.stringify({
-        ...(byPolicy && install),
-        ...(settings && { "3rdparty": { extensions: { [extensionId]: settings } } }),
-      }),
-    );
-    await mkdir(NATIVE_HOSTS, { recursive: true });
-    await writeFile(
-      join(NATIVE_HOSTS, `${helper.name}.json`),
-      JSON.stringify({ ...helper, allowed_origins: [`chrome-extension://${extensionId}/`] }),
-    );
+    if (helper) {
+      await mkdir(POLICIES, { recursive: true });
+      await writeFile(
+        join(POLICIES, "vigil.json"),
+        JSON.stringify({
+          ...(byPolicy && install),
+          ...(settings && { "3rdparty": { extensions: { [extensionId]: settings } } }),
+        }),
+      );
+      await mkdir(NATIVE_HOSTS, { recursive: true });
+      await writeFile(
+        join(NATIVE_HOSTS, `${helper.name}.json`),
+        JSON.stringify({ ...helper, allowed_origins: [`chrome-extension://${extensionId}/`] }),
+      );
+    }
     const browser = new Browser();
     browser.extensionId = extensionId;
     browser.profile = await mkdtemp(join(WORK, "profile-"));
@@ -103,7 +106,7 @@ export class Browser {
         "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable",
         "--remote-debugging-port=0",
         `--user-data-dir=${browser.profile}`,
-        `--host-resolver-rules=MAP * 127.0.0.1:${port}`,
+        ...(port ? [`--host-resolver-rules=MAP * 127.0.0.1:${port}`] : []),
         // The browser gets the package in the background.
         ...(byPolicy ? [] : ["--disable-background-networking", `--load-extension=${EXTENSION}`]),
         "about:blank",

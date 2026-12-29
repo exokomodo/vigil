@@ -4,19 +4,14 @@
 #   scripts/e2e/extension.bash <chromium|firefox> <path of the browser> <directory of the extension>
 #
 # Browsers read managed settings only from a fixed directory. A new mount namespace puts a temporary directory
-# there, so the settings of this machine are neither used nor changed.
+# there.
 set -euo pipefail
 
 usage() {
   echo "usage: $0 <chromium|firefox> <path of the browser> <directory of the extension>" >&2
   exit 2
 }
-[[ $# -eq 3 && -f $3/manifest.json ]] || usage
-case $1 in
-  chromium) settings=/etc/chromium ;;
-  firefox) settings=/usr/lib/mozilla ;;
-  *) usage ;;
-esac
+[[ $# -eq 3 && $1 =~ ^(chromium|firefox)$ && -f $3/manifest.json ]] || usage
 
 if [[ -z ${VIGIL_E2E_ISOLATED:-} ]]; then
   for tool in "$2" node setpriv unshare; do
@@ -33,16 +28,10 @@ fi
 
 work=$(mktemp -d)
 trap 'rm -rf "${work}"' EXIT
-mkdir -p "${work}/settings" "${work}/home" "${work}/empty" "${work}/added" "${work}/overlay"
-# A machine without the directory gets one that only this namespace has.
-if [[ ! -d ${settings} ]]; then
-  parent=$(dirname "${settings}")
-  mount -t overlay overlay -o "lowerdir=${parent},upperdir=${work}/added,workdir=${work}/overlay" "${parent}"
-  mkdir "${settings}"
-fi
-mount --bind "${work}/settings" "${settings}"
-# Policies of this machine for Firefox are somewhere else.
-[[ $1 != firefox || ! -d /etc/firefox ]] || mount --bind "${work}/empty" /etc/firefox
+mkdir "${work}/home"
+# shellcheck source=scripts/e2e/extension.settings.bash
+source "$(dirname "${BASH_SOURCE[0]}")/extension.settings.bash"
+use_own_settings "$1"
 
 # Under sudo, the browser runs as the account that called it.
 as_caller=()

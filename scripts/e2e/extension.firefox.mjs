@@ -16,31 +16,36 @@ const { id: EXTENSION_ID } = JSON.parse(await readFile(join(EXTENSION, "manifest
 const EXTENSION_UUID = "5d0a4a1e-3f0c-4d53-9d55-6c1c7e0b1f00";
 const BLOCK_PAGE = `moz-extension://${EXTENSION_UUID}/blocked.html`;
 
-/** A browser whose extension has `settings` as its managed settings, if any, and may start `helper`. */
+async function writeSettings(settings, helper) {
+  await mkdir(join(SETTINGS_DIR, "managed-storage"), { recursive: true });
+  const settingsFile = join(SETTINGS_DIR, "managed-storage", `${EXTENSION_ID}.json`);
+  if (settings) {
+    const manifest = { name: EXTENSION_ID, description: "Test", type: "storage", data: settings };
+    await writeFile(settingsFile, JSON.stringify(manifest));
+  } else {
+    await rm(settingsFile, { force: true });
+  }
+  await mkdir(join(SETTINGS_DIR, "native-messaging-hosts"), { recursive: true });
+  await writeFile(
+    join(SETTINGS_DIR, "native-messaging-hosts", `${helper.name}.json`),
+    JSON.stringify({ ...helper, allowed_extensions: [EXTENSION_ID] }),
+  );
+}
+
+/**
+ * A browser whose extension has `settings` as its managed settings, if any, and may start `helper`. Without a `helper`,
+ * the files for both are there already. Every name leads to `port`, or without one to where the system finds it.
+ */
 export class Browser {
   static async start(settings, helper, port) {
-    await mkdir(join(SETTINGS_DIR, "managed-storage"), { recursive: true });
-    const settingsFile = join(SETTINGS_DIR, "managed-storage", `${EXTENSION_ID}.json`);
-    if (settings) {
-      const manifest = { name: EXTENSION_ID, description: "Test", type: "storage", data: settings };
-      await writeFile(settingsFile, JSON.stringify(manifest));
-    } else {
-      await rm(settingsFile, { force: true });
-    }
-    await mkdir(join(SETTINGS_DIR, "native-messaging-hosts"), { recursive: true });
-    await writeFile(
-      join(SETTINGS_DIR, "native-messaging-hosts", `${helper.name}.json`),
-      JSON.stringify({ ...helper, allowed_extensions: [EXTENSION_ID] }),
-    );
+    if (helper) await writeSettings(settings, helper);
     const browser = new Browser();
     browser.profile = await mkdtemp(join(WORK, "profile-"));
     const prefs = {
       "marionette.port": 0,
       "extensions.webextensions.uuids": JSON.stringify({ [EXTENSION_ID]: EXTENSION_UUID }),
-      // Every page comes from the web server of this test, which has no certificates.
-      "network.proxy.type": 1,
-      "network.proxy.http": "127.0.0.1",
-      "network.proxy.http_port": port,
+      ...(port && { "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": port }),
+      // The web server of the test has no certificates.
       "dom.security.https_first": false,
       // Nobody clicks in this test.
       "dom.disable_open_during_load": false,
@@ -140,7 +145,11 @@ export class Browser {
   async open(url) {
     const { handle } = await this.send("WebDriver:NewWindow", { type: "tab", focus: true });
     await this.send("WebDriver:SwitchToWindow", { handle });
-    await this.send("WebDriver:Navigate", { url });
+    await this.send("WebDriver:Navigate", { url }).catch((error) => {
+      // The daemon can refuse the name before the extension puts the block page there. What the tab shows in the end is
+      // for the check to say.
+      if (!error.message.includes("about:neterror?e=dnsNotFound")) throw error;
+    });
     return new FirefoxPage(this, handle);
   }
 

@@ -24,7 +24,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server. The debug app [in an emulator](#the-android-app-in-an-emulator) with the real server | Release build, lint, a phone, setup from a QR code, gambling apps, grants for an app or for one use, a pause, a release, Android's own events about apps |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
-| Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, the extension running in Chromium and Firefox, and installed by policy in Chromium | The extension installed by policy in Firefox, or running in another browser |
+| Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, the extension running in Chromium and Firefox, also with the real daemon and server on Linux, and installed by policy in Chromium | The extension installed by policy in Firefox, or running in another browser |
 
 - `make test/deb` boots a small system with systemd and no network. It checks that the daemon runs under the
   packaged unit, that Polkit refuses to let an ordinary user stop, disable or mask it, that systemd replaces a
@@ -48,7 +48,22 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
   settings: page loads, addresses changed with `history.pushState`, embedded frames, searches in
   addresses and forms, exceptions from a stand-in for the daemon, and the first page after the background script has stopped. It also runs the
   extension without managed settings. In Chromium, a policy installs a package of it too, to check the first page after the
-  browser starts, and settings of which none has the right type. It does not cover the extension together with the real daemon.
+  browser starts, and settings of which none has the right type.
+- `make test/e2e/browser-daemon` runs `browser-ext/` in a headless Chromium and a headless Firefox with the real
+  `vigil-browser-helper`, `vigil-daemon`, `vigil-server` and `vigilctl`, in namespaces of their own. The daemon answers every
+  lookup of the browser, and `print-extension-setup` writes the browser's settings. Under a signed policy that
+  [blocks unlisted sites](#unlisted-sites-in-the-browser) it shows this:
+  - A listed site opens. An unlisted one and a denied one do not, and each has its own reason.
+  - The extension follows a rule that only the signed policy has, and not if its settings name another key.
+  - A press on ["Ask for this site"](#asking-the-ally-for-a-site) reaches the server once, also if the server was away. The
+    site opens after an ally approved it with `vigilctl`, and another one does not. There is no button for a denied site,
+    or for an account that was not named.
+  - While the daemon is stopped, listed sites are blocked too, and they open again when it is back.
+  - A blocked search is reported without the words and the site. The daemon writes neither a site, a search nor a reason in
+    its log, at any level.
+
+  It loads the extension by hand, not by policy, and leaves out the learning week, steps such as sign-in, hidden pictures and
+  a missing list.
 - The network extension and Screen Time code needs entitlements and, for some of it, a supervised device, so a
   CI runner cannot exercise it.
 

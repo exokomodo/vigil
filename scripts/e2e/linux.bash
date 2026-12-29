@@ -13,66 +13,11 @@ set -euo pipefail
   exit 2
 }
 
-if [[ -z ${VIGIL_E2E_ISOLATED:-} ]]; then
-  for tool in curl jq ip nft node setpriv unshare nsenter; do
-    command -v "${tool}" >/dev/null || {
-      echo "This test needs ${tool}." >&2
-      exit 1
-    }
-  done
-  user_namespace=()
-  ((EUID == 0)) || user_namespace=(--user --map-root-user --map-auto)
-  VIGIL_E2E_ISOLATED=1 exec unshare "${user_namespace[@]}" --net --mount --pid --fork --kill-child --mount-proc \
-    "${BASH_SOURCE[0]}" "$1"
-fi
-
-# It is about noon here at any time of the day. Opened apps and used time are counted anew at midnight, which must not
-# come in the middle of a test.
-TZ="UTC$(($(date -u +%-H) - 12))"
-export TZ
-
-# --- Helpers ---
-
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-work=$(mktemp -d)
-finish() {
-  local status=$?
-  if ((status != 0)); then
-    echo "FAILED. The last lines of each log:" >&2
-    tail -n 25 "${work}"/*.log >&2 || true
-  fi
-  rm -rf "${work}"
-}
-trap finish EXIT
-
-step() { printf '\n== %s\n' "$1"; }
-ok() { printf '   ok: %s\n' "$1"; }
-fail() {
-  printf '   NOT OK: %s\n' "$1" >&2
-  exit 1
-}
-
-# Try a command every half second until it succeeds.
-wait_for() {
-  local what=$1 seconds=$2 deadline
-  shift 2
-  deadline=$((SECONDS + seconds))
-  until "$@" >/dev/null 2>&1; do
-    ((SECONDS < deadline)) || fail "${what} (waited ${seconds} s)"
-    sleep 0.5
-  done
-  ok "${what}"
-}
-
-server=http://127.0.0.1:8080
-api() { curl -fsS --max-time 10 -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' "${server}/api/v1/$1" "${@:2}"; }
-
-# Look a name up as an ordinary user, who is neither root nor the daemon's account.
-lookup() { setpriv --reuid 65534 --regid 65534 --clear-groups node "${work}/dns.mjs" lookup "$@"; }
-upstream=192.0.2.53
-proxy=127.0.0.1:53
-answer=198.51.100.7
-resolves() { [[ $(lookup "$1" "$2" "${3:-udp}") == "${answer}" ]]; }
+# shellcheck source=scripts/e2e/vigil.bash
+source "${scripts}/vigil.bash"
+isolate "${BASH_SOURCE[0]}" "$1"
+make_work_directory
 
 # Ask the outside resolver directly, and check that the question never arrived there.
 direct_dns_is_blocked() {
@@ -83,66 +28,15 @@ direct_dns_is_blocked() {
   ! grep -qF "${name}" "${work}/queries.log"
 }
 
-# --- Two networks: this machine, and the outside with a resolver ---
-
 step "Set up the networks and the service account"
-mkdir "${work}/bin"
-cp "$1"/{vigil-server,vigilctl,vigil-daemon} "${work}/bin/"
-cp "${scripts}"/{dns,session}.mjs "${work}/"
-chmod 755 "${work}" "${work}/bin"
-PATH="${work}/bin:${PATH}"
-
-{ grep -v '^_vigil:' /etc/passwd; echo '_vigil:x:900:900::/nonexistent:/usr/sbin/nologin'; } >"${work}/passwd"
-{ grep -v '^_vigil:' /etc/group; echo '_vigil:x:900:'; } >"${work}/group"
-chmod 644 "${work}/passwd" "${work}/group"
-mount --bind "${work}/passwd" /etc/passwd
-mount --bind "${work}/group" /etc/group
-
-# As on a computer that had Vigil before: lookups go to the daemon's proxy, whether it runs yet or not.
-printf 'nameserver 127.0.0.1\noptions edns0\n' >"${work}/resolv.conf"
-echo 'hosts: files dns' >"${work}/nsswitch.conf"
-chmod 644 "${work}/resolv.conf" "${work}/nsswitch.conf"
-mount --bind "${work}/resolv.conf" /etc/resolv.conf
-mount --bind "${work}/nsswitch.conf" /etc/nsswitch.conf
-
-unshare --net sleep infinity &
-outside=$!
-outside_ready() { [[ $(readlink "/proc/${outside}/ns/net") != "$(readlink /proc/self/ns/net)" ]]; }
-wait_for "there is an outside network" 5 outside_ready
-ip link set lo up
-# The outside resolver gives this address for every name, so the server has it.
-ip address add "${answer}/32" dev lo
-ip link add veth0 type veth peer name veth1 netns "${outside}"
-ip address add 192.0.2.1/24 dev veth0
-ip link set veth0 up
-nsenter --target "${outside}" --net ip address add "${upstream}/24" dev veth1
-nsenter --target "${outside}" --net ip link set veth1 up
-touch "${work}/queries.log"
-nsenter --target "${outside}" --net node "${work}/dns.mjs" serve "${upstream}" "${answer}" "${work}/queries.log" \
-  >"${work}/resolver.log" 2>&1 &
-
-# Without this, a resolver that nobody can reach would look like a block.
-wait_for "before Vigil runs, anybody can use the outside resolver over UDP" 10 resolves "${upstream}:53" before.test
-wait_for "and over TCP" 10 resolves "${upstream}:53" before.test tcp
+set_up_networks "$1"/{vigil-server,vigilctl,vigil-daemon}
+cp "${scripts}/session.mjs" "${work}/"
 
 # --- Server, moderator, user, policy ---
 
 step "Start the server and publish a signed policy"
-cd "${work}"
-bootstrap=$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')
-printf '%s\n' "${bootstrap}" >bootstrap
-chmod 600 bootstrap
-vigil-server --listen 0.0.0.0:8080 --db vigil.db --bootstrap-token-file bootstrap --sweep-interval-sec 1 --fetch-lists false >server.log 2>&1 &
-wait_for "the server is healthy" 20 curl -fsS "${server}/api/v1/health"
-
-vigilctl keygen --out moderator.key --pub-out moderator.pub >/dev/null
-password=$(node -e 'console.log(require("crypto").randomBytes(16).toString("hex"))')
-curl -fsS "${server}/api/v1/mod/register" -H 'Content-Type: application/json' \
-  -H "X-Bootstrap-Token: ${bootstrap}" -d "$(jq -n --arg pk "$(cat moderator.pub)" --arg pw "${password}" \
-    '{email: "mod@example.test", display_name: "Moderator", password: $pw, signing_pk_b64: $pk}')" >/dev/null
-token=$(curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: application/json' \
-  -d "$(jq -n --arg pw "${password}" '{email: "mod@example.test", password: $pw}')" | jq -r .token)
-user=$(api mod/users -d '{"display_name": "Sam"}' | jq -r .id)
+start_server
+set_up_moderator
 vigilctl keygen --out second.key --pub-out second.pub >/dev/null
 second=$(jq -n --arg pk "$(cat second.pub)" --arg pw "${password}" \
   '{email: "second@example.test", display_name: "Second", password: $pw, signing_pk_b64: $pk}' |
@@ -163,22 +57,9 @@ ok "the server stored policy version 1"
 
 # --- Daemon ---
 
-install -d -m 700 -o _vigil -g _vigil "${work}/state"
-install -d -m 755 -o _vigil -g _vigil "${work}/run"
-# The account and the capabilities of the bundled systemd unit.
-start_daemon() {
-  setpriv --reuid _vigil --regid _vigil --clear-groups --no-new-privs \
-    --inh-caps -all,+net_admin,+net_bind_service --ambient-caps -all,+net_admin,+net_bind_service \
-    --bounding-set -all,+net_admin,+net_bind_service \
-    vigil-daemon run --server-url "http://vigil.home.test:${server_port:-8080}" --moderator-pk "$(cat moderator.pub)" --heartbeat-secs 2 \
-    --release-holders "$(cat second.pub)" --dns-bind "${proxy}" --upstream-dns "${upstream}:53" --state-dir "${work}/state" \
-    --usage-account nobody --usage-socket "${work}/run/usage.sock" --learning-socket "${work}/run/learning.sock" --closer-socket "${work}/run/closer.sock" \
-    --foreground-socket "${work}/run/foreground.sock" --notice-socket "${work}/run/notices.sock" >>daemon.log 2>&1 &
-  daemon=$!
-}
-device() { api mod/devices | jq -r ".[0].$1"; }
-event() { api mod/events | jq -e --arg kind "$1" 'any(.[]; .kind == $kind)'; }
-heartbeat_after() { api mod/devices | jq -e --argjson after "$1" 'any(.[]; .last_heartbeat_seq > $after)'; }
+daemon_options=(--release-holders "$(cat second.pub)" --usage-account nobody --usage-socket "${work}/run/usage.sock"
+  --learning-socket "${work}/run/learning.sock" --closer-socket "${work}/run/closer.sock"
+  --foreground-socket "${work}/run/foreground.sock" --notice-socket "${work}/run/notices.sock")
 
 # What the unit runs as root whenever the daemon ended, on a directory in place of the system's files.
 system="${work}/system"
@@ -192,10 +73,7 @@ after_stop() {
 
 step "Enroll a device"
 ! getent hosts vigil.home.test || fail "the system finds the server without the daemon"
-VIGIL_ENROLLMENT_TOKEN=$(api mod/enrollment-tokens -d "$(jq -n --arg u "${user}" '{user_id: $u}')" | jq -r .enrollment_token)
-export VIGIL_ENROLLMENT_TOKEN VIGIL_DEVICE_NAME="Sam's computer 1"
-start_daemon
-unset VIGIL_ENROLLMENT_TOKEN VIGIL_DEVICE_NAME
+start_new_device "Sam's computer 1"
 wait_for "the server accepts its heartbeats" 30 heartbeat_after 1
 ok "it found its server by name, although no other program could"
 [[ $(device active_policy_version) == 1 ]] || fail "the device does not report policy version 1"
@@ -577,10 +455,7 @@ node -e '
 ' >lossy.log 2>&1 &
 server_port=8081
 wait_for "something loses the reports on their way" 10 curl -fsS "http://127.0.0.1:${server_port}/api/v1/health"
-VIGIL_ENROLLMENT_TOKEN=$(api mod/enrollment-tokens -d "$(jq -n --arg u "${user}" '{user_id: $u}')" | jq -r .enrollment_token)
-export VIGIL_ENROLLMENT_TOKEN
-start_daemon
-unset VIGIL_ENROLLMENT_TOKEN
+start_new_device
 second_device() { device_id=$(jq -er .device_id state/state.json) && api mod/devices | jq -e --arg d "${device_id}" 'any(.[]; .id == $d and .last_heartbeat_seq > 1)'; }
 wait_for "a second device reports" 30 second_device
 device_id=$(jq -r .device_id state/state.json)
