@@ -493,6 +493,8 @@ If your ally signs rules that block every site that nobody listed, they can put 
 
 5. Your ally adds these entries to `allow` under `[domains]` in the policy, raises its version, signs it and publishes it.
 
+Once blocking has started, the same account can [ask your ally for a site](./architecture/platforms.md#asking-the-ally-for-a-site) on the block page of the extension. If neither `VIGIL_LEARNING_ACCOUNT` nor `VIGIL_USAGE_ACCOUNT` names an account, the page has no button for that.
+
 Whoever runs the server can read the approved sites in the policy. Your ally can also sign a new date, or end the week early, and the list stays. It is deleted 14 days after blocking starts.
 
 ### Does Vigil Work?

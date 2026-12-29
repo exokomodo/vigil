@@ -4,7 +4,7 @@
 //! ways, so the daemon speaks the browsers' own format for this: each message is JSON after its length, in four
 //! bytes of the machine's byte order. The extension checks every signature itself, because
 //! somebody can take the place of the daemon or of the helper. A signature does not say that a time is recent.
-//! The extension says eight things. One is that the use of a single-use grant has begun. Somebody else who says so only
+//! The extension says nine things. One is that the use of a single-use grant has begun. Somebody else who says so only
 //! ends that grant sooner. Another is whether the user looks at the browser, and what the page is for, such as
 //! video. `usage_today`, the usage report and the limits that include websites use that. It does not say which page.
 //! The third is the host of a page that somebody opens, and only under a policy that blocks unlisted sites. The daemon
@@ -18,6 +18,8 @@
 //! daemon keeps that only if the signed policy asks for it, and never with the name of a site
 //! ([`browser_findings`](crate::browser_findings)).
 //! It can also ask that the ally gets in touch ([`ally_requests`](crate::ally_requests)).
+//! And it can ask the ally for a site that is blocked because nobody listed it, with a reason
+//! ([`site_requests`](crate::site_requests)). The daemon does that for one account only.
 //! Nothing here is secret from the people who use the computer: any local account can connect.
 
 use std::time::Instant;
@@ -84,9 +86,16 @@ pub struct BrowserState {
     policy: Option<SignedEnvelope>,
     /// Whether this device can ask the ally to get in touch.
     asks_ally: bool,
+    /// The account that can ask the ally for a site on this device.
+    site_asker: Option<u32>,
 }
 
 impl BrowserState {
+    /// Take over which account can ask the ally for a site. Returns whether that changed.
+    pub(crate) fn set_site_asker(&mut self, account: Option<u32>) -> bool {
+        std::mem::replace(&mut self.site_asker, account) != account
+    }
+
     /// Take over whether this device can ask the ally to get in touch. Returns whether that changed.
     pub(crate) fn set_asks_ally(&mut self, asks_ally: bool) -> bool {
         std::mem::replace(&mut self.asks_ally, asks_ally) != asks_ally
@@ -130,12 +139,12 @@ impl BrowserState {
         self.grants = grants.split_off(left_out);
     }
 
-    /// The message with its length before it. Of `uses`, it has those of the grants in it.
+    /// The message for `account` with its length before it. Of `uses`, it has those of the grants in it.
     ///
     /// # Errors
     ///
     /// Returns [`serde_json::Error`] if a grant cannot be written as JSON.
-    pub fn to_message(&self, uses: &GrantUses) -> serde_json::Result<Vec<u8>> {
+    pub fn to_message(&self, uses: &GrantUses, account: u32) -> serde_json::Result<Vec<u8>> {
         #[derive(Serialize)]
         struct BrowserTime<'a> {
             server_unix_ts: u64,
@@ -159,6 +168,8 @@ impl BrowserState {
             answers_hosts: bool,
             /// That this device can ask the ally to get in touch. An older daemon ends the connection over it.
             asks_ally: bool,
+            /// That this account can ask the ally for a site. An older daemon ends the connection over it.
+            asks_sites: bool,
             /// That this daemon answers whether a host keeps its pictures, and reads whether the extension hides them.
             /// An older one ends the connection over either.
             answers_pictures: bool,
@@ -189,6 +200,7 @@ impl BrowserState {
                 reads_front: true,
                 answers_hosts: true,
                 asks_ally: self.asks_ally,
+                asks_sites: self.site_asker == Some(account),
                 answers_pictures: true,
                 reads_findings: true,
             },
@@ -227,6 +239,7 @@ mod socket {
     use crate::browser_findings::{BrowserFinding, SentFinding};
     use crate::dns_proxy::DnsProxy;
     use crate::extension_watch::{BrowserLink, BrowserLinks};
+    use crate::site_requests::{self, SiteAnswer, SiteCall, SiteQuestion};
 
     /// Every profile of a browser that runs has one connection.
     const MAX_CONNECTIONS: usize = 64;
@@ -258,14 +271,15 @@ mod socket {
     }
 
     /// Send `state` and the uses of its grants to everybody who connects, now and whenever they change, and tell
-    /// `proxy` which uses begin. `links` has the open connections, `calls` takes what is asked of the ally, and
-    /// `findings` what the extension recognised. Runs until its task is aborted, which ends the connections too.
+    /// `proxy` which uses begin. `links` has the open connections, `calls` takes what is asked of the ally,
+    /// `site_calls` which sites it is asked for, and `findings` what the extension recognised. Runs until its task is aborted, which ends the connections too.
     pub async fn serve(
         listener: UnixListener,
         state: watch::Receiver<BrowserState>,
         proxy: Arc<DnsProxy>,
         links: BrowserLinks,
         calls: mpsc::Sender<AllyCall>,
+        site_calls: mpsc::Sender<SiteCall>,
         findings: mpsc::Sender<BrowserFinding>,
     ) {
         serve_each(listener, |stream, peer| {
@@ -276,6 +290,7 @@ mod socket {
             let caller = Caller {
                 account: peer.uid(),
                 calls: calls.clone(),
+                site_calls: site_calls.clone(),
                 findings: findings.clone(),
             };
             async move { attend(stream, state, &proxy, &link, &caller).await }
@@ -333,6 +348,7 @@ mod socket {
     struct Caller {
         account: u32,
         calls: mpsc::Sender<AllyCall>,
+        site_calls: mpsc::Sender<SiteCall>,
         findings: mpsc::Sender<BrowserFinding>,
     }
 
@@ -346,7 +362,7 @@ mod socket {
         let (requests, messages) = stream.into_split();
         let (answer, answers) = mpsc::channel(MAX_WAITING_ANSWERS);
         tokio::select! {
-            ended = send_messages(messages, state, answers, proxy) => ended,
+            ended = send_messages(messages, state, answers, proxy, caller.account) => ended,
             ended = take_requests(requests, answer, proxy, link, caller) => ended,
         }
     }
@@ -361,13 +377,14 @@ mod socket {
         mut state: watch::Receiver<BrowserState>,
         mut answers: mpsc::Receiver<Vec<u8>>,
         proxy: &DnsProxy,
+        account: u32,
     ) -> io::Result<()> {
         let mut uses = proxy.grant_ledger().uses();
         loop {
             // Copied, because the agent waits while they are borrowed.
             let latest = state.borrow_and_update().clone();
             let latest_uses = uses.borrow_and_update().clone();
-            let message = latest.to_message(&latest_uses)?;
+            let message = latest.to_message(&latest_uses, account)?;
             send(&mut messages, &message).await?;
             let changed = loop {
                 tokio::select! {
@@ -407,6 +424,14 @@ mod socket {
             /// Whether to ask the ally to get in touch, or only what became of that.
             ally: AllyQuestion,
         },
+        AskSite {
+            /// The site to ask the ally for.
+            ask_site: AskedSite,
+        },
+        SiteStatus {
+            /// The host whose site was asked for, to hear what became of that.
+            site_status: String,
+        },
         Pictures {
             /// The host of a document that somebody opens, also in a frame. It is answered and then forgotten.
             document: String,
@@ -423,6 +448,21 @@ mod socket {
             /// Whether this browser says what it recognises, because the policy in force asks for it.
             reports_findings: bool,
         },
+    }
+
+    /// A site that the person asks for, after a press of the button on the block page.
+    #[derive(Deserialize)]
+    struct AskedSite {
+        /// The host that was blocked.
+        host: String,
+        /// The person's own words.
+        reason: String,
+    }
+
+    /// What became of a request for a site.
+    #[derive(Serialize)]
+    struct SiteMessage {
+        asked_site: SiteAnswer,
     }
 
     /// What became of the request to the ally.
@@ -452,6 +492,39 @@ mod socket {
         let mut message = vec![0; 4];
         serde_json::to_writer(&mut message, answer)?;
         Ok(with_length(message))
+    }
+
+    /// Sends the `answer` when it is there. The server may take a while, and pages wait for what their hosts are. Returns
+    /// whether anybody still listens.
+    async fn answer_later<A: Serialize + Send>(
+        answers: &mpsc::Sender<Vec<u8>>,
+        answer: impl Future<Output = A> + Send + 'static,
+    ) -> bool {
+        let Ok(room) = answers.clone().reserve_owned().await else {
+            return false;
+        };
+        tokio::spawn(async move {
+            if let Ok(message) = to_message(&answer.await) {
+                room.send(message);
+            }
+        });
+        true
+    }
+
+    impl Caller {
+        async fn answer_about_site(
+            &self,
+            answers: &mpsc::Sender<Vec<u8>>,
+            question: SiteQuestion,
+        ) -> bool {
+            let answer = site_requests::call(&self.site_calls, self.account, question);
+            let message = async {
+                SiteMessage {
+                    asked_site: answer.await,
+                }
+            };
+            answer_later(answers, message).await
+        }
     }
 
     /// Runs until the browser hangs up, or sends something else.
@@ -507,22 +580,41 @@ mod socket {
                 {
                     return Err(io::Error::other("the name of the host is too long"));
                 }
+                BrowserRequest::AskSite {
+                    ask_site: AskedSite { host, .. },
+                }
+                | BrowserRequest::SiteStatus { site_status: host }
+                    if host.len() > MAX_HOST_BYTES =>
+                {
+                    return Err(io::Error::other("the name of the host is too long"));
+                }
                 BrowserRequest::Host { host } => {
                     let page = proxy.page_host(&host);
                     to_message(&HostAnswer { host: &host, page })?
                 }
                 BrowserRequest::Ally { ally } => {
-                    let Ok(room) = answers.clone().reserve_owned().await else {
-                        return Ok(());
-                    };
                     let answer = call(&caller.calls, caller.account, ally);
-                    // The server may take a while, and pages wait for what their hosts are.
-                    tokio::spawn(async move {
-                        if let Ok(message) = to_message(&AllyMessage { ally: answer.await }) {
-                            room.send(message);
-                        }
-                    });
-                    continue;
+                    let message = async { AllyMessage { ally: answer.await } };
+                    if answer_later(&answers, message).await {
+                        continue;
+                    }
+                    return Ok(());
+                }
+                BrowserRequest::AskSite {
+                    ask_site: AskedSite { host, reason },
+                } => {
+                    let question = SiteQuestion::Ask { host, reason };
+                    if caller.answer_about_site(&answers, question).await {
+                        continue;
+                    }
+                    return Ok(());
+                }
+                BrowserRequest::SiteStatus { site_status } => {
+                    let question = SiteQuestion::Status(site_status);
+                    if caller.answer_about_site(&answers, question).await {
+                        continue;
+                    }
+                    return Ok(());
                 }
                 BrowserRequest::Pictures { document: host } => {
                     let pictures = proxy.pictures_at(&host);
@@ -587,7 +679,7 @@ mod tests {
         assert_eq!(state.grants.len(), 1);
         state.set_policy(&envelope(MAX_POLICY_BYTES - 1_000).envelope);
         assert!(state.policy.is_some());
-        let message = state.to_message(&GrantUses::default()).expect("message");
+        let message = state.to_message(&GrantUses::default(), 0).expect("message");
         let (length, json) = message.split_at(4);
         let length = u32::from_ne_bytes(length.try_into().expect("four bytes"));
         assert_eq!(length as usize, json.len());

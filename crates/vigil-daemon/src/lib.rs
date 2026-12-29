@@ -91,6 +91,7 @@ pub mod session_bus;
 pub mod session_link;
 #[cfg(target_os = "linux")]
 pub mod set_up;
+pub mod site_requests;
 pub mod solo_exit;
 pub mod state;
 pub mod status;

@@ -543,7 +543,6 @@ column weekly_reviews.user_id TEXT clear
 column weekly_reviews.week_end_day INTEGER clear
 field AccessRequest.requested_scope: String
 field AccessRequest.user_reason: String
-field AccessRequestApiResponse.id: String
 field AccessRequestRecord.device_id: String
 field AccessRequestRecord.grant_id: Option<String>
 field AccessRequestRecord.id: String
@@ -612,6 +611,8 @@ field AppSurfaceContext.app_category: Option<String>
 field AppSurfaceContext.app_id: String
 field AppSurfaceContext.domain_if_known: Option<String>
 field AppsConfig.deny: Vec<String>
+field AskedSite.host: String
+field AskedSite.reason: String
 field AskReq.confirm: String
 field AskedAt.id: String
 field AskedFor::App.name: String
@@ -662,6 +663,7 @@ field BrowserReport.resolved: BTreeMap<String, BrowserResolution>
 field BrowserReport.unknown_sites: Option<BTreeMap<String, PictureRule>>
 field BrowserRequest::Host.host: String
 field BrowserRequest::Pictures.document: String
+field BrowserRequest::SiteStatus.site_status: String
 field BrowserRequest::Use.begun: String
 field BrowserTime.server_time_sig_ed25519: &'a str
 field BudgetToday.id: String
@@ -944,6 +946,8 @@ field Kept.device_id: String
 field Kept.device_pk_b64: String
 field Kept.journal: Option<String>
 field KeptRequest.id: String
+field KeptSite.reason: Option<String>
+field KeptSite.site: String
 field KeyHolderChange.device_id: String
 field KeyHolderChange.holders: Vec<String>
 field KeyHolderChange.reason: String
@@ -1351,6 +1355,7 @@ field SignedLogCheckpoint.server_pk_b64: String
 field SignedLogCheckpoint.signature_ed25519: String
 field Since.denied: Option<Decision>
 field SinceBoot.boot: String
+field SiteAnswer.site: Option<String>
 field SiteList.sites: Vec<String>
 field SmtpConfig.from: String
 field SmtpConfig.host: String

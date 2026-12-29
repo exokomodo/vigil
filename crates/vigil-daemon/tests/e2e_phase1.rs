@@ -20,6 +20,7 @@ use axum::routing::post;
 use reqwest::Client;
 use tokio::net::{TcpListener, UdpSocket};
 use uuid::Uuid;
+use vigil_core::{AccessRequest, SendResult};
 use vigil_core::{
     AntiBypassConfig, AppsConfig, CLASS_IN, CategoriesConfig, DnsHeader, DnsMessage, DnsRecord,
     DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig, LocalAiConfig, ModeratorKeypair,
@@ -451,15 +452,15 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
 
     // 7. Access request -> Moderator approval -> signed UnlockGrant delivery -> domain allowed!
     let t3 = clock.advance(30);
-    let req_id = agent
-        .submit_access_request(
-            "allow_domain:blocked.example.test",
-            1_800,
-            "Need temporary access for debugging",
-            t3,
-        )
-        .await
-        .expect("submit access request");
+    let request = AccessRequest {
+        requested_scope: "allow_domain:blocked.example.test".to_owned(),
+        requested_ttl_s: 1_800,
+        user_reason: "Need temporary access for debugging".to_owned(),
+    };
+    let sent = agent.submit_access_request(&request, t3).await;
+    assert_eq!(sent, SendResult::Sent);
+    let stored = state.db.list_requests_for_user(&user_id, 10);
+    let req_id = stored.expect("requests").remove(0).id;
 
     let unlock_grant = UnlockGrant {
         grant_id: "grt_allow_debug_1".to_owned(),

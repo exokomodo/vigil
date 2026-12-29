@@ -44,7 +44,7 @@ export interface AllyWords {
 }
 
 /** `seconds` in words, with the date if that is not the day of `now`. */
-function timeOf(seconds: number, now: Date): string {
+export function timeOf(seconds: number, now: Date): string {
   const time = new Date(seconds * 1_000);
   const clock = { hour: "numeric", minute: "2-digit" } as const;
   return time.toDateString() === now.toDateString()

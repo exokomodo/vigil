@@ -69,9 +69,10 @@
     #blocked-wait p { color: var(--text); font-size: 1.05rem; font-variant-numeric: tabular-nums; }
     /* Not hidden, or a screen reader might miss what it says later. */
     #blocked-wait p:empty { margin: 0; }
-    #ask-status:focus-visible { outline-offset: 6px; }
-    #ask-status p, #ask-offer p { color: var(--text); }
+    #ask-status:focus-visible, #site-status:focus-visible { outline-offset: 6px; }
+    #ask-status p, #ask-offer p, #site-status p, #site-offer p { color: var(--text); }
     #ask-status p:empty { margin: 0; }
+    #site-name { overflow-wrap: anywhere; }
     button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
     label { display: block; margin-bottom: 0.4rem; }
     textarea {
@@ -112,6 +113,21 @@
         <dd id="blocked-detail">—</dd>
       </dl>
     </details>
+    <section id="blocked-site" aria-labelledby="blocked-site-title" hidden>
+      <h2 id="blocked-site-title">Ask your ally for this site</h2>
+      <div id="site-status" role="status" tabindex="-1">
+        <p><strong id="site-lead"></strong> <span id="site-text"></span></p>
+      </div>
+      <div id="site-offer">
+        <p>This asks for <strong id="site-name">this site</strong>.</p>
+        <label for="site-reason">Why do you need it?</label>
+        <textarea id="site-reason" rows="2" autocomplete="off"></textarea>
+        <p><strong>They will see</strong> the name of the site, your reason, when you asked, and which device it came from. Whoever runs your Vigil server can read this too.</p>
+        <p><strong>This request does not tell them</strong> the full address of the page, or what you searched for.</p>
+        <p>Asking opens nothing. The site stays blocked unless your ally approves it, and an approval ends after 30 days at the latest. The request is not sent unless you press the button.</p>
+        <button id="ask-site" type="button">Ask for this site</button>
+      </div>
+    </section>
     <section id="blocked-message" aria-labelledby="blocked-message-title" hidden>
       <h2 id="blocked-message-title">Write to somebody you trust</h2>
       <label for="message">A message you could send. Change it as you like.</label>

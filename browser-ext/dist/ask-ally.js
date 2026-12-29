@@ -17,7 +17,7 @@ export function readAllyAnswer(message) {
     return Number.isSafeInteger(asked_at) ? { state: known, asked_at: asked_at, is_new } : "unknown";
 }
 /** `seconds` in words, with the date if that is not the day of `now`. */
-function timeOf(seconds, now) {
+export function timeOf(seconds, now) {
     const time = new Date(seconds * 1_000);
     const clock = { hour: "numeric", minute: "2-digit" };
     return time.toDateString() === now.toDateString()

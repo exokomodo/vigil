@@ -2355,6 +2355,119 @@ test("the hosts of pages are neither stored nor logged", async (t) => {
   assert.equal(logged.reduce((count, { mock }) => count + mock.callCount(), 0), 0);
 });
 
+const UNLISTED_PAGE = "https://unlisted.test/private?q=words";
+const NOT_ASKED = { state: "none", site: "*.unlisted.test", asked_at: null, is_new: false };
+
+/** What the extension told the daemon about sites to ask for. */
+const askedSites = (browser) =>
+  browser.ports.flatMap(({ sent }) => sent.filter((message) => "ask_site" in message || "site_status" in message));
+
+/** A tab on the block page for `UNLISTED_PAGE`, with a daemon that can ask the ally. */
+async function startUnlisted({ asks_sites = true, answer = NOT_ASKED, ...options } = {}) {
+  const browser = await startListed({ ...options, message: { asks_sites } });
+  const port = browser.ports.at(-1);
+  const { postMessage } = port;
+  port.postMessage = (message) => {
+    postMessage(message);
+    if (answer && ("ask_site" in message || "site_status" in message)) {
+      setImmediate(() => port.onMessage.fire({ asked_site: answer }));
+    }
+  };
+  await browser.open(UNLISTED_PAGE);
+  await checked();
+  const url = browser.redirects.at(-1).url.href;
+  const sender = { url, frameId: 0, tab: { id: 7 } };
+  const askSite = (reason, changes = {}) => browser.ask({ type: "vigil:site", reason }, { ...sender, ...changes });
+  return { browser, askSite, url };
+}
+
+test("the block page asks for the site that was blocked, with its host and the reason only", async () => {
+  const { browser, askSite } = await startUnlisted();
+  assert.deepEqual(await askSite(), NOT_ASKED);
+  await askSite("For work \ud83d");
+  assert.deepEqual(askedSites(browser), [
+    { site_status: "unlisted.test" },
+    { ask_site: { host: "unlisted.test", reason: "For work \ufffd" } },
+  ]);
+  assert.doesNotMatch(JSON.stringify([browser.local, browser.session]), /unlisted\.test|For work/);
+});
+
+test("nothing but the block page of the tab can ask for a site, and for no other one", async () => {
+  const { browser, askSite, url } = await startUnlisted();
+  const another = new URL(url);
+  another.searchParams.set("host", "other.test");
+  for (const changes of [
+    { url: another.href },
+    { url: `${url}&more=1` },
+    { url: url.split("?")[0] },
+    { url: UNLISTED_PAGE },
+    { url: undefined },
+    { frameId: 3 },
+    { frameId: undefined },
+    { tab: undefined },
+    { tab: { id: 8 } },
+  ]) {
+    assert.equal(await askSite("For work", changes), null, JSON.stringify(changes));
+  }
+  for (const reason of ["", " ", "x".repeat(501), null, 5, { host: "other.test" }]) {
+    assert.equal((await askSite(reason)).state, "bad_reason");
+  }
+  // Once something opened in the tab, a website can lead it to the same address.
+  await browser.open(SITE_PAGE);
+  await browser.open(url);
+  assert.equal(await askSite("For work"), null);
+  assert.deepEqual(askedSites(browser), []);
+});
+
+test("a site that is blocked for another reason cannot be asked for", async () => {
+  const { browser, askSite } = await startUnlisted();
+  for (const page of ["https://bets.test/", PART_PAGE, STEP_PAGE, "https://waiting.test/"]) {
+    await browser.open(page);
+    await checked();
+    assert.equal(await askSite("For work", { url: browser.redirects.at(-1).url.href }), null, page);
+  }
+  assert.deepEqual(askedSites(browser), []);
+});
+
+test("an old daemon, and one that does not take it from this account, is not asked for a site", async () => {
+  for (const asks_sites of [undefined, false, "yes"]) {
+    const { browser, askSite } = await startUnlisted({ asks_sites: asks_sites ?? null });
+    assert.equal(await askSite(), null);
+    assert.equal(await askSite("For work"), null);
+    assert.deepEqual(askedSites(browser), []);
+    assert.equal(browser.ports.length, 1);
+  }
+});
+
+test("a request for a site without an answer is not known, and not said to be sent", async () => {
+  const { browser, askSite } = await startUnlisted({ answer: null });
+  const late = askSite("For work");
+  await checked();
+  // The answer to another question is none to this one.
+  browser.ports[0].onMessage.fire({ ally: { state: "sent", asked_at: 5, is_new: true } });
+  await checked();
+  browser.endWait();
+  assert.equal(await late, "unknown");
+
+  const lost = await startUnlisted({ answer: null });
+  const waiting = lost.askSite("For work");
+  await checked();
+  lost.browser.ports[0].onDisconnect.fire();
+  assert.equal(await waiting, "unknown");
+
+  const odd = await startUnlisted({ answer: { state: "approved" } });
+  assert.equal(await odd.askSite("For work"), "unknown");
+});
+
+test("the block page can still ask after the background script was stopped", async () => {
+  const { browser, url } = await startUnlisted();
+  const second = await startListed({ local: browser.local, session: browser.session, message: { asks_sites: true } });
+  const waiting = second.ask({ type: "vigil:site", reason: "For work" }, { url, frameId: 0, tab: { id: 7 } });
+  await checked();
+  second.ports[0].onMessage.fire({ asked_site: { ...NOT_ASKED, state: "waiting", asked_at: 5, is_new: true } });
+  assert.equal((await waiting).state, "waiting");
+});
+
 test("while the user is away, the idle state does not start a script that was stopped", async () => {
   const { chrome, browserState } = await startBackground();
   await settled();

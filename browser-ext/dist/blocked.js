@@ -2,6 +2,7 @@
 //
 // Populates `blocked.html` with block metadata via textContent (XSS-safe).
 import { readAllyAnswer, wordsForPress, wordsForStatus } from "./ask-ally.js";
+import { MAX_REASON_LENGTH, readSiteAnswer, REASON_MISSING, siteInWords, siteWordsForPress, siteWordsForStatus, usableReason, } from "./ask-site.js";
 import { enginesIn } from "./engines.js";
 import { recognisedIn, reportWords } from "./findings.js";
 import { ANY_COUNTRY, helpFor } from "./help.js";
@@ -60,6 +61,9 @@ if (areSettingsMissing) {
 const words = kindWords(params);
 if (words) {
     showKindly(words);
+}
+if (params.get("reason") === "not_listed") {
+    void offerSite();
 }
 void showReport();
 if (backBtn) {
@@ -167,22 +171,23 @@ async function tellVigil(question) {
         return "unknown";
     }
 }
-/**
- * Shows the button that asks the ally to get in touch, if Vigil on this computer can do that, and what became of the
- * last request.
- */
-async function offerAlly() {
-    const [section, offer, status, lead, text, button] = [
-        "blocked-ask",
-        "ask-offer",
-        "ask-status",
-        "ask-lead",
-        "ask-text",
-        "ask-ally",
-    ].map((id) => document.getElementById(id));
+/** The same for the site that was blocked. Only a press of the button may give a `reason`. */
+async function tellVigilOfSite(reason) {
+    try {
+        const reply = await chrome.runtime?.sendMessage({ type: "vigil:site", reason });
+        return reply === null ? null : readSiteAnswer(reply);
+    }
+    catch {
+        return "unknown";
+    }
+}
+/** Shows the button, if Vigil on this computer can do that, and what became of the last request. Returns what that was. */
+async function showOffer(offered) {
+    const { look, ask, objection, wordsForStatus, wordsForPress } = offered;
+    const [section, offer, status, lead, text, button] = offered.ids.map((id) => document.getElementById(id));
     // Another page may lie over a frame, so that somebody presses what they do not see.
     if (!section || !offer || !status || !lead || !text || !button || window !== window.top) {
-        return;
+        return null;
     }
     const show = (words) => {
         lead.textContent = words.lead;
@@ -192,27 +197,33 @@ async function offerAlly() {
             status.focus();
         offer.hidden = !words.offersButton;
     };
-    const last = wordsForStatus(await tellVigil("status"), new Date());
+    const found = await look();
+    const last = wordsForStatus(found, new Date());
     if (!last) {
-        return;
+        return null;
     }
     show(last);
     section.hidden = false;
     const shownAt = performance.now();
     let isAsking = false;
     const press = async () => {
+        const objected = objection?.();
+        if (objected) {
+            show(objected);
+            return;
+        }
         isAsking = true;
         // It keeps the focus, which a button that is disabled loses.
         button.setAttribute("aria-disabled", "true");
         [lead.textContent, text.textContent] = ["", "Asking…"];
-        const reply = await tellVigil("ask");
+        const reply = await ask();
         show(wordsForPress(reply, new Date()));
         button.removeAttribute("aria-disabled");
         isAsking = false;
         if (reply !== "unknown")
             return;
         // The answer may only be late.
-        const later = wordsForStatus(await tellVigil("status"), new Date());
+        const later = wordsForStatus(await look(), new Date());
         if (later && !later.offersButton)
             show(later);
     };
@@ -220,6 +231,47 @@ async function offerAlly() {
         if (event.isTrusted && !isAsking && performance.now() - shownAt >= NEW_BUTTON_MS)
             void press();
     });
+    return found;
+}
+/** Offers to ask the ally to get in touch. */
+function offerAlly() {
+    return showOffer({
+        ids: ["blocked-ask", "ask-offer", "ask-status", "ask-lead", "ask-text", "ask-ally"],
+        look: () => tellVigil("status"),
+        ask: () => tellVigil("ask"),
+        wordsForStatus,
+        wordsForPress,
+    });
+}
+/** Offers to ask the ally for the site, if it is blocked because nobody listed it. */
+async function offerSite() {
+    const reason = document.getElementById("site-reason");
+    if (!(reason instanceof HTMLTextAreaElement)) {
+        return;
+    }
+    reason.maxLength = MAX_REASON_LENGTH;
+    const found = await showOffer({
+        ids: ["blocked-site", "site-offer", "site-status", "site-lead", "site-text", "ask-site"],
+        look: () => tellVigilOfSite(),
+        objection: () => {
+            if (usableReason(reason.value) !== null)
+                return null;
+            reason.focus();
+            return REASON_MISSING;
+        },
+        ask: () => tellVigilOfSite(reason.value),
+        wordsForStatus: siteWordsForStatus,
+        wordsForPress: siteWordsForPress,
+    });
+    if (found === null || found === "unknown") {
+        return;
+    }
+    // As the daemon named it. A website can open this page with any other name in its address.
+    const name = document.getElementById("site-name");
+    if (name)
+        name.textContent = siteInWords(found);
+    // This says how to ask without the button.
+    document.getElementById("blocked-exception")?.setAttribute("hidden", "");
 }
 /** Puts the message on the clipboard, and nowhere else. */
 async function copyMessage() {

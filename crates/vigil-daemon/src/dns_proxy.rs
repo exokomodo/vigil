@@ -425,6 +425,23 @@ impl DnsProxy {
         })
     }
 
+    /// Whether `host` may not be a page only because nobody listed or approved it. This counts, logs and notes nothing.
+    #[allow(clippy::missing_panics_doc)]
+    #[must_use]
+    pub fn is_unlisted(&self, host: &str) -> bool {
+        let rt = self.runtime.read().expect("dns runtime read lock");
+        rt.page_host(host, rt.clock_health) == Some(PageHost::NotListed)
+            && !self.is_server_host(host)
+    }
+
+    /// Whether `host` may not be a page for another reason, such as the deny list. This counts, logs and notes nothing.
+    #[allow(clippy::missing_panics_doc)]
+    #[must_use]
+    pub fn is_denied_page(&self, host: &str) -> bool {
+        let rt = self.runtime.read().expect("dns runtime read lock");
+        rt.page_host(host, rt.clock_health) == Some(PageHost::Denied)
+    }
+
     /// Whether the pages of `host` keep their pictures, or `None` if the policy hides none. This counts, logs and notes
     /// nothing, and begins no use of a grant.
     #[allow(clippy::missing_panics_doc)]

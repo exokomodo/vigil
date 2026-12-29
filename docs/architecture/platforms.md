@@ -366,7 +366,8 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   the app limits below, and nowhere else. The third asks [what a host is](#unlisted-sites), and is answered and forgotten, except in [the learning week](#the-learning-week). The fourth [asks the ally to get in
   touch](./protocol.md#asking-an-ally-to-get-in-touch). A website cannot reach the socket, but a program on the computer can
   send this too. Its text is therefore fixed, each account can ask once in 30 minutes, and each account hears only about its
-  own requests. [The block page of the extension](#asking-the-ally-from-the-block-page) sends it. The others say whether a browser hides pictures,
+  own requests. [The block page of the extension](#asking-the-ally-from-the-block-page) sends it. The fifth [asks the ally for a
+  site](#asking-the-ally-for-a-site), and is taken only from the account that an administrator named. The others say whether a browser hides pictures,
   whether it reports [findings](#findings-of-the-browser-extension), and what it found. Offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
   copies between the browser and the socket. Any local account can connect and read the policy, with the websites it
   names, and the grants, with their reasons, so it is off until an administrator [turns it
@@ -930,7 +931,7 @@ With such a policy, the extension asks the daemon about the host of every page b
   went on, or 5 seconds after the page was answered (`late-redirects.ts`). The browsers share one manifest, so Chromium
   lists the permission too, unused.
 - **Everything else is blocked**, also an address made of numbers, and `localhost`, unless the ally approved it. The block
-  page says why.
+  page says why, and can [ask the ally for the site](#asking-the-ally-for-a-site).
 - **Without an answer the page is blocked**: if the daemon does not run, is silent for 2 seconds, is older than the
   question, or answers something that the extension does not know. The block page then says that Vigil on this computer
   did not say whether the website may open. That holds in the learning week too, and after a restart of the browser,
@@ -1188,7 +1189,7 @@ container or virtual machine needs a resolver on the host that it can reach. TLS
 **State.** `state.rs` keeps the device in `state.json` under `--state-dir`, `/var/lib/vigil` by default: its
 private key and offline secret, the pinned moderator key and release key holders, the sequence number, the policy in
 force, the latest trusted time, the [uses of single-use grants](./protocol.md#single-use-grants), usage not
-acknowledged yet, the requests to [get in touch](./protocol.md#asking-an-ally-to-get-in-touch) that wait or were sent in the last day, and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
+acknowledged yet, the requests to [get in touch](./protocol.md#asking-an-ally-to-get-in-touch) that wait or were sent in the last day, the requests [for a site](#asking-the-ally-for-a-site), and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
 readable by the daemon's user only and stays below about 8 MiB. It is replaced in one step before and after each
 heartbeat, when the use of a single-use grant begins, and every 15 seconds if something happened. Time in an app, a
 change to an app limit, an event and a DNS lookup are something. While nobody uses the computer, or the foreground cannot be
@@ -2122,6 +2123,35 @@ holds its words. Without such a daemon there is no button, and the message to co
 - **People who share an account** of the computer see each other's last request, with its time. The daemon knows accounts, not
   people.
 - **If the daemon goes away** while the page is open, the button stays, and a press says that Vigil cannot ask right now.
+
+### Asking the ally for a site
+
+The block page for a site that nobody listed has a field for a reason and the button "Ask for this site", where the extension is
+connected to a Linux daemon that [can send that](./protocol.md#asking-an-ally-for-a-site-from-the-browser). `ask-site.ts` holds its
+words, and `site_requests.rs` and `agent/ask_site.rs` in the daemon keep and send the request. Without such a daemon the page says
+how to ask the ally in another way, as before.
+
+- **Who can ask.** Only the account in `--learning-account` or `VIGIL_LEARNING_ACCOUNT`, or without either the one in
+  `--usage-account`. The daemon asks the operating system which account is at the other end of the socket. If none is named,
+  nobody has the button.
+- **Any program of that account can ask too**, not only the browser. It can ask only for a site that is blocked for being
+  unlisted, 10 times an hour, and the ally still decides.
+- **Only a press sends it**, on the block page itself, in a page that fills its tab. The page does not say which site it means. `background.ts`
+  takes the one that was blocked last in that tab, and only while nothing else opened there. It keeps a digest of the
+  address of the block page for that, in memory only. A website can open the block page with any address, and gets one without the
+  button. A press that a script made does not count.
+- **What the allies learn** is the name of the site, the reason, the time and the device, as with a request from the console. The
+  address of the page and the search do not leave the browser. The page says so before the press, and that whoever runs the
+  server can read the request.
+- **A request opens nothing**, and the page says so. There is no button for a site on a deny list or in a denied category, for a part
+  of other sites, or while Vigil did not say whether the site may open.
+- **The page says what is known.** "Your request was sent" stands there only once the server has it. Without a server the page says
+  that the request goes out later and that the ally does not know yet. If the daemon gave no answer, it says that nobody
+  knows whether it worked.
+- **The page cannot tell what the ally answered.** Once an approval has arrived, the site opens.
+- **What stays on the computer.** The daemon forgets the reason when the server has taken or refused the request, and the site a day after it
+  was asked for, at the next heartbeat that the server acknowledges. Neither goes into the log, an event or a heartbeat.
+- **After a restart of the browser** a block page that it opens again has no button. Opening the site again brings it back.
 
 ### Managed policies on Linux
 
