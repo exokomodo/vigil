@@ -52,10 +52,10 @@ test("the prompts of a version are named also if there are no earlier rules", ()
   assert.match(notes({ steps: [] }), /not ones that Vigil accepts/);
 });
 
-test("the wait before leaving alone is named, and that it has no effect yet", () => {
+test("the wait before leaving alone is named, and that only Linux computers follow it", () => {
   const notes = (exit_wait_days) => versionNotes({ ...version(outcome("no_earlier_policy")), exit_wait_days }, label).join(" ");
   assert.doesNotMatch(notes(undefined), /leave|leaving/);
-  assert.match(notes(21), /leave Vigil alone: 21 days\. This has no effect yet/);
+  assert.match(notes(21), /leave Vigil alone: 21 days\. Only Linux computers follow this/);
   assert.match(notes(13), /never counts fewer than 14 days/);
 });
 

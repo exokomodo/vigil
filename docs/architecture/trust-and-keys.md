@@ -485,9 +485,9 @@ released.** The console and the user's own page say so.
 
 The one holder can only add others, with a signature from each. After that the device accepts no release for 14
 days, so one person who adds a second key of their own cannot use it at once, and the moderators and the user see the
-change in the meantime. A way for a user to leave on their own, slowly and with notice to their moderators, is
-planned in #29. The server already [takes the notices](./server.md#leaving-alone) for it, and the Linux daemon
-[can count and finish it](./platforms.md#leaving-alone-on-linux), but nobody can start it, so it does not exist today.
+change in the meantime. On Linux the user has another way out, also from such a device: they can
+[leave alone](./platforms.md#leaving-alone-on-linux), slowly and with notice to their moderators. Phones, macOS, Windows and
+Apple devices do not have it yet (#29).
 
 **An ally cannot [delete their account](./server.md#deleting-an-allys-account)** while a device that is not released trusts their key. After that the server keeps
 the public key, and a device checks old signatures with the keys it has itself.
@@ -504,12 +504,13 @@ Here the server decides, not the device. The release names version 0 of the key 
 ### Without the server
 
 An offline code can pause filtering, but not release a device. A device that will never reach its server again cannot
-be released with signatures.
+be released with signatures. On Linux the person can still [leave alone](./protocol.md#leaving-alone), after 30 days in which
+the computer ran.
 
 ### What root checks after an exit
 
-A person cannot [leave alone](./protocol.md#leaving-alone) yet. After a finished exit, root would restore the system of a Linux
-computer [from the proof that the daemon leaves](./platforms.md#restoring-the-system-after-an-exit). Compared with a release:
+After a person has [left alone](./protocol.md#leaving-alone), root restores the system of a Linux computer
+[from the proof that the daemon leaves](./platforms.md#restoring-the-system-after-an-exit). Compared with a release:
 
 - **No key holder signs an exit.** The device key signs its notices, and it lay in the daemon's state directory.
 - **Only the server's receipts come from outside,** and they show that the server had the notices, not that an ally read them.

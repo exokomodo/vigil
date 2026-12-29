@@ -30,6 +30,9 @@ use vigil_daemon::held_process::uptime_ticks;
 use vigil_daemon::learning_week::DEFAULT_LEARNING_SOCKET;
 #[cfg(unix)]
 use vigil_daemon::learning_week::{LearningList, allow_snippet, ask_learning, offer_learning};
+use vigil_daemon::leave::{DEFAULT_LEAVE_SOCKET, LeaveCall, leave_calls};
+#[cfg(target_os = "linux")]
+use vigil_daemon::leave_link::offer_leave;
 use vigil_daemon::linux_status::{
     Device, Enrolled, Findings, Resolver, Rules, Verdict, firewall_in_snapshot,
 };
@@ -69,7 +72,7 @@ use vigil_daemon::{
 /// How often the foreground is sampled, and events, counters and usage saved between heartbeats.
 const CHECKPOINT_INTERVAL: Duration = USAGE_SAMPLE_INTERVAL;
 
-/// How soon the next heartbeat comes after a request to the ally that could not be sent.
+/// How soon the next heartbeat comes after something that a person asked for and that could not be sent.
 const ALLY_RETRY_DELAY: Duration = Duration::from_mins(1);
 
 /// Wait before the next heartbeat when there is more to report than the last one could say.
@@ -284,6 +287,11 @@ enum Commands {
         #[arg(long, default_value = DEFAULT_LEARNING_SOCKET)]
         learning_socket: PathBuf,
 
+        /// Socket for `vigil-daemon leave`, with which a person can leave Vigil alone after a wait. The daemon answers only
+        /// the account that `--usage-account` names, and root. Linux only.
+        #[arg(long, default_value = DEFAULT_LEAVE_SOCKET)]
+        leave_socket: PathBuf,
+
         /// Socket of `vigil-closer`, the helper that can end a program.
         #[arg(long, default_value = "/run/vigil-closer.sock")]
         closer_socket: PathBuf,
@@ -375,6 +383,17 @@ enum Commands {
         socket: PathBuf,
     },
 
+    /// Leave Vigil on this computer alone: after a wait of 14 to 30 days, and all your allies are told. Linux only. The
+    /// daemon answers only the account that its `--usage-account` names, and root.
+    Leave {
+        #[command(subcommand)]
+        step: LeaveStep,
+
+        /// Socket of the running daemon.
+        #[arg(long, global = true, default_value = DEFAULT_LEAVE_SOCKET)]
+        socket: PathBuf,
+    },
+
     /// Say whether Vigil works on this computer, and what to do if not. For Linux and macOS.
     Status {
         /// Output machine-readable JSON for `vigil-menubar` or scripts.
@@ -445,6 +464,18 @@ enum Commands {
         #[arg(long, default_value = "https://vigil.example.org")]
         server_url: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+enum LeaveStep {
+    /// Read what happens and who is told, and then start the wait or go back. Reading it starts nothing.
+    Start,
+    /// See how far it is, what the server has confirmed and what comes next. Changes nothing.
+    Status,
+    /// Stop the wait and stay with Vigil.
+    Cancel,
+    /// Leave now, once the wait is over. Protection on this computer ends.
+    Confirm,
 }
 
 #[tokio::main]
@@ -596,6 +627,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             usage_socket,
             learning_account,
             learning_socket,
+            leave_socket,
             closer_socket,
             rights_check_socket,
             heartbeat_secs,
@@ -644,6 +676,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 foreground_socket: foreground_socket
                     .or_else(|| path_from_env("VIGIL_FOREGROUND_SOCKET")),
                 notice_socket: notice_socket.or_else(|| path_from_env("VIGIL_NOTICE_SOCKET")),
+                leave: (leave_socket, usage_account.clone()),
                 usage: usage_account.zip(Some(usage_socket)),
                 learning: learning_account.zip(Some(learning_socket)),
                 closer_socket,
@@ -675,6 +708,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
         } => print_learning_week(json, show_private, &allow, &socket)
             .await
             .map(|()| ExitCode::SUCCESS),
+        Commands::Leave { step, socket } => leave_vigil(step, &socket).await,
         Commands::Status {
             json,
             state_dir,
@@ -826,6 +860,8 @@ struct RunOptions {
     usage: Option<(String, PathBuf)>,
     /// The same for `learning-week`.
     learning: Option<(String, PathBuf)>,
+    /// The socket for `leave`, and the account that may use it besides root, if one is named.
+    leave: (PathBuf, Option<String>),
     closer_socket: PathBuf,
     rights_check_socket: PathBuf,
     heartbeat_interval: Duration,
@@ -925,6 +961,8 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         usage: link_usage(options.usage, options.learning, &agent),
         notices: link_notices(options.notice_socket.as_deref(), &mut agent, calls),
     };
+    let (leavers, mut asked_to_leave) = leave_calls();
+    let leave_link = link_leave(options.leave, leavers);
     let (status_file, portal_url) = (options.status_file, options.portal_url);
     let write_status = |agent: &DaemonAgent| {
         write_status(status_file.as_deref(), portal_url.as_deref(), agent);
@@ -937,6 +975,11 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     let mut failures = 0u32;
     let mut closer = Closer::new(options.closer_socket, sessions.clone());
     loop {
+        if agent.is_released() {
+            // The DNS proxy stays, and lets everything through. The report needs it to find the server.
+            drop((browser_link, session_link, user_links, leave_link));
+            return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
+        }
         tokio::select! {
             () = &mut stop => break,
             _ = checkpoints.tick() => {
@@ -961,6 +1004,13 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
                     () = take_ally_call(&mut agent, call, started, &mut next_heartbeat) => continue,
                 }
             }
+            Some(call) = asked_to_leave.recv() => {
+                // A stop in the middle loses nothing: each step is saved before the server is asked.
+                tokio::select! {
+                    () = &mut stop => break,
+                    () = take_leave_call(&mut agent, call, &mut next_heartbeat) => continue,
+                }
+            }
             Some(finding) = found.recv() => {
                 agent.take_finding(finding, started.elapsed().as_secs(), unix_now());
                 continue;
@@ -980,23 +1030,10 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
             result = agent.send_heartbeat(uptime, unix_now()) => result,
         };
         let interval = heartbeat_interval(agent.active_policy(), options.heartbeat_interval);
-        let delay = match result {
-            Ok(report) => {
-                failures = 0;
-                log_heartbeat(&report);
-                write_status(&agent);
-                delay_after_success(&report, interval)
-            }
-            Err(err) => {
-                failures = failures.saturating_add(1);
-                delay_after_failure(&err, failures, interval)
-            }
-        };
-        if agent.is_released() {
-            // The DNS proxy stays, and lets everything through. The report needs it to find the server.
-            drop((browser_link, session_link, user_links));
-            return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
+        if result.is_ok() {
+            write_status(&agent);
         }
+        let delay = delay_after(&result, &mut failures, interval);
         next_heartbeat = tokio::time::Instant::now() + delay;
     }
     take_waiting_findings(&mut agent, &mut found, started);
@@ -1134,6 +1171,25 @@ async fn take_ally_call(
     }
 }
 
+/// How long to wait after a heartbeat. `failures` counts those in a row that failed.
+fn delay_after(
+    result: &Result<HeartbeatTickReport, DaemonError>,
+    failures: &mut u32,
+    interval: Duration,
+) -> Duration {
+    match result {
+        Ok(report) => {
+            *failures = 0;
+            log_heartbeat(report);
+            delay_after_success(report, interval)
+        }
+        Err(err) => {
+            *failures = failures.saturating_add(1);
+            delay_after_failure(err, *failures, interval)
+        }
+    }
+}
+
 fn delay_after_success(report: &HeartbeatTickReport, interval: Duration) -> Duration {
     if report.more_to_report {
         FOLLOW_UP_DELAY
@@ -1237,6 +1293,20 @@ fn receive_foreground(path: Option<&Path>, _: &SessionReports) -> JoinSet<()> {
 }
 
 /// How long the daemon has to join, and then to answer lookups.
+/// Do what the person asked for about leaving alone. If the server did not get the message, `next_heartbeat` comes sooner,
+/// because that tries again.
+async fn take_leave_call(
+    agent: &mut DaemonAgent,
+    call: LeaveCall,
+    next_heartbeat: &mut tokio::time::Instant,
+) {
+    agent.take_leave_call(call, unix_now()).await;
+    if agent.has_waiting_exit_notice() {
+        let soon = tokio::time::Instant::now() + ALLY_RETRY_DELAY;
+        *next_heartbeat = soon.min(*next_heartbeat);
+    }
+}
+
 #[cfg(target_os = "linux")]
 const SETUP_PATIENCE: Duration = Duration::from_mins(1);
 
@@ -1316,6 +1386,11 @@ fn set_up(path: &Path) -> Result<ExitCode, String> {
         "- The person who uses this computer should have no administrator rights, or they can switch Vigil off. \
          The guide says how: {LINUX_GUIDE}"
     );
+    println!(
+        "- Name the account of that person: write the line VIGIL_USAGE_ACCOUNT= with its name into /etc/vigil/daemon.env, \
+         and restart vigil-daemon. It can then see today's screen time, and leave Vigil alone after a wait, of which all allies are told. \
+         Without that, only an administrator can start this."
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1327,6 +1402,12 @@ fn set_up(_: &Path) -> Result<ExitCode, String> {
 /// Ask a question. Anything but a whole yes counts as a no.
 #[cfg(target_os = "linux")]
 fn says_yes(question: &str) -> Result<bool, String> {
+    says("yes", question)
+}
+
+/// Ask a question. True only if the whole answer is `word`.
+#[cfg(target_os = "linux")]
+fn says(word: &str, question: &str) -> Result<bool, String> {
     use std::io::Write as _;
 
     print!("{question}");
@@ -1335,7 +1416,113 @@ fn says_yes(question: &str) -> Result<bool, String> {
     std::io::stdin()
         .read_line(&mut answer)
         .map_err(|e| e.to_string())?;
-    Ok(answer.trim().eq_ignore_ascii_case("yes"))
+    Ok(answer.trim().eq_ignore_ascii_case(word))
+}
+
+/// `at` in the time zone of this computer, in English like the rest of the text.
+#[cfg(target_os = "linux")]
+fn local_date(at: u64) -> Option<String> {
+    let mut date = std::process::Command::new("date");
+    date.env("LC_ALL", "C")
+        .args(["-d", &format!("@{at}"), "+%A, %-d %B %Y, %H:%M"]);
+    let output = date
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let date = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (!date.is_empty()).then_some(date)
+}
+
+/// Start, look at, cancel or confirm the exit of a person who leaves alone. What it says is in `leave.rs`.
+#[cfg(target_os = "linux")]
+async fn leave_vigil(step: LeaveStep, socket: &Path) -> Result<ExitCode, String> {
+    use vigil_daemon::leave::{
+        LeaveAnswer, LeaveRequest, LeaveTexts, WORD_TO_CANCEL, WORD_TO_END, WORD_TO_START, ended,
+        no_answer, refused,
+    };
+    use vigil_daemon::leave_link::ask_leave;
+
+    let texts = || LeaveTexts {
+        now: unix_now(),
+        date: &local_date,
+    };
+    let failed = |text: String| {
+        println!("{text}");
+        Ok(ExitCode::FAILURE)
+    };
+    // Looking comes first, so that nobody decides about something that is not possible.
+    let look = LeaveRequest::Look;
+    let view = match ask_leave(socket, look).await {
+        Ok(LeaveAnswer::Done(view) | LeaveAnswer::NotDone { view, .. }) => view,
+        Ok(LeaveAnswer::Refused { account_is_named }) => return failed(refused(account_is_named)),
+        Ok(LeaveAnswer::Ended(report)) => {
+            println!("{}", ended(report));
+            return Ok(ExitCode::SUCCESS);
+        }
+        Err(_) => return failed(no_answer(look)),
+    };
+    let start = LeaveRequest::Start {
+        wait_days: view.wait_days,
+    };
+    let (request, problem, screen, word, question) = match step {
+        LeaveStep::Status => {
+            println!("{}", texts().status(&view));
+            return Ok(ExitCode::SUCCESS);
+        }
+        LeaveStep::Start => (
+            start,
+            view.cannot_start(),
+            texts().first_screen(&view),
+            WORD_TO_START,
+            "To start the wait and tell your allies, type leave.",
+        ),
+        LeaveStep::Cancel => (
+            LeaveRequest::Cancel,
+            view.cannot_cancel(),
+            texts().cancel_screen(),
+            WORD_TO_CANCEL,
+            "To cancel it and stay with Vigil, type cancel.",
+        ),
+        LeaveStep::Confirm => (
+            LeaveRequest::Confirm,
+            view.cannot_confirm(),
+            texts().end_screen(&view),
+            WORD_TO_END,
+            "To leave now, type end.",
+        ),
+    };
+    if let Some(problem) = problem {
+        return failed(texts().problem(request, problem, &view));
+    }
+    println!("{screen}\n");
+    if !says(
+        word,
+        &format!("{question} To go back, press Enter.\nYour answer: "),
+    )? {
+        println!("\nYou went back. Nothing has changed.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("\nOne moment. If the server does not answer, this can take a few minutes.\n");
+    let text = match ask_leave(socket, request).await {
+        Ok(LeaveAnswer::Done(view)) if step == LeaveStep::Cancel => texts().cancelled(&view),
+        Ok(LeaveAnswer::Done(view)) => texts().started(&view),
+        Ok(LeaveAnswer::Ended(report)) => ended(report),
+        Ok(LeaveAnswer::NotDone { problem, view }) => {
+            return failed(texts().problem(request, problem, &view));
+        }
+        Ok(LeaveAnswer::Refused { account_is_named }) => return failed(refused(account_is_named)),
+        Err(_) => return failed(no_answer(request)),
+    };
+    println!("{text}");
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn leave_vigil(_: LeaveStep, _: &Path) -> Result<ExitCode, String> {
+    std::future::ready(Err(
+        "leaving Vigil alone works on Linux only so far. Here it takes the people who hold the keys".to_owned(),
+    ))
+    .await
 }
 
 /// Restore the settings below `root` if the device was released or its person left alone, and say what became of each.
@@ -1541,6 +1728,22 @@ fn link_notices(
         tracing::warn!("--notice-socket is not available on this system");
     }
     None
+}
+
+/// Offer `vigil-daemon leave` until the returned set is dropped.
+#[cfg(target_os = "linux")]
+fn link_leave(
+    (socket, account): (PathBuf, Option<String>),
+    calls: mpsc::Sender<LeaveCall>,
+) -> JoinSet<()> {
+    let mut tasks = JoinSet::new();
+    tasks.spawn(offer_leave(socket, account, calls));
+    tasks
+}
+
+#[cfg(not(target_os = "linux"))]
+fn link_leave(_: (PathBuf, Option<String>), _: mpsc::Sender<LeaveCall>) -> JoinSet<()> {
+    JoinSet::new()
 }
 
 /// Where to put what one account can read about today, and the task that answers it.

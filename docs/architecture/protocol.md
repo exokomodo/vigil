@@ -251,8 +251,8 @@ refuses a policy outside the bounds, which only a tool other than `vigilctl` can
 ### Wait before leaving alone
 
 `exit_wait_days` is an optional whole number at the top of the policy. It says how many days a person waits before they can
-[leave alone](#leaving-alone). **It has no effect yet**, because no client lets anybody leave alone. `vigilctl sign-policy`,
-the comparison of two policies and the console say so too. The server already [checks declarations](./server.md#which-wait-is-long-enough)
+[leave alone](#leaving-alone). **Only the Linux client follows it**, because no other one lets anybody leave alone.
+`vigilctl sign-policy`, the comparison of two policies and the console say so too. The server [checks declarations](./server.md#which-wait-is-long-enough)
 against it.
 
 | Value | Signing and storing | What a device counts |
@@ -273,7 +273,7 @@ against it.
 
 The field is left out of the payload when it is not set, so a policy without it keeps its bytes, hash and signature. A client
 older than the field accepts the policy under the same prefix and ignores the field. That is safe because such a client
-cannot let anybody leave alone. The first client that does has to know the field.
+cannot let anybody leave alone. A client that does has to know the field, as the Linux client does.
 
 **Upgrade order:** the server, then `vigilctl`. A `vigilctl` from before the field warns that it does not know the setting,
 and signs the policy without it. An older server stores the policy without checking the limits, and its comparison only says
@@ -629,7 +629,7 @@ signed twice: once as a heartbeat payload and once as a device request.
 | `events` | Tamper and audit events since the last heartbeat |
 | `usage` | Optional: [time spent in apps](#usage), and limit events. The Linux daemon and the Android app send it |
 | `one_use_grants` | Optional: [whether grants for one use were used](#uses-of-grants). The Linux daemon and the Android app send it |
-| `solo_exit` | Optional: [how far the latest exit of a person who leaves alone is](#what-a-heartbeat-says-about-an-exit). The Linux daemon would send it, but nobody can start an exit yet |
+| `solo_exit` | Optional: [how far the latest exit of a person who leaves alone is](#what-a-heartbeat-says-about-an-exit). The Linux daemon sends it |
 
 ### Events
 
@@ -1161,9 +1161,9 @@ release. Devices never see it. The server and `vigilctl` both need a version tha
 
 ## Leaving alone
 
-**A person cannot leave alone today.** No client can start an exit. What is here is the part in `vigil-core`, what
-[the server does with the notices](./server.md#leaving-alone), and [the count in the Linux daemon](./platforms.md#leaving-alone-on-linux),
-which nothing can start. Later steps of [#29](https://github.com/exokomodo/vigil/issues/29) build on it.
+**A person can leave alone on Linux only.** Phones, macOS, Windows and Apple devices have no way to start an exit yet
+([#29](https://github.com/exokomodo/vigil/issues/29)). What is here is the part in `vigil-core`. See also what
+[the server does with the notices](./server.md#leaving-alone), and [the commands and the count on Linux](./platforms.md#leaving-alone-on-linux).
 
 A person starts the wait on the device and confirms at the end on the device. The device counts. The server cannot start,
 confirm or cancel an exit. It only confirms that it has a notice and has put it out to the allies.

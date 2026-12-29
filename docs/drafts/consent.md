@@ -12,8 +12,9 @@ people who help them ("allies"). Take your time. Ask about whatever is not clear
 - It blocks what you and your ally agreed on, and tells your ally when it stops working.
 - Your allies see when your devices were silent, how much time you spent in which kind of app, and what you write in Vigil.
 - **Whoever runs the server can read nearly all of that too.** It is not locked away from them today.
-- **You cannot end it alone today.** Two people have to sign before a device is let go.
-- **Many records stay for as long as you use Vigil and a year after that**, and the others are kept for up to a year. You can have all of it deleted, but only after two people let every device go, and after 14 more days.
+- **You cannot end it alone quickly or in secret.** Two people can let a device go at once. Alone it takes at least 14 days, works on
+  Linux computers only, and all your allies are told right away.
+- **Many records stay for as long as you use Vigil and a year after that**, and the others are kept for up to a year. You can have all of it deleted, but only after no device is left in Vigil, and after 14 more days.
 - Vigil does not catch everything, and it is not a treatment.
 
 If one of these is not right for you, do not join.
@@ -110,11 +111,16 @@ does. With Vigil that is `9.9.9.9`, unless somebody chose another.
 
 ## How to stop
 
-**Letting a device go takes two people today.** At least two of the people whose keys the device knows have to sign. You are not one
+**Two people can let a device go at once.** At least two of the people whose keys the device knows have to sign. You are not one
 of them, unless you agreed on that. Your device then stops filtering and reporting, usually within 15 minutes.
 
-- **You cannot do this alone.** A way to leave on your own, with a wait of 14 days, is planned and not built.
-- **A device that knows only one key cannot be let go at all**, until a second person was added and 14 days have passed. So name
+- **On a Linux computer you can also leave alone**, without a signature and without giving a reason. You wait 14 days, or up to 30 if
+  the rules say so. Then you confirm it within 7 days. Your ally cannot stop it. Blocking and reports go on until then.
+- **All your allies are told that you are leaving**, on the first day and again later. There is no secret way out, also not for somebody who is
+  afraid of an ally. So choose your allies with care, and see [If somebody presses you](#if-somebody-presses-you).
+- **Somebody has to name your account for this** when the computer is set up. Ask for it: [an administrator does it](../linux-hardening.md#leave-vigil-alone).
+- **On a phone, on Windows and on devices from Apple you cannot leave alone.** That is planned and not built.
+- **A device that knows only one key cannot be let go by others**, until a second person was added and 14 days have passed. So name
   three people at the start.
 - If they lose their keys, nobody can sign. Ask them now and then whether they still have them.
 - If you wipe the device and set it up anew, Vigil is gone from it. Your allies then see it as missing, and that stays in the record.

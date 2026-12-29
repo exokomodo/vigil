@@ -1290,12 +1290,20 @@ Its spec is in `crates/vigil-daemon/rpm/`.
 
 #### Leaving alone on Linux
 
-The daemon can count, save, report and finish [the exit of a person who leaves alone](./protocol.md#leaving-alone)
-(`crates/vigil-daemon/src/agent/solo_exit.rs` and `src/solo_exit.rs`). **Nothing can start one yet.** The functions that start,
-cancel and confirm an exit are compiled only for the unit tests, and a documentation test checks that the crate as programs
-use it does not have them. The commands for them are a later step of
-[#29](https://github.com/exokomodo/vigil/issues/29). `vigil-core` makes every decision.
+A person can [leave alone](./protocol.md#leaving-alone) with `vigil-daemon leave start`, `status`, `cancel` and `confirm`.
+`vigil-core` makes every decision, the daemon counts, saves, reports and finishes
+(`crates/vigil-daemon/src/agent/solo_exit.rs` and `src/solo_exit.rs`), and `src/leave.rs` has every text that the person
+reads. No other platform has this yet ([#29](https://github.com/exokomodo/vigil/issues/29)).
 
+- **Who can use it:** the account that `VIGIL_USAGE_ACCOUNT` names, and root. The kernel says which account asks on the socket
+  (`src/leave_link.rs`). Every other account is refused, also for looking, and nobody hears of that. If no account is named,
+  only root can start.
+- **Before the start,** a screen says what happens, who is told and when, that nobody can leave unnoticed, and what to do for
+  somebody who is afraid of an ally. Only the word `leave` starts the wait. Opening the screen or `status` saves nothing, writes
+  nothing to the log and sends nothing. `cancel` and `confirm` ask for a word as well.
+- **The start names the wait that the person was shown.** If the rules changed meanwhile, nothing starts.
+- **What the server has not confirmed is shown as that,** with how long it still takes without the server.
+- **No option shortens a wait,** also not for tests.
 - **Filtering, heartbeats, events and gap detection go on** until the end is confirmed and saved, also in a pause.
 - **The running clock** is `CLOCK_BOOTTIME`, which goes on during sleep, with the kernel's `boot_id`. Time while the daemon is
   stopped and the computer runs counts. If the clock cannot be read, the exit stands still, and that is reported once in each
@@ -1353,8 +1361,30 @@ second case has no less behind it than the third. The output also says whether t
   themselves when they are installed or upgraded, because the daemon may not run then. It logs only what changed.
 - **The daemon ends once with status 143** when it has left the first proof and the first report after it failed, so that root's
   step runs and systemd starts it again. It does not if the end could not be saved, because the next run would enforce again.
-  `make test/e2e/linux` tests all this with a release. After an exit it is the same code, but nothing can finish one in the program yet.
+  `make test/e2e/linux` tests all this, with a release and with an exit without the server. For the exit it sets the counted
+  time in the state file of its own device, because no option of the program can. No test runs an ordinary exit with the real
+  program and the real clock, which takes 14 days.
   The package tests upgrade and remove the packages after an exit, with a state directory that a unit test of the daemon wrote.
+
+##### What a visit to a help site leaves
+
+The first screen of `leave start` names two places to get help, [Find A Helpline](https://findahelpline.com) and
+[The Hotline](https://thehotline.org). This is what looking at a
+site on [the list of help sites](../../data/list-sources.toml) leaves on a Linux computer with Vigil. It comes from reading the
+code. **It is not without a trace**, so the screen says so and recommends a device that Vigil is not on.
+
+| Part | What an ally can see | What stays on the computer |
+| --- | --- | --- |
+| Lookups | Only how many there were and how many were blocked. The list stays open under every category and with unlisted sites blocked, unless the ally denies one by name. **But a VPN, Tor or DNS service that is looked up is reported by name and time**, and so is a site that is only another name of one | Nothing by name. The upstream resolver gets the lookup, as without Vigil |
+| Screen time, without the extension | That a browser was in use, in which hour and for how long. An installed app of such an organization is reported by its name, and a site opened as an app window only if the rules name it | The same, until it is sent |
+| Screen time, with the extension | The same. The site counts as `browsers`, like one that Vigil does not know | The extension keeps the time for its kind, "health", for about a month, without the name |
+| Findings of the extension, if the rules ask for them | Nothing about the page of a listed site. **A blocked search is reported as one**, without its words, also if it asked for help with the subject | Nothing |
+| Asking an ally to open a site | The name of the site and the reason | Nothing |
+| Learning week | Nothing | A listed site is not noted. Another one is, for the named account and `root` |
+| Journal of the system | Nothing | No names of sites |
+| Outside of Vigil | Nothing | The history of the browser, and that of the terminal with the command `vigil-daemon leave start` |
+
+A place to get help that is not on the list, such as a local shelter, is treated like any unknown site. It can be blocked.
 
 #### SELinux
 

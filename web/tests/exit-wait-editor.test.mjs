@@ -32,9 +32,9 @@ test("only whole days within the limits are read, and nothing means not set", ()
   for (const typed of ["", "0", "13", "31", "-14", "14.5", "2e1", "0x14", "never"]) assert.equal(readTypedDays(typed), undefined, typed);
 });
 
-test("every text says that it has no effect yet, or that the value is refused", () => {
+test("every text says that only Linux computers follow it, or that the value is refused", () => {
   assert.equal(exitWaitText(undefined), null);
-  assert.match(exitWaitText(14), /: 14 days\. This has no effect yet, because nobody can leave/);
+  assert.match(exitWaitText(14), /: 14 days\. Only Linux computers follow this, because nobody can leave Vigil alone on other devices/);
   assert.match(exitWaitText(0), /never counts fewer than 14 days/);
 });
 
@@ -129,7 +129,7 @@ test("the form changes only the wait, and only to 14 to 30 days", async (t) => {
 test("the usual days take the setting out, and a wait that nobody may sign keeps the form closed", async (t) => {
   const { byId, form, open, sent } = editor(t);
   await open({ exit_wait_days: 21 });
-  assert.match(byId("exit-wait-now").shown(), /21 days\. This has no effect yet/);
+  assert.match(byId("exit-wait-now").shown(), /21 days\. Only Linux computers follow this/);
   assert.equal(byId("exit-wait-form").hidden, false);
   byId("exit-wait-days").value = "14";
   await form.submit();
@@ -142,7 +142,7 @@ test("the usual days take the setting out, and a wait that nobody may sign keeps
   assert.equal(sent.length, 1);
 });
 
-test("the form says that nobody can leave alone yet", () => {
+test("the form says that people can leave alone on Linux only", () => {
   const card = PAGE.split("<h2>Wait Before Leaving Alone</h2>")[1].split('<div class="card">')[0];
-  assert.match(card, /<strong>This has no effect yet\.<\/strong> Nobody can leave Vigil alone so far/);
+  assert.match(card, /<strong>Only Linux computers follow this\.<\/strong>.* Phones, Macs, Windows and Apple devices have no such way yet/);
 });

@@ -180,9 +180,9 @@ const CLOSING: &str = "denied apps on computers (only the Linux client does that
 const PROMPTS: &str = "the prompts on a blocked page (only the browser extension follows them, for searches on the \
                        explicit, gambling and alcohol lists)";
 
-/// Said with every change to `exit_wait_days`. Take the brackets out when a device lets a person leave alone.
+/// Said with every change to `exit_wait_days`. Change the brackets when another client lets a person leave alone.
 const EXIT_WAIT: &str =
-    "Wait before the person can leave Vigil alone (nobody can yet, so this has no effect so far)";
+    "Wait before the person can leave Vigil alone (only Linux computers follow this so far)";
 
 struct Changes(Vec<PolicyChange>);
 
@@ -1755,7 +1755,7 @@ mod tests {
         check(&[(
             |p| p.exit_wait_days = Some(30),
             Tightens,
-            "Wait before the person can leave Vigil alone (nobody can yet, so this has no effect so far): 30 days, \
+            "Wait before the person can leave Vigil alone (only Linux computers follow this so far): 30 days, \
              was 14 days",
         )]);
         let with = |days| {
