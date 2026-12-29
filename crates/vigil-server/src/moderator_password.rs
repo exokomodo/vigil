@@ -221,17 +221,20 @@ async fn change_password(
     let new_hash = state.password_checker.hash_new(req.new_password).await?;
     let token = extract_header_token(&headers);
     let sessions_ended = state.db.in_transaction(|tx| {
-        let ended = tx.replace_moderator_password(&moderator, &new_hash, token.as_deref())?;
+        let ended = tx.replace_moderator_password(&moderator, &new_hash, token.as_deref(), now)?;
         tx.record_sign_in_change(&moderator.id, SignInChange::PasswordChanged, now)?;
         tx.append_audit_log(
             "moderator",
             &moderator.id,
             "MODERATOR_PASSWORD_CHANGED",
             Some(&moderator.id),
-            &serde_json::json!({ "sessions_ended": ended }),
+            &serde_json::json!({
+                "sessions_ended": ended.sessions,
+                "unused_codes_ended": ended.unused_codes,
+            }),
             now,
         )?;
-        Ok::<_, DbError>(ended)
+        Ok::<_, DbError>(ended.sessions)
     })?;
     announce_now(&state).await;
     Ok(Json(PasswordSetResp { sessions_ended }))
@@ -397,16 +400,20 @@ async fn finish_recovery(
     let sessions_ended = state.db.in_transaction(|tx| {
         let change_id = tx.record_sign_in_change(&moderator.id, change, now)?;
         consume(tx, change_id)?;
-        let ended = tx.replace_moderator_password(moderator, &new_hash, None)?;
+        let ended = tx.replace_moderator_password(moderator, &new_hash, None, now)?;
         tx.append_audit_log(
             "unauthenticated",
             "unknown",
             "MODERATOR_RECOVERED",
             Some(&moderator.id),
-            &serde_json::json!({ "change": change, "sessions_ended": ended }),
+            &serde_json::json!({
+                "change": change,
+                "sessions_ended": ended.sessions,
+                "unused_codes_ended": ended.unused_codes,
+            }),
             now,
         )?;
-        Ok::<_, ApiError>(ended)
+        Ok::<_, ApiError>(ended.sessions)
     })?;
     state
         .recovery

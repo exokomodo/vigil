@@ -59,6 +59,18 @@ pub enum SignInChange {
 }
 
 impl SignInChange {
+    /// Whether it [ended what the moderator handed out](WriteTransaction::end_unused_codes) and nobody had used.
+    #[must_use]
+    pub const fn ends_unused_codes(self) -> bool {
+        match self {
+            Self::PasswordChanged
+            | Self::RecoveredWithKey
+            | Self::RecoveredWithCode
+            | Self::TurnedOff => true,
+            Self::RecoveryCodeCreated | Self::TurnedOn => false,
+        }
+    }
+
     /// The name that the database, the audit log and the API use.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -110,6 +122,15 @@ pub struct UnannouncedChange {
     pub changed_at: u64,
 }
 
+/// How much ended with a new password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndedAccess {
+    /// Sessions of the moderator.
+    pub sessions: usize,
+    /// Codes, tokens and profiles that they handed out and nobody had used.
+    pub unused_codes: usize,
+}
+
 /// What a recovery code is worth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryCodeState {
@@ -122,8 +143,8 @@ pub enum RecoveryCodeState {
 }
 
 impl WriteTransaction<'_> {
-    /// Replace the password of `moderator`, end their sessions except the one with `keep_token`, and
-    /// cancel their recovery code. Returns how many sessions ended.
+    /// Replace the password of `moderator`, end their sessions except the one with `keep_token`, cancel their
+    /// recovery code, and [end what they handed out](Self::end_unused_codes) and nobody has used.
     ///
     /// # Errors
     ///
@@ -134,7 +155,8 @@ impl WriteTransaction<'_> {
         moderator: &ModeratorRecord,
         new_hash: &str,
         keep_token: Option<&str>,
-    ) -> Result<usize, DbError> {
+        now: u64,
+    ) -> Result<EndedAccess, DbError> {
         if self.is_sign_in_off(&moderator.id)? {
             return Err(DbError::Conflict(SIGN_IN_IS_OFF.to_owned()));
         }
@@ -151,12 +173,15 @@ impl WriteTransaction<'_> {
             "DELETE FROM moderator_recovery_codes WHERE moderator_id = ?1",
             params![moderator.id],
         )?;
-        let ended = self.0.execute(
+        let sessions = self.0.execute(
             "DELETE FROM moderator_sessions
              WHERE moderator_id = ?1 AND (?2 IS NULL OR token_hash <> ?2)",
             params![moderator.id, keep_token.map(|t| sha256_hex(t.as_bytes()))],
         )?;
-        Ok(ended)
+        Ok(EndedAccess {
+            sessions,
+            unused_codes: self.end_unused_codes(&moderator.id, now)?,
+        })
     }
 
     /// Record `change`, for the user and the other moderators to see and to be alerted about. Returns the

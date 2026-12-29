@@ -1,12 +1,12 @@
 // Says what happened to the way a moderator signs in, to the people who rely on that moderator.
 const CHANGES = {
     password_changed: {
-        text: "changed their password while signed in.",
+        text: "changed their password while signed in. Codes that they made and nobody used no longer work.",
         badge: "badge-info",
         label: "Password changed",
     },
     recovered_with_key: {
-        text: "set a new password after proving that they have their signing key.",
+        text: "set a new password after proving that they have their signing key. Codes that they made and nobody used no longer work.",
         badge: "badge-warn",
         label: "Account recovered",
     },
@@ -16,12 +16,12 @@ const CHANGES = {
         label: "Recovery code created",
     },
     recovered_with_code: {
-        text: "got a new password with a code from whoever runs the server.",
+        text: "got a new password with a code from whoever runs the server. Codes that they made and nobody used no longer work.",
         badge: "badge-bad",
         label: "Account recovered with a code",
     },
     turned_off: {
-        text: "was kept from signing in by whoever runs the server. They still get alerts, but can approve nothing until it is turned on again.",
+        text: "was kept from signing in by whoever runs the server. They still get alerts, but can approve nothing until it is turned on again. Codes that they made and nobody used no longer work.",
         badge: "badge-bad",
         label: "Sign-in turned off",
     },

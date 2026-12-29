@@ -83,16 +83,16 @@ MODERATOR_LOGIN_FAILED: window_secs
 MODERATOR_LOGIN_LIMITED: window_secs
 MODERATOR_LOGIN_WHILE_OFF: window_secs
 MODERATOR_LOGOUT: all sessions_ended
-MODERATOR_PASSWORD_CHANGED: sessions_ended
+MODERATOR_PASSWORD_CHANGED: sessions_ended unused_codes_ended
 MODERATOR_PASSWORD_CHANGE_FAILED: window_secs
 MODERATOR_PASSWORD_CHANGE_LIMITED: window_secs
-MODERATOR_RECOVERED: change sessions_ended
+MODERATOR_RECOVERED: change sessions_ended unused_codes_ended
 MODERATOR_RECOVERY_CODE_CREATED: expires_at
 MODERATOR_RECOVERY_FAILED: window_secs
 MODERATOR_RECOVERY_LIMITED: window_secs
 MODERATOR_RECOVERY_WHILE_OFF: window_secs
 MODERATOR_REGISTERED: key_id
-MODERATOR_SIGN_IN_TURNED_OFF: sessions_ended
+MODERATOR_SIGN_IN_TURNED_OFF: sessions_ended unused_codes_ended
 OFFLINE_CODE_GENERATED: action counter
 OPERATOR_CREATED: operator_id
 OPERATOR_LOGIN: expires_at

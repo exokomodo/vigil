@@ -67,8 +67,8 @@ impl SwitchAlert {
         match (self.is_own, self.is_on) {
             (true, false) => format!(
                 "On {day} whoever runs the server turned off your sign-in to Vigil. You were signed out, and can neither \
-                 sign in nor set a new password until they turn it on again. You still get alerts, and nothing changed on \
-                 a device. The people you help and their other allies are told. If you did not expect this, ask whoever \
+                 sign in nor set a new password until they turn it on again. Codes that you made and nobody used no longer work. You still get alerts, and \
+                 nothing changed on a device. The people you help and their other allies are told. If you did not expect this, ask whoever \
                  runs the server, and talk to the people you help."
             ),
             (true, true) => format!(
@@ -78,7 +78,7 @@ impl SwitchAlert {
             (false, false) => format!(
                 "On {day} whoever runs the server turned off the sign-in of an ally who helps a person that you help too. \
                  The ally still gets alerts, and nothing changed on a device. But they can see and approve nothing in the \
-                 console while it is off. The console says who it is and how it stands now. If you did not expect this, \
+                 console while it is off, and codes that they made and nobody used no longer work. The console says who it is and how it stands now. If you did not expect this, \
                  ask the ally and the person."
             ),
             (false, true) => format!(
@@ -119,7 +119,8 @@ impl SwitchAlert {
                 format!(
                     "On {day} whoever runs the server turned off the sign-in of one of your allies. Your page says who it \
                      is. They still get alerts, and nothing changed on your devices. But they can see and approve nothing \
-                     in Vigil while it is off. If nobody else helps you, your requests wait until then.\n\n\
+                     in Vigil while it is off. A code from them that you have not used no longer works, so ask another \
+                     ally for a new one. If nobody else helps you, your requests wait until then.\n\n\
                      If you did not expect this, ask your ally and whoever runs the server.\n"
                 ),
             )

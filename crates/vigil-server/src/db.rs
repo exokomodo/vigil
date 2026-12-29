@@ -77,7 +77,7 @@ pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
 pub use moderator_accounts::ModeratorAccount;
 pub use moderator_password::{
-    ModeratorSignInChange, RecoveryCodeState, SignInChange, UnannouncedChange,
+    EndedAccess, ModeratorSignInChange, RecoveryCodeState, SignInChange, UnannouncedChange,
 };
 pub use operators::OperatorAccount;
 pub use organizations::{DEFAULT_ORGANIZATION, OrganizationRecord};
@@ -106,6 +106,7 @@ pub use record_views::{ModeratorViews, RecordKind, VIEW_WINDOW_DAYS};
 
 mod trends;
 mod unlisted_sites;
+mod unused_codes;
 mod usage;
 mod user_sign_in;
 mod weekly_reviews;
@@ -2221,7 +2222,6 @@ impl Database {
     ///
     /// Returns [`DbError::IssuerMayNotAct`] unless the moderator has an acting role for the user, or
     /// [`DbError::Sqlite`] on failure.
-    #[allow(clippy::missing_panics_doc)]
     pub fn create_user_login_code(
         &self,
         raw_code: &str,
@@ -2230,24 +2230,9 @@ impl Database {
         created_at: u64,
         expires_at: u64,
     ) -> Result<(), DbError> {
-        let mut conn = self.conn.lock().expect("db lock");
-        let tx = conn.transaction()?;
-        if !holds_acting_role(&tx, moderator_id, user_id)? {
-            return Err(DbError::IssuerMayNotAct);
-        }
-        tx.execute(
-            "INSERT INTO user_login_codes (code_hash, user_id, moderator_id, created_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                sha256_hex(raw_code.as_bytes()),
-                user_id,
-                moderator_id,
-                to_i64(created_at),
-                to_i64(expires_at)
-            ],
-        )?;
-        tx.commit()?;
-        Ok(())
+        self.in_transaction(|tx| {
+            tx.insert_user_login_code(raw_code, user_id, moderator_id, created_at, expires_at)
+        })
     }
 
     /// Store a hashed protected-user session token, without saying whose sign-in code opened it.
@@ -2502,7 +2487,6 @@ impl Database {
     /// # Errors
     ///
     /// Returns [`DbError::Sqlite`] on failure.
-    #[allow(clippy::missing_panics_doc)]
     pub fn create_enrollment_token(
         &self,
         raw_token: &str,
@@ -2511,20 +2495,8 @@ impl Database {
         expected_tier: &str,
         expires_at: u64,
     ) -> Result<EnrollmentTokenRecord, DbError> {
-        let token_hash = sha256_hex(raw_token.as_bytes());
-        let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO enrollment_tokens (token_hash, user_id, moderator_id, expected_tier, expires_at, consumed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
-            params![token_hash, user_id, moderator_id, expected_tier, to_i64(expires_at)],
-        )?;
-        Ok(EnrollmentTokenRecord {
-            token_hash,
-            user_id: user_id.to_owned(),
-            moderator_id: moderator_id.to_owned(),
-            expected_tier: expected_tier.to_owned(),
-            expires_at,
-            consumed_at: None,
+        self.in_transaction(|tx| {
+            tx.insert_enrollment_token(raw_token, user_id, moderator_id, expected_tier, expires_at)
         })
     }
 
@@ -3561,7 +3533,6 @@ impl Database {
     /// # Errors
     ///
     /// Returns [`DbError::Sqlite`] on persistence failure.
-    #[allow(clippy::missing_panics_doc)]
     pub fn create_mdm_enrollment_secret(
         &self,
         raw_secret: &str,
@@ -3569,25 +3540,9 @@ impl Database {
         moderator_id: &str,
         now_ts: u64,
     ) -> Result<(), DbError> {
-        let mut conn = self.conn.lock().expect("db lock");
-        let tx = conn.transaction()?;
-        tx.execute(
-            "UPDATE mdm_enrollment_secrets SET revoked_at = ?2
-             WHERE device_id = ?1 AND udid IS NULL AND revoked_at IS NULL",
-            params![device_id, to_i64(now_ts)],
-        )?;
-        tx.execute(
-            "INSERT INTO mdm_enrollment_secrets (secret_hash, device_id, moderator_id, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![
-                sha256_hex(raw_secret.as_bytes()),
-                device_id,
-                moderator_id,
-                to_i64(now_ts)
-            ],
-        )?;
-        tx.commit()?;
-        Ok(())
+        self.in_transaction(|tx| {
+            tx.insert_mdm_enrollment_secret(raw_secret, device_id, moderator_id, now_ts)
+        })
     }
 
     /// Find the MDM enrollment secret issued for `device_id` that matches `raw_secret`.
@@ -5148,8 +5103,8 @@ fn read_usable_token(
         .optional()?
         .ok_or_else(|| {
             DbError::NotFound(
-                "this server does not know the enrollment token; check that all of it was copied, \
-                 or ask the moderator for a new one"
+                "this server does not know the enrollment token, or it ended because the sign-in of the moderator \
+                 changed; check that all of it was copied, or ask the moderator for a new one"
                     .to_owned(),
             )
         })?;
