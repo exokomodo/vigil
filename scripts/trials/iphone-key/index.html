@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 'none' also stops the page from sending anything anywhere. -->
+<meta http-equiv="Content-Security-Policy"
+  content="default-src 'none'; manifest-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="robots" content="noindex">
+<title>iPhone key trial</title>
+<link rel="manifest" href="manifest.json">
+<style>
+  body { font: 1.05rem/1.45 system-ui, sans-serif; max-width: 36rem; margin: 0 auto; padding: 1rem; color: #111; background: #fff; }
+  h1 { font-size: 1.3rem; }
+  #status { border: 3px solid #555; border-radius: .5rem; padding: .75rem; }
+  #status strong { display: block; font-size: 1.3rem; }
+  #status.good { border-color: #17692f; background: #e9f6ec; }
+  #status.bad { border-color: #a11; background: #fdecec; }
+  dt { font-weight: 600; margin-top: .75rem; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  button { font: inherit; padding: .7rem 1rem; margin: 1rem .5rem 0 0; }
+</style>
+</head>
+<body>
+<h1>Does a key stay on this iPhone?</h1>
+<p>A trial for the people who build Vigil. The key protects nothing, and this page sends nothing anywhere.</p>
+<div id="status" role="status"><strong id="headline">Looking…</strong><span id="detail"></span></div>
+<button id="make" type="button" disabled>Make the key</button>
+<button id="delete" type="button" disabled>Delete the key</button>
+<dl id="facts"></dl>
+<script>
+"use strict";
+const NAME = "vigil-iphone-key-trial";
+const TEST_TEXT = new TextEncoder().encode("Vigil iPhone key trial");
+const element = (id) => document.getElementById(id);
+
+const when = (time) => new Date(time).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+function since(time) {
+  const hours = Math.floor((Date.now() - time) / 3_600_000);
+  return `${when(time)} (${Math.floor(hours / 24)} days and ${hours % 24} hours ago)`;
+}
+
+/** Runs `work` on the store of the key, and returns its result once the browser has saved everything. */
+async function withStore(mode, work) {
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open(NAME, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("keys");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction("keys", mode);
+      const read = work(transaction.objectStore("keys"));
+      transaction.oncomplete = () => resolve(read());
+      transaction.onabort = () => reject(transaction.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/** The stored record. `stored` can be true without a `record`, if the browser cannot open what it saved. */
+const readKey = () => withStore("readonly", (store) => {
+  const count = store.count("key");
+  const record = store.get("key");
+  return () => ({ stored: count.result > 0, record: record.result });
+});
+
+// The note is outside the database, so that a missing key can be told from one that was never made.
+const readNote = () => JSON.parse(localStorage.getItem(NAME));
+const writeNote = (note) => localStorage.setItem(NAME, JSON.stringify(note));
+
+async function keyNumber(publicKey) {
+  const digest = await crypto.subtle.digest("SHA-256", await crypto.subtle.exportKey("raw", publicKey));
+  return Array.from(new Uint8Array(digest).slice(0, 4), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function signAndCheck({ privateKey, publicKey }) {
+  const signature = await crypto.subtle.sign("Ed25519", privateKey, TEST_TEXT);
+  if (!await crypto.subtle.verify("Ed25519", publicKey, signature, TEST_TEXT)) throw new Error("wrong signature");
+}
+
+async function canBeCopied(privateKey) {
+  try {
+    await crypto.subtle.exportKey("pkcs8", privateKey);
+    return true;
+  } catch {
+    return privateKey.extractable;
+  }
+}
+
+function show(kind, headline, detail) {
+  element("status").className = kind;
+  element("headline").textContent = headline;
+  element("detail").textContent = detail;
+}
+
+function showFacts(facts) {
+  element("facts").replaceChildren(...facts.flatMap(([name, value]) => {
+    const term = document.createElement("dt");
+    const description = document.createElement("dd");
+    term.textContent = name;
+    description.textContent = value;
+    return [term, description];
+  }));
+}
+
+function browserFacts() {
+  const agent = navigator.userAgent;
+  const ios = /\bOS (\d+(?:_\d+)+) like Mac OS X/.exec(agent)?.[1].replaceAll("_", ".");
+  const safari = /\bVersion\/([\d.]+)/.exec(agent)?.[1];
+  const fromHomeScreen = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+  return [
+    ["Opened", fromHomeScreen ? "From the home screen" : "In Safari, another browser, or a browser inside an app"],
+    ["iOS version, as the browser says", `${ios ?? "Not stated"}. From iOS 26 on this is wrong on purpose. The true one is in Settings, General, About.`],
+    ["Safari version, as the browser says", safari ?? "Not stated"],
+    ["Everything the browser says about itself", agent],
+  ];
+}
+
+async function keptNow() {
+  try {
+    return await navigator.storage.persisted() ? "Yes" : "No";
+  } catch (error) {
+    return `Unknown (${error})`;
+  }
+}
+
+async function look() {
+  element("make").disabled = true;
+  element("delete").disabled = true;
+
+  let note = null;
+  let noteText;
+  try {
+    note = readNote();
+    noteText = note
+      ? `Key ${note.number} was made on ${when(note.made)}${note.deleted ? `, and deleted with the button on ${when(note.deleted)}` : ""}`
+      : "None. The note can vanish as well, so this does not prove that there was no key.";
+  } catch (error) {
+    noteText = `Unknown, it could not be read (${error})`;
+  }
+
+  const facts = [];
+  if (!window.isSecureContext || !crypto.subtle) {
+    show("bad", "This page needs HTTPS", "Without it the browser offers no keys. This says nothing about an earlier key.");
+  } else {
+    try {
+      const { stored, record } = await readKey();
+      element("make").disabled = stored;
+      element("delete").disabled = !stored;
+      if (stored) {
+        try {
+          const number = await keyNumber(record.publicKey);
+          facts.push(
+            ["Key number", `${number}. The same number in two places means the same key.`],
+            ["Made", since(record.made)],
+            ["Can the key be copied out?", await canBeCopied(record.privateKey) ? "YES. That is wrong." : "No, the browser refuses"],
+            ["Answer to “please keep this” (persist) when the key was made", record.persist],
+          );
+          await signAndCheck(record);
+          show("good", "The key is here and works", "It signed a test text, and the signature is right.");
+        } catch (error) {
+          show("bad", "A key is stored, but it does NOT work", `Write this down: ${error}`);
+        }
+      } else if (note?.deleted) {
+        show("", "No key. You deleted it", `It was deleted with the button on ${when(note.deleted)}.`);
+      } else if (note) {
+        show("bad", "The key is GONE", `Key ${note.number} was made here on ${when(note.made)}, and nobody deleted it with the button. Write this down before you make a new one.`);
+      } else {
+        show("", "No key, and no note of one", "If you made a key here before, then the key AND the note are gone. Write that down as GONE.");
+      }
+    } catch (error) {
+      // Not the same as "gone". A key that may be there can still be deleted.
+      element("delete").disabled = false;
+      show("bad", "Unknown: the browser could not look", `Close the page and open it again. If this stays, write it down: ${error}`);
+    }
+  }
+  facts.push(
+    ["Separate note about the key", noteText],
+    ["Does the browser promise to keep this storage now (persisted)?", await keptNow()],
+    ...browserFacts(),
+    ["Looked at", when(Date.now())],
+  );
+  showFacts(facts);
+}
+
+async function makeKey() {
+  let persist;
+  try {
+    persist = await navigator.storage.persist() ? "Yes" : "No";
+  } catch (error) {
+    persist = `Unknown (${error})`;
+  }
+  const { privateKey, publicKey } = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
+  const number = await keyNumber(publicKey);
+  const made = Date.now();
+  // `add` fails if there is a key already, for example from a second tab.
+  await withStore("readwrite", (store) => {
+    store.add({ privateKey, publicKey, made, persist }, "key");
+    return () => undefined;
+  });
+  writeNote({ number, made });
+}
+
+async function deleteKey() {
+  await withStore("readwrite", (store) => {
+    store.delete("key");
+    return () => undefined;
+  });
+  const note = readNote();
+  if (note) writeNote({ ...note, deleted: Date.now() });
+}
+
+// One thing at a time, so that an old look never overwrites a newer one.
+let queue = Promise.resolve();
+function run(action) {
+  queue = queue.then(async () => {
+    let failure;
+    try {
+      await action?.();
+    } catch (error) {
+      failure = error;
+    }
+    await look();
+    if (failure) {
+      element("status").className = "bad";
+      element("detail").textContent += ` The last button did not finish: ${failure}`;
+    }
+  });
+}
+
+element("make").addEventListener("click", () => run(makeKey));
+element("delete").addEventListener("click", () => {
+  if (confirm("Delete the key? The trial then starts again from day 0.")) run(deleteKey);
+});
+// iOS shows the old page again without loading it.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") run();
+});
+run();
+</script>
+</body>
+</html>
