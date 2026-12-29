@@ -88,7 +88,7 @@ test("the page says before the press who sees what, and that nothing is sent wit
   for (const words of [
     /They will see.*that you want to talk, when you asked/,
     /does not tell them.*what you searched for, which page it was, or that it came from a search/,
-    /everyone who is your ally in Vigil\. Nothing is sent unless you press the button/,
+    /everyone who is your ally in Vigil\. The request is not sent unless you press the button/,
   ]) {
     assert.match(before, words);
   }

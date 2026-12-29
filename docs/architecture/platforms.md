@@ -357,13 +357,14 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
 - With `--browser-socket` or `VIGIL_BROWSER_SOCKET`, a local socket for the browser extension (`browser_link.rs`).
   It sends the last time that the server signed, the signed policy in force, the signed `allow_domain` and
-  `pause_filtering` grants, and the ends of the single uses that have begun, whenever they change. It takes four
+  `pause_filtering` grants, and the ends of the single uses that have begun, whenever they change. It takes these
   messages. One is that the use of a single-use grant has begun. Any local account can send it, which only ends that
   grant sooner. Another is whether the user looks at the browser. It goes into the screen time of today and
   the app limits below, and nowhere else. The third asks [what a host is](#unlisted-sites), and is answered and forgotten, except in [the learning week](#the-learning-week). The fourth [asks the ally to get in
   touch](./protocol.md#asking-an-ally-to-get-in-touch). A website cannot reach the socket, but a program on the computer can
   send this too. Its text is therefore fixed, each account can ask once in 30 minutes, and each account hears only about its
-  own requests. [The block page of the extension](#asking-the-ally-from-the-block-page) sends it. Offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
+  own requests. [The block page of the extension](#asking-the-ally-from-the-block-page) sends it. The others say whether a browser hides pictures,
+  whether it reports [findings](#findings-of-the-browser-extension), and what it found. Offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
   copies between the browser and the socket. Any local account can connect and read the policy, with the websites it
   names, and the grants, with their reasons, so it is off until an administrator [turns it
   on](../linux-hardening.md#exceptions-in-the-browser-extension).
@@ -1846,7 +1847,8 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   [Google reads](https://developers.google.com/search/docs/specialty/explicit/guidelines). It looks in the head only,
   until the page has loaded, and tells `background.ts` only that there is a label. `adult-label.ts` decides: the page is
   blocked wherever the list of explicit search words is on, which is the default. Pages of `domains_allow`, of an ally's
-  exception and of the `help_sites` stay open. Nothing is reported.
+  exception and of the `help_sites` stay open. The ally hears of it only if [the signed policy asks for
+  that](#findings-of-the-browser-extension).
   A label that is only in the HTTP header `Rating` is not seen. Reading it would take access to the headers of every
   request, or one more look into the browser's cache for every page, which
   [misses some pages](https://github.com/exokomodo/vigil/issues/492). In a small sample, 1 of 20 adult front pages had
@@ -1860,7 +1862,8 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   `moments.ts` keeps in local storage when the last such search was and how many there were, up to four, without the search or
   the website. It deletes that after those 30 minutes, or as long as the ally set, which is a day at most, or when the
   browser starts next. What is blocked within 10 seconds of the last one counts
-  as the same search. If that cannot be read or saved, the page has the first prompt. Nothing about the search is reported.
+  as the same search. If that cannot be read or saved, the page has the first prompt. What of that is
+  reported, and when, is under [Findings of the browser extension](#findings-of-the-browser-extension).
   The page can also [ask the ally to get in touch](#asking-the-ally-from-the-block-page).
 - "Go Back" on the block page opens the page that the tab showed before, or a new tab if that was no web page. The history
   of the tab would often lead to the blocked page again. For that, `background.ts` keeps the addresses of the last two
@@ -1894,7 +1897,7 @@ prompts of a policy like `crates/vigil-core/src/interrupts.rs`, so a change to o
 
 - Settings come from managed browser storage (`managed_schema.json`), and nobody signs those. Only the switches for image
   and video search come from the signed policy too, and so does the rule about unlisted sites. The prompts of the block
-  page come only from there. The extension does not contact the server or report events. The names of websites, and the time on each,
+  page come only from there. The extension does not contact the server. The names of websites, and the time on each,
   never leave the browser (#32) until usage is encrypted so that the operator cannot read it (#38). The Linux daemon
   learns only whether the user looks at the browser, and what the website is for by `data/site-categories.toml`, such as
   video. It counts time in the browser for that category, `browsers` if the website is not in the list. A limit
@@ -1948,7 +1951,43 @@ prompts of a policy like `crates/vigil-core/src/interrupts.rs`, so a change to o
 - When the managed settings cannot be read, or Firefox passes on one of the wrong type, it blocks every page.
 - In Chromium, one setting of the wrong type beside others that are right is ignored, and nothing reports it. The other
   settings apply. Only when no setting is left does the extension block every page.
-- Content analysis is planned in #55.
+- It does not read the text of pages or look at their pictures. That is planned in #55.
+
+### Findings of the browser extension
+
+If the signed policy has `local_ai.enabled`, the ally hears of two things that the extension recognises. They go through the
+Linux daemon as [content findings](./protocol.md#content-findings). Without that switch nothing is kept or sent.
+
+| What | `category` | `surface` |
+| --- | --- | --- |
+| A search with a term of the explicit list | `adult` | `search` |
+| A search with a term of the bypass list | `proxy-bypass` | `search` |
+| A page that labels itself as adult | `adult` | `page` |
+
+- **What is in one:** those two values, the time, the kind of system, and `block` as the action. `confidence_percent` is 100,
+  because the term or the label was there. It never has the words, the term that matched, the address, the website, or a text,
+  picture or hash of the page. `findings.ts` has no field for them. The daemon reads only the fields it knows, so
+  the name of a site that an extension sends anyway is dropped (`browser_findings.rs`).
+- **What is not reported:** searches on the gambling and alcohol lists and an ally's own terms, because findings have no category
+  for them. Blocked sites, image search and video search. Anything on [pages that are never looked
+  at](../local-ai-privacy.md#21-web-pages-that-are-never-looked-at) by their address, or on `local_ai.excluded_sites`. What a frame
+  holds, because a page can embed one where nobody sees it.
+- **A pause does not stop it.** What opens because of one is reported with the action `none`. What an ally approved with a grant for
+  the site is not reported.
+- **How many:** the same category, surface and action count once a minute. The extension and the daemon both see to that.
+- **Nothing is lost silently.** The extension holds up to 100 findings in its local storage while no daemon takes them, with the kind
+  and the time only, and hands them over with their age. The daemon works out the time from its own trusted clock, takes an age of
+  up to 30 days, and saves each finding in [its queue](./protocol.md#unacknowledged-events) until the server has it. If the extension
+  could not hold or save one, it says that it does not report, and so does the daemon if it cannot read one. The ally then
+  sees [`failed`](./protocol.md#health-flags). A finding that is on its way when the browser or the daemon is killed can be lost.
+- **A browser says that it reports** only if its managed settings have the explicit list on, because it recognises nothing without it,
+  and only if it knows which sites the policy leaves out.
+- **The person knows.** The block page says whether the ally hears of the block and what they see. The console shows both of
+  them [whether the rules ask for this](./server.md#sites-left-out-of-content-analysis) and all that is sent.
+- **Old and new versions work together.** The daemon says `reads_findings`, and the extension sends nothing about findings to one
+  that does not. An older extension says nothing about them, so the state is `failed` while the policy asks for them.
+- **Known limits.** Any program on the computer can send the daemon findings that are made up. A page can lead a tab to a
+  search or to another page, so a finding does not prove that the person wanted it.
 
 ### Asking the ally from the block page
 
@@ -1956,7 +1995,8 @@ The block page for searches on the explicit, gambling and alcohol lists has the 
 extension is connected to a Linux daemon that [can send that](./protocol.md#asking-an-ally-to-get-in-touch). `ask-ally.ts`
 holds its words. Without such a daemon there is no button, and the message to copy stays.
 
-- **Only a press sends it.** A blocked search sends nothing. When the page opens, it only asks the daemon what became of the
+- **Only a press sends it.** A blocked search does not send it. It can be [reported as a finding](#findings-of-the-browser-extension),
+  if the policy asks for that. When the page opens, it only asks the daemon what became of the
   last request, and that stays on the computer.
 - **What the allies learn** is that the person wants to talk, when they asked, and that a device sent it. It is a check-in with
   the mood `tempted` and a fixed sentence. The extension hands the daemon the word `ask` and nothing else: not the search, not

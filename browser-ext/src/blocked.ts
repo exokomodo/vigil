@@ -4,6 +4,7 @@
 
 import { readAllyAnswer, wordsForPress, wordsForStatus, type AllyQuestion, type AllyReply, type AllyWords } from "./ask-ally.js";
 import { enginesIn } from "./engines.js";
+import { recognisedIn, reportWords } from "./findings.js";
 import { ANY_COUNTRY, helpFor } from "./help.js";
 import { kindWords, timeLeft, type KindWords } from "./kind-words.js";
 import { describeReason } from "./reason.js";
@@ -77,6 +78,7 @@ const words = kindWords(params);
 if (words) {
   showKindly(words);
 }
+void showReport();
 if (backBtn) {
   backBtn.addEventListener("click", () => void goBack());
 }
@@ -93,6 +95,28 @@ async function goBack(): Promise<void> {
     // The background script did not answer.
   }
   window.history.back();
+}
+
+/**
+ * Says whether the ally hears about this block. The background script answers, because a website can open this page with
+ * any address.
+ */
+async function showReport(): Promise<void> {
+  const place = document.getElementById("blocked-report");
+  if (!place) return;
+  let isReported: boolean | null = false;
+  // Nothing is reported for what a page embeds, or for a block of another kind.
+  if (window === window.top && recognisedIn(params.get("reason"), params.get("detail"))) {
+    try {
+      const answer = await chrome.runtime?.sendMessage({ type: "vigil:tells_ally" });
+      isReported = typeof answer === "boolean" ? answer : null;
+    } catch {
+      isReported = null;
+    }
+  }
+  const text = reportWords(params, isReported);
+  place.textContent = text;
+  place.hidden = text === null;
 }
 
 /** Puts `words` first, then what can help, and the rule that matched last. */

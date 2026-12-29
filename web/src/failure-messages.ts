@@ -288,11 +288,11 @@ const WORDINGS = {
   },
   record_copy_part: { failed: "A part of the copy could not be loaded.", view: "user" },
   mod_excluded_sites: {
-    failed: "It is unknown which sites an ally added, because the list could not be loaded.",
+    failed: "What the rules say about reports and left-out sites could not be loaded, so it is unknown.",
     view: "mod",
   },
   user_excluded_sites: {
-    failed: "It is unknown which sites your allies added, because the list could not be loaded.",
+    failed: "What your rules say about reports and left-out sites could not be loaded, so it is unknown.",
     view: "user",
   },
   check_sites: { failed: "The sites could not be checked.", view: "mod" },

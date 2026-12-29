@@ -1,5 +1,5 @@
-//! A user and their moderators see which sites the user's rules leave out of content analysis, and a moderator can check
-//! sites before signing them.
+//! A user and their moderators see whether the user's rules ask for findings and which sites they leave out of content
+//! analysis, and a moderator can check sites before signing them.
 
 use std::sync::Arc;
 
@@ -197,13 +197,14 @@ impl Harness {
 #[tokio::test]
 async fn the_sites_of_the_latest_policy_of_each_device_are_listed() {
     let h = harness();
-    let none =
-        json!([{ "device_ids": [], "not_in_use_device_ids": [], "version": null, "sites": [] }]);
+    let none = json!([{ "device_ids": [], "not_in_use_device_ids": [], "version": null, "reports_findings": false, "sites": [] }]);
     assert_eq!(h.own().await, none);
     let (laptop, _) = h.enroll(PAT).await;
     let (phone, _) = h.enroll(PAT).await;
     h.store(&leaving_out(1, None, &["old.example"]), PAT);
-    h.store(&leaving_out(2, None, &["example.com"]), PAT);
+    let mut reporting = leaving_out(2, None, &["example.com"]);
+    reporting.local_ai.enabled = true;
+    h.store(&reporting, PAT);
     h.store(&leaving_out(3, Some(&phone), &["example.org"]), PAT);
 
     let own = h.own().await;
@@ -213,8 +214,8 @@ async fn the_sites_of_the_latest_policy_of_each_device_are_listed() {
     assert_eq!(
         entries,
         [
-            json!({ "device_ids": [laptop], "not_in_use_device_ids": [laptop], "version": 2, "sites": ["example.com"] }),
-            json!({ "device_ids": [phone], "not_in_use_device_ids": [phone], "version": 3, "sites": ["example.org"] }),
+            json!({ "device_ids": [laptop], "not_in_use_device_ids": [laptop], "version": 2, "reports_findings": true, "sites": ["example.com"] }),
+            json!({ "device_ids": [phone], "not_in_use_device_ids": [phone], "version": 3, "reports_findings": false, "sites": ["example.org"] }),
         ]
     );
     for moderator in [PAT, VIEWER] {
@@ -228,6 +229,7 @@ async fn sites_that_cannot_be_read_are_unknown_and_not_none() {
     let h = harness();
     h.store_text(&policy(1, None), r#"{"local_ai":7}"#.to_owned(), PAT);
     assert_eq!(h.own().await[0]["sites"], Value::Null);
+    assert_eq!(h.own().await[0]["reports_findings"], Value::Null);
     assert_eq!(h.own().await[0]["version"], 1);
 }
 

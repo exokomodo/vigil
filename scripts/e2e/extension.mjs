@@ -44,8 +44,9 @@ async function writeHelper() {
     grant("ended.denied.test", { expires_at: now - 1 }),
     grant("once.denied.test", { single_use: true }),
   ];
-  const policy = ally.signRules({ block_video_search: true, interrupts: SIGNED_PROMPTS });
-  const text = JSON.stringify({ time: timekeeper.signTime(DEVICE, now), grants, policy, reads_front: true });
+  const policy = ally.signRules({ block_video_search: true, interrupts: SIGNED_PROMPTS, enabled: true });
+  const time = timekeeper.signTime(DEVICE, now);
+  const text = JSON.stringify({ time, grants, policy, reads_front: true, reads_findings: true });
   const json = Buffer.from(text);
   const length = Buffer.alloc(4);
   // Browsers use the byte order of the machine.
@@ -201,6 +202,29 @@ const CHECKS = {
     for (const url of ["http://allowed-again.denied.test/labelled", "http://fine.test/labelled-in-body"]) {
       await (await browser.open(url)).assertShown(url);
     }
+  },
+
+  async "a blocked search and a labelled page are reported, without the words and the website"(browser) {
+    const tab = await browser.open("http://search.test/find?q=porn");
+    await tab.assertBlocked("search_query_keyword_deny");
+    const words = await until("the page says who hears of it", () =>
+      tab.eval("document.getElementById('blocked-report').textContent"));
+    assert.match(words, /^Your rules ask Vigil to report this\. .*They do not see what you searched for/);
+    await (await browser.open("http://fine.test/labelled")).assertBlocked("adult_label");
+    await (await browser.open("http://search.test/find?q=free+bet")).assertBlocked("search_query_keyword_deny");
+    const said = await until("both are reported", async () => {
+      const findings = (await requests()).filter((message) => "finding" in message);
+      return new Set(findings.map(({ finding }) => finding.surface)).size === 2 && findings;
+    });
+    for (const message of said) {
+      const { surface, age_secs, ...rest } = message.finding;
+      assert.deepEqual(Object.keys(message), ["finding"]);
+      assert.ok(["search", "page"].includes(surface));
+      assert.ok(Number.isInteger(age_secs) && age_secs >= 0);
+      assert.deepEqual(rest, { category: "adult", confidence_percent: 100, action: "block" });
+    }
+    const reports = (await requests()).filter((message) => "reports_findings" in message);
+    assert.deepEqual(reports[0], { reports_findings: true });
   },
 
   // Nothing in the extension calls this module yet, so the test runs it in the page.

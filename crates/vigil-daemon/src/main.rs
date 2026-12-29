@@ -19,6 +19,7 @@ use vigil_daemon::ally_requests::{self, AllyCall};
 #[cfg(target_os = "linux")]
 use vigil_daemon::app_closing::TIME_TO_CLOSE;
 use vigil_daemon::app_closing::{CloseJob, Look};
+use vigil_daemon::browser_findings::{self, BrowserFinding};
 #[cfg(unix)]
 use vigil_daemon::browser_link;
 use vigil_daemon::browsers::survey_browsers;
@@ -913,7 +914,9 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     serve_dns(&agent, options.dns_bind).await?;
     let links = BrowserLinks::default();
     let (calls, mut asked_of_ally) = ally_requests::ally_calls();
-    let browser_link = serve_browsers(options.browser_socket.as_deref(), &agent, &links, &calls);
+    let (finders, mut found) = browser_findings::browser_findings();
+    let socket = options.browser_socket.as_deref();
+    let browser_link = serve_browsers(socket, &agent, &links, &calls, finders);
     // Looked for even if the socket could not be opened, because the extension does not work then.
     let links = options.browser_socket.as_ref().map(|_| links);
     let sessions = SessionReports::default();
@@ -958,6 +961,10 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
                     () = take_ally_call(&mut agent, call, started, &mut next_heartbeat) => continue,
                 }
             }
+            Some(finding) = found.recv() => {
+                agent.take_finding(finding, started.elapsed().as_secs(), unix_now());
+                continue;
+            }
             answer = rights.next_answer(next_heartbeat) => {
                 rights.note(&mut agent, answer, &mut next_heartbeat);
                 continue;
@@ -992,6 +999,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         }
         next_heartbeat = tokio::time::Instant::now() + delay;
     }
+    take_waiting_findings(&mut agent, &mut found, started);
     agent.stop();
     tracing::info!("stopping; the state is saved");
     Ok(Ended::Stopped)
@@ -1146,14 +1154,26 @@ fn delay_after_failure(err: &DaemonError, failures: u32, interval: Duration) -> 
     delay
 }
 
+/// Keep the findings that nobody has looked at yet, before the daemon stops.
+fn take_waiting_findings(
+    agent: &mut DaemonAgent,
+    found: &mut mpsc::Receiver<BrowserFinding>,
+    started: Instant,
+) {
+    while let Ok(finding) = found.try_recv() {
+        agent.take_finding(finding, started.elapsed().as_secs(), unix_now());
+    }
+}
+
 /// Open the socket for the browser extension, until the returned set is dropped. Everything else goes on without
-/// it. `calls` takes what the extension asks of the ally.
+/// it. `calls` takes what the extension asks of the ally, and `findings` what it recognised.
 #[cfg(unix)]
 fn serve_browsers(
     path: Option<&Path>,
     agent: &DaemonAgent,
     links: &BrowserLinks,
     calls: &mpsc::Sender<AllyCall>,
+    findings: mpsc::Sender<BrowserFinding>,
 ) -> JoinSet<()> {
     let mut tasks = JoinSet::new();
     match path.map(browser_link::listen) {
@@ -1165,6 +1185,7 @@ fn serve_browsers(
                 agent.dns_proxy(),
                 links.clone(),
                 calls.clone(),
+                findings,
             ));
         }
         Some(Err(err)) => tracing::warn!(
@@ -1181,6 +1202,7 @@ fn serve_browsers(
     _: &DaemonAgent,
     _: &BrowserLinks,
     _: &mpsc::Sender<AllyCall>,
+    _: mpsc::Sender<BrowserFinding>,
 ) -> JoinSet<()> {
     if path.is_some() {
         tracing::warn!("--browser-socket is not available on this system");
@@ -1431,6 +1453,10 @@ async fn checkpoint(
         let look = links.map(|links| ExtensionLook::take(Path::new("/proc"), links));
         agent.follow_learning_week(computer_up_secs(), look.as_ref(), uptime, unix_now());
         agent.report_browsers(survey_browsers(Path::new("/")), look.as_ref());
+        agent.follow_findings(look.as_ref());
+    } else {
+        // Nobody looks for browsers there, so nobody can say that they report anything.
+        agent.follow_findings(None);
     }
     agent.follow_pause(uptime, unix_now());
     agent.note_unwatched_before_start(computer_up_secs());

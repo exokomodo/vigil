@@ -1,5 +1,6 @@
-// The sites that content analysis never looks at: which ones the rules have, and how an ally adds some. The list is part of
-// the signed rules, so this page changes nothing by itself. No client analyses pages yet, and index.html says so and what the list does today.
+// Whether the rules ask for reports of blocked searches and labelled pages, and what is in one. And the sites that content
+// analysis never looks at: which ones the rules have, and how an ally adds some. Both are part of the signed rules, so this
+// page changes nothing by itself. No client reads the text or the pictures of pages yet, and index.html says so.
 import { readDomain } from "./ask-access.js";
 import { signSteps, stepList } from "./block-suggestions.js";
 import { textEl } from "./elements.js";
@@ -14,6 +15,25 @@ const PROBLEMS = {
 const PROBLEM_UNKNOWN = "The server refuses this site for a reason that this page does not know.";
 const NOTHING_TYPED = "Write at least one site first.";
 const TOO_MANY = `The rules can hold at most ${MOST_SITES} sites. Check fewer at once.`;
+const REPORTED = "Vigil's extension in browsers on Linux reports each blocked search for adult content or for ways around the filter, and each page that is blocked because it labels itself as adult.";
+/** What a finding of the extension has. `ContentFinding` in crates/vigil-core/src/content.rs has no field for anything else. */
+const IN_A_REPORT = "A report says which of these it was, when, on which device, and whether it was blocked. It never has the words, the address or name of the website, or any text or picture of the page.";
+const DURING_A_PAUSE = "During a pause these can open, and are still reported. Nothing is reported from a website that an ally left out or approved for a while.";
+/** Whether one entry asks for reports, and what is sent then. */
+export function reportSection(entry, label) {
+    const { device_ids, not_in_use_device_ids: notInUse, version, reports_findings: isOn } = entry;
+    const names = (ids) => ids.map(label).join(", ");
+    const on = device_ids.length === 0 ? "" : `${names(device_ids)}: `;
+    if (version === null)
+        return { heading: `${on}Off. There are no rules yet.`, notes: [] };
+    const rules = `version ${version} of the rules`;
+    const other = notInUse.length === 0 ? [] : [`Not known to use these rules, so it may be different there: ${names(notInUse)}.`];
+    if (typeof isOn !== "boolean")
+        return { heading: `${on}Unknown. The server did not say what ${rules} ask for.`, notes: other };
+    if (!isOn)
+        return { heading: `${on}Off in ${rules}. Allies do not hear about blocked searches or pages.`, notes: other };
+    return { heading: `${on}On in ${rules}.`, notes: [REPORTED, IN_A_REPORT, DURING_A_PAUSE, ...other] };
+}
 /** The heading and the sites of one entry. */
 export function excludedSection(entry, label) {
     const { device_ids, not_in_use_device_ids: notInUse, version, sites } = entry;
@@ -88,22 +108,30 @@ function listOf(items) {
     list.append(...items.map((item) => textEl("li", item)));
     return list;
 }
-/** The list in the element `${view}-excluded-sites`, for the user or for a moderator. */
+/**
+ * The list in the element `${view}-excluded-sites` and what is reported in `${view}-finding-reports`, for the user or for
+ * a moderator.
+ */
 export function setupExcludedSites(view, page) {
     const box = find(`${view}-excluded-sites`);
+    const reports = find(`${view}-finding-reports`);
     const users = view === "user" ? "/api/v1/user" : "/api/v1/mod/users";
     let latestLoad = 0;
-    function say(text) {
-        box.replaceChildren(textEl("p", text, "muted"));
+    function say(aboutSites, aboutReports) {
+        box.replaceChildren(textEl("p", aboutSites, "muted"));
+        reports.replaceChildren(textEl("p", aboutReports, "muted"));
     }
     async function show(userId, label) {
         const thisLoad = ++latestLoad;
-        say("Loading the sites…");
+        say("Loading the sites…", "Loading what is reported…");
         try {
             const entries = await page.request(`${users}/${encodeURIComponent(userId)}/excluded-sites`);
             if (thisLoad !== latestLoad)
                 return;
             const sections = entries.map((entry) => excludedSection(entry, label));
+            reports.replaceChildren(...entries
+                .map((entry) => reportSection(entry, label))
+                .flatMap(({ heading, notes }) => [textEl("p", heading), ...notes.map((note) => textEl("p", note, "muted"))]));
             box.replaceChildren(...sections.flatMap(({ heading, notes, sites }) => [
                 textEl("p", heading),
                 ...(sites.length > 0 ? [listOf(sites)] : []),
@@ -111,13 +139,15 @@ export function setupExcludedSites(view, page) {
             ]));
         }
         catch (err) {
-            if (thisLoad === latestLoad)
-                say(reportFailure(`${view}_excluded_sites`, err));
+            if (thisLoad !== latestLoad)
+                return;
+            const failure = reportFailure(`${view}_excluded_sites`, err);
+            say(failure, failure);
         }
     }
-    function showUnavailable(why = "Not loaded, so the sites that an ally added are unknown.") {
+    function showUnavailable(aboutSites = "Not loaded, so the sites that an ally added are unknown.", aboutReports = "Not loaded, so it is unknown what is reported.") {
         latestLoad++;
-        say(why);
+        say(aboutSites, aboutReports);
     }
     return { show, showUnavailable };
 }
@@ -147,7 +177,7 @@ export function setupSiteForm(page) {
             ...shown,
             textEl("h3", "Can be added"),
             listOf(sites.map((site) => `${site}, with every name below it`)),
-            textEl("p", "This loosens the rules: once a client analyses pages, Vigil will not look at any page of these sites. If one is a search engine, a browser extension that is connected to Vigil on Linux will not check a search there before it is sent. Nothing changed yet. Only you can add them, with your signing key. If a device has rules of its own, change those too."),
+            textEl("p", "This loosens the rules: nothing is reported from these sites, and once a client reads pages, it will not look at any page there. If one is a search engine, a browser extension that is connected to Vigil on Linux will not check a search there before it is sent. Nothing changed yet. Only you can add them, with your signing key. If a device has rules of its own, change those too."),
             stepList(addSteps(sites), page),
         ];
     }

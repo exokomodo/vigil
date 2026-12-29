@@ -88,7 +88,10 @@ test("the page says in words what is about to be published", () => {
   assert.match(summaryLines(searches, USERS, DEVICES).join(), /Turned off: image and video search, in browsers/);
   assert.doesNotMatch(summaryLines(searches, USERS, DEVICES).join(), /Content analysis/);
   const excluded = rules({ local_ai: { excluded_sites: ["example.com", "example.org"] } });
-  assert.match(summaryLines(excluded, USERS, DEVICES).join(), /never looks at these sites: example\.com, example\.org\. No Vigil client/);
+  assert.match(summaryLines(excluded, USERS, DEVICES).join(), /never looks at these sites: example\.com, example\.org\. Nothing is reported from them/);
+  assert.match(lines, /Allies do not hear about blocked searches or pages/);
+  const reporting = summaryLines(rules({ local_ai: { enabled: true } }), USERS, DEVICES).join();
+  assert.match(reporting, /Reported to allies: blocked searches for adult content.*never the words or the website/);
   assert.doesNotMatch(lines, /Prompts/);
   const prompts = (interrupts) => summaryLines(rules({ interrupts }), USERS, DEVICES).at(-1);
   assert.match(prompts({ steps: ["pause", "ally_prompt"] }), /^Prompts .*: pause, then reach your ally\. .*What is blocked stays blocked\.$/);

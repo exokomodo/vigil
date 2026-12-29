@@ -4,10 +4,11 @@
 // evaluating Layer 3 URL-path & search-query keyword rules, and redirecting blocked
 // navigations to `blocked.html`. It also keeps active-tab time per registrable domain (`usage.ts`).
 // Zero page content or screenshots are ever captured.
-import { isBlockedForLabel } from "./adult-label.js";
-import { DaemonLink } from "./daemon-link.js";
+import { blocksLabelledPages, isBlockedForLabel } from "./adult-label.js";
+import { asksForFindings, DaemonLink } from "./daemon-link.js";
 import { usableEngines } from "./engines.js";
 import { collectSafeModeSelectors, domainMatchesPattern, evaluateUrl, findDeniedTerm, parseUrlComponents, } from "./filter.js";
+import { HeldFindings, recognisedIn } from "./findings.js";
 import { helpFor } from "./help.js";
 import { LateRedirects } from "./late-redirects.js";
 import { areImageResults, areVideoResults } from "./media-results.js";
@@ -114,7 +115,19 @@ const linkHost = {
     saveUses: (uses) => chrome.storage.local.set({ [USES_KEY]: uses }),
     loadRules: async () => (await chrome.storage.local.get(RULES_KEY))[RULES_KEY],
     saveRules: (rules) => chrome.storage.local.set({ [RULES_KEY]: rules }),
+    handleFindings: () => {
+        lossToldAt ??= held.isLossy ? Date.now() : null;
+        void deliverFindings();
+    },
 };
+const FINDINGS_KEY = "vigil_findings";
+const held = new HeldFindings({
+    load: async () => (await chrome.storage.local.get(FINDINGS_KEY))[FINDINGS_KEY],
+    save: (findings) => chrome.storage.local.set({ [FINDINGS_KEY]: findings }),
+});
+/** Since when the daemon hears that findings were lost. It takes two minutes until that counts there. */
+let lossToldAt = null;
+const LOSS_TOLD_MS = 5 * 60_000;
 let link = null;
 /** The category of the page that the user looks at, or null if they do not look at this browser. */
 let front = null;
@@ -130,7 +143,45 @@ function linkFor(current) {
         link?.tellFront(front);
     }
     link?.connect();
+    if (current)
+        void announceFindings(current);
     return link;
+}
+/** The daemon hears that this browser reports findings only if it recognises them all, and none was lost. */
+async function announceFindings(current) {
+    const asked = link;
+    await held.ready();
+    asked?.setCanReport(blocksLabelledPages(current) && !held.isLossy);
+}
+function deliverFindings() {
+    return held.deliver((finding) => link?.report(finding) === true);
+}
+/**
+ * Reports what the block with `reason` and `detail` was about, if the signed rules ask for it. `isBlocked` is false for a
+ * page that opened although it is blocked otherwise. A pause does not stop the report, and the approval of a site does.
+ * Only what fills a tab may come here. A page can embed another one where nobody sees it.
+ */
+async function noteFinding(url, reason, detail, isBlocked) {
+    const recognised = recognisedIn(reason, detail);
+    const at = Date.now();
+    const current = recognised && (await policy);
+    if (!current) {
+        return;
+    }
+    const rules = (await linkFor(current)?.signedRules(true)) ?? null;
+    if (!asksForFindings(rules) || judgePage({ url, fields: [], frames: [] }, rules?.excluded_sites ?? null) !== "may_analyse") {
+        return;
+    }
+    if (!isBlocked) {
+        const allowed = await exceptions(true);
+        const approvals = allowed?.grants.filter(({ scope }) => scope.type === "allow_domain") ?? [];
+        if (allowed && isOpenedBy(approvals, url, current, allowed.clock)) {
+            return;
+        }
+    }
+    await held.add({ ...recognised, action: isBlocked ? "block" : "none", at });
+    await deliverFindings();
+    await announceFindings(current);
 }
 function connectDaemon() {
     void policy.then(linkFor);
@@ -243,7 +294,7 @@ async function leaveBlockPage(tabId) {
     }
     const { step, origins } = redirected;
     for (const url of [...origins, step.url]) {
-        if ((await judgeTabPage(url, tabId)) !== null) {
+        if ((await judgeTabPage(url, tabId, true)) !== null) {
             return;
         }
     }
@@ -251,9 +302,11 @@ async function leaveBlockPage(tabId) {
         chrome.tabs.update(tabId, { url: step.url });
     }
 }
-/** The same as `blockedUrlFor`, for a page that opens in the tab `tabId`. It remembers whether a step may follow. */
-async function judgeTabPage(url, tabId) {
-    const blockedUrl = await blockedUrlFor(url, true, tabId);
+/**
+ * The same as `blockedUrlFor`, for a page that opens in the tab `tabId`. It remembers whether a step may follow.
+ */
+async function judgeTabPage(url, tabId, isSeen) {
+    const blockedUrl = await blockedUrlFor(url, true, isSeen, tabId);
     const current = await policy;
     if (tabId !== NO_TAB && current && (await blocksUnlisted(current))) {
         await stepTabs.show(tabId, blockedUrl === null && pageAddress(url) !== null);
@@ -261,8 +314,8 @@ async function judgeTabPage(url, tabId) {
     return blockedUrl;
 }
 /** The same as `judgeTabPage`. It also remembers a step that is blocked, because a site may turn out to have led to it. */
-async function blockedUrlForPage(url, tabId) {
-    const blockedUrl = await judgeTabPage(url, tabId);
+async function blockedUrlForPage(url, tabId, isSeen = true) {
+    const blockedUrl = await judgeTabPage(url, tabId, isSeen);
     if (blockedUrl !== null && new URL(blockedUrl).searchParams.get("reason") === UNLISTED_REASONS.step) {
         lateRedirects.block(tabId, url, blockedUrl);
         void leaveBlockPage(tabId);
@@ -271,9 +324,10 @@ async function blockedUrlForPage(url, tabId) {
 }
 /**
  * The address of the page to show in place of `shown`, or null when that is allowed. For `wait`, see `exceptions`.
- * `tabId` is the tab in which it opens as a page, and is left out for a frame and for a page that is open already.
+ * `isSeen` is whether it fills a tab, so that the ally may hear of it. `tabId` is the tab in which it opens as a page, and
+ * is left out for a frame and for a page that is open already.
  */
-async function blockedUrlFor(shown, wait, tabId) {
+async function blockedUrlFor(shown, wait, isSeen, tabId) {
     const url = pageAddress(shown);
     if (url === null) {
         return null;
@@ -289,7 +343,13 @@ async function blockedUrlFor(shown, wait, tabId) {
     if (!blocked && tabId !== undefined) {
         blocked = await judgeHost(url, tabId, current);
     }
-    if (!blocked || (await isExcepted(url, current, wait))) {
+    if (!blocked) {
+        return null;
+    }
+    const isOpen = await isExcepted(url, current, wait);
+    if (isSeen)
+        void noteFinding(url, blocked.reason, blocked.detail, !isOpen);
+    if (isOpen) {
         return null;
     }
     const page = new URL(blockPage(decision.host, blocked.reason, blocked.detail));
@@ -302,20 +362,27 @@ async function blockedUrlFor(shown, wait, tabId) {
  * The page to show in place of the one at `url`, in which somebody searches for `searches`, or null when that is
  * allowed. The searches are judged here and then forgotten.
  */
-async function blockedUrlForSearch(url, searches) {
+async function blockedUrlForSearch(url, searches, isSeen) {
     const { host } = parseUrlComponents(url);
     const current = await policyFor(url);
     if (!current) {
         return blockPage(host, "policy_unreadable", "managed settings");
     }
     const denied = findDeniedTerm(searches, current);
-    if (!denied || (await isExcepted(url, current, true))) {
+    if (!denied) {
         return null;
     }
-    return blockPageForSearch(host, denied);
+    const isOpen = await isExcepted(url, current, true);
+    if (isSeen)
+        void noteFinding(url, ...blockForSearch(denied), !isOpen);
+    return isOpen ? null : blockPageForSearch(host, denied);
+}
+/** The reason and the detail of a block for a search in a form. */
+function blockForSearch({ list, term }) {
+    return ["search_query_keyword_deny", `${list}:form:${term}`];
 }
 function blockPageForSearch(host, denied) {
-    const [reason, detail] = ["search_query_keyword_deny", `${denied.list}:form:${denied.term}`];
+    const [reason, detail] = blockForSearch(denied);
     return withPrompt(blockPage(host, reason, detail), reason, detail);
 }
 /**
@@ -334,9 +401,9 @@ async function judgesTyping(url) {
 }
 /**
  * The same as `blockedUrlForSearch`, for what somebody has typed and not sent. An approval that covers the page keeps it
- * open, and one for a single use does not begin here.
+ * open, and one for a single use does not begin here. Only what is blocked is reported. The rest was not sent yet.
  */
-async function blockedUrlForTyped(url, searches) {
+async function blockedUrlForTyped(url, searches, isSeen) {
     const current = await policy;
     const denied = current && findDeniedTerm(searches, current);
     if (!denied || !(await judgesTyping(url))) {
@@ -346,19 +413,25 @@ async function blockedUrlForTyped(url, searches) {
     if (allowed && isOpenedBy([...allowed.grants, ...allowed.unused], url, current, allowed.clock)) {
         return null;
     }
+    if (isSeen)
+        void noteFinding(url, ...blockForSearch(denied), true);
     return blockPageForSearch(parseUrlComponents(url).host, denied);
 }
 /** The page to show in place of the one at `url`, which labels itself as adult, or null when it may stay. */
-async function blockedUrlForLabel(url) {
+async function blockedUrlForLabel(url, isSeen) {
     const { host } = parseUrlComponents(url);
     const current = await policyFor(url);
     if (!current) {
         return blockPage(host, "policy_unreadable", "managed settings");
     }
-    if (!isBlockedForLabel(host, current) || (await isExcepted(url, current, true))) {
+    if (!isBlockedForLabel(host, current)) {
         return null;
     }
-    return blockPage(host, "adult_label", "the label of the page");
+    const [reason, detail] = ["adult_label", "the label of the page"];
+    const isOpen = await isExcepted(url, current, true);
+    if (isSeen)
+        void noteFinding(url, reason, detail, !isOpen);
+    return isOpen ? null : blockPage(host, reason, detail);
 }
 async function mustHidePictures(url, wait) {
     const current = await policy;
@@ -428,10 +501,10 @@ function hasNumericHost(url) {
     return /^(?:\[.*\]|[\d.]+)$/.test(new URL(url).hostname);
 }
 /** What a document that asks for itself is told: the page to show in its place, or how to show it. */
-async function checkDocument(url, isEmbedded, tabId = NO_TAB) {
+async function checkDocument(url, isEmbedded, isSeen, tabId = NO_TAB) {
     const blockedUrl = await (isEmbedded
-        ? blockedUrlFor(url, true, hasNumericHost(url) ? tabId : undefined)
-        : blockedUrlForPage(url, tabId));
+        ? blockedUrlFor(url, true, false, hasNumericHost(url) ? tabId : undefined)
+        : blockedUrlForPage(url, tabId, isSeen));
     const unknownSite = blockedUrl === null ? await judgeUnknownSite(url, isEmbedded) : null;
     return { blockedUrl, hidePictures: await mustHidePictures(url, true), unknownSite };
 }
@@ -446,7 +519,7 @@ async function blockTab({ tabId, frameId, url }, wait) {
     }
     judging.set(tabId, url);
     // A page that changes its own address stays on its host.
-    const blockedUrl = await (wait ? blockedUrlForPage(url, tabId) : blockedUrlFor(url, false));
+    const blockedUrl = await (wait ? blockedUrlForPage(url, tabId) : blockedUrlFor(url, false, true));
     if (judging.get(tabId) !== url) {
         return false;
     }
@@ -577,7 +650,7 @@ async function blockRouteChange(details) {
         }
         return;
     }
-    const blockedUrl = await blockedUrlFor(details.url, false);
+    const blockedUrl = await blockedUrlFor(details.url, false, false);
     if (blockedUrl) {
         tellFrame(details, { type: "vigil:block_frame", blockedUrl });
     }
@@ -596,6 +669,10 @@ async function updatePictures(details) {
  */
 function isEmbedded(message, tab) {
     return message.embedded === true && pageAddress(tab?.url ?? "") !== null;
+}
+/** Whether `sender` is what a tab shows. A frame is not, and neither is a page that the browser loads in advance. */
+function fillsTab({ frameId }) {
+    return frameId === 0;
 }
 /** The address of the page that `sender` is a part of. It has none of its own on the web. Empty if nobody knows it. */
 async function pageAround(sender) {
@@ -652,7 +729,7 @@ chrome.webNavigation.onReferenceFragmentUpdated.addListener((details) => void bl
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     switch (message?.type) {
         case "vigil:check_document":
-            void checkDocument(sender.url ?? "", isEmbedded(message, sender.tab), sender.tab?.id).then((answer) => {
+            void checkDocument(sender.url ?? "", isEmbedded(message, sender.tab), fillsTab(sender), sender.tab?.id).then((answer) => {
                 sendResponse(answer);
                 // `commitNavigation` does not hear of the tabs that the browser opens as it starts.
                 if (sender.frameId === 0 && sender.tab?.id !== undefined) {
@@ -669,7 +746,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 .then((unknownSite) => sendResponse({ unknownSite }));
             return true;
         case "vigil:check_search":
-            void blockedUrlForSearch(sender.url ?? "", message.searches ?? []).then((blockedUrl) => {
+            void blockedUrlForSearch(sender.url ?? "", message.searches ?? [], fillsTab(sender)).then((blockedUrl) => {
                 void noteBlockedSearch(sender, blockedUrl);
                 sendResponse({ blockedUrl });
             });
@@ -678,13 +755,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             void judgesTyping(sender.url ?? "").then((judges) => sendResponse({ judgesTyping: judges }));
             return true;
         case "vigil:check_typed":
-            void blockedUrlForTyped(sender.url ?? "", message.searches ?? []).then((blockedUrl) => {
+            void blockedUrlForTyped(sender.url ?? "", message.searches ?? [], fillsTab(sender)).then((blockedUrl) => {
                 void noteBlockedSearch(sender, blockedUrl);
                 sendResponse({ blockedUrl });
             });
             return true;
         case "vigil:check_label":
-            void blockedUrlForLabel(sender.url ?? "").then(async (blockedUrl) => {
+            void blockedUrlForLabel(sender.url ?? "", fillsTab(sender)).then(async (blockedUrl) => {
                 if (blockedUrl !== null && sender.frameId === 0 && sender.tab?.id !== undefined) {
                     await forgetOpenPage(sender.tab.id, sender.url ?? "", blockedUrl);
                 }
@@ -705,6 +782,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 const selectors = collectSafeModeSelectors(applied, allowed?.grants, message.host ?? "", allowed?.clock);
                 sendResponse({ selectors });
             });
+            return true;
+        case "vigil:tells_ally":
+            // If this fails, nobody knows it.
+            void policy
+                .then((current) => linkFor(current)?.tellsAlly() ?? false)
+                .catch(() => null)
+                .then(sendResponse);
             return true;
         case "vigil:ally":
             // If this fails, nobody knows whether the daemon was reached.
@@ -772,6 +856,10 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
     recordUsage();
     void interrupts().then(({ window_minutes }) => moments.forget(window_minutes));
     void link?.saveTime();
+    if (lossToldAt !== null && Date.now() - lossToldAt >= LOSS_TOLD_MS) {
+        lossToldAt = null;
+        void held.noteLossTold();
+    }
     // The daemon may have started since.
     connectDaemon();
 });

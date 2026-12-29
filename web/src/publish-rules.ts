@@ -33,6 +33,8 @@ export interface Rules {
   list: string | null;
   allowedSites: number;
   blockedSites: number;
+  /** Whether allies hear of blocked searches and of pages that label themselves as adult. */
+  reportsFindings: boolean;
   /** Sites that content analysis never looks at. */
   excludedSites: string[];
   /** The prompts for blocked searches. `null` is as usual, and `undefined` is what a device refuses. */
@@ -183,7 +185,8 @@ export function readRules(text: string, nowSecs: number): Rules | { problem: str
   const hidesPictures = safesearch.hide_unknown_site_images === true;
   const { known_sites_sha256: pictureList } = safesearch;
   const apps = objectOf(policy.apps);
-  const excluded = objectOf(policy.local_ai).excluded_sites;
+  const analysis = objectOf(policy.local_ai);
+  const excluded = analysis.excluded_sites;
   return {
     envelope,
     userId: user_id,
@@ -195,6 +198,7 @@ export function readRules(text: string, nowSecs: number): Rules | { problem: str
     list: typeof digest === "string" && deny.length > 0 ? digest.trim().toLowerCase() : null,
     allowedSites: countOf(domains.allow),
     blockedSites: countOf(domains.deny),
+    reportsFindings: analysis.enabled === true,
     excludedSites: Array.isArray(excluded) ? excluded.map(String) : [],
     prompts: readPrompts(policy.interrupts),
     exitWait: exitWaitText(policy.exit_wait_days),
@@ -315,10 +319,13 @@ export function summaryLines(rules: Rules, users: KnownUser[], devices: KnownDev
       : `Turned off: ${rules.searchesOff.join(" and ")} search, in browsers that have Vigil's extension connected.`,
     ...(rules.hidesPictures ? picturesLines(rules) : []),
     ...(rules.closedApps === null ? [] : closingLines(rules.closedApps)),
+    rules.reportsFindings
+      ? "Reported to allies: blocked searches for adult content or for ways around the filter, and blocked pages that label themselves as adult. A report has the kind, the time and the device, and never the words or the website. Only Vigil's extension in browsers on Linux reports these so far. Tell the person whose devices these are."
+      : "Allies do not hear about blocked searches or pages.",
     ...(rules.excludedSites.length === 0
       ? []
       : [
-          `Content analysis never looks at these sites: ${rules.excludedSites.join(", ")}. No Vigil client analyses pages yet. Today the list has one use: on a search engine that is in it, a browser extension that is connected to Vigil on Linux does not check a search before it is sent.`,
+          `Content analysis never looks at these sites: ${rules.excludedSites.join(", ")}. Nothing is reported from them. On a search engine that is one of them, a browser extension that is connected to Vigil on Linux does not check a search before it is sent. Nothing reads the text or the pictures of pages yet.`,
         ]),
     ...(rules.prompts === null ? [] : [rules.prompts === undefined ? NOT_VALID : promptText(rules.prompts)]),
     ...(rules.exitWait === null ? [] : [rules.exitWait]),

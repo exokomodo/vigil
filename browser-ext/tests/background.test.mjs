@@ -2721,3 +2721,180 @@ test("an answer about the ally does not end the grants", async () => {
   await checked();
   assert.equal(await judge(browser), null);
 });
+
+const REPORTING = { version: 1, enabled: true };
+const SEEN = { frameId: 0, tab: { id: 7 } };
+const SECRET = "https://find.secret.test/?q=private+porn";
+
+/** A daemon that reads findings, with a policy that asks for them unless `policy` says something else. */
+async function sendReporting(browser, { policy = ally.signRules(REPORTING), grants = [], ...rest } = {}) {
+  const time = server.signTime("dev_1", now());
+  browser.ports.at(-1).onMessage.fire({ time, grants, uses: {}, policy, reads_findings: true, ...rest });
+  await checked();
+}
+
+async function startReporting({ settings, local, ...message } = {}) {
+  const browser = await startBackground({ local });
+  await browser.answer({ ...KEYS, ...settings });
+  await sendReporting(browser, message);
+  return browser;
+}
+
+const messagesWith = (browser, field) => browser.ports.flatMap(({ sent }) => sent.filter((message) => field in message));
+/** What the daemon was told of, such as "adult search block". */
+const reported = (browser) =>
+  messagesWith(browser, "finding").map(({ finding }) => `${finding.category} ${finding.surface} ${finding.action}`);
+const checkLabel = (browser, url, sender = SEEN) => browser.ask({ type: "vigil:check_label" }, { url, ...sender });
+
+test("a blocked search and a labelled page are reported once each, without the site or the words", async () => {
+  const lists = ["cc0-explicit-terms-v1", "cc0-bypass-terms-v1"];
+  const browser = await startReporting({ settings: { search_query_deny_lists: lists } });
+  await browser.open(SECRET);
+  await browser.ask({ type: "vigil:check_document" }, { url: SECRET, ...SEEN });
+  await browser.ask({ type: "vigil:check_search", searches: ["private porn"] }, { url: "https://find.secret.test/", ...SEEN });
+  await browser.ask({ type: "vigil:check_typed", searches: ["private porn"] }, { url: ENGINE, ...SEEN });
+  await checkLabel(browser, "https://labelled.secret.test/");
+  await browser.open("https://find.secret.test/?q=free+web+proxy");
+  await checked();
+  const finding = { category: "adult", confidence_percent: 100, surface: "search", action: "block", age_secs: 0 };
+  assert.deepEqual(messagesWith(browser, "finding"), [
+    { finding },
+    { finding: { ...finding, surface: "page" } },
+    { finding: { ...finding, category: "proxy-bypass" } },
+  ]);
+  assert.deepEqual(messagesWith(browser, "reports_findings"), [{ reports_findings: true }]);
+  assert.deepEqual(browser.local.vigil_findings, { findings: [], isLossy: false });
+  assert.doesNotMatch(JSON.stringify([browser.local.vigil_findings, browser.ports[0].sent]), /secret|private|porn/);
+});
+
+test("what somebody types, and what a page asks for in place, is reported too", async () => {
+  for (const block of [
+    (browser) => browser.ask({ type: "vigil:check_typed", searches: ["porn"] }, { url: ENGINE, ...SEEN }),
+    (browser) => browser.ask({ type: "vigil:check_search", searches: ["porn"] }, { url: ENGINE, ...SEEN }),
+    (browser) => browser.changeRoute(SECRET),
+  ]) {
+    const browser = await startReporting();
+    await block(browser);
+    await checked();
+    assert.deepEqual(reported(browser), ["adult search block"]);
+  }
+});
+
+test("nothing is reported or held unless rules that the ally signed ask for it", async () => {
+  const stranger = newSigner();
+  for (const [name, policy] of [
+    ["none", null],
+    ["not asked for", ally.signRules({ enabled: false })],
+    ["not said", ally.signRules({})],
+    ["signed by a stranger", stranger.signRules(REPORTING)],
+    ["no switch", ally.signRules({ enabled: "true" })],
+    ["a list of sites that cannot be read", ally.signRules(REPORTING, ["not a site"])],
+  ]) {
+    const browser = await startReporting({ policy });
+    await browser.open(SECRET);
+    await checkLabel(browser, "https://labelled.test/");
+    await checked();
+    assert.deepEqual(reported(browser), [], name);
+    assert.equal(browser.local.vigil_findings, undefined, name);
+    assert.deepEqual(messagesWith(browser, "reports_findings"), [], name);
+    assert.equal(await browser.ask({ type: "vigil:tells_ally" }), false, name);
+  }
+});
+
+test("a frame, another kind of block and a site that is never looked at are not reported", async () => {
+  const settings = {
+    search_query_deny_lists: ["cc0-explicit-terms-v1", "cc0-gambling-terms-v1"],
+    custom_search_terms: ["forbidden words"],
+    domains_deny: ["*.denied.test"],
+    block_image_search: true,
+  };
+  const browser = await startReporting({ settings, policy: ally.signRules(REPORTING, ["excluded.test"]) });
+  const frame = { frameId: 3, tab: { id: 7, url: "https://around.test/" } };
+  await browser.ask({ type: "vigil:check_document", embedded: true }, { url: SECRET, ...frame });
+  await browser.ask({ type: "vigil:check_search", searches: ["porn"] }, { url: ENGINE, ...frame });
+  await browser.changeRoute(SECRET, 3);
+  await checkLabel(browser, "https://labelled.test/", frame);
+  for (const url of [
+    DENIED,
+    IMAGES,
+    "https://find.test/?q=forbidden+words",
+    "https://find.test/?q=online+casino",
+    "https://www.excluded.test/?q=porn",
+    "https://mail.google.com/?q=porn",
+    "http://192.168.1.1/?q=porn",
+  ]) {
+    await browser.open(url);
+  }
+  assert.ok(browser.redirects.length >= 7, "they are all blocked");
+  await checked();
+  assert.deepEqual(reported(browser), []);
+});
+
+test("a pause does not stop the reports, and the approval of a site does", async () => {
+  const pause = signedGrant({ type: "pause_filtering" });
+  const site = { type: "allow_domain", value: "*.secret.test" };
+  for (const [grants, expected] of [
+    [[pause], ["adult search none", "adult page none"]],
+    [[signedGrant(site)], []],
+    [[signedGrant(site, { single_use: true })], []],
+    [[signedGrant(site), pause], []],
+  ]) {
+    const browser = await startReporting({ grants });
+    await browser.open(SECRET);
+    await checkLabel(browser, "https://labelled.secret.test/");
+    await checked();
+    assert.deepEqual(browser.redirects, []);
+    assert.deepEqual(reported(browser), expected);
+  }
+});
+
+test("a finding waits for a daemon that can take it, also after a restart, with its age", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const browser = await startReporting({ reads_findings: undefined });
+  await browser.open(SECRET);
+  await checked();
+  assert.deepEqual(browser.ports[0].sent.filter((sent) => "finding" in sent || "reports_findings" in sent), []);
+  assert.equal(browser.local.vigil_findings.findings.length, 1);
+  assert.equal(await browser.ask({ type: "vigil:tells_ally" }), false, "an older daemon tells nobody");
+
+  t.mock.timers.setTime(Date.now() + 90_000);
+  const second = await startBackground({ local: browser.local });
+  await second.answer(KEYS);
+  await sendReporting(second);
+  assert.deepEqual(messagesWith(second, "finding").map(({ finding }) => finding.age_secs), [90]);
+  assert.deepEqual(second.local.vigil_findings.findings, []);
+  assert.equal(await second.ask({ type: "vigil:tells_ally" }), true);
+});
+
+test("the daemon hears it when this browser no longer recognises or holds everything", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const said = (browser) => messagesWith(browser, "reports_findings").map((message) => message.reports_findings);
+  const browser = await startReporting();
+  browser.chrome.storage.onChanged.fire({}, "managed");
+  await browser.answer({ ...KEYS, search_query_deny_lists: [] });
+  await checked();
+  assert.deepEqual(said(browser), [true, false]);
+
+  await sendReporting(browser, { policy: ally.signRules({ version: 2, enabled: false }) });
+  assert.deepEqual(said(browser), [true, false]);
+
+  const without = await startReporting({ settings: { search_query_deny_lists: [] } });
+  assert.deepEqual(said(without), []);
+
+  const broken = await startReporting();
+  broken.chrome.storage.local.set = async () => {
+    throw new Error("storage is broken");
+  };
+  await broken.open(SECRET);
+  await checked();
+  assert.deepEqual(reported(broken), ["adult search block"]);
+  assert.deepEqual(said(broken), [true, false]);
+});
+
+test("rules from before the extension could report get that from the same version", async () => {
+  const first = await startReporting();
+  const { report_findings, ...older } = first.local.vigil_signed_rules;
+  assert.equal(report_findings, true);
+  const browser = await startReporting({ local: { vigil_signed_rules: older } });
+  assert.equal(browser.local.vigil_signed_rules.report_findings, true);
+});

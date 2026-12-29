@@ -46,9 +46,14 @@ export interface SignedRules {
   block_unlisted_sites: boolean;
   /**
    * Sites that content analysis never looks at, each with every name below it. `null` if nobody knows them, because an
-   * extension from before the field stored these rules. Nothing uses them yet.
+   * extension from before the field stored these rules.
    */
   excluded_sites: readonly string[] | null;
+  /**
+   * `local_ai.enabled`: whether the ally hears of blocked searches and of pages that label themselves as adult. `null` if
+   * nobody knows it, for the same reason.
+   */
+  report_findings: boolean | null;
   /** The prompts of the block page. `null` if nobody knows them, for the same reason. */
   interrupts: Interrupts | null;
   /**
@@ -175,7 +180,7 @@ function parseGrant(grant: unknown): VerifiedGrant | null {
 }
 
 /** `is_host_name` in crates/vigil-core/src/content.rs. */
-function isHostName(host: unknown): host is string {
+export function isHostName(host: unknown): host is string {
   if (typeof host !== "string" || host.length > 253) return false;
   const labels = host.split(".");
   const top = labels.at(-1) ?? "";
@@ -245,7 +250,10 @@ function parsePolicy(policy: unknown, deviceId: string): SignedRules | null {
   if (typeof hide_unknown_site_images !== "boolean" || typeof (known_sites_sha256 ?? "") !== "string") {
     return null;
   }
-  const { excluded_sites = [] } = local_ai;
+  const { excluded_sites = [], enabled: report_findings = false } = local_ai;
+  if (typeof report_findings !== "boolean") {
+    return null;
+  }
   const approved_sites = hide_unknown_site_images && isObject(policy.domains) ? (policy.domains.allow ?? []) : [];
   if (!isTextList(excluded_sites) || !isTextList(approved_sites)) {
     return null;
@@ -257,6 +265,7 @@ function parsePolicy(policy: unknown, deviceId: string): SignedRules | null {
     block_video_search,
     block_unlisted_sites,
     excluded_sites,
+    report_findings,
     interrupts,
     hide_unknown_site_images,
     approved_sites,

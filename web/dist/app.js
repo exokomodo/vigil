@@ -402,6 +402,7 @@ function syncSelectedUserRole(role) {
     byId("mod-login-code-btn").disabled = readOnly;
 }
 const SELECT_FOR_SITES = "Select a protected user to see which sites an ally added.";
+const SELECT_FOR_REPORTS = "Select a protected user to see whether this is on.";
 const SELECT_FOR_RULES = "Select a protected user to see what changed in their rules.";
 function populateModeratorUsers(users, digests) {
     const select = byId("mod-checkin-user");
@@ -426,7 +427,7 @@ function populateModeratorUsers(users, digests) {
         void loadModeratorKeyHolders("");
         modRuleChanges.showUnavailable(SELECT_FOR_RULES);
         void modReviews.show("", false);
-        modExcludedSites.showUnavailable(SELECT_FOR_SITES);
+        modExcludedSites.showUnavailable(SELECT_FOR_SITES, SELECT_FOR_REPORTS);
         modHolds.selectFirst();
         return;
     }

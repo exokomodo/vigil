@@ -4,7 +4,7 @@
 //! ways, so the daemon speaks the browsers' own format for this: each message is JSON after its length, in four
 //! bytes of the machine's byte order. The extension checks every signature itself, because
 //! somebody can take the place of the daemon or of the helper. A signature does not say that a time is recent.
-//! The extension says six things. One is that the use of a single-use grant has begun. Somebody else who says so only
+//! The extension says eight things. One is that the use of a single-use grant has begun. Somebody else who says so only
 //! ends that grant sooner. Another is whether the user looks at the browser, and what the page is for, such as
 //! video. `usage_today`, the usage report and the limits that include websites use that. It does not say which page.
 //! The third is the host of a page that somebody opens, and only under a policy that blocks unlisted sites. The daemon
@@ -14,6 +14,9 @@
 //! The fourth is the host of a document whose pictures may have to be hidden, and only under a policy that hides pictures.
 //! The daemon answers with [`PictureHost`](vigil_core::PictureHost), and does not count, log, keep or send the host. The
 //! fifth is whether the extension follows that rule, for the report about browsers.
+//! The sixth is what it recognised, such as a blocked search for adult content, and the seventh whether it says so. The
+//! daemon keeps that only if the signed policy asks for it, and never with the name of a site
+//! ([`browser_findings`](crate::browser_findings)).
 //! It can also ask that the ally gets in touch ([`ally_requests`](crate::ally_requests)).
 //! Nothing here is secret from the people who use the computer: any local account can connect.
 
@@ -159,6 +162,9 @@ impl BrowserState {
             /// That this daemon answers whether a host keeps its pictures, and reads whether the extension hides them.
             /// An older one ends the connection over either.
             answers_pictures: bool,
+            /// That this daemon reads what the extension recognised, and whether it says so. An older one ends the
+            /// connection over either.
+            reads_findings: bool,
         }
         let time = self.time.as_ref().map(|time| BrowserTime {
             server_unix_ts: time.server_unix_ts,
@@ -184,6 +190,7 @@ impl BrowserState {
                 answers_hosts: true,
                 asks_ally: self.asks_ally,
                 answers_pictures: true,
+                reads_findings: true,
             },
         )?;
         Ok(with_length(message))
@@ -217,6 +224,7 @@ mod socket {
 
     use super::{BrowserState, with_length};
     use crate::ally_requests::{AllyAnswer, AllyCall, AllyQuestion, call};
+    use crate::browser_findings::{BrowserFinding, SentFinding};
     use crate::dns_proxy::DnsProxy;
     use crate::extension_watch::{BrowserLink, BrowserLinks};
 
@@ -250,14 +258,15 @@ mod socket {
     }
 
     /// Send `state` and the uses of its grants to everybody who connects, now and whenever they change, and tell
-    /// `proxy` which uses begin. `links` has the open connections, and `calls` takes what is asked of the ally. Runs until
-    /// its task is aborted, which ends the connections too.
+    /// `proxy` which uses begin. `links` has the open connections, `calls` takes what is asked of the ally, and
+    /// `findings` what the extension recognised. Runs until its task is aborted, which ends the connections too.
     pub async fn serve(
         listener: UnixListener,
         state: watch::Receiver<BrowserState>,
         proxy: Arc<DnsProxy>,
         links: BrowserLinks,
         calls: mpsc::Sender<AllyCall>,
+        findings: mpsc::Sender<BrowserFinding>,
     ) {
         serve_each(listener, |stream, peer| {
             let state = state.clone();
@@ -267,6 +276,7 @@ mod socket {
             let caller = Caller {
                 account: peer.uid(),
                 calls: calls.clone(),
+                findings: findings.clone(),
             };
             async move { attend(stream, state, &proxy, &link, &caller).await }
         })
@@ -319,10 +329,11 @@ mod socket {
         }
     }
 
-    /// The account at the other end, and where its questions for the ally go.
+    /// The account at the other end, and where its questions for the ally and its findings go.
     struct Caller {
         account: u32,
         calls: mpsc::Sender<AllyCall>,
+        findings: mpsc::Sender<BrowserFinding>,
     }
 
     async fn attend(
@@ -404,6 +415,14 @@ mod socket {
             /// Whether this browser hides pictures on unknown sites, because the policy in force says so.
             hides_pictures: bool,
         },
+        Finding {
+            /// What this browser recognised. Only the few labels of it are read.
+            finding: SentFinding,
+        },
+        ReportsFindings {
+            /// Whether this browser says what it recognises, because the policy in force asks for it.
+            reports_findings: bool,
+        },
     }
 
     /// What became of the request to the ally.
@@ -465,6 +484,22 @@ mod socket {
                 }
                 BrowserRequest::HidesPictures { hides_pictures } => {
                     link.set_hides_pictures(hides_pictures);
+                    continue;
+                }
+                BrowserRequest::ReportsFindings { reports_findings } => {
+                    link.set_reports_findings(reports_findings);
+                    continue;
+                }
+                BrowserRequest::Finding { finding } => {
+                    if let Some(finding) = finding.known() {
+                        if caller.findings.send(finding).await.is_err() {
+                            return Ok(());
+                        }
+                    } else {
+                        // It is lost, so nobody may say that this browser reports what it recognises.
+                        link.set_reports_findings(false);
+                        tracing::warn!("a browser sent a finding that this version cannot read");
+                    }
                     continue;
                 }
                 BrowserRequest::Host { host } | BrowserRequest::Pictures { document: host }

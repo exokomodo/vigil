@@ -34,7 +34,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["blocked.html", "dist/ask-ally.js", "dist/blocked.js", "dist/engines.js", "dist/help.js", "dist/interrupts.js", "dist/kind-words.js", "dist/reason.js"],
+      "resources": ["blocked.html", "dist/ask-ally.js", "dist/blocked.js", "dist/engines.js", "dist/findings.js", "dist/help.js", "dist/interrupts.js", "dist/kind-words.js", "dist/reason.js"],
       "matches": ["<all_urls>"]
     }
   ],

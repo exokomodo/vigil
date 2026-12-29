@@ -852,6 +852,10 @@ On-device content analysis reports with the kind `LOCAL_AI_FLAGGED`. Its metadat
 | `found_at` | Unix seconds, the same as the time of the event |
 | `action` | What the device did: `none`, `pause`, `delay`, `ally_prompt` or `block` |
 
+The one client that sends them is the Linux daemon, for [what the browser extension
+recognises](./platforms.md#findings-of-the-browser-extension), and only while `local_ai.enabled` of the policy in force is true. It
+leaves out `domain`, and sends `search` or `page` as the surface and `block` or `none` as the action.
+
 It has no field for text, an address, an app or an image. The event ID has to be `evt_` and 32 lowercase hex digits,
 so that it cannot carry text either. The kind has one more form, which the daemon uses for
 [findings its queue could not keep](#unacknowledged-events).
@@ -941,9 +945,17 @@ The Linux daemon measures each flag just before it sends the heartbeat:
 | `clock_verified` | The server confirmed the time since the daemon started, and `ClockGuard` found no tampering |
 
 `local_ai_state` is the state of content analysis: `running`, `paused_battery`, `paused_thermal`, `disabled` or
-`failed`. A dark screen, or an app that is not monitored, counts as `running`. No client has content analysis yet,
-so the daemon always reports `disabled`, also when the policy asks for it. The state does not affect whether a device
-is `healthy`. The field has always been text, so old and new versions verify each other's heartbeats. A server that does
+`failed`. A dark screen, or an app that is not monitored, counts as `running`. The daemon reports it for what the
+[browser extension recognises](./platforms.md#findings-of-the-browser-extension):
+
+| State | When |
+| --- | --- |
+| `disabled` | The policy in force does not have `local_ai.enabled`, or there is none |
+| `running` | Every browser that runs has the extension, and each connection of it says that it reports findings. Also if no browser runs |
+| `failed` | A browser has run for about two minutes without that, browsers cannot connect to the daemon, or nobody can see which of them run. The daemon looks for them on Linux only |
+| Left out | The policy asks for it, and nobody can tell yet, such as right after a start |
+
+A [pause](./server.md#pauses-and-travel-windows) changes nothing about it. The state does not affect whether a device is `healthy`. The field has always been text, so old and new versions verify each other's heartbeats. A server that does
 not know a state accepts the heartbeat and stores `unrecognized`. Every state but `running`, and a heartbeat without
 the field, goes into the [gap ledger](./server.md#content-analysis).
 
