@@ -53,15 +53,23 @@ leaves_open = "Search inside other websites, AI assistants, and search engines t
 id = "ai-companions"
 name = "AI companions and adult AI tools"
 categories = ["ai-companions"]
-covers = "Websites of AI partners and characters to talk to, AI tools for explicit stories and pictures, and assistants whose rules do not clearly forbid explicit content, such as Grok and Le Chat. An assistant that somebody needs can be allowed by name."
+covers = "Websites of AI partners and characters to talk to, AI tools for explicit stories and pictures, and assistants whose rules do not clearly forbid explicit content, such as Grok and Le Chat. The coding tool Grok Build stops working too, and so do other programs that use Grok. An assistant that somebody needs can be allowed by name."
 leaves_open = "Apps, AI tools inside other websites and apps such as X and Hugging Face, and tools that are on no list yet."
 
 [[choices]]
 id = "ai-assistants"
 name = "AI assistants such as ChatGPT"
 categories = ["ai-assistants"]
-covers = "Websites of ChatGPT, Claude, Copilot, DeepSeek, Duck.ai, Gemini, Meta AI, Perplexity and Poe. Their rules forbid explicit content, and many people need them for school or work."
-leaves_open = "Apps, and assistants inside other websites and apps, such as search engines, office programs and WhatsApp."
+covers = "Websites of ChatGPT, Claude, Copilot (also for work and school), DeepSeek, Duck.ai, Gemini, Meta AI, Perplexity and Poe. Their rules forbid explicit content, and many people need them for school or work. The coding tools Codex and Claude Code can no longer sign in with an account of ChatGPT or Claude, and Codex stops working with such an account."
+leaves_open = "Apps, coding tools that sign in another way, and assistants inside other websites and apps, such as search engines, office programs and WhatsApp."
+
+[[choices]]
+id = "ai-coding-tools"
+name = "AI coding tools and connections for programs"
+categories = ["ai-coding-tools"]
+covers = "What programs use to reach the AI services of OpenAI, Anthropic, GitHub Copilot and Cursor. Claude Code, Copilot in editors, Cursor, and Codex with an API key stop working, and so does every other program or script that uses these services. One can be allowed by name, such as api.anthropic.com for Claude Code. An allowed name is open for every program on the computer, not only for that tool."
+leaves_open = "Codex when it is signed in with a ChatGPT account, which the choice for AI assistants closes, and Grok Build, which the choice for AI companions closes. The websites of these services, AI models that run on the computer, and tools that use another service."
+ask_first = "Does the user write programs, or does a program that they need for work or school use one of these services? It stops working. Agree first on which names stay open."
 
 [[choices]]
 id = "dating"

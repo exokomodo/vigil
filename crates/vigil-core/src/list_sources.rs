@@ -476,6 +476,9 @@ fn unix_time(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::ClockHealth;
+    use crate::policy::PolicyEvaluator;
+    use crate::profiles::{StarterProfileKind, build_starter_policy, starter_profile_catalog};
 
     fn sources(covers_subdomains: bool) -> ListSources {
         ListSources {
@@ -530,6 +533,7 @@ mod tests {
             "search-engines",
             "ai-companions",
             "ai-assistants",
+            "ai-coding-tools",
             "social-networks",
             "high-risk-trading",
             "alcohol",
@@ -569,41 +573,238 @@ mod tests {
         }
     }
 
+    const AI_LISTS: [(&str, &str); 3] = [
+        (
+            "ai-companions",
+            include_str!("../../../data/ai-companions.txt"),
+        ),
+        (
+            "ai-assistants",
+            include_str!("../../../data/ai-assistants.txt"),
+        ),
+        (
+            "ai-coding-tools",
+            include_str!("../../../data/ai-coding-tools.txt"),
+        ),
+    ];
+
+    /// Vigil's own lists of AI tools, compiled as `vigilctl fetch-lists` does it.
+    fn ai_lists() -> Vec<u8> {
+        let bundled = ListSources::bundled().expect("valid");
+        let texts = AI_LISTS.map(|(category, text)| {
+            let wanted = BTreeSet::from([category.to_owned()]);
+            let chosen = bundled.for_categories(&wanted);
+            assert_eq!(chosen.len(), 1, "{category}");
+            assert!(
+                chosen[0]
+                    .url
+                    .ends_with(&format!("/main/data/{category}.txt"))
+            );
+            (chosen[0], text.to_owned())
+        });
+        let (bytes, summaries) = bundled.compile(&texts).expect("compile");
+        assert!(summaries.iter().all(|s| s.unreadable_lines == 0));
+        bytes
+    }
+
     #[test]
     fn the_lists_of_ai_tools_pass_their_own_checks_and_have_no_tool_in_common() {
-        let bundled = ListSources::bundled().expect("valid");
-        let of = |category: &str| {
-            let wanted = BTreeSet::from([category.to_owned()]);
-            bundled.for_categories(&wanted)[0]
-        };
-        let companions = include_str!("../../../data/ai-companions.txt");
-        let assistants = include_str!("../../../data/ai-assistants.txt");
-        let (bytes, summaries) = bundled
-            .compile(&[
-                (of("ai-companions"), companions.to_owned()),
-                (of("ai-assistants"), assistants.to_owned()),
-            ])
-            .expect("compile");
-        assert!(summaries.iter().all(|s| s.unreadable_lines == 0));
-
+        let bytes = ai_lists();
         let list = BlocklistRef::parse(&bytes).expect("parse");
-        for text in [companions, assistants] {
+        for (_, text) in AI_LISTS {
             for name in text.lines().filter(|line| !line.starts_with('#')) {
                 let mask = list.lookup_mask(name.trim_start_matches("*."));
                 assert!(name.is_empty() || mask.is_power_of_two(), "{name}");
             }
         }
+    }
+
+    #[test]
+    fn the_lists_of_ai_tools_leave_other_services_of_the_same_companies_open() {
+        let bytes = ai_lists();
+        let list = BlocklistRef::parse(&bytes).expect("parse");
         for open in [
             "www.google.com",
             "duckduckgo.com",
-            "huggingface.co",
-            "openai.com",
             "www.meta.com",
-            "www.microsoft.com",
             "x.com",
+            // OpenAI and Anthropic: documentation, status and the accounts of programmers
+            "openai.com",
+            "developers.openai.com",
+            "platform.openai.com",
+            "status.openai.com",
+            "www.anthropic.com",
+            "claude.com",
+            "code.claude.com",
+            "platform.claude.com",
+            // Microsoft and GitHub
+            "www.microsoft.com",
+            "cloud.microsoft",
+            "m365.cloud.microsoft",
+            "outlook.cloud.microsoft",
+            "teams.cloud.microsoft",
+            "github.com",
+            "api.github.com",
+            "raw.githubusercontent.com",
+            // The website of Cursor
+            "cursor.com",
+            // Names that only end in the same letters
+            "myapi.openai.com",
+            "notx.ai",
+            "notcursor.sh",
+            // Places with models to run on the computer
+            "huggingface.co",
+            "registry.ollama.ai",
         ] {
             assert_eq!(list.lookup_mask(open), 0, "{open}");
         }
+    }
+
+    /// What `list` does with `host` under a policy that denies `denied` and allows `allowed` by name.
+    fn is_open(list: &[u8], host: &str, denied: &[&str], allowed: &[&str]) -> bool {
+        let mut policy =
+            build_starter_policy(StarterProfileKind::Standard, "pol", "usr", None, 0, 1);
+        policy.categories.deny = denied.iter().map(|&name| name.to_owned()).collect();
+        policy.domains.allow = allowed.iter().map(|&name| name.to_owned()).collect();
+        let list = BlocklistRef::parse(list).expect("parse");
+        PolicyEvaluator::new(policy)
+            .evaluate_domain_with_blocklist(
+                host,
+                &[],
+                Some(&list),
+                ClockHealth::Verified { trusted_now: 1 },
+            )
+            .is_allowed()
+    }
+
+    #[test]
+    fn each_ai_host_is_blocked_by_its_own_choice_and_by_no_other() {
+        let bytes = ai_lists();
+        for (host, choice) in [
+            ("x.ai", "ai-companions"),
+            ("accounts.x.ai", "ai-companions"),
+            ("api.x.ai", "ai-companions"),
+            ("auth.x.ai", "ai-companions"),
+            ("cli-chat-proxy.grok.com", "ai-companions"),
+            ("chatgpt.com", "ai-assistants"),
+            ("claude.ai", "ai-assistants"),
+            ("copilot.cloud.microsoft", "ai-assistants"),
+            ("api.openai.com", "ai-coding-tools"),
+            ("mtls.api.openai.com", "ai-coding-tools"),
+            ("api.anthropic.com", "ai-coding-tools"),
+            ("api.githubcopilot.com", "ai-coding-tools"),
+            ("api.individual.githubcopilot.com", "ai-coding-tools"),
+            ("api.business.githubcopilot.com", "ai-coding-tools"),
+            ("api2.cursor.sh", "ai-coding-tools"),
+            ("agent.us.api5.cursor.sh", "ai-coding-tools"),
+        ] {
+            assert!(!is_open(&bytes, host, &[choice], &[]), "{host}");
+            let others: Vec<&str> = AI_LISTS
+                .iter()
+                .map(|(category, _)| *category)
+                .filter(|category| *category != choice)
+                .collect();
+            assert!(is_open(&bytes, host, &others, &[]), "{host}");
+        }
+    }
+
+    #[test]
+    fn the_names_that_coding_tools_need_are_open_in_every_starter_profile() {
+        let bytes = ai_lists();
+        for profile in starter_profile_catalog() {
+            let denied: Vec<&str> = profile
+                .denied_categories
+                .iter()
+                .map(String::as_str)
+                .collect();
+            for host in [
+                // Claude Code
+                "api.anthropic.com",
+                "claude.ai",
+                "claude.com",
+                "platform.claude.com",
+                // Codex
+                "api.openai.com",
+                "chatgpt.com",
+                // Copilot
+                "api.github.com",
+                "api.githubcopilot.com",
+                "github.com",
+                // Cursor
+                "api2.cursor.sh",
+                "authenticator.cursor.sh",
+                "cursor.com",
+            ] {
+                assert!(is_open(&bytes, host, &denied, &[]), "{host}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_allowed_name_keeps_one_tool_while_its_website_and_the_other_tools_stay_blocked() {
+        let bytes = ai_lists();
+        let all = AI_LISTS.map(|(category, _)| category);
+        let tools: [(&[&str], &[&str], &[&str]); 4] = [
+            (
+                &["cli-chat-proxy.grok.com", "auth.x.ai"],
+                &["cli-chat-proxy.grok.com", "auth.x.ai"],
+                &["grok.com", "www.grok.com", "x.ai", "api.anthropic.com"],
+            ),
+            (
+                &["api.anthropic.com"],
+                &["api.anthropic.com", "platform.claude.com"],
+                &["claude.ai", "api.openai.com"],
+            ),
+            (
+                &["*.githubcopilot.com"],
+                &["api.individual.githubcopilot.com", "api.github.com"],
+                &["copilot.microsoft.com", "copilot.cloud.microsoft"],
+            ),
+            (
+                &["*.cursor.sh"],
+                &["api2.cursor.sh", "agent.us.api5.cursor.sh"],
+                &["api.anthropic.com", "api.githubcopilot.com"],
+            ),
+        ];
+        for (allowed, open, blocked) in tools {
+            for host in open {
+                assert!(is_open(&bytes, host, &all, allowed), "{host}");
+            }
+            for host in blocked {
+                assert!(!is_open(&bytes, host, &all, allowed), "{host}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_of_coding_tools_without_one_of_its_hosts_is_refused() {
+        let bundled = ListSources::bundled().expect("valid");
+        let coding_tools = source(&bundled, "vigil-ai-coding-tools");
+        let names = AI_LISTS[2].1.lines().filter(|line| !line.starts_with('#'));
+        for name in names.filter(|name| !name.is_empty()) {
+            // Other entries keep the length, so that only the missing name counts.
+            let text =
+                format!("{}\nother.test", AI_LISTS[2].1).replace(&format!("\n{name}\n"), "\n");
+            assert!(bundled.compile(&[(coding_tools, text)]).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn every_host_of_the_coding_tools_names_the_page_that_was_read_and_when() {
+        let mut comment = String::new();
+        let mut hosts = 0;
+        let (_, entries) = AI_LISTS[2].1.split_once("again.\n\n").expect("entries");
+        for line in entries.lines() {
+            if let Some(more) = line.strip_prefix('#') {
+                comment.push_str(more);
+                continue;
+            }
+            assert!(comment.contains("Hosts: https://"), "{line}");
+            assert!(comment.contains("(read 20"), "{line}");
+            comment.clear();
+            hosts += 1;
+        }
+        assert_eq!(hosts, 4);
     }
 
     #[test]

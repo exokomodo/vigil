@@ -187,8 +187,15 @@ mod tests {
     }
 
     #[test]
-    fn dating_social_networks_trading_and_alcohol_are_offered_and_in_no_starter_profile() {
-        for category in ["dating", "social-networks", "high-risk-trading", "alcohol"] {
+    fn choices_that_need_a_talk_first_are_offered_and_in_no_starter_profile() {
+        for category in [
+            "ai-assistants",
+            "ai-coding-tools",
+            "dating",
+            "social-networks",
+            "high-risk-trading",
+            "alcohol",
+        ] {
             assert!(choices().choice(category).is_some(), "{category}");
             for profile in starter_profile_catalog() {
                 assert!(!profile.denied_categories.iter().any(|c| c == category));
@@ -197,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn blocking_social_networks_trading_or_alcohol_asks_first() {
+    fn blocking_social_networks_trading_alcohol_or_coding_tools_asks_first() {
         let choices = choices();
         let asked = |categories: &[&str]| {
             let mut policy =
@@ -222,6 +229,28 @@ mod tests {
         assert_eq!(alcohol.len(), 1);
         assert_eq!(alcohol[0].0, "alcohol");
         assert!(alcohol[0].1.contains("work with alcohol"));
+        let tools = asked(&["ai-coding-tools"]);
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].0, "ai-coding-tools");
+        assert!(tools[0].1.contains("write programs"));
+    }
+
+    #[test]
+    fn the_choice_for_coding_tools_says_what_stops_and_who_can_use_an_allowed_name() {
+        let choices = choices();
+        let choice = choices.choice("ai-coding-tools").expect("choice");
+        assert_eq!(choice.name, "AI coding tools and connections for programs");
+        for part in [
+            "Claude Code",
+            "Copilot",
+            "Cursor",
+            "Codex with an API key",
+            "stop working",
+            "every other program or script",
+            "open for every program on the computer, not only for that tool",
+        ] {
+            assert!(choice.covers.contains(part), "{part}");
+        }
     }
 
     #[test]
@@ -280,6 +309,7 @@ mod tests {
                 "search-engines",
                 "ai-companions",
                 "ai-assistants",
+                "ai-coding-tools",
                 "dating",
                 "social-networks",
                 "high-risk-trading",

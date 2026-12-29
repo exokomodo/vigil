@@ -85,3 +85,6 @@ chat.mistral.ai
 *.kimi.com
 *.pi.ai
 chat.qwen.ai
+# The company behind Grok. Its coding tool Grok Build signs in and updates here, and programs reach Grok here. Hosts:
+# https://docs.grok.com/build/enterprise (read 2026-12-28). Its rules at x.ai/legal could not be read on that day.
+*.x.ai

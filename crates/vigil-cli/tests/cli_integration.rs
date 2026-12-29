@@ -2129,6 +2129,10 @@ fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
     assert_eq!(deny[4], "alcohol");
     assert!(asked.contains("work with alcohol"), "{asked}");
 
+    let (deny, asked) = policy(&["ai-coding-tools"]);
+    assert_eq!(deny[4], "ai-coding-tools");
+    assert!(asked.contains("write programs"), "{asked}");
+
     let (deny, warnings) = policy(&["gamblng"]);
     assert_eq!(deny[4], "gamblng");
     assert!(warnings.contains("has no 'gamblng'"), "{warnings}");
@@ -2161,7 +2165,7 @@ fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
         text.contains("gambling: Gambling and sports betting"),
         "{text}"
     );
-    assert_eq!(text.matches("Ask first: ").count(), 4, "{text}");
+    assert_eq!(text.matches("Ask first: ").count(), 5, "{text}");
 }
 
 #[test]
