@@ -68,6 +68,7 @@ One rule says whether a page may be analysed at all, before anything of it is re
 - Whoever calls the rule has to ask again when the page changes its address or its fields.
 - **The extension has one way to the text of a page**, `readIfAllowed` in `browser-ext/src/page-reader.ts`. It describes the fields and frames without the text and without what is typed in them, and asks `mayRead` in `page-gate.ts`, which is for the background script. Only a yes lets it read, and only if the page is still the same. The gate judges the address in the page, the one that the browser knows and the one of the tab, and says no without rules that an ally signed. Tests run each shared example through both and fail if a page that is left out is read.
 - **What a frame of another site holds is not seen**, only its address. A login field in such a frame does not count for the page around it.
+- **The [judge for page text](./text-judge.md) is called by nothing yet.** It returns a kind and a number, and nothing of the text.
 - [Reports about time](./architecture/protocol.md#usage) keep a short list of their own. This one does not change them.
 
 ---

@@ -956,6 +956,8 @@ field JournalEntry.entry_hash: String
 field JournalEntry.signature_ed25519: String
 field JournalEntryBody.device_id: String
 field JournalEntryBody.prev_hash: String
+field JudgeRules.different_words: [i64; 2]
+field JudgeRules.sum_per_thousand: [i64; 2]
 field KeyCheckChallenge.challenge_id: String
 field KeyCheckChallenge.moderator_id: String
 field KeyCheckChallenge.moderator_key_id: String
@@ -1564,3 +1566,4 @@ field WireGuardDnsConfig.server_endpoint: String
 field WireGuardDnsConfig.server_public_key: String
 field WithGrantToBegin.decision: T
 field WithGrantToBegin.grant_to_begin: Option<String>
+field WordList.terms: Vec<String>

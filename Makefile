@@ -195,6 +195,13 @@ test/unit/rust: ## Run workspace unit and documentation tests
 test/unit/browser-ext: ## Run browser extension filter tests
 	node --test browser-ext/tests/*.test.mjs
 
+# Downloads the pages in scripts/text-judge/samples.json into target/, which takes some minutes the first time because
+# Wikimedia allows few requests a minute. SET=tune measures the pages that the weights were chosen with.
+.PHONY: test/text-judge
+test/text-judge: build/browser-ext ## Measure how often the text judge is wrong, and what it costs (needs the network, WEBSITES=1 for more)
+	node --expose-gc scripts/text-judge/measure.mjs $(or $(SET),report) $(if $(WEBSITES),--websites)
+	$(CARGO) test --release -p vigil-core --lib -- --ignored --nocapture the_samples_are_judged_like_in_the_extension
+
 .PHONY: test/unit/web
 test/unit/web: ## Run web console tests
 	node --test web/tests/*.test.mjs

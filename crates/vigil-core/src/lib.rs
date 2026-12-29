@@ -70,6 +70,7 @@ pub mod solo_exit_count;
 pub mod solo_exit_proof;
 pub mod starter_sites;
 pub mod tcp_relay;
+pub mod text_judge;
 pub mod unlisted_sites;
 pub mod unnamed_connections;
 pub mod url_filter;

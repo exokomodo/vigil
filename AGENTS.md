@@ -87,6 +87,7 @@ these matter day to day.
 | `make test/integration` | The `tests/` directories of the crates |
 | `make test/unit/browser-ext` | The extension's filter tests |
 | `make test/unit/web` | The console's unit tests |
+| `make test/text-judge` | How often the [text judge](docs/text-judge.md) is wrong on innocent pages, and what it costs. Downloads the pages. Not part of `make test` |
 | `make test/unit/desktop` | The KWin script, the GNOME Shell extension, the Cinnamon applet, the command for the Xfce panel and the logic of the Plasma widget, against stand-ins for the desktops. Needs Node.js |
 | `make test/unit/licenses` | The script that collects licence texts. Needs Node.js |
 | `make test/e2e/linux` | The server, daemon and `vigilctl` with real `nftables` rules, in namespaces that leave your machine alone. Needs Linux with `nft`, `ip`, `jq` and Node.js. Not part of `make test` |
@@ -227,6 +228,8 @@ has the rules of `crates/vigil-core/src/grant_use.rs` and the names of `PageHost
 `SAME_SECS` of `crates/vigil-daemon/src/browser_findings.rs`.
 `browser-ext/src/page-exclusions.ts` reimplements `crates/vigil-core/src/page_exclusions.rs`, both are tested with
 `page_exclusions_kat.json` there, and `browser-ext/src/private-sites.ts` is a copy of `data/page-exclusions.toml`.
+`browser-ext/src/text-judge.ts` reimplements `crates/vigil-core/src/text_judge.rs`, both are tested with
+`text_judge_kat.json` there, and `browser-ext/src/page-words.ts` is a copy of `data/page-words.toml`, which a test compares.
 `browser-ext/src/interrupts.ts` reads the prompts of a policy like `Interrupts` and `check_interrupts` in
 `crates/vigil-core/src/interrupts.rs`, and both are tested with `interrupts_kat.json` there.
 `PICTURE_RULES` in `browser-ext/src/pictures.ts` has the rules for unknown sites of `browser-ext/pictures.css`, and a test compares them.
