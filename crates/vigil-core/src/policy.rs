@@ -405,9 +405,7 @@ impl AppLimit {
             match local_time {
                 None => return Some(LimitKind::Unknown),
                 Some(local) => {
-                    if self.blocked_schedules.iter().any(|s| {
-                        window_is_active(&s.days, &s.block_start_local, &s.block_end_local, local)
-                    }) {
+                    if any_window_is_active(&self.blocked_schedules, local) {
                         return Some(LimitKind::BlockedSchedule);
                     }
                 }
@@ -1680,11 +1678,16 @@ pub(crate) fn blocked_minutes(schedules: &[LimitSchedule]) -> Vec<bool> {
                 hour,
                 minute,
             };
-            schedules
-                .iter()
-                .any(|s| window_is_active(&s.days, &s.block_start_local, &s.block_end_local, local))
+            any_window_is_active(schedules, local)
         })
         .collect()
+}
+
+/// Whether one of `schedules` blocks at `local`.
+pub(crate) fn any_window_is_active(schedules: &[LimitSchedule], local: LocalTimeContext) -> bool {
+    schedules
+        .iter()
+        .any(|s| window_is_active(&s.days, &s.block_start_local, &s.block_end_local, local))
 }
 
 pub(crate) fn parse_hh_mm(input: &str) -> Option<u16> {

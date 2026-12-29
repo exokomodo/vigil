@@ -459,6 +459,11 @@ internal class TestPhoneApps : VigilPhoneApps {
 
     override fun holders(role: String): List<String> = roles[role] ?: throw IllegalStateException(role)
 
+    /** `null` if Android does not say. */
+    var utcOffsetMin: Int? = 0
+
+    override fun utcOffsetMin(unixSecs: Long): Int = utcOffsetMin ?: throw IllegalStateException("no")
+
     override fun setSuspended(names: List<String>, suspended: Boolean) {
         beforeChange(names, suspended)
         for (name in names - refused) {

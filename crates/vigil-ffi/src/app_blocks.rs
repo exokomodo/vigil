@@ -5,7 +5,7 @@ use std::ffi::c_char;
 
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    AppBlockReport, AppBlocks, GrantUses, GrantsNow, PhoneApp, PhoneRoles, PolicyBundle,
+    AppBlockReport, AppBlocks, GrantUses, GrantsNow, PhoneApp, PhoneNow, PhoneRoles, PolicyBundle,
     TamperEventKind, TelemetrySeverity, UnlockGrant,
 };
 
@@ -42,6 +42,12 @@ struct CheckAppsRequest {
     trusted_now: u64,
     #[serde(default)]
     clock_tampered: bool,
+    /// Whether the server confirmed the time since the app started. Left out, the hour counts as unknown.
+    #[serde(default)]
+    clock_confirmed: bool,
+    /// By how many minutes local time is ahead of UTC at `trusted_now`. Left out if Android does not say.
+    #[serde(default)]
+    utc_offset_min: Option<i32>,
     /// As an earlier call returned it. Left out if there is none, and then `apps` also has each suspended app.
     #[serde(default)]
     state: Option<AppBlocks>,
@@ -79,11 +85,15 @@ fn handle_check(req: CheckAppsRequest) -> CheckAppsResponse {
     let is_first = req.state.is_none();
     let mut state = req.state.unwrap_or_default();
     let opening = req.offline_opening.as_ref().and_then(OpeningNow::running);
-    let now = GrantsNow {
-        grants: &req.grants,
-        uses: &req.grant_uses.unwrap_or_default(),
-        clock: make_clock_health(req.trusted_now, req.clock_tampered),
-        opening: opening.as_ref(),
+    let now = PhoneNow {
+        grants: GrantsNow {
+            grants: &req.grants,
+            uses: &req.grant_uses.unwrap_or_default(),
+            clock: make_clock_health(req.trusted_now, req.clock_tampered),
+            opening: opening.as_ref(),
+        },
+        clock_confirmed: req.clock_confirmed,
+        utc_offset_min: req.utc_offset_min,
     };
     let steps = state.check(&req.policy, now, &req.apps, &req.roles, is_first, req.acted);
     CheckAppsResponse {
@@ -194,6 +204,49 @@ mod tests {
         let begun = check(&json!({ "grants": [grant(true)], "grant_uses": uses }))["data"].take();
         assert_eq!(begun["suspend"], json!([]));
         assert_eq!(begun["check_again_in_secs"], 503);
+    }
+
+    #[test]
+    fn blocked_hours_need_a_confirmed_time_and_the_time_zone() {
+        let mut policy = json!(policy());
+        policy["apps"] = json!({ "schedules": [{
+            "id": "night", "apps": [GAME], "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+            "block_start_local": "22:00", "block_end_local": "07:00", "timezone": "UTC",
+        }] });
+        let noon = 1_797_508_800;
+        let hours = |confirmed: Value, offset: Value| {
+            let mut state = Value::Null;
+            // The second check in a row at which the hour is unknown suspends.
+            for _ in 0..2 {
+                let request = json!({
+                    "policy": policy, "trusted_now": noon, "state": state,
+                    "clock_confirmed": confirmed, "utc_offset_min": offset,
+                });
+                let answer = check(&request)["data"].take();
+                if answer["suspend"] == json!([GAME]) {
+                    return true;
+                }
+                state = answer["state"].clone();
+            }
+            false
+        };
+        assert!(!hours(json!(true), json!(0)));
+        assert!(hours(json!(true), json!(660)), "23:00 there");
+        assert!(hours(json!(true), Value::Null));
+        assert!(hours(json!(false), json!(0)));
+        // An older shim names neither.
+        let first = check(&json!({ "policy": policy, "trusted_now": noon }))["data"].take();
+        assert_eq!(first["check_again_in_secs"], 60);
+        let again = json!({ "policy": policy, "trusted_now": noon, "state": first["state"] });
+        assert_eq!(check(&again)["data"]["suspend"], json!([GAME]));
+        for (name, value) in [
+            ("clock_confirmed", json!("yes")),
+            ("utc_offset_min", json!("UTC")),
+        ] {
+            let mut request = json!({ "policy": policy, "trusted_now": noon });
+            request[name] = value;
+            assert_eq!(check(&request)["ok"], false, "{name}");
+        }
     }
 
     #[test]

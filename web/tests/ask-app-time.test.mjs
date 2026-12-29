@@ -98,6 +98,25 @@ test("the note says that a device enforces a limit only while its report says so
   assert.match(note("linux", ["warned"], { limits }), /only warn/);
 });
 
+test("the note says what a phone does with a limit, and what not", () => {
+  const blocks = { policy_version: 2, blocked: [], not_blocked: [] };
+  for (const reports of [{ blocks }, { blocks: { ...blocks, blocked: ["named"] } }]) {
+    const shown = note("android", ["limited"], reports);
+    assert.match(shown, /only during a curfew or the blocked hours.*does not enforce minutes a day.*may open/);
+    assert.doesNotMatch(shown, /unknown/);
+  }
+  assert.match(note("android", ["limited"], { blocks: { ...blocks, not_blocked: ["named"] } }), /can still be opened/);
+  for (const [reports, state] of [
+    [{ blocks: { policy_version: 2 } }],
+    [{ blocks: { ...blocks, policy_version: 1 } }],
+    [{ blocks }, "missing"],
+    // What only a computer reports.
+    [{ limits: { policy_version: 2 } }],
+  ]) {
+    assert.match(note("android", ["limited"], reports, state), /unknown whether this device enforces.*does not enforce minutes/);
+  }
+});
+
 test("the note says that a device blocks an app only while its report says so", () => {
   const blocks = { policy_version: 2, blocked: ["policy"], not_blocked: [] };
   assert.match(note("android", ["blocked"], { blocks }), /reported that it blocks/);

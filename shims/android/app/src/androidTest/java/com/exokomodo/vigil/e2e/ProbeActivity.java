@@ -3,6 +3,7 @@
 package com.exokomodo.vigil.e2e;
 
 import android.app.Activity;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.DnsResolver;
 import android.net.NetworkCapabilities;
@@ -57,7 +58,8 @@ public final class ProbeActivity extends Activity {
                         .put("vpn", isOnVpn())
                         .put("allowed", lookUp(allowed))
                         .put("denied", lookUp(denied))
-                        .put("udp", echoes(host, echo, "round " + round));
+                        .put("udp", echoes(host, echo, "round " + round))
+                        .put("game", game());
                 greet(host, greetings, "r" + round + "." + allowed);
                 greet(host, greetings, "r" + round + "." + denied);
                 send(host, reports, report);
@@ -78,6 +80,15 @@ public final class ProbeActivity extends Activity {
         ConnectivityManager networks = getSystemService(ConnectivityManager.class);
         NetworkCapabilities active = networks.getNetworkCapabilities(networks.getActiveNetwork());
         return active != null && active.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+    }
+
+    /** Whether Android lets anybody open the other app: "open", "suspended" or "absent". */
+    private String game() {
+        try {
+            return getPackageManager().isPackageSuspended("org.example.game") ? "suspended" : "open";
+        } catch (PackageManager.NameNotFoundException none) {
+            return "absent";
+        }
     }
 
     /** What the answer was: "resolved", "refused" for an answer without a usable address, or "failed" for none. */

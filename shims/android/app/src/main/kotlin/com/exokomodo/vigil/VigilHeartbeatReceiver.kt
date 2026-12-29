@@ -210,6 +210,7 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
             ).also {
                 appBlocks = it
                 checkAfterInstalls(app, it)
+                checkAfterTimeZone(app, it)
             }
 
         /**
@@ -227,6 +228,20 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
             }
             val installed = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addDataScheme("package") }
             app.registerReceiver(receiver, installed, Context.RECEIVER_NOT_EXPORTED)
+        }
+
+        /** Blocked hours go by local time. The heartbeat that follows says when to check again. */
+        private fun checkAfterTimeZone(app: Context, blocks: VigilAppBlocks) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    installs.execute {
+                        enforceStored(app)
+                        blocks.check()
+                    }
+                    runNow(app)
+                }
+            }
+            app.registerReceiver(receiver, IntentFilter(Intent.ACTION_TIMEZONE_CHANGED), Context.RECEIVER_NOT_EXPORTED)
         }
 
         private fun newClient(app: Context): VigilDeviceClient {

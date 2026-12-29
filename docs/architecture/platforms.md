@@ -22,7 +22,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Linux | Workspace, release binaries, Debian, Arch Linux and Fedora packages | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the packages in containers: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser, SELinux |
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
-| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server. The debug app [in an emulator](#the-android-app-in-an-emulator) with the real server | Release build, lint, a phone, setup from a QR code, blocked apps, grants for an app or for one use, a pause, a release, Android's own events about apps |
+| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server. The debug app [in an emulator](#the-android-app-in-an-emulator) with the real server | Release build, lint, a phone, setup from a QR code, gambling apps, grants for an app or for one use, a pause, a release, Android's own events about apps |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
 | Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, the extension running in Chromium and Firefox, and installed by policy in Chromium | The extension installed by policy in Firefox, or running in another browser |
 
@@ -64,6 +64,8 @@ run proves this, with the real `vigil-server` and `vigilctl`:
 - The app takes a signed policy and fetches the next one with a later heartbeat.
 - Two names resolve for the test app before that, through the VPN. When a new policy blocks one of them, only the other one still resolves.
 - The app says whether the denied categories are blocked: not with rules that name no list, and with a list only those that it has sites for.
+- An app that a strict limit names is suspended when its [blocked hours](#blocked-hours-on-android) begin and opened again when they end, by the time zone of
+  the phone. The ally's console gets the report of each.
 - [Asking the ally](#asking-the-ally-on-android) works for a whole round. A request that is typed on the phone's page reaches the ally and opens
   nothing. The site opens once the ally signed, the page says until when, and the site is blocked again after that. When the ally refuses a second request while the page is
   not open, a notification says so.
@@ -316,7 +318,7 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
-| `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions. [Enforced in part](#closing-apps-on-linux). [Websites](#linux) are measured in every session, and so are browsers taken together | Android: [apps that are blocked at every hour](#blocked-apps-on-android), with Device Owner. Apple: no | No |
+| `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions. [Enforced in part](#closing-apps-on-linux). [Websites](#linux) are measured in every session, and so are browsers taken together | Android: [named apps and gambling apps](#blocked-apps-on-android), at every hour or during blocked hours, with Device Owner. Apple: no | No |
 | `unlisted_sites` | [In DNS](#unlisted-sites), on Linux only. The daemon on macOS and Windows [refuses a policy with it](./protocol.md#unlisted-sites). The server [does not store one](./server.md#rules-that-block-unlisted-sites) for such a device | No. Refused | [For pages](#unlisted-sites-in-the-browser), where it is connected to the Linux daemon |
 
 - A policy that denies categories without naming a compiled blocklist blocks nothing by category on any
@@ -327,7 +329,7 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   [closes an app that is opened although it is denied](#closing-apps-on-linux), and one that ran before after a notice, if
   notices were set up.
   The list `apps.deny` closes apps there [only with `apps.close_denied`](#denied-apps-on-linux). [App limits on Linux](#linux) has the details. The Android app blocks
-  [what is blocked at every hour](#blocked-apps-on-android) and nothing else of this section. The Apple shims do not evaluate it.
+  [named apps and gambling apps](#blocked-apps-on-android), also only [during a curfew or blocked hours](#blocked-hours-on-android), and does nothing else of this section. The Apple shims do not evaluate it.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
 - The extension takes its settings from managed browser storage. Only the switches in `safesearch` and `unlisted_sites`
   come from the signed policy.
@@ -1487,7 +1489,7 @@ cargo build --release -p vigil-daemon
   `VigilAnswerNotice.kt` tells the user of an answer.
 - `VigilOfflineCode.kt` and `VigilOfflineCodes.kt` take [a code from the ally](#offline-codes-on-android) when there is no network.
 - `VigilOtherProfiles.kt` reports users and profiles that Vigil does not cover.
-- `VigilAppBlocks.kt` and `VigilAndroidApps.kt` suspend the apps that the policy blocks at every hour.
+- `VigilAppBlocks.kt` and `VigilAndroidApps.kt` suspend the apps that the policy blocks, at every hour or [during blocked hours](#blocked-hours-on-android).
 - `VigilUnnamedConnections.kt` reports once a day how many connections and UDP flows went to
   [addresses that no DNS answer named](#connections-without-a-site-name), and how many connections had a start that could not be read.
 - `VigilDeviceClient.kt` enrolls the device, sends heartbeats and fetches newer policies. `VigilHeartbeatReceiver.kt` says
@@ -1518,21 +1520,21 @@ Before each heartbeat the app also counts the users and profiles that exist anyw
 
 ### Blocked apps on Android
 
-A phone with Device Owner suspends the apps that the policy blocks at every hour. The icon stays, in grey. Instead of
+A phone with Device Owner suspends the apps that the policy blocks, for as long as it does. The icon stays, in grey. Instead of
 opening the app, Android 16 says "Blocked by work policy" and to ask the IT admin. That is the ally here. Nothing in it is deleted, and it sends no notifications. Which apps these are is
 decided in `crates/vigil-core/src/app_blocks.rs`:
 
 | In the policy | Blocks | Reported as |
 | --- | --- | --- |
 | A package name in `apps.deny` | That app | `named` |
-| A curfew in `apps.schedules`, or `blocked_schedules` of a strict limit, that leaves no minute of the week open, for a package name | That app | `named` |
-| The same for `category:gambling` | The apps in [`data/gambling-apps.txt`](../../data/gambling-apps.txt) | `gambling` |
+| A curfew in `apps.schedules`, or `blocked_schedules` of a strict limit, for a package name | That app, [in those hours](#blocked-hours-on-android) | `named` |
+| The same for `category:gambling` | The apps in [`data/gambling-apps.txt`](../../data/gambling-apps.txt), in those hours | `gambling` |
 
 [The Android guide](../android-hardening.md#6-block-gambling-apps) shows how to add that with `vigilctl block`. Denying `gambling` in `categories` is about websites, and blocks no app.
 
 - **The list has 70 well-known names and is not complete.** Each one was looked up in Google Play in December 2026. An app that is
   not on it is not covered, unless the policy names it.
-- **When.** Before each heartbeat, after a new policy or a grant arrived, and as soon as an app is installed or updated. A phone
+- **When.** Before each heartbeat, after a new policy or a grant arrived, when [blocked hours](#blocked-hours-on-android) begin or end, and as soon as an app is installed or updated. A phone
   that is offline goes by the policy that it has.
 - **Never blocked, also if the policy names it:** Vigil, every app that came with the phone, the apps in use for calls, messages, the home screen
   and settings, each keyboard and accessibility service that is switched on, and apps for passwords, banking, health and the lock
@@ -1556,9 +1558,33 @@ The phone reports [`APPS_BLOCKED` or `APP_NOT_BLOCKED`](./protocol.md#blocked-ap
 report of each phone. It says "Blocked" only for the version of the policy that is in force, and "Unknown" if there is no report, if it is
 about another version, or if the phone is silent.
 
-**Not covered:** curfews and blocked hours that leave some time open, daily budgets, the number of opens, the cool-down, every other
+**Not covered:** daily budgets, the number of opens, the cool-down, limits that only warn, every other
 category, app stores inside other apps, and websites in a browser, for which there is `categories`. A phone without Device Owner blocks no app and
 reports that.
+
+#### Blocked hours on Android
+
+An app that a curfew or the `blocked_schedules` of a strict limit covers is suspended when those hours begin, and opened again when they
+end. If both rules or two windows cover it, it opens when the last one ends. `Hour` in `app_blocks.rs` uses the function that decides on
+Linux, and a test compares both for each minute of a week.
+
+- **No notice.** An app that is in use closes when the hours begin. What was not saved in it can be lost.
+- **How late.** While the screen is on, up to about a minute, because the alarm comes no sooner than a minute after the last heartbeat. In deep sleep
+  Android can hold it back for about 9 minutes, or until the screen comes on. If somebody then uses the phone, the app can be open for the moment until
+  the alarm arrives. The same holds for the end. The app has had the permission for exact alarms for its heartbeats already.
+- **Whose time.** Trusted time, which is the server's and runs on without the clock of the phone, in the time zone of the phone. As on
+  Linux, the `timezone` of a curfew is not used. While Vigil's locks are in place, the user can change neither the clock nor the time zone, but
+  Android can set the zone by the network. A new zone counts at once. A change to or from summer time counts within seconds, because the phone checks
+  at each half hour of UTC. Hours that such a change skips are not made up for, and hours that come twice are blocked twice.
+- **A clock that was changed** blocks such apps at every hour if the policy has `fail_closed_on_clock_tamper`, and is reported as `CLOCK_TAMPER`.
+  Without that setting, the trusted time still counts.
+- **If nobody knows what hour it is**, no app is opened for that. This is so after a start of the app until the server has answered, and if
+  Android gives no time zone. What was suspended stays so. If it is a blocked hour by the clock of the phone, the apps close at once. Otherwise an open app
+  closes at the second such check in a row, about a minute after the first, and that is reported as unknown. A phone that starts without a
+  network therefore keeps these apps closed until it has one. An [offline code](#offline-codes-on-android) opens them.
+- **A policy that arrives within the hours** counts at once. One whose validity has ended stays in force until the next one.
+- **A grant or a pause** opens the app within the hours as [above](#blocked-apps-on-android). One for a single use begins only when the app would be blocked, so one that is
+  given at noon for the evening begins when the evening's hours do.
 
 ### Asking the ally on Android
 
@@ -1579,8 +1605,8 @@ filter, for a time and with a reason. Rust (`access_request.rs`) checks and make
   twice. A request that the server refuses stays until the user sends it again or drops it. Only one can wait.
 - **The reason is on the phone only until the server has it**, in `request.json`. Neither the reason nor what was asked for goes into
   the log or an event. The list of requests is in memory only. `awaited-answers.json` holds the IDs of those that wait for an answer.
-- **The apps to choose from are those that Vigil closed on this phone.** Limits on time are not
-  [enforced on Android](#blocked-apps-on-android), so there is no more time to ask for.
+- **The apps to choose from are those that Vigil closed on this phone.** An app with [blocked hours](#blocked-hours-on-android)
+  is among them only during those hours. Daily budgets are not enforced on Android, so there is no more time to ask for.
 - **A website is asked for by its name.** The rest of a pasted address stays on the phone. A name with letters such as `ü` has to
   be typed in its `xn--` form.
 

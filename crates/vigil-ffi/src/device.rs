@@ -107,6 +107,8 @@ struct ClockReading {
     clock_tampered: bool,
     /// Whether the server confirmed the time since the clock was started, and nothing is wrong with it.
     clock_verified: bool,
+    /// Whether the server confirmed the time since the clock was started, also when `clock_tampered`.
+    clock_confirmed: bool,
     /// Latest trusted time, to keep for the next start.
     high_water_unix_ts: u64,
     /// Latest trusted time that goes back to an answer of the server, to keep as well.
@@ -123,6 +125,7 @@ impl ClockReading {
             trusted_now: health.trusted_now(),
             clock_tampered: tampered,
             clock_verified: clock.is_verified(),
+            clock_confirmed: clock.is_confirmed(),
             high_water_unix_ts: clock.high_water_unix_ts(),
             confirmed_unix_ts: clock.confirmed_unix_ts(),
             tamper_kind: tampered.then_some(TamperEventKind::ClockTamper),

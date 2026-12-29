@@ -751,6 +751,7 @@ fn the_server_sets_a_fast_clock_right_after_a_restart() {
             "wall_unix_ts": NOW + 100,
         }),
     );
+    assert_eq!(resumed["clock_confirmed"], false);
     assert_eq!(resumed["high_water_unix_ts"], NOW + 100);
     assert_eq!(resumed["confirmed_unix_ts"], NOW);
     let mut request = answered(&server, &resumed["clock"], 3, NOW + 45);
@@ -760,6 +761,7 @@ fn the_server_sets_a_fast_clock_right_after_a_restart() {
     assert_eq!(data["clock_verified"], true);
     assert_eq!(data["trusted_now"], NOW + 45);
     assert_eq!(data["high_water_unix_ts"], NOW + 45);
+    assert_eq!(data["clock_confirmed"], true);
     assert_eq!(data["confirmed_unix_ts"], NOW + 45);
     assert_eq!(data["set_back_secs"], 60);
     assert_eq!(data["grant_uses"], json!({ "grt_1": NOW + 940 }));

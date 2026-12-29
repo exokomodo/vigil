@@ -785,7 +785,7 @@ export function appBlocksHtml(
     rules.map((rule) => escapeHtml(Object.hasOwn(APP_RULES, rule) ? APP_RULES[rule] : rule)).join(" and ");
   if (!blocks) {
     return unknown(
-      "This phone has not reported whether it blocks apps. It reports that only if the policy blocks some at every hour. A list of websites does not block apps."
+      "This phone has not reported whether it blocks apps. It reports that only if the policy blocks some, by name or with a curfew or blocked hours. A list of websites does not block apps."
     );
   }
 
@@ -794,14 +794,14 @@ export function appBlocksHtml(
   if (!report) return unknown(`The report could not be read. ${when}`);
   if (report.policy_version !== device.active_policy_version) {
     return unknown(
-      `The last report was about version ${report.policy_version} of the policy. A phone reports only if the policy blocks apps at every hour. ${when}`
+      `The last report was about version ${report.policy_version} of the policy. A phone reports only if the policy blocks apps by name, or with a curfew or blocked hours. ${when}`
     );
   }
   if (device.deadman_state === "missing") {
     return unknown(`The phone is silent, so its last report may no longer be true. ${when}`);
   }
   const { blocked, not_blocked: open } = report;
-  if (!blocked || !open) return unknown(`The phone could not find out. ${when}`);
+  if (!blocked || !open) return unknown(`The phone could not find out, or did not know what time it is. ${when}`);
   if (open.length > 0) {
     const others = blocked.length > 0 ? ` Blocked: ${names(blocked)}.` : "";
     return line(
@@ -810,9 +810,14 @@ export function appBlocksHtml(
       `At least one installed app can still be opened: ${names(open)}. Vigil never blocks an app that the phone needs, or one for passwords, banking or health.${others} ${when}`
     );
   }
-  const limit = "An app that is neither on Vigil's list nor named in the policy is not covered.";
+  const limit =
+    "An app that is neither on Vigil's list nor named in the policy is not covered. A phone does not enforce minutes a day, opens a day or a break between uses.";
   if (blocked.length === 0) {
-    return line("badge-info", "None found", `No app that the policy blocks is installed, or a grant opens it. ${limit} ${when}`);
+    return line(
+      "badge-info",
+      "None now",
+      `When the phone looked, there was no app to block: none is installed, a grant opens it, or it is outside its blocked hours. ${limit} ${when}`
+    );
   }
   return line("badge-ok", "Blocked", `Installed and blocked: ${names(blocked)}. ${limit} ${when}`);
 }
