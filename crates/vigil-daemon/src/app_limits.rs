@@ -13,13 +13,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use vigil_core::day_counts::counters_for_confirmed_day;
 use vigil_core::usage::{MAX_USAGE_EVENTS, local_day};
 use vigil_core::usage_collect::{categorize_app, reported_attributes};
 use vigil_core::{
-    AppCategory, AppId, AppLimit, AppNames, ClockHealth, DEFAULT_MAX_WALL_DRIFT_SECS, Decision,
-    DecisionReason, LimitKind, LimitUsage, LocalTimeContext, PolicyEvaluator, SendOrder,
-    UNNAMED_BROWSER_APP_ID, UsageAttributes, UsageEvent, UsageEventId, UsageEventName,
-    closes_denied_app, take_out,
+    AppCategory, AppId, AppLimit, AppNames, ClockHealth, Decision, DecisionReason, LimitKind,
+    LimitUsage, LocalTimeContext, PolicyEvaluator, SendOrder, UNNAMED_BROWSER_APP_ID,
+    UsageAttributes, UsageEvent, UsageEventId, UsageEventName, closes_denied_app, take_out,
 };
 
 /// Most events that are kept for the server. Past it the oldest is dropped and logged.
@@ -379,19 +379,9 @@ impl AppLimitTracker {
         if self.today.day.is_some_and(|day| day >= today) {
             return;
         }
-        // A clock that was behind put each beginning too early. One that was ahead put it too late, which can only
-        // count more. A small difference is the time that the answer took.
-        let behind = now.saturating_sub(own_clock);
-        let behind = if behind > DEFAULT_MAX_WALL_DRIFT_SECS {
-            behind
-        } else {
-            0
-        };
         let midnight = now.saturating_sub(since_midnight(now, offset));
-        let right = since
-            .iter()
-            .rposition(|since| since.began.saturating_add(behind) <= midnight)
-            .unwrap_or(0);
+        let began = since.iter().map(|since| since.began);
+        let right = counters_for_confirmed_day(began, midnight, now, own_clock);
         let mut counters = since.swap_remove(right).counters;
         counters.day = Some(today);
         counters.day_offset_min = Some(offset);

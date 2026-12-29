@@ -66,6 +66,8 @@ run proves this, with the real `vigil-server` and `vigilctl`:
 - The app says whether the denied categories are blocked: not with rules that name no list, and with a list only those that it has sites for.
 - An app that a strict limit names is suspended when its [blocked hours](#blocked-hours-on-android) begin and opened again when they end, by the time zone of
   the phone. The ally's console gets the report of each.
+- An app that a strict limit names is suspended once [a daily budget](#daily-budgets-on-android) of one minute is used up. Vigil's own pages use it up, as
+  part of a category in the same limit. The ally's console says that the app is blocked, and that the phone does not enforce the limit for that category.
 - [Asking the ally](#asking-the-ally-on-android) works for a whole round. A request that is typed on the phone's page reaches the ally and opens
   nothing. The site opens once the ally signed, the page says until when, and the site is blocked again after that. When the ally refuses a second request while the page is
   not open, a notification says so.
@@ -159,7 +161,7 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_settle_journal_upload` | Take the acknowledged entries out of the journal |
 | `vigil_ffi_check_other_profiles` | Say whether the number of other users and profiles on an Android phone has to be reported |
 | `vigil_ffi_list_apps_to_check` | Name the apps that an Android phone has to look at, because the policy blocks them or Vigil suspended them |
-| `vigil_ffi_check_apps` | Say which of those apps to suspend, which to open again, and what to report |
+| `vigil_ffi_check_apps` | Say which of those apps to suspend, which to open again, what to report, and what to tell the user about daily budgets |
 | `vigil_ffi_count_unnamed_connections` | Add up the [connections to addresses that no DNS answer named](#connections-without-a-site-name), and say once a day what to report |
 | `vigil_ffi_prepare_access_request` | Make a [request to the ally](#asking-the-ally-on-android) from what a person asks for |
 | `vigil_ffi_settle_access_request` | Say what a try to send it came to |
@@ -1492,7 +1494,8 @@ cargo build --release -p vigil-daemon
   `VigilAnswerNotice.kt` tells the user of an answer.
 - `VigilOfflineCode.kt` and `VigilOfflineCodes.kt` take [a code from the ally](#offline-codes-on-android) when there is no network.
 - `VigilOtherProfiles.kt` reports users and profiles that Vigil does not cover.
-- `VigilAppBlocks.kt` and `VigilAndroidApps.kt` suspend the apps that the policy blocks, at every hour or [during blocked hours](#blocked-hours-on-android).
+- `VigilAppBlocks.kt` and `VigilAndroidApps.kt` suspend the apps that the policy blocks, at every hour, [during blocked hours](#blocked-hours-on-android) or once
+  [a daily budget](#daily-budgets-on-android) is used up. `VigilBudgetNotice.kt` tells the user about budgets.
 - `VigilUnnamedConnections.kt` reports once a day how many connections and UDP flows went to
   [addresses that no DNS answer named](#connections-without-a-site-name), and how many connections had a start that could not be read.
 - `VigilDeviceClient.kt` enrolls the device, sends heartbeats and fetches newer policies. `VigilHeartbeatReceiver.kt` says
@@ -1531,7 +1534,8 @@ decided in `crates/vigil-core/src/app_blocks.rs`:
 | --- | --- | --- |
 | A package name in `apps.deny` | That app | `named` |
 | A curfew in `apps.schedules`, or `blocked_schedules` of a strict limit, for a package name | That app, [in those hours](#blocked-hours-on-android) | `named` |
-| The same for `category:gambling` | The apps in [`data/gambling-apps.txt`](../../data/gambling-apps.txt), in those hours | `gambling` |
+| `daily_budget_minutes` of a strict limit, for a package name | That app, [once the time is used up](#daily-budgets-on-android) | `named` |
+| The same three for `category:gambling` | The apps in [`data/gambling-apps.txt`](../../data/gambling-apps.txt), at those times | `gambling` |
 
 [The Android guide](../android-hardening.md#6-block-gambling-apps) shows how to add that with `vigilctl block`. Denying `gambling` in `categories` is about websites, and blocks no app.
 
@@ -1562,7 +1566,7 @@ The phone reports [`APPS_BLOCKED` or `APP_NOT_BLOCKED`](./protocol.md#blocked-ap
 report of each phone. It says "Blocked" only for the version of the policy that is in force, and "Unknown" if there is no report, if it is
 about another version, or if the phone is silent.
 
-**Not covered:** daily budgets, the number of opens, the cool-down, limits that only warn, every other
+**Not covered:** the number of opens, the cool-down, every other
 category, app stores inside other apps, and websites in a browser, for which there is `categories`. A phone without Device Owner blocks no app and
 reports that.
 
@@ -1590,6 +1594,41 @@ Linux, and a test compares both for each minute of a week.
 - **A grant or a pause** opens the app within the hours as [above](#blocked-apps-on-android). One for a single use begins only when the app would be blocked, so one that is
   given at noon for the evening begins when the evening's hours do.
 
+#### Daily budgets on Android
+
+An app that a strict limit with `daily_budget_minutes` names is suspended once the time is used up, until the next local day begins. It is
+the same mechanism as for [blocked hours](#blocked-hours-on-android), with the same exceptions, grants and pauses. A soft limit
+only tells the user. `AppLimit::reached` decides, as on Linux, by the seconds that `crates/vigil-core/src/day_counts.rs` keeps in
+`usage.json`. The server gets nothing of these counters beyond [time in apps](#android).
+
+- **What counts** is what counts as [time in apps](#android): the app that was opened last, while the screen is on. All targets of
+  a limit count together, also a category such as `category:games`. Time goes on counting during a pause.
+- **How exact.** While the app is in front, the phone counts at least once a minute, and again at the second at which the time is used up. If
+  no such app was in front at the last look, one that is opened with little time left can go on up to 30 seconds longer. The timer stands still while the phone
+  sleeps, so it wakes nothing.
+- **Notices.** The user is told five minutes before the end and at the end, once each a day for each limit, if the app is in front.
+  The notification does not name the app. What was not saved in the app can be lost when it closes.
+- **A new day begins only by time that the server confirmed** since the app started, as [on
+  Linux](#app-limits-before-the-server-confirms-the-time). Until then the counters of the saved day go on. An app whose time was used up
+  stays closed after a start without a network, and one with time left stays open. So a normal start closes nothing.
+- **Without usage access nobody knows what was used, so a strict budget counts as used up.** The app is closed at the next look, and opens again
+  about a minute after the user turned the access on. If the access was taken away, the time since the last look counts against every budget.
+- **If Android gives no events although there is access**, the phone goes by the last count for a minute, and closes the app after that. If
+  the counters were lost, the app is closed until the next day.
+- **What a phone cannot enforce is reported, never as fine.** It sends [`APP_LIMIT_NOT_ENFORCED`](./protocol.md#whether-app-limits-are-enforced)
+  with the ID of the first rule that has something of the list below, `APP_LIMITS_ENFORCED` if none has, and nothing if the policy has no curfew and no strict limit. It
+  sends one for a new version of the policy or when the answer changes, once the server said that it reads them.
+
+| Strict rule | On a phone | `problem` |
+| --- | --- | --- |
+| A category other than `gambling` | Its time counts, and the user is told. None of its apps is closed, only those that the same limit names | `still_running` |
+| `include_websites` | Time in apps counts. Time on websites does not, because the phone does not measure it | `still_running` |
+| `max_opens_per_day`, `cool_down_minutes` | Nothing | `still_running` |
+| A budget without usage access | The apps that it names are closed | `foreground_unknown` |
+| An app that is never suspended | It stays open | `refused` |
+
+The social and video limits of the starter profiles are about categories, so a phone only counts them and tells the user.
+
 ### Asking the ally on Android
 
 "Ask your ally for something" on the start screen leads to a page where the user asks for a website, an app or a pause of the
@@ -1610,7 +1649,7 @@ filter, for a time and with a reason. Rust (`access_request.rs`) checks and make
 - **The reason is on the phone only until the server has it**, in `request.json`. Neither the reason nor what was asked for goes into
   the log or an event. The list of requests is in memory only. `awaited-answers.json` holds the IDs of those that wait for an answer.
 - **The apps to choose from are those that Vigil closed on this phone.** An app with [blocked hours](#blocked-hours-on-android)
-  is among them only during those hours. Daily budgets are not enforced on Android, so there is no more time to ask for.
+  is among them only during those hours, and one with a [daily budget](#daily-budgets-on-android) once it is used up.
 - **A website is asked for by its name.** The rest of a pasted address stays on the phone. A name with letters such as `ü` has to
   be typed in its `xn--` form.
 
@@ -1734,7 +1773,7 @@ If the app is ended in between, it has Rust check the saved release again, by th
 screen then says that Vigil has ended, and that the app can be removed once the server knows. To use Vigil on this phone again, remove the
 app first and set the phone up anew.
 
-**Time in apps.** Before each heartbeat the app reads what Android recorded about activities and the screen, through
+**Time in apps.** Before each heartbeat, and more often while the policy has [daily budgets](#daily-budgets-on-android), the app reads what Android recorded about activities and the screen, through
 `UsageStatsManager`. `crates/vigil-core/src/android_usage.rs` counts it into the same [hourly report](./protocol.md#usage) as on
 Linux. `VigilUsage.kt` keeps the state in a file of its own, and `VigilUsageAccess.kt` reads the events.
 

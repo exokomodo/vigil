@@ -173,7 +173,7 @@ class VigilUsageTest {
             override fun bootCount(): Int = throw IllegalStateException("org.example.secret")
         }
         val usage = VigilUsage(VigilStateStore(file), broken, events) { }
-        repeat(2) { assertNull(usage.collect(facts.wall)) }
+        repeat(2) { assertNull(usage.collect(facts.wall, true)) }
         usage.settle(null)
         val waiting = events.nextBatch().events
         assertEquals(listOf("USAGE_NOT_MEASURED"), waiting.map { it.kind })
@@ -186,15 +186,15 @@ class VigilUsageTest {
         val later = File(folder.root, "later")
         val usage = VigilUsage(VigilStateStore(File(later, "usage.json")), phone, events) { }
         fun waiting() = events.nextBatch().events.map { it.metadata?.getString("problem") }
-        assertNull(usage.collect(facts.wall))
+        assertNull(usage.collect(facts.wall, true))
         assertEquals(listOf("access_missing", "not_readable"), waiting())
 
         assertTrue(later.mkdir())
         facts.pass(60)
-        usage.collect(facts.wall)
+        usage.collect(facts.wall, true)
         usage.settle(JSONObject().put("acknowledged", true).put("usage_schema_version", 2))
         facts.pass(60)
-        assertEquals(60L, unreadIn(usage.collect(facts.wall)))
+        assertEquals(60L, unreadIn(usage.collect(facts.wall, true)))
         assertEquals(listOf("access_missing", "not_readable", "access_missing"), waiting())
     }
 }

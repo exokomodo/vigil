@@ -11,6 +11,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -68,6 +70,12 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
 
         @Volatile
         private var appBlocks: VigilAppBlocks? = null
+
+        @Volatile
+        private var usage: VigilUsage? = null
+
+        /** Its delays stand still while the phone sleeps, when no app is in use. So a daily budget never wakes the phone. */
+        private val budgetTimer = Handler(Looper.getMainLooper())
 
         @Volatile
         private var otherProfiles: VigilOtherProfiles? = null
@@ -200,12 +208,39 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
         }
 
         @Synchronized
+        private fun usage(app: Context): VigilUsage =
+            usage ?: VigilUsage(
+                VigilStateStore(File(app.filesDir, "usage.json")),
+                VigilAndroidUsageSource(app),
+                VigilTelemetryBridge.queue(app),
+                ::logWarning,
+            ).also { usage = it }
+
+        /** Check the daily budgets after [secs] seconds in which the phone was awake. The next heartbeat does it too. */
+        private fun checkBudgets(app: Context, secs: Long?) {
+            budgetTimer.removeCallbacksAndMessages(null)
+            if (secs == null) return
+            budgetTimer.postDelayed(
+                {
+                    installs.execute {
+                        enforceStored(app)
+                        appBlocks(app).check()
+                    }
+                },
+                secs * 1_000L,
+            )
+        }
+
+        @Synchronized
         private fun appBlocks(app: Context): VigilAppBlocks =
             appBlocks ?: VigilAppBlocks(
                 VigilStateStore(File(app.filesDir, "blocked-apps.json")),
                 VigilAndroidApps(app),
                 { beginGrantUse(app, it) },
                 VigilTelemetryBridge.queue(app),
+                { now -> usage(app).measure(now.trustedNowUnixSecs, now.clockConfirmed) },
+                { VigilBudgetNotice.show(app, it) },
+                { checkBudgets(app, it) },
                 ::logWarning,
             ).also {
                 appBlocks = it
@@ -255,12 +290,7 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
                 facts = VigilAndroidFacts(app),
                 events = events,
                 lists = VigilLists(app.filesDir, transport, { downloads.execute(it) }) { runNow(app) },
-                usage = VigilUsage(
-                    VigilStateStore(File(app.filesDir, "usage.json")),
-                    VigilAndroidUsageSource(app),
-                    events,
-                    ::logWarning,
-                ),
+                usage = usage(app),
                 journal = VigilJournal(
                     VigilStateStore(File(app.filesDir, "journal.json")),
                     VigilKeystoreKey,

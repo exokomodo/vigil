@@ -593,6 +593,7 @@ field AppBlockSteps.grant_to_begin: Option<String>
 field AppBlockSteps.open: Vec<String>
 field AppBlockSteps.suspend: Vec<String>
 field AppBlocks.ours: BTreeSet<String>
+field AppBlocks.told: BTreeMap<String, Told>
 field AppDay.categories: Vec<String>
 field AppDay.denied_by: Option<String>
 field AppDay.overridden: BTreeSet<String>
@@ -714,6 +715,7 @@ field CopyPage.rows: Vec<Map<String, Value>>
 field CopyStart.left_out: &'static [LeftOut]
 field CopyStart.parts: Vec<&'static str>
 field CosignedEnvelope.payload_jcs: String
+field Counters.apps: BTreeMap<String, AppSecs>
 field CreateAccessRequestReq.requested_scope: String
 field CreateAccessRequestReq.user_reason: String
 field CreateCheckInReq.mood: String

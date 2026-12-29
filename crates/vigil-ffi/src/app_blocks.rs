@@ -5,8 +5,9 @@ use std::ffi::c_char;
 
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    AppBlockReport, AppBlocks, GrantUses, GrantsNow, PhoneApp, PhoneNow, PhoneRoles, PolicyBundle,
-    TamperEventKind, TelemetrySeverity, UnlockGrant,
+    AndroidUsage, AppBlockReport, AppBlocks, AppLimitReport, BudgetNotice, GrantUses, GrantsNow,
+    PhoneApp, PhoneNow, PhoneRoles, PolicyBundle, TamperEventKind, TelemetrySeverity, UnlockGrant,
+    needs_usage,
 };
 
 use crate::offline::OpeningNow;
@@ -25,10 +26,14 @@ struct ListAppsToCheckRequest {
 #[derive(Debug, Serialize)]
 struct ListAppsToCheckResponse {
     names: BTreeSet<String>,
+    /// Whether the policy has a daily budget, so that the check needs `usage`.
+    needs_usage: bool,
 }
 
 /// JSON request payload for `vigil_ffi_check_apps`.
 #[derive(Debug, Deserialize)]
+// Each is one word of the C ABI.
+#[allow(clippy::struct_excessive_bools)]
 struct CheckAppsRequest {
     policy: PolicyBundle,
     #[serde(default)]
@@ -48,6 +53,12 @@ struct CheckAppsRequest {
     /// By how many minutes local time is ahead of UTC at `trusted_now`. Left out if Android does not say.
     #[serde(default)]
     utc_offset_min: Option<i32>,
+    /// The state that `vigil_ffi_collect_android_usage` returned just now. Left out if time in apps could not be read.
+    #[serde(default)]
+    usage: Option<AndroidUsage>,
+    /// From the last answer of `vigil_ffi_verify_heartbeat_answer`. Without it there is no `limit_report`.
+    #[serde(default)]
+    reads_limit_reports: bool,
     /// As an earlier call returned it. Left out if there is none, and then `apps` also has each suspended app.
     #[serde(default)]
     state: Option<AppBlocks>,
@@ -71,6 +82,22 @@ struct CheckAppsResponse {
     tamper_kind: Option<TamperEventKind>,
     tamper_severity: Option<TelemetrySeverity>,
     tamper_metadata: Option<AppBlockReport>,
+    /// A second one, about curfews and strict limits.
+    limit_report: Option<LimitReportEvent>,
+    /// What to tell the user now.
+    notices: Vec<BudgetNotice>,
+    /// Check again after this many seconds in which the phone was awake.
+    check_budgets_in_secs: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+struct LimitReportEvent {
+    #[serde(rename = "tamper_kind")]
+    kind: TamperEventKind,
+    #[serde(rename = "tamper_severity")]
+    severity: TelemetrySeverity,
+    #[serde(rename = "tamper_metadata")]
+    metadata: AppLimitReport,
 }
 
 requests!(with_policy: ListAppsToCheckRequest, CheckAppsRequest);
@@ -78,6 +105,7 @@ requests!(with_policy: ListAppsToCheckRequest, CheckAppsRequest);
 fn handle_list(req: ListAppsToCheckRequest) -> ListAppsToCheckResponse {
     ListAppsToCheckResponse {
         names: req.state.unwrap_or_default().to_ask_about(&req.policy),
+        needs_usage: needs_usage(&req.policy),
     }
 }
 
@@ -94,6 +122,8 @@ fn handle_check(req: CheckAppsRequest) -> CheckAppsResponse {
         },
         clock_confirmed: req.clock_confirmed,
         utc_offset_min: req.utc_offset_min,
+        usage: req.usage.as_ref(),
+        reads_limit_reports: req.reads_limit_reports,
     };
     let steps = state.check(&req.policy, now, &req.apps, &req.roles, is_first, req.acted);
     CheckAppsResponse {
@@ -105,6 +135,13 @@ fn handle_check(req: CheckAppsRequest) -> CheckAppsResponse {
         tamper_kind: steps.report.as_ref().map(AppBlockReport::kind),
         tamper_severity: steps.report.as_ref().map(AppBlockReport::severity),
         tamper_metadata: steps.report,
+        limit_report: steps.limit_report.map(|report| LimitReportEvent {
+            kind: report.kind(),
+            severity: report.kind().report_rule().min_severity,
+            metadata: report,
+        }),
+        notices: steps.notices,
+        check_budgets_in_secs: steps.check_budgets_in_secs,
     }
 }
 
@@ -247,6 +284,67 @@ mod tests {
             request[name] = value;
             assert_eq!(check(&request)["ok"], false, "{name}");
         }
+    }
+
+    #[test]
+    fn a_used_up_budget_suspends_and_tells_and_what_a_phone_cannot_do_is_reported() {
+        let noon = 1_797_508_800_u64;
+        let reading = |passed: u64| {
+            json!({
+                "wall_ms": (noon + passed) * 1_000, "monotonic_ms": (500 + passed) * 1_000, "boot_count": 3,
+                "utc_offset_min": 0, "trusted_now": noon + passed, "clock_confirmed": true,
+            })
+        };
+        let collect = |request: Value| {
+            let answer = call_ffi(
+                crate::android_usage::vigil_ffi_collect_android_usage,
+                &request,
+            );
+            assert_eq!(answer["ok"], true);
+            answer["data"]["state"].clone()
+        };
+        let begun = collect(json!({ "reading": reading(0), "access": true, "events": [] }));
+        let opened =
+            json!([{ "type": 1, "time_ms": noon * 1_000, "package": GAME, "class": "Main" }]);
+        let used = collect(
+            json!({ "state": begun, "reading": reading(600), "access": true, "events": opened }),
+        );
+
+        let ask = |apps: Value, usage: &Value| {
+            let mut policy = json!(policy());
+            policy["apps"] =
+                json!({ "limits": [{ "id": "play", "apps": apps, "daily_budget_minutes": 10 }] });
+            let listed = call_ffi(vigil_ffi_list_apps_to_check, &json!({ "policy": policy }));
+            assert_eq!(listed["data"]["needs_usage"], true);
+            let request = json!({
+                "policy": policy, "trusted_now": noon + 600, "clock_confirmed": true, "utc_offset_min": 0,
+                "usage": usage, "reads_limit_reports": true,
+            });
+            check(&request)["data"].take()
+        };
+        let named = ask(json!([GAME]), &used);
+        assert_eq!(named["suspend"], json!([GAME]));
+        let told = json!([{ "kind": "used_up", "minutes_left": 0, "closes": true }]);
+        assert_eq!(named["notices"], told);
+        assert_eq!(named["check_again_in_secs"], 43_200 - 600 + 2);
+
+        let kind = ask(json!(["category:games"]), &used);
+        assert_eq!(kind["suspend"], json!([]));
+        assert_eq!(
+            kind["limit_report"]["tamper_kind"],
+            "APP_LIMIT_NOT_ENFORCED"
+        );
+        assert_eq!(kind["limit_report"]["tamper_severity"], "WARN");
+        assert_eq!(
+            kind["limit_report"]["tamper_metadata"],
+            json!({ "policy_version": policy().policy_version, "limit_id": "play", "problem": "still_running" })
+        );
+
+        // Left out, time in apps is unknown, and one such check closes nothing.
+        let unknown = ask(json!([GAME]), &Value::Null);
+        assert_eq!(unknown["suspend"], json!([]));
+        assert_eq!(unknown["check_budgets_in_secs"], 60);
+        assert_eq!(check(&json!({ "usage": "none" }))["ok"], false);
     }
 
     #[test]

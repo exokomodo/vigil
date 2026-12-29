@@ -282,7 +282,8 @@ char *vigil_ffi_choose_reports(const char *request_json);
 
 /**
  * Say which events to ask Android's UsageStatsManager for, just before vigil_ffi_collect_android_usage.
- * reading: { wall_ms, monotonic_ms, boot_count, utc_offset_min, trusted_now }, with trusted_now in seconds.
+ * reading: { wall_ms, monotonic_ms, boot_count, utc_offset_min, trusted_now, clock_confirmed? }, with trusted_now in seconds.
+ * clock_confirmed is that of the clock. Without it, no new day begins for daily budgets.
  * Ask for the events from events_from_ms to reading.wall_ms, and hand on those of event_types.
  * Request JSON: { state?, reading }
  * Response data: { events_from_ms, event_types }
@@ -354,7 +355,8 @@ char *vigil_ffi_check_other_profiles(const char *request_json);
 /**
  * Name the apps that an Android phone has to look at for vigil_ffi_check_apps.
  * Request JSON: { policy, state? }
- * Response data: { names }
+ * If needs_usage is true, count with vigil_ffi_collect_android_usage just before the check, and hand its state on as usage.
+ * Response data: { names, needs_usage }
  */
 char *vigil_ffi_list_apps_to_check(const char *request_json);
 
@@ -371,8 +373,12 @@ char *vigil_ffi_list_apps_to_check(const char *request_json);
  * clock_confirmed is that of the clock. utc_offset_min is by how many minutes local time is ahead of UTC at trusted_now.
  * Leave it out if Android does not say. Without one of the two, nobody knows what hour it is: an app with blocked hours
  * is not opened then, and from the second such check in a row on it is suspended.
- * Request JSON: { policy, grants?, grant_uses?, offline_opening?, trusted_now, clock_tampered?, clock_confirmed?, utc_offset_min?, state?, apps, roles, acted? }
- * Response data: { state, suspend, open, grant_to_begin, check_again_in_secs, tamper_kind, tamper_severity, tamper_metadata }
+ * Leave out usage if time in apps could not be read. A strict daily budget then counts as used up from the second such check on.
+ * reads_limit_reports is from the last answer of vigil_ffi_verify_heartbeat_answer. Queue data.limit_report like the event.
+ * Show data.notices of an answer without acted: { kind, minutes_left, closes }, with kind "ends_soon" or "used_up".
+ * Also check again after data.check_budgets_in_secs seconds in which the phone was awake.
+ * Request JSON: { policy, grants?, grant_uses?, offline_opening?, trusted_now, clock_tampered?, clock_confirmed?, utc_offset_min?, usage?, reads_limit_reports?, state?, apps, roles, acted? }
+ * Response data: { state, suspend, open, grant_to_begin, check_again_in_secs, check_budgets_in_secs, notices, limit_report: { tamper_kind, tamper_severity, tamper_metadata }, tamper_kind, tamper_severity, tamper_metadata }
  */
 char *vigil_ffi_check_apps(const char *request_json);
 
@@ -431,7 +437,7 @@ char *vigil_ffi_show_access_requests(const char *request_json);
  * vigil_ffi_report_grant_uses. Save data.use_reports then. data.reads_grant_uses says whether the next heartbeat may have
  * one_use_grants. An older server refuses such a heartbeat, so leave them out after a failure and after a restart.
  * Request JSON: { answer, device_id, server_pk_b64, clock, asked_at_monotonic_secs, answered_after_secs, wall_unix_ts, active_policy_version, heartbeat_interval_sec, grant_uses, request_body_b64?, answer_record?, use_report? }
- * Response data: { acknowledged, fetch_policy, fetch_grants, usage_schema_version, reads_grant_uses, reads_category_reports, use_reports, next_heartbeat_sec, grant_uses, set_back_secs, answer_record, findings: [{ tamper_kind, tamper_severity, tamper_metadata }], + the data of check_clock }
+ * Response data: { acknowledged, fetch_policy, fetch_grants, usage_schema_version, reads_grant_uses, reads_category_reports, reads_limit_reports, use_reports, next_heartbeat_sec, grant_uses, set_back_secs, answer_record, findings: [{ tamper_kind, tamper_severity, tamper_metadata }], + the data of check_clock }
  */
 char *vigil_ffi_verify_heartbeat_answer(const char *request_json);
 
