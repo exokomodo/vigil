@@ -9,7 +9,7 @@ not part of the homepage.
 
 | | Console | Homepage |
 | --- | --- | --- |
-| Source | `web/src/*.ts`, `web/dist/index.html`, `web/dist/request.html`, `web/dist/key-setup.html`, `web/dist/rules-setup.html`, `web/dist/rules-renew.html`, `web/dist/pause-sign.html`, `web/dist/operator.html`, `web/dist/invitation.html`, `web/dist/styles.css`, `web/dist/favicon.svg` | `site/index.html`, with its CSS inside |
+| Source | `web/src/*.ts`, `web/dist/index.html`, `web/dist/request.html`, `web/dist/key-setup.html`, `web/dist/rules-setup.html`, `web/dist/rules-renew.html`, `web/dist/pause-sign.html`, `web/dist/release-sign.html`, `web/dist/operator.html`, `web/dist/invitation.html`, `web/dist/styles.css`, `web/dist/favicon.svg` | `site/index.html`, with its CSS inside |
 | Build step | `make build/web`, then rebuild the server | None |
 | Served by | `vigil-server`, which embeds the files in `web/dist/` | nginx, after a merge to `main` ([how](../docs/site-deployment.md)) |
 | Look at it with | `make demo` | `make serve/site` |
@@ -112,10 +112,11 @@ shared vectors, and run `make test/unit/web`.
 
 ## Pages for signing
 
-`web/src/rules-setup.ts`, `rules-renew.ts` and `pause-sign.ts` take a signing key too, so the rules above hold for them and for
+`web/src/rules-setup.ts`, `rules-renew.ts`, `pause-sign.ts` and `release-sign.ts` take a signing key too, so the rules above hold for them and for
 every module they import. They share `signing-page.ts` and `signing.ts`. Only IDs may be in the address of such a page.
 `crates/vigil-server/tests/rules_setup_page.rs` lists those modules. `web/src/starter-rules.ts` signs like `vigil-core`, and
-the same test checks the shared vectors. `web/src/sign-pause.ts` has vectors of its own in `pause_kat.json`.
+the same test checks the shared vectors. `web/src/sign-pause.ts` has vectors of its own in `pause_kat.json`,
+and `web/src/sign-release.ts` in `release_sign_kat.json`.
 If a starter profile changes, update `starter_rules_kat.json` with it.
 
 ## Homepage claims

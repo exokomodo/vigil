@@ -1,0 +1,100 @@
+{
+  "about": "The releases that the page at /release-sign signs. The keys are public, so never use them.",
+  "device_id": "dev_laptop",
+  "keys": [
+    {
+      "key_id": "modkey_ELpoLIrRNROXHotW",
+      "key_text": "vigil_mod_v1_248H248H248H248H248H248H248H248H248H248H248H248H248T6H4J28"
+    },
+    {
+      "key_id": "modkey_EyW4UMKHGRbq4gPw",
+      "key_text": "vigil_mod_v1_48H248H248H248H248H248H248H248H248H248H248H248H248HB5FPBT8"
+    }
+  ],
+  "now": 1797600000,
+  "random": "00ff00ff00ff00ff",
+  "signed": [
+    {
+      "holders_version": 1,
+      "reason": "The computer is sold",
+      "signed_by_one": {
+        "payload_jcs": "{\"device_id\":\"dev_laptop\",\"expires_at\":1797859200,\"holders_version\":1,\"not_before\":1797599700,\"reason\":\"The computer is sold\",\"release_id\":\"rel_1797600000_00ff00ff00ff00ff\",\"threshold\":2}",
+        "signatures": [
+          {
+            "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+            "signature_ed25519": "fZGEFnNMaUvh_-1wISGoRQiV_UUoO8NcOp3h1N5Ot7d0OFvdtbPAD61KnooMS8qpsp3kRinMycZGiQYasmbVAg"
+          }
+        ]
+      },
+      "signed_by_two": {
+        "payload_jcs": "{\"device_id\":\"dev_laptop\",\"expires_at\":1797859200,\"holders_version\":1,\"not_before\":1797599700,\"reason\":\"The computer is sold\",\"release_id\":\"rel_1797600000_00ff00ff00ff00ff\",\"threshold\":2}",
+        "signatures": [
+          {
+            "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+            "signature_ed25519": "fZGEFnNMaUvh_-1wISGoRQiV_UUoO8NcOp3h1N5Ot7d0OFvdtbPAD61KnooMS8qpsp3kRinMycZGiQYasmbVAg"
+          },
+          {
+            "moderator_key_id": "modkey_EyW4UMKHGRbq4gPw",
+            "signature_ed25519": "zSTyxfGuVfVKOYSfRw_nOvxQtQlX9pjEz9Ynee1-FGVxYK3KNXz1RqkvhUWT2PMM6eWaAzErnFwcgrCGcCX5DA"
+          }
+        ]
+      },
+      "threshold": 2
+    },
+    {
+      "holders_version": 1,
+      "reason": "Sam's \"old\" one: 4 GB \\ <b> ø 🙂",
+      "signed_by_one": {
+        "payload_jcs": "{\"device_id\":\"dev_laptop\",\"expires_at\":1797859200,\"holders_version\":1,\"not_before\":1797599700,\"reason\":\"Sam's \\\"old\\\" one: 4 GB \\\\ <b> ø 🙂\",\"release_id\":\"rel_1797600000_00ff00ff00ff00ff\",\"threshold\":3}",
+        "signatures": [
+          {
+            "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+            "signature_ed25519": "l6_8y3N-0g_KHowBqNui_jLsXda8HfETbYrPDhzgqQ7MiDkaYXG3N1Ww1oiU6OoQC5JOQPgDYvCD4yuZuB6vDA"
+          }
+        ]
+      },
+      "signed_by_two": {
+        "payload_jcs": "{\"device_id\":\"dev_laptop\",\"expires_at\":1797859200,\"holders_version\":1,\"not_before\":1797599700,\"reason\":\"Sam's \\\"old\\\" one: 4 GB \\\\ <b> ø 🙂\",\"release_id\":\"rel_1797600000_00ff00ff00ff00ff\",\"threshold\":3}",
+        "signatures": [
+          {
+            "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+            "signature_ed25519": "l6_8y3N-0g_KHowBqNui_jLsXda8HfETbYrPDhzgqQ7MiDkaYXG3N1Ww1oiU6OoQC5JOQPgDYvCD4yuZuB6vDA"
+          },
+          {
+            "moderator_key_id": "modkey_EyW4UMKHGRbq4gPw",
+            "signature_ed25519": "0Iw4-gamA_7TFjz9tQf8itSCrE8rpL4Gxdk3PX6dIfS8-TQPpOmcNbTlCyURivaQ6peH24zBrf2bS1l3UakMCA"
+          }
+        ]
+      },
+      "threshold": 3
+    },
+    {
+      "holders_version": 0,
+      "reason": "学校",
+      "signed_by_one": {
+        "payload_jcs": "{\"device_id\":\"dev_laptop\",\"expires_at\":1797859200,\"holders_version\":0,\"not_before\":1797599700,\"reason\":\"学校\",\"release_id\":\"rel_1797600000_00ff00ff00ff00ff\",\"threshold\":2}",
+        "signatures": [
+          {
+            "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+            "signature_ed25519": "HXwc6f2V2UQxbh_f9IneXjTdpVlzqbWuM7UA1YGhCc4acHbs_2we53UBZrYbQQJ75vec2OiQkzXNTkAnAH3mBQ"
+          }
+        ]
+      },
+      "signed_by_two": {
+        "payload_jcs": "{\"device_id\":\"dev_laptop\",\"expires_at\":1797859200,\"holders_version\":0,\"not_before\":1797599700,\"reason\":\"学校\",\"release_id\":\"rel_1797600000_00ff00ff00ff00ff\",\"threshold\":2}",
+        "signatures": [
+          {
+            "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+            "signature_ed25519": "HXwc6f2V2UQxbh_f9IneXjTdpVlzqbWuM7UA1YGhCc4acHbs_2we53UBZrYbQQJ75vec2OiQkzXNTkAnAH3mBQ"
+          },
+          {
+            "moderator_key_id": "modkey_EyW4UMKHGRbq4gPw",
+            "signature_ed25519": "8xPhQaAZXelLLB9bj_lrSWv7wsthrRW_hm41Ls3ewyRq5P26lzOca6CCmvNau_HLfJq4nXwdzmBAC17TOV0VDw"
+          }
+        ]
+      },
+      "threshold": 2
+    }
+  ],
+  "user_id": "usr_sam"
+}

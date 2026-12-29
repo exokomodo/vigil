@@ -232,7 +232,7 @@ computer.
 **The signing key.** The commands that the console shows for an answer need `vigilctl`, and the key as a text file
 in place of `PATH-TO-YOUR-KEY-FILE`. If it is only in a password manager or on paper,
 [this page](./signing-key-storage.md) says how to use it from there. An ally who is out with only a phone can read a request and say
-no, but cannot say yes to it. A pause can be signed without `vigilctl`, as below.
+no, but cannot say yes to it. A pause and a release can be signed without `vigilctl`, on a page of the console.
 
 **The pause.** In the console, under **Pause a Device**, the ally chooses the computer and 15 minutes, and presses **Sign This
 Pause**. On the page that opens they write a reason, enter their signing key and save the file. Back in the console they
@@ -277,7 +277,7 @@ work.** Vigil does not save anything first.
 | ☐ | **Update.** Make a backup. Build the newest `main`, and update [in this order](./upgrades.md#upgrade-order): server, `vigilctl`, the user's computer | The computer goes on as the same one, with the same rules. The ally gets an alert that Vigil was restarted |
 | ☐ | **Restore.** [Practise it](./self-hosting.md#6-practise-a-restore) with the newest backup | The two checks print `"valid": true` and `"status": "ok"`. The real server is not disturbed. For the first check you need the [log checkpoint](./self-hosting.md#save-a-log-checkpoint) from before that backup |
 | ☐ | Answer the [questions at the end](#at-the-end) | |
-| ☐ | **Release**, on the last day. The ally and a second key holder [sign it](./self-hosting.md#release-a-device) | After up to 15 minutes the console shows **Released**. `example.net` opens, and sites still open after a restart |
+| ☐ | **Release**, on the last day. The ally and a second key holder [sign it](./self-hosting.md#release-a-device), each in their own browser | After up to 15 minutes the console shows **Released**. `example.net` opens, and sites still open after a restart |
 
 Two builds of `main` can have the same version number. The package manager may then say that there is nothing to do. On
 Debian and Ubuntu use `sudo apt install --reinstall ./file.deb`, and on Fedora `sudo dnf reinstall ./file.rpm`.

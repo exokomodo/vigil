@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sign a release · Vigil</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <h1>Vigil</h1>
+        <p class="subtitle">Sign a release</p>
+      </div>
+      <a href="/">Back to the console</a>
+    </div>
+  </header>
+
+  <main class="container container-narrow">
+    <div id="release-sign-status" class="banner banner-info">
+      <div role="status">Loading…</div>
+      <div role="alert"></div>
+    </div>
+    <noscript><p class="banner banner-error">This page needs JavaScript. You can sign a release with <code>vigilctl sign-release</code> or <code>vigilctl cosign</code> instead.</p></noscript>
+
+    <section class="card">
+      <h2>1. Check and sign</h2>
+      <p>Do this on your own device, not on one that Vigil protects. Sign only if you opened this page from the console yourself, and nobody presses you to.</p>
+      <p>The release is signed in this browser, and this page cannot send your key anywhere. If you do not trust the people who run this server, use <code>vigilctl</code> on your own computer instead, because they control this page.</p>
+      <form id="release-sign-form" method="post" hidden>
+        <div id="release-sign-steps" class="form-stack" hidden>
+          <div id="release-sign-summary"></div>
+          <p class="muted field-note">This page knows only these IDs. The console shows both beside the names, so compare them there. It asks you once more before it takes the release.</p>
+          <div id="release-sign-new" class="form-stack">
+            <label>Reason
+              <input id="release-sign-reason" name="release_reason" type="text" autocomplete="off" maxlength="200" />
+            </label>
+            <p class="muted field-note">It is signed with the release. The person's other allies read it before they sign. Write nothing private.</p>
+          </div>
+          <div id="release-sign-waiting" class="form-stack" hidden>
+            <label>Release that you saved in the console
+              <input id="release-sign-file" name="release" type="file" accept=".json,application/json" autocomplete="off" />
+            </label>
+            <div id="release-sign-waiting-summary"></div>
+          </div>
+          <details class="details-box">
+            <summary>Exactly what you sign</summary>
+            <p>For a new release, the times and the ID are set when you press the button. After that, this is what you signed.</p>
+            <pre id="release-sign-exact" class="json-box"></pre>
+          </details>
+          <label>Name of the key, for your password manager
+            <input id="release-sign-key-name" name="username" type="text" autocomplete="username" />
+          </label>
+          <label>Your signing key
+            <input id="release-sign-key" name="password" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required />
+          </label>
+          <button type="submit" class="btn btn-primary">Sign This Release</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="release-sign-result" class="card" hidden>
+      <h2 tabindex="-1">2. Save and hand in</h2>
+      <p id="release-sign-save"></p>
+      <p>Now go back to the tab with the console. <span id="release-sign-next"></span> Your signature counts only after that.</p>
+      <p>The signed release is good until <strong id="release-sign-until"></strong>. The console can stop waiting for the others sooner, and says when.</p>
+      <p class="muted">Signed with the key <code id="release-sign-key-id" class="key-text"></code></p>
+    </section>
+  </main>
+
+  <script type="module" src="/assets/release-sign.js"></script>
+</body>
+</html>

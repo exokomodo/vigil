@@ -440,14 +440,15 @@ belong to two people. That is for the moderators to make sure of.
 
 ### Signing a release
 
-1. A holder signs a release with `vigilctl sign-release` and sends it to
+1. A holder signs a release, on [a page of the console](./server.md#page-for-signing-a-release) or with `vigilctl sign-release`, and sends it to
    `POST /api/v1/mod/devices/{id}/unenroll-quorum`. The request stays open for 24 hours, or for up to 7 days.
-2. Another holder gets it from `GET /api/v1/mod/quorum`, reads what `vigilctl cosign` shows, and sends the message
+2. Another holder gets it from `GET /api/v1/mod/quorum`, reads what the page or `vigilctl cosign` shows, and sends the message
    with the added signature to `POST /api/v1/mod/quorum/{id}/approve`.
 3. When there are enough signatures, the device gets the message after its next heartbeat and checks it.
 
-The console guides both of them through this, under **Release a Device**. It shows the command to run, the reason, who
-asked, who signed and how many are missing, and takes the signed message as pasted text. It never takes a key. It
+The console guides both of them through this, under **Release a Device**. It opens the page for signing or
+shows the command to run, says the reason, who asked, who signed, and how many signatures are there and missing, and takes the signed
+message as a file or as pasted text. The console itself never takes a key. The page for signing does, and cannot send it. The console
 offers no signature that the device would not count, and says why: the reader may only read, their key is not one of
 the key holders, the key holders changed, or the request expired. If something that it needs is unknown, it says so and
 offers no signature either. The device is shown as released only after it confirmed it.

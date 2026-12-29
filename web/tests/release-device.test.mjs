@@ -8,6 +8,7 @@ import {
   checkNewRelease,
   releasesToShow,
   releaseState,
+  signatureCount,
   signReleaseCommand,
 } from "../dist/release-text.js";
 import { HttpError } from "../dist/failure-messages.js";
@@ -268,4 +269,22 @@ test("both questions say that it is final, for which device, and why", () => {
   }
   assert.match(signQuestion("Laptop", "Sam", "x", true), /last signature/);
   assert.match(signQuestion("Laptop", "Sam", "x", false), /More key holders have to sign/);
+});
+
+test("a device that only a management profile protects is not said to check anything", () => {
+  for (const question of [
+    askQuestion("Tablet", "Sam", "Sold", 2, true),
+    signQuestion("Tablet", "Sam", "Sold", true, true),
+    signQuestion("Tablet", "Sam", "Sold", false, true),
+  ]) {
+    assert.match(question, /checks no signature itself/);
+    assert.doesNotMatch(question, /at its next contact|stops filtering/);
+  }
+});
+
+test("the list says how many signatures are there and missing, or that it is not known", () => {
+  assert.equal(signatureCount(entry()), "Signatures: 1 of 2, 1 missing.");
+  assert.equal(signatureCount(entry({}, ["key_kim"], envelope([]))), "Signatures: 0 of 2, 2 missing.");
+  assert.equal(signatureCount(entry({}, ["key_kim"], null)), null);
+  assert.equal(signatureCount(entry({}, ["key_kim"], { payload_jcs: "{}", signatures: [] })), null);
 });

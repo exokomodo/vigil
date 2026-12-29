@@ -1,22 +1,11 @@
 // What the console knows about the release of a device: whether it can still be signed, by whom, and whether a
 // pasted message is the right one. The device checks every signature itself. Nothing here takes a private key.
-import { holdsPrivateKey, parseObject, textForCommand } from "./grant-text.js";
+import { holdsPrivateKey, textForCommand } from "./grant-text.js";
 import { canModeratorAct, localTime } from "./readable.js";
+import { readCosigned, readRelease } from "./sign-release.js";
 const RELEASE = "unenroll";
 const SHOWN_SECS = 30 * 86_400;
 const NOT_REPORTED = "This device has not reported who can release it, so it is not known whether it would accept a release. It may need a newer version of Vigil, or its first contact.";
-export function readRelease(envelope) {
-    const { release_id, device_id, holders_version, threshold, reason, expires_at } = parseObject(envelope.payload_jcs) ?? {};
-    if (typeof release_id !== "string" ||
-        typeof device_id !== "string" ||
-        typeof holders_version !== "number" ||
-        typeof threshold !== "number" ||
-        typeof reason !== "string" ||
-        typeof expires_at !== "number") {
-        return null;
-    }
-    return { deviceId: device_id, holdersVersion: holders_version, threshold, reason, expiresAt: expires_at };
-}
 /** Whether the reader's key helps to release the device, or `undefined` if that is not known. */
 export function holdsKeyFor(deviceId, { known, ownKeyId }) {
     if (!known || ownKeyId === undefined || known.unknown_device_ids.includes(deviceId))
@@ -151,6 +140,15 @@ export function releaseState(entry, facts) {
         isOpen: true,
     };
 }
+/** How many signatures that count are there and how many are missing, or null if this page cannot know it. */
+export function signatureCount(entry) {
+    const message = entry.envelope ? readRelease(entry.envelope) : null;
+    if (!entry.envelope || !message)
+        return null;
+    const have = new Set(entry.envelope.signatures.map((s) => s.moderator_key_id)).size;
+    const missing = Math.max(message.threshold - have, 0);
+    return `Signatures: ${have} of ${message.threshold}, ${missing} missing.`;
+}
 /** Every release that still waits for a device that is not known to be released, and for each device the newest answered one of the last 30 days. */
 export function releasesToShow(entries, devices, now) {
     const released = new Set(devices.filter((d) => d.deadman_state === "unenrolled").map((d) => d.id));
@@ -173,23 +171,6 @@ export function signReleaseCommand(deviceId, keys, reason) {
 }
 export const SAVED_NAME = "vigil-release.json";
 export const COSIGN_COMMAND = `vigilctl cosign --envelope="${SAVED_NAME}" --key="PATH-TO-YOUR-KEY-FILE"`;
-function readCosigned(text) {
-    // vigilctl also says in words what is signed, so more than the message may have been copied.
-    const start = text.search(/^\s*\{/m);
-    const { payload_jcs, signatures } = parseObject(start < 0 ? "" : text.slice(start, text.lastIndexOf("}") + 1)) ?? {};
-    if (typeof payload_jcs !== "string" || !Array.isArray(signatures))
-        return null;
-    const read = [];
-    for (const entry of signatures) {
-        if (typeof entry !== "object" || entry === null)
-            return null;
-        const { moderator_key_id, signature_ed25519 } = entry;
-        if (typeof moderator_key_id !== "string" || typeof signature_ed25519 !== "string")
-            return null;
-        read.push({ moderator_key_id, signature_ed25519 });
-    }
-    return { payload_jcs, signatures: read };
-}
 function checkPasted(text, ownKeyId, now) {
     if (text.trim() === "")
         return { problem: "empty" };

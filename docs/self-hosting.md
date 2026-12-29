@@ -1209,15 +1209,18 @@ Afterwards:
 ## Release a device
 
 A release ends the protection of a device for good and puts its settings back. It takes the signatures of two of the
-people whose keys the device learned at its setup. Both sign on their own computer, with `vigilctl` and their own signing
-key. Talk with the person whose device it is first, and press nobody to sign.
+people whose keys the device learned at its setup. Both sign in their own browser, with their own signing key. Talk with the person whose device it is first, and press nobody to sign.
 
-1. **The first person** opens the console and goes to **Release a Device**. They choose the device and write the reason,
-   which the other moderators can read. Then they run the command shown there, paste what it prints, and press
-   **Ask for This Release**. The other moderators get an alert that a release is waiting. It waits for 24 hours.
+1. **The first person** opens the console and goes to **Release a Device**. They choose the device and press
+   **Open the Page for Signing**. There they write the reason, which the other moderators can read, enter their signing key and
+   save the file. Back in the console they choose that file and press **Ask for This Release**. The other moderators get an alert that a release is waiting. It waits for 24 hours.
 2. **The second person** signs in with their own account. The same place in the console shows the release and why it was
-   asked for. They save the file, run the command shown, and compare the device and the reason. Then they paste what it
-   printed and press **Sign This Release**.
+   asked for. They save the message, open the page for signing and choose that file there. They compare the device, the person
+   and the reason with the console, enter their signing key and save the signed file. Back in the console they choose it and
+   press **Sign This Release**.
+
+**The page for signing cannot send the key**, but the server delivers the page. Whoever runs the server could change it to keep the
+key. Somebody who does not trust them opens **Or sign with vigilctl on your own computer** instead, and uses the command there.
 
 If somebody cannot sign, the console says why. Once both have signed, the device ends its protection after its next
 report, which can take 15 minutes. It then shows as **Released**.

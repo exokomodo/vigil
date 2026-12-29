@@ -1,5 +1,5 @@
-//! The pages for the first rules, for renewing them and for a pause: they are served with a policy that lets them send
-//! nothing, and they make and sign the same rules and the same pause as vigil-core.
+//! The pages for the first rules, for renewing them, for a pause and for a release: they are served with a policy that lets
+//! them send nothing, and they make and sign the same messages as vigil-core.
 
 use std::sync::Arc;
 
@@ -9,9 +9,10 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use vigil_core::{
-    BlockChoices, GrantScope, ModeratorKeypair, PolicyBundle, ServerKeypair, StarterProfileKind,
-    UnlockGrant, block_app_category, build_starter_policy, moderator_key_text, sign_grant,
-    sign_policy, starter_profile_catalog, verify_grant,
+    BlockChoices, CosignedKind, GrantScope, ModeratorKeypair, PolicyBundle, ReleaseError,
+    ReleaseGrant, ReleaseKeyHolders, ServerKeypair, StarterProfileKind, UnlockGrant,
+    block_app_category, build_starter_policy, moderator_key_text, sign_grant, sign_policy,
+    starter_profile_catalog, verify_grant, verify_release,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
@@ -19,8 +20,15 @@ use vigil_server::list_fetch::{ListFacts, SourceFacts};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
-const PAGES: [&str; 3] = ["/rules-setup", "/rules-renew", "/pause-sign"];
-const SCRIPTS: [&str; 13] = [
+const PAGES: [&str; 4] = [
+    "/rules-setup",
+    "/rules-renew",
+    "/pause-sign",
+    "/release-sign",
+];
+const SCRIPTS: [&str; 15] = [
+    include_str!("../../../web/dist/release-sign.js"),
+    include_str!("../../../web/dist/sign-release.js"),
     include_str!("../../../web/dist/pause-sign.js"),
     include_str!("../../../web/dist/sign-pause.js"),
     include_str!("../../../web/dist/signing.js"),
@@ -360,6 +368,17 @@ async fn only_the_key_is_offered_to_a_password_manager() {
     assert_eq!(pause.matches("type=\"password\"").count(), 1);
     assert_eq!(pause.matches("autocomplete=\"off\"").count(), 1);
 
+    let (_, _, release) = send("GET", "/release-sign").await;
+    assert_eq!(release.matches("<form ").count(), 1);
+    assert!(release.contains("<form id=\"release-sign-form\" method=\"post\""));
+    assert_eq!(release.matches("<input ").count(), 4);
+    assert_eq!(
+        release.matches("autocomplete=\"current-password\"").count(),
+        1
+    );
+    assert_eq!(release.matches("type=\"password\"").count(), 1);
+    assert_eq!(release.matches("autocomplete=\"off\"").count(), 2);
+
     assert_eq!(inputs.len(), 3);
     assert!(has(inputs[0], "sign-person", "off"));
     assert!(has(inputs[1], "sign-key-name", "username"));
@@ -414,4 +433,81 @@ fn the_page_for_a_pause_signs_what_vigil_core_signs() {
         serde_json::from_str(include_str!("../testdata/pause_kat.json")).expect("json");
     let known = known_pauses();
     assert!(known == stored, "pause_kat.json should be:\n{known:#}");
+}
+
+/// What `web/tests/sign-release.test.mjs` checks the script of the page for a release against.
+fn known_releases() -> Value {
+    let [first, second, third] =
+        [0x11, 0x22, 0x33].map(|byte| ModeratorKeypair::from_secret_bytes(&[byte; 32]));
+    let keys = || {
+        [&first, &second, &third]
+            .map(|key| key.public_key().clone())
+            .to_vec()
+    };
+    let random = "00ff00ff00ff00ff";
+    let device = "dev_laptop";
+    let of_device = ReleaseKeyHolders::at_enrollment(keys(), 2).expect("holders");
+    let three = ReleaseKeyHolders::at_enrollment(keys(), 3).expect("holders");
+    // Of a device that only Apple's device management protects.
+    let managed = ReleaseKeyHolders::without_device(keys()).expect("holders");
+    let signed: Vec<Value> = [
+        (&of_device, "The computer is sold"),
+        (&three, "Sam's \"old\" one: 4 GB \\ <b> \u{f8} \u{1f642}"),
+        (&managed, "\u{5b66}\u{6821}"),
+    ]
+    .into_iter()
+    .map(|(holders, reason)| {
+        let release = ReleaseGrant {
+            release_id: format!("rel_{T0}_{random}"),
+            device_id: device.to_owned(),
+            holders_version: holders.version(),
+            threshold: holders.threshold(),
+            reason: reason.to_owned(),
+            // The times that `vigilctl sign-release` gives it, if nothing else is asked for.
+            not_before: T0 - 300,
+            expires_at: T0 + 3 * 86_400,
+        };
+        let one = release.sign(&first).expect("signed");
+        let mut two = one.clone();
+        two.add_signature(CosignedKind::Release, &second)
+            .expect("cosigned");
+        let mut all = two.clone();
+        all.add_signature(CosignedKind::Release, &third)
+            .expect("cosigned");
+        assert!(matches!(
+            verify_release(&one, holders, device, T0),
+            Err(ReleaseError::NotEnoughSignatures { have: 1, .. })
+        ));
+        let verified = verify_release(&all, holders, device, T0).expect("verified");
+        assert_eq!(verified, release);
+        json!({
+            "holders_version": holders.version(),
+            "threshold": holders.threshold(),
+            "reason": reason,
+            "signed_by_one": one,
+            "signed_by_two": two,
+        })
+    })
+    .collect();
+    let key = |key: &ModeratorKeypair| json!({ "key_text": *moderator_key_text(key), "key_id": key.key_id() });
+    json!({
+        "about": "The releases that the page at /release-sign signs. The keys are public, so never use them.",
+        "now": T0,
+        "keys": [key(&first), key(&second)],
+        "device_id": device,
+        "user_id": "usr_sam",
+        "random": random,
+        "signed": signed,
+    })
+}
+
+#[test]
+fn the_page_for_a_release_signs_what_vigil_core_signs() {
+    let stored: Value =
+        serde_json::from_str(include_str!("../testdata/release_sign_kat.json")).expect("json");
+    let known = known_releases();
+    assert!(
+        known == stored,
+        "release_sign_kat.json should be:\n{known:#}"
+    );
 }

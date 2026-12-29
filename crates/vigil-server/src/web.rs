@@ -59,6 +59,9 @@ const EXIT_WAIT_JS: &str = include_str!("../../../web/dist/exit-wait.js");
 const EXIT_WAIT_EDITOR_JS: &str = include_str!("../../../web/dist/exit-wait-editor.js");
 const RULES_FILE_JS: &str = include_str!("../../../web/dist/rules-file.js");
 const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
+const RELEASE_SIGN_HTML: &str = include_str!("../../../web/dist/release-sign.html");
+const RELEASE_SIGN_JS: &str = include_str!("../../../web/dist/release-sign.js");
+const SIGN_RELEASE_JS: &str = include_str!("../../../web/dist/sign-release.js");
 const PAUSE_SIGN_HTML: &str = include_str!("../../../web/dist/pause-sign.html");
 const PAUSE_SIGN_JS: &str = include_str!("../../../web/dist/pause-sign.js");
 const SIGN_PAUSE_JS: &str = include_str!("../../../web/dist/sign-pause.js");
@@ -675,6 +678,27 @@ pub async fn pause_sign() -> Response {
         Html(PAUSE_SIGN_HTML),
     )
         .into_response()
+}
+
+/// Serve the page on which a key holder signs the release of a device.
+///
+/// Like [`pause_sign`] it takes a private key, may send nothing, and is the same for everybody.
+pub async fn release_sign() -> Response {
+    (
+        [(header::CONTENT_SECURITY_POLICY, KEY_SETUP_CSP)],
+        Html(RELEASE_SIGN_HTML),
+    )
+        .into_response()
+}
+
+/// Serve the script of the page for signing a release.
+pub async fn release_sign_js() -> Response {
+    script(RELEASE_SIGN_JS)
+}
+
+/// Serve the module that makes and signs a release.
+pub async fn sign_release_js() -> Response {
+    script(SIGN_RELEASE_JS)
 }
 
 /// Serve the script of the page for signing a pause.
