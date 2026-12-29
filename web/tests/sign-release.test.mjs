@@ -114,7 +114,7 @@ test("a text that is no release, or that was written in another way, is refused"
     { payload_jcs, signatures: [{ ...one, signature_ed25519: "short" }] },
     { payload_jcs, signatures: [{ ...one, moderator_key_id: "modkey_<b>" }] },
     { payload_jcs: `${payload_jcs} `, signatures },
-    { payload_jcs: payload_jcs.replace("{", '{"device_id":"dev_other",'), signatures },
+    { payload_jcs: `{"device_id":"dev_other",${payload_jcs.slice(1)}`, signatures },
     changed({ note: "also this" }),
     changed({ reason: 5 }),
     changed({ not_before: undefined }),
