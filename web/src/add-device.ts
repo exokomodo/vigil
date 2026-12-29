@@ -10,7 +10,7 @@ import {
 import { reportFailure } from "./failure-messages.js";
 import { type KnownUser } from "./publish-rules.js";
 import { canModeratorAct, escapeHtml, timeHtml } from "./readable.js";
-import { oneLostKeyLocks } from "./release-keys.js";
+import { oneLostKeyLocks } from "./sign-holders.js";
 
 export interface AddConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;

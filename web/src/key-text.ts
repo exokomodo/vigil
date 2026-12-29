@@ -197,7 +197,7 @@ export async function signWithSeed(seed: Uint8Array, message: Uint8Array): Promi
   return toBase64Url(new Uint8Array(await crypto.subtle.sign("Ed25519", key, new Uint8Array(message))));
 }
 
-function fromBase64Url(text: string): Uint8Array<ArrayBuffer> {
+export function fromBase64Url(text: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (character) => character.charCodeAt(0));
 }
 
@@ -210,8 +210,12 @@ export async function isSignedWith(publicKey: string, message: Uint8Array, signa
 export async function publicHalf(seed: Uint8Array): Promise<SigningKeyPublicHalf> {
   const publicKey = (await crypto.subtle.exportKey("jwk", await importSeed(seed))).x;
   if (!publicKey) throw new Error("this browser did not return the public key");
-  const digest = await sha256(fromBase64Url(publicKey));
-  return { publicKey, keyId: `modkey_${toBase64Url(digest).slice(0, 16)}` };
+  return { publicKey, keyId: await keyIdOf(publicKey) };
+}
+
+/** The ID of a public key in base64url, as `key_id` in vigil-core gives it. */
+export async function keyIdOf(publicKey: string): Promise<string> {
+  return `modkey_${toBase64Url(await sha256(fromBase64Url(publicKey))).slice(0, 16)}`;
 }
 
 export async function createSigningKey(): Promise<{ text: string } & SigningKeyPublicHalf> {

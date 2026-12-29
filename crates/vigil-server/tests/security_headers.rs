@@ -50,6 +50,7 @@ async fn every_kind_of_response_has_the_headers() {
         ("/rules-renew", StatusCode::OK),
         ("/pause-sign", StatusCode::OK),
         ("/release-sign", StatusCode::OK),
+        ("/holders-sign", StatusCode::OK),
         ("/request/req_1", StatusCode::OK),
         ("/operator", StatusCode::OK),
         ("/invitation", StatusCode::OK),

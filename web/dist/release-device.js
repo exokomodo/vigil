@@ -2,10 +2,11 @@
 // They sign on a page that cannot send their key, or with vigilctl. Nothing here takes a private key, and nothing is sent
 // before they confirm it.
 import { commandBox, KEY_STAYS } from "./approve-panel.js";
-import { button, textEl } from "./elements.js";
+import { textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
+import { sendCosigned, signPanel, takeFile } from "./cosign-panel.js";
 import { canModeratorAct, deviceLabels, isSetupClosed, localTime } from "./readable.js";
-import { askProblem, checkCosigned, checkNewRelease, COSIGN_COMMAND, holderNames, knownRequest, releasesToShow, releaseState, SAVED_NAME, signableUntil, signatureCount, signReleaseCommand, } from "./release-text.js";
+import { askProblem, checkCosigned, askerOf, checkNewRelease, COSIGN_COMMAND, holderNames, releasesToShow, releaseState, SAVED_NAME, signableUntil, signatureCount, signedBy, signReleaseCommand, } from "./release-text.js";
 import { readRelease, releasePage } from "./sign-release.js";
 const PROBLEMS = {
     empty: "Choose the file with the signed release first, or paste what vigilctl printed.",
@@ -20,8 +21,11 @@ const PROBLEMS = {
 };
 const FINAL = "This is final. The device then stops filtering and reporting, and nobody can take it back.";
 const FINAL_MANAGED = "Only a management profile protects this device, so it checks no signature itself. With enough of them, an ally can have the profile removed, which ends the protection. Nobody can take a signature back.";
-/** Much more than a release with all its signatures has. */
-const LARGEST_RELEASE = 64 * 1024;
+const SENT = {
+    complete: "Signed. That was the last signature needed. The device still counts as protected until it confirms the release",
+    asked: "Asked for the release. Nothing changes on the device until enough key holders have signed",
+    signed: "Signed. Nothing changes on the device until enough key holders have signed",
+};
 const UNKNOWN = "It is not known whether a release waits for signatures, because it could not be loaded.";
 export function askQuestion(device, person, reason, threshold, isManaged = false) {
     return `Ask to release ${device} of ${person}?\n\nReason: ${reason}\n\nIt needs ${threshold} signatures, and yours is one of them. ${isManaged ? FINAL_MANAGED : FINAL}`;
@@ -33,121 +37,21 @@ export function signQuestion(device, person, reason, isLast, isManaged = false) 
     return `Sign the release of ${device} of ${person}?\n\nReason: ${reason}\n\n${effect} ${isManaged ? FINAL_MANAGED : FINAL}`;
 }
 /** Sends a checked release after the moderator confirmed it. Returns whether it was accepted. */
-export async function sendRelease(checked, path, question, action, page) {
+export function sendRelease(checked, path, question, action, page) {
     if ("problem" in checked) {
         page.setStatus(PROBLEMS[checked.problem], true);
-        return checked.problem;
+        return Promise.resolve(checked.problem);
     }
-    if (!page.confirm(question))
-        return "cancelled";
-    let answer;
-    try {
-        answer = await page.request(path, { method: "POST", body: JSON.stringify({ envelope: checked.envelope }) });
-    }
-    catch (err) {
-        page.setStatus(reportFailure(action, err), true);
-        return "failed";
-    }
-    const isComplete = answer.quorum?.status === "approved";
-    await page.reload(isComplete
-        ? "Signed. That was the last signature needed. The device still counts as protected until it confirms the release"
-        : action === "ask_release"
-            ? "Asked for the release. Nothing changes on the device until enough key holders have signed"
-            : "Signed. Nothing changes on the device until enough key holders have signed");
-    return "sent";
+    return sendCosigned(checked.envelope, path, question, action, SENT, page);
 }
-function saveLink(envelope) {
-    const link = textEl("a", SAVED_NAME);
-    link.href = `data:application/json,${encodeURIComponent(JSON.stringify(envelope))}`;
-    link.download = SAVED_NAME;
-    return link;
-}
-/** Puts a chosen file in the field for the signed release, where it is checked like a pasted one. */
-function takeFile(file, signed, page) {
-    let reading = Promise.resolve();
-    let latestRead = 0;
-    function drop() {
-        latestRead++;
-        file.value = "";
-        signed.value = "";
-    }
-    async function readFile() {
-        const read = ++latestRead;
-        signed.value = "";
-        const chosen = file.files?.[0];
-        if (!chosen)
-            return;
-        let text = "";
-        try {
-            if (chosen.size <= LARGEST_RELEASE)
-                text = await chosen.text();
-        }
-        catch {
-            // It is refused below like any other file without a release.
-        }
-        if (read !== latestRead)
-            return;
-        if (text.trim() === "") {
-            drop();
-            page.setStatus(PROBLEMS.not_a_release, true);
-            return;
-        }
-        signed.value = text;
-    }
-    file.addEventListener("change", () => {
-        reading = readFile();
-    });
-    return { drop, ready: () => reading };
-}
-const CONTROLS_PAGE = "Whoever runs this server controls the page for signing, and could change it to keep your key. If you do not trust them, use this command instead.";
 const NO_PAGE = "The page for signing cannot be opened for this release. Sign with vigilctl, as below.";
-function signPanel(envelope, request, address, label, submit, page) {
-    const save = textEl("li", "");
-    save.append("Save the message that you sign as ", saveLink(envelope), ".");
-    const open = textEl("li", "");
-    if (address === null) {
-        open.append(NO_PAGE);
-    }
-    else {
-        const link = textEl("a", "Open the Page for Signing", "btn");
-        link.href = address;
-        link.target = "_blank";
-        link.rel = "noopener";
-        open.append(link, " It opens in a new tab. Choose the saved file there and enter your signing key. The page cannot send your key anywhere.");
-    }
-    const compare = textEl("li", "");
-    compare.append("Compare what you are shown there with this page. If the device is not ", textEl("code", request.device_id), ", the person is not ", textEl("code", request.user_id), " or the reason is another one, do not sign it, and tell your allies.");
-    const steps = textEl("ol", "");
-    steps.append(save, open, compare, textEl("li", "Save the signed release there, and choose that file here."));
-    const file = textEl("input", "");
-    file.type = "file";
-    file.name = "signed_release_file";
-    file.accept = ".json,application/json";
-    file.autocomplete = "off";
-    const fileField = textEl("label", "Signed release that you saved");
-    fileField.append(file);
-    const signed = textEl("textarea", "");
-    signed.name = "signed_release";
-    signed.rows = 6;
-    signed.autocomplete = "off";
-    signed.spellcheck = false;
-    const field = textEl("label", "Signed release");
-    field.append(signed);
-    const own = textEl("details", "", "details-box");
-    own.append(textEl("summary", "Or sign with vigilctl on your own computer"), textEl("p", CONTROLS_PAGE), textEl("p", `${KEY_STAYS} Run it in the folder of the saved file.`), commandBox(COSIGN_COMMAND, page), textEl("p", "Compare what it shows in the same way. Then paste everything it printed below. It is a signed release, not your key."), field);
-    const taken = takeFile(file, signed, page);
-    const actions = textEl("div", "", "actions");
-    actions.append(button("Sign This Release", async () => {
-        await taken.ready();
-        if ((await submit(signed.value)) === "private_key")
-            taken.drop();
-    }, true));
-    const panel = textEl("div", "", "approve-panel form-stack");
-    panel.setAttribute("role", "region");
-    panel.setAttribute("aria-label", `Sign the release of ${label}`);
-    panel.append(steps, fileField, own, actions);
-    return panel;
-}
+const SIGN_WORDS = {
+    noPage: NO_PAGE,
+    saveAs: SAVED_NAME,
+    command: COSIGN_COMMAND,
+    noun: "release",
+    unreadable: PROBLEMS.not_a_release,
+};
 function find(id) {
     const el = document.getElementById(id);
     if (!el)
@@ -171,7 +75,7 @@ export function setupReleaseDevice(page) {
     const signed = find("release-signed");
     const signLink = find("release-sign-link");
     const signNote = find("release-sign-note");
-    const taken = takeFile(find("release-file"), signed, page);
+    const taken = takeFile(find("release-file"), signed, () => page.setStatus(PROBLEMS.not_a_release, true));
     let moderatorId = null;
     let people = [];
     let devices = [];
@@ -206,29 +110,18 @@ export function setupReleaseDevice(page) {
     }
     const personName = (userId) => people.find((p) => p.id === userId)?.display_name ?? userId;
     function rowOf(entry, facts, state) {
-        const { request, approvals } = entry;
+        const { request } = entry;
         const label = deviceLabels(devices)(request.device_id);
         const person = personName(request.user_id);
-        const nameOf = (id, keyId) => id === facts.moderatorId
-            ? "you"
-            : (facts.known?.holders.find((h) => h.key_id === keyId)?.display_name ?? "an ally whose name is not known");
-        const askedBy = request.requested_by === facts.moderatorId
-            ? "You"
-            : (knownRequest(entry, facts.known)?.asked_by ?? "An ally whose name is not known");
         const text = textEl("div", "");
         const title = textEl("p", "");
         title.append(textEl("strong", `${label} of ${person}`), " ", textEl("code", request.device_id));
         const status = textEl("p", "");
         status.append(textEl("span", state.title, `badge ${state.badge}`), ` ${state.text}`);
-        text.append(title, status, textEl("p", `${askedBy} asked on ${localTime(request.created_at)}. Reason: ${request.reason}`));
+        text.append(title, status, textEl("p", `${askerOf(entry, facts)} asked on ${localTime(request.created_at)}. Reason: ${request.reason}`));
         if (request.status === "pending") {
-            const counted = entry.envelope?.signatures.map((s) => s.moderator_key_id);
-            const names = approvals.map((a) => {
-                const name = nameOf(a.moderator_id, a.moderator_key_id);
-                return counted && !counted.includes(a.moderator_key_id) ? `${name} (no longer counts)` : name;
-            });
             const until = signableUntil(entry);
-            text.append(textEl("p", `${signatureCount(entry) ?? "It is not shown here how many signatures count."} Signed by: ${names.join(", ") || "nobody"}. ${until < facts.now ? "It ended" : "It can be signed until"} ${localTime(until)}.`, "muted"));
+            text.append(textEl("p", `${signatureCount(entry) ?? "It is not shown here how many signatures count."} Signed by: ${signedBy(entry, facts)}. ${until < facts.now ? "It ended" : "It can be signed until"} ${localTime(until)}.`, "muted"));
         }
         const row = textEl("div", "", "card-row");
         row.append(text);
@@ -246,7 +139,19 @@ export function setupReleaseDevice(page) {
                     releaseId,
                 })
                 : null;
-            row.append(signPanel(toSign, request, address, label, (pasted) => sendRelease(checkCosigned(pasted, toSign, { ...facts, now: nowSecs() }), `/api/v1/mod/quorum/${encodeURIComponent(request.id)}/approve`, signQuestion(label, person, request.reason, isLast, keys?.version === 0), "sign_release", page), page));
+            row.append(signPanel({
+                envelope: toSign,
+                address,
+                compare: [
+                    "Compare what you are shown there with this page. If the device is not ",
+                    textEl("code", request.device_id),
+                    ", the person is not ",
+                    textEl("code", request.user_id),
+                    " or the reason is another one, do not sign it, and tell your allies.",
+                ],
+                ...SIGN_WORDS,
+                region: `Sign the release of ${label}`,
+            }, (pasted) => sendRelease(checkCosigned(pasted, toSign, { ...facts, now: nowSecs() }), `/api/v1/mod/quorum/${encodeURIComponent(request.id)}/approve`, signQuestion(label, person, request.reason, isLast, keys?.version === 0), "sign_release", page), page));
         }
         return row;
     }
@@ -323,7 +228,10 @@ export function setupReleaseDevice(page) {
         latestLoad++;
         resetForm();
     }
-    /** Another moderator does not see what the last one wrote. */
+    /**
+     * Shows the card, and returns what it loaded for the card about the key holders, or null if something newer is loading.
+     * Another moderator does not see what the last one wrote.
+     */
     async function show(signedInId, knownPeople, knownDevices, knownKeys) {
         if (moderatorId !== null && moderatorId !== signedInId)
             clear();
@@ -350,14 +258,14 @@ export function setupReleaseDevice(page) {
             page.request("/api/v1/mod/key-checks"),
         ]);
         if (load !== latestLoad)
-            return;
+            return null;
         if (proof.status === "fulfilled")
             ownKeyId = proof.value.key_id;
         deviceSelect.disabled = choices.length === 0;
         if (quorum.status === "rejected") {
             list.replaceChildren(textEl("p", reportFailure("load_releases", quorum.reason)));
             await showChosen();
-            return;
+            return { entries, factsOf };
         }
         entries = quorum.value;
         const rows = await Promise.all(releasesToShow(entries, devices, nowSecs()).map(async (entry) => {
@@ -365,9 +273,10 @@ export function setupReleaseDevice(page) {
             return rowOf(entry, facts, releaseState(entry, facts));
         }));
         if (load !== latestLoad)
-            return;
+            return null;
         list.replaceChildren(...(rows.length > 0 ? rows : [textEl("p", "No release waits for signatures.", "muted")]));
         await showChosen();
+        return { entries, factsOf };
     }
     function showUnavailable() {
         latestLoad++;

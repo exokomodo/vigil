@@ -521,6 +521,46 @@ async fn a_change_of_the_holders_needs_two_of_them_and_every_new_one() {
     }
 }
 
+/// The console says so before anybody signs, because the change can then never be completed.
+#[tokio::test]
+async fn an_added_holder_without_an_account_that_may_act_cannot_hand_in_the_signature() {
+    let mut h = reported().await;
+    for (id, role) in [("mod_stranger", None), ("mod_viewer", Some("viewer"))] {
+        let keypair = ModeratorKeypair::generate();
+        let key = keypair.public_key();
+        let db = &h.state.db;
+        db.create_moderator(id, id, id, &random(), &key.to_base64url(), key.key_id(), T0)
+            .expect("moderator");
+        if let Some(role) = role {
+            db.assign_moderator(id, SAM, role, T0).expect("assign");
+        }
+        let session = random();
+        db.create_moderator_session(&session, id, T0, T0 + DAY)
+            .expect("session");
+        h.moderators.insert(id, (keypair, session));
+
+        let (_, opened) = h.open_change(ANN, &h.change(&[ANN, BEN, id], 2)).await;
+        let (_, second) = h.approve(BEN, CosignedKind::KeyHolders, &opened).await;
+        assert_eq!(second["quorum"]["status"], "pending");
+        let (status, _) = h.approve(id, CosignedKind::KeyHolders, &second).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Nor can somebody else hand it in for them.
+        let mut envelope: CosignedEnvelope =
+            serde_json::from_value(second["envelope"].clone()).expect("envelope");
+        envelope
+            .add_signature(CosignedKind::KeyHolders, h.key(id))
+            .expect("sign");
+        let quorum = second["quorum"]["id"].as_str().expect("id");
+        let (status, _) = h
+            .post(CLEO, &format!("quorum/{quorum}/approve"), &envelope)
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let answer = h.sync(LAPTOP, &h.holders(&[ANN, BEN, CLEO])).await.1;
+        assert!(answer["key_holder_change"].is_null());
+    }
+}
+
 #[tokio::test]
 async fn a_request_to_change_the_holders_is_announced_at_once() {
     let h = reported().await;

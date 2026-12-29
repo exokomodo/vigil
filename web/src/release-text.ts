@@ -5,7 +5,7 @@ import { holdsPrivateKey, textForCommand } from "./grant-text.js";
 import type { KeyHolders, KeyRequest } from "./key-checks.js";
 import { canModeratorAct, localTime } from "./readable.js";
 import type { ReleaseKeys } from "./release-keys.js";
-import { type CosignedEnvelope, type ReleaseMessage, readCosigned, readRelease } from "./sign-release.js";
+import { type CosignedEnvelope, type ReleaseMessage, messageEnd, readCosigned, readRelease } from "./sign-release.js";
 
 /** A request with the signatures collected so far. A `viewer` gets no message. */
 export interface CollectedRequest {
@@ -101,7 +101,8 @@ function deviceProblem(keys: ReleaseKeys | undefined, now: number): string | nul
   return null;
 }
 
-function keyProblem(deviceId: string, facts: ReleaseFacts): string | null {
+/** Why a signature of the reader would not count or could not be handed in, or `null`. */
+export function keyProblem(deviceId: string, facts: ReleaseFacts): string | null {
   if (facts.role === undefined) return "It is not known what you may do for this person, so you cannot sign here.";
   if (!canModeratorAct(facts.role)) {
     return "You can only read this person's record, so you cannot sign. An ally who may act for them, and whose key can release this device, has to.";
@@ -125,10 +126,30 @@ export function knownRequest(entry: CollectedRequest, known: KeyHolders | undefi
   return known?.requests.find((r) => r.device_id === device_id && r.action === action && r.asked_at === created_at);
 }
 
+/** Who asked, as the start of a sentence. */
+export function askerOf(entry: CollectedRequest, facts: ReleaseFacts): string {
+  return entry.request.requested_by === facts.moderatorId
+    ? "You"
+    : (knownRequest(entry, facts.known)?.asked_by ?? "An ally whose name is not known");
+}
+
+/** Who signed so far, and whose signature lost its worth since. */
+export function signedBy({ approvals, envelope }: CollectedRequest, { moderatorId, known }: ReleaseFacts): string {
+  const counted = envelope?.signatures.map((s) => s.moderator_key_id);
+  const names = approvals.map(({ moderator_id, moderator_key_id }) => {
+    const name =
+      moderator_id === moderatorId
+        ? "you"
+        : (known?.holders.find((h) => h.key_id === moderator_key_id)?.display_name ?? "an ally whose name is not known");
+    return counted && !counted.includes(moderator_key_id) ? `${name} (no longer counts)` : name;
+  });
+  return names.join(", ") || "nobody";
+}
+
 /** Until when others can sign. The signed message can end before the request. */
 export function signableUntil(entry: CollectedRequest): number {
-  const message = entry.envelope ? readRelease(entry.envelope) : null;
-  return Math.min(entry.request.expires_at, message?.expiresAt ?? Number.POSITIVE_INFINITY);
+  const end = entry.envelope ? messageEnd(entry.envelope) : null;
+  return Math.min(entry.request.expires_at, end ?? Number.POSITIVE_INFINITY);
 }
 
 function answeredState(
@@ -241,15 +262,16 @@ export function signatureCount(entry: CollectedRequest): string | null {
   return `Signatures: ${have} of ${message.threshold}, ${missing} missing.`;
 }
 
-/** Every release that still waits for a device that is not known to be released, and for each device the newest answered one of the last 30 days. */
+/** Every release, or other `action`, that still waits for a device that is not known to be released, and for each device the newest answered one of the last 30 days. */
 export function releasesToShow(
   entries: CollectedRequest[],
   devices: ReleasableDevice[],
-  now: number
+  now: number,
+  action = RELEASE
 ): CollectedRequest[] {
   const released = new Set(devices.filter((d) => d.deadman_state === "unenrolled").map((d) => d.id));
   const releases = entries
-    .filter(({ request }) => request.action === RELEASE && !released.has(request.device_id))
+    .filter(({ request }) => request.action === action && !released.has(request.device_id))
     .sort((a, b) => b.request.created_at - a.request.created_at);
   const isOpen = (entry: CollectedRequest): boolean =>
     entry.request.status === "pending" && signableUntil(entry) >= now;
@@ -272,19 +294,33 @@ export function signReleaseCommand(deviceId: string, keys: ReleaseKeys, reason: 
 export const SAVED_NAME = "vigil-release.json";
 export const COSIGN_COMMAND = `vigilctl cosign --envelope="${SAVED_NAME}" --key="PATH-TO-YOUR-KEY-FILE"`;
 
-function checkPasted(text: string, ownKeyId: string | undefined, now: number): ReleaseCheck {
+export type PastedProblem = "empty" | "private_key" | "unreadable" | "not_signed_by_you" | "expired";
+
+/** Reads a message that was signed on another page or with vigilctl. */
+export function checkPasted<Message extends { expiresAt: number }>(
+  text: string,
+  read: (envelope: CosignedEnvelope) => Message | null,
+  { ownKeyId, now }: ReleaseFacts
+): { envelope: CosignedEnvelope; message: Message } | { problem: PastedProblem } {
   if (text.trim() === "") return { problem: "empty" };
   if (holdsPrivateKey(text)) return { problem: "private_key" };
   const envelope = readCosigned(text);
-  const message = envelope && readRelease(envelope);
-  if (!envelope || !message) return { problem: "not_a_release" };
+  const message = envelope && read(envelope);
+  if (!envelope || !message) return { problem: "unreadable" };
   if (!envelope.signatures.some((s) => s.moderator_key_id === ownKeyId)) return { problem: "not_signed_by_you" };
   if (message.expiresAt <= now) return { problem: "expired" };
   return { envelope, message };
 }
 
+function checkRelease(text: string, facts: ReleaseFacts): ReleaseCheck {
+  const checked = checkPasted(text, readRelease, facts);
+  if (!("problem" in checked)) return checked;
+  const { problem } = checked;
+  return { problem: problem === "unreadable" ? "not_a_release" : problem };
+}
+
 export function checkNewRelease(text: string, deviceId: string, facts: ReleaseFacts): ReleaseCheck {
-  const checked = checkPasted(text, facts.ownKeyId, facts.now);
+  const checked = checkRelease(text, facts);
   if ("problem" in checked) return checked;
   const { message } = checked;
   if (message.deviceId !== deviceId) return { problem: "other_device" };
@@ -294,7 +330,7 @@ export function checkNewRelease(text: string, deviceId: string, facts: ReleaseFa
 }
 
 export function checkCosigned(text: string, asked: CosignedEnvelope, facts: ReleaseFacts): ReleaseCheck {
-  const checked = checkPasted(text, facts.ownKeyId, facts.now);
+  const checked = checkRelease(text, facts);
   if ("problem" in checked) return checked;
   if (checked.envelope.payload_jcs !== asked.payload_jcs) return { problem: "other_release" };
   return checked;

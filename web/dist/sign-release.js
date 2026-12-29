@@ -5,7 +5,7 @@ import { parseObject } from "./grant-text.js";
 import { canonicalJson, RELEASE_PREFIX, signPayload } from "./signing.js";
 import { cleanReason } from "./sign-pause.js";
 /** As long as `vigilctl sign-release` makes it. The others have to sign in this time. */
-export const RELEASE_LIFETIME_SECS = 3 * 86_400;
+const RELEASE_LIFETIME_SECS = 3 * 86_400;
 /** It starts a little in the past, for a server whose clock is behind. The same as in `vigilctl`. */
 const CLOCK_ALLOWANCE_SECS = 300;
 /** `MAX_COSIGNED_LIFETIME_SECS` in crates/vigil-core/src/release.rs. */
@@ -50,6 +50,31 @@ export function releaseEffects(holdersVersion) {
         "Once enough key holders have signed, the device checks every signature itself at its next contact. Then it stops filtering and reporting, for good.",
         "Nobody can take this back, and neither can you. To be protected again, the device has to be set up as a new one. Its record stays.",
     ];
+}
+/** When the message ends, or null if it cannot be read. */
+export function messageEnd(envelope) {
+    const { expires_at } = parseObject(envelope.payload_jcs) ?? {};
+    return typeof expires_at === "number" ? expires_at : null;
+}
+/**
+ * Whether the message is written as vigil-core writes it, has exactly these fields and no key twice. It refuses anything
+ * else: another way to write it, and a field that nobody would read here.
+ */
+export function isWellFormed(envelope, fields) {
+    const payload = parseObject(envelope.payload_jcs) ?? {};
+    const signers = envelope.signatures.map((s) => s.moderator_key_id);
+    return (canonicalJson(payload) === envelope.payload_jcs &&
+        Object.keys(payload).sort().join(",") === fields &&
+        new Set(signers).size === signers.length &&
+        envelope.signatures.every((s) => /^modkey_[A-Za-z0-9_-]{16}$/.test(s.moderator_key_id) && /^[A-Za-z0-9_-]{86}$/.test(s.signature_ed25519)));
+}
+/** Whether a signature that is added now would still be worth something. */
+export function isValidNow({ notBefore, expiresAt }, nowSecs) {
+    return expiresAt > nowSecs && notBefore <= nowSecs + CLOCK_ALLOWANCE_SECS && expiresAt - notBefore <= LONGEST_LIFETIME_SECS;
+}
+/** The times of a new message. */
+export function newTimes(nowSecs) {
+    return { not_before: nowSecs - CLOCK_ALLOWANCE_SECS, expires_at: nowSecs + RELEASE_LIFETIME_SECS };
 }
 export function readCosigned(text) {
     // vigilctl also says in words what is signed, so more than the message may have been copied.
@@ -104,15 +129,8 @@ export function checkWaiting(text, asked, nowSecs) {
     const message = envelope && readRelease(envelope);
     if (!envelope || !message)
         return { problem: "not_a_release" };
-    const payload = parseObject(envelope.payload_jcs) ?? {};
-    const signers = envelope.signatures.map((s) => s.moderator_key_id);
-    // vigil-core refuses these too: another way to write it, a field that nobody would read here, and a key that is in it twice.
-    if (canonicalJson(payload) !== envelope.payload_jcs ||
-        Object.keys(payload).sort().join(",") !== FIELDS ||
-        new Set(signers).size !== signers.length ||
-        envelope.signatures.some((s) => !/^modkey_[A-Za-z0-9_-]{16}$/.test(s.moderator_key_id) || !/^[A-Za-z0-9_-]{86}$/.test(s.signature_ed25519))) {
+    if (!isWellFormed(envelope, FIELDS))
         return { problem: "not_a_release" };
-    }
     if (message.deviceId !== asked.deviceId)
         return { problem: "other_device" };
     if (message.releaseId !== asked.releaseId)
@@ -120,12 +138,9 @@ export function checkWaiting(text, asked, nowSecs) {
     if (message.holdersVersion !== asked.holdersVersion || message.threshold < asked.threshold) {
         return { problem: "holders_changed" };
     }
-    if (message.expiresAt <= nowSecs ||
-        message.notBefore > nowSecs + CLOCK_ALLOWANCE_SECS ||
-        message.expiresAt - message.notBefore > LONGEST_LIFETIME_SECS) {
+    if (!isValidNow(message, nowSecs))
         return { problem: "not_valid_now" };
-    }
-    return signers.includes(asked.keyId) ? { problem: "signed_already" } : { envelope, message };
+    return envelope.signatures.some((s) => s.moderator_key_id === asked.keyId) ? { problem: "signed_already" } : { envelope, message };
 }
 /** A new release as it is signed. */
 export function releasePayload(asked, reason, nowSecs, random) {
@@ -135,16 +150,15 @@ export function releasePayload(asked, reason, nowSecs, random) {
         holders_version: asked.holdersVersion,
         threshold: asked.threshold,
         reason: cleanReason(reason),
-        not_before: nowSecs - CLOCK_ALLOWANCE_SECS,
-        expires_at: nowSecs + RELEASE_LIFETIME_SECS,
+        ...newTimes(nowSecs),
     });
 }
 /**
  * Adds a signature with a key in its text form, after those that are there. Gives null if that is not the key of the
  * moderator who opened the page. Throws `KeyTextError` if it is not a key.
  */
-export async function addSignature(envelope, asked, keyText) {
-    const { payload_jcs, moderator_key_id, signature_ed25519 } = await signPayload(RELEASE_PREFIX, envelope.payload_jcs, keyText);
+export async function addSignature(envelope, asked, keyText, prefix = RELEASE_PREFIX) {
+    const { payload_jcs, moderator_key_id, signature_ed25519 } = await signPayload(prefix, envelope.payload_jcs, keyText);
     if (moderator_key_id !== asked.keyId)
         return null;
     return { payload_jcs, signatures: [...envelope.signatures, { moderator_key_id, signature_ed25519 }] };

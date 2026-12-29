@@ -1,4 +1,4 @@
-//! The pages for the first rules, for renewing them, for a pause and for a release: they are served with a policy that lets
+//! The pages for the first rules, for renewing them, for a pause, for a release and for its key holders: they are served with a policy that lets
 //! them send nothing, and they make and sign the same messages as vigil-core.
 
 use std::sync::Arc;
@@ -20,13 +20,17 @@ use vigil_server::list_fetch::{ListFacts, SourceFacts};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
-const PAGES: [&str; 4] = [
+const PAGES: [&str; 5] = [
     "/rules-setup",
     "/rules-renew",
     "/pause-sign",
     "/release-sign",
+    "/holders-sign",
 ];
-const SCRIPTS: [&str; 15] = [
+const SCRIPTS: [&str; 18] = [
+    include_str!("../../../web/dist/holders-sign.js"),
+    include_str!("../../../web/dist/sign-holders.js"),
+    include_str!("../../../web/dist/cosign-page.js"),
     include_str!("../../../web/dist/release-sign.js"),
     include_str!("../../../web/dist/sign-release.js"),
     include_str!("../../../web/dist/pause-sign.js"),
@@ -368,16 +372,15 @@ async fn only_the_key_is_offered_to_a_password_manager() {
     assert_eq!(pause.matches("type=\"password\"").count(), 1);
     assert_eq!(pause.matches("autocomplete=\"off\"").count(), 1);
 
-    let (_, _, release) = send("GET", "/release-sign").await;
-    assert_eq!(release.matches("<form ").count(), 1);
-    assert!(release.contains("<form id=\"release-sign-form\" method=\"post\""));
-    assert_eq!(release.matches("<input ").count(), 4);
-    assert_eq!(
-        release.matches("autocomplete=\"current-password\"").count(),
-        1
-    );
-    assert_eq!(release.matches("type=\"password\"").count(), 1);
-    assert_eq!(release.matches("autocomplete=\"off\"").count(), 2);
+    for name in ["release-sign", "holders-sign"] {
+        let (_, _, page) = send("GET", &format!("/{name}")).await;
+        assert_eq!(page.matches("<form ").count(), 1);
+        assert!(page.contains(&format!("<form id=\"{name}-form\" method=\"post\"")));
+        assert_eq!(page.matches("<input ").count(), 4);
+        assert_eq!(page.matches("autocomplete=\"current-password\"").count(), 1);
+        assert_eq!(page.matches("type=\"password\"").count(), 1);
+        assert_eq!(page.matches("autocomplete=\"off\"").count(), 2);
+    }
 
     assert_eq!(inputs.len(), 3);
     assert!(has(inputs[0], "sign-person", "off"));

@@ -2,7 +2,7 @@
 import { LONGEST_NAME, NOT_A_DEVICE_NAME, readDeviceName, suggestDeviceName, } from "./device-names.js";
 import { reportFailure } from "./failure-messages.js";
 import { canModeratorAct, escapeHtml, timeHtml } from "./readable.js";
-import { oneLostKeyLocks } from "./release-keys.js";
+import { oneLostKeyLocks } from "./sign-holders.js";
 // The settings name no threshold, so the device uses this one: MIN_RELEASE_THRESHOLD in vigil-core.
 const RELEASE_THRESHOLD = 2;
 const NO_NAME = "Enter a name of at most 100 characters.";

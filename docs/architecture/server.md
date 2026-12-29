@@ -236,7 +236,7 @@ All routes are registered in `build_router` in `api.rs`.
 
 | Group | Routes | Authentication |
 | --- | --- | --- |
-| Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign`, `/release-sign`, `/operator`, `/invitation`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
+| Console | `/`, `/request/{id}`, `/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign`, `/release-sign`, `/holders-sign`, `/operator`, `/invitation`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
 | Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles`, `/api/v1/block-choices` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
 | Whether a record was deleted | `/api/v1/deleted-records/{id}` | None, because the session went with the record. The ID is random, and the answer is [a date](#asking-for-a-deletion) |
 | Licences of the lists of sites | `/lists`, `/lists/gpl-3.0.txt`, `/lists/texts/{sha256}`, `/lists/compiled/{sha256}` | None, because devices get these lists without anybody signing in. Nothing about a user. A list that a moderator uploaded is not found there. The original texts and the lists are limited to 30 downloads an hour together for each source address |
@@ -341,7 +341,7 @@ go only to the server's log, without user content. `tests/rejected_input.rs` che
 | Response | What the policy allows |
 | --- | --- |
 | `/`, `/request/{id}`, `/operator`, `/invitation` | Scripts, styles, images, requests and form submissions, all to this server only. No inline script or style |
-| `/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign`, `/release-sign` | Their own scripts and styles, and no requests or form submissions |
+| `/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign`, `/release-sign`, `/holders-sign` | Their own scripts and styles, and no requests or form submissions |
 | `/lists` | Its style, and nothing else |
 | Everything else | Nothing |
 
@@ -472,6 +472,29 @@ The console opens it from **Release a Device**. Each key holder signs on their o
 
 What is signed is what `vigilctl sign-release` signs, with the same three days. `web/src/sign-release.ts` makes it, and is tested
 against `vigil-core` with `crates/vigil-server/testdata/release_sign_kat.json`.
+
+### Page for signing a change of the key holders
+
+`/holders-sign` signs a [change of the people who can release a device](./trust-and-keys.md#changing-the-key-holders). The console
+opens it from **Change Who Can Release a Device**, where an ally ticks who stays, pastes the public keys of new holders and chooses
+how many signatures a release needs. It works like the [page for a release](#page-for-signing-a-release), except for this:
+
+- **It shows the complete new set, with every public key**, and marks which ones stay, are added or are removed. The names in the
+  console come from the server, so a signer compares each added key with a copy from its owner.
+- **It says before it asks for the key** that earlier releases stop counting, that the key that signs the rules stays the same,
+  whether one lost key would lock the device, and whether the device then waits 14 days.
+- **The address has public keys too**, those of the present set and of the new one. A file with another set is refused.
+- **It checks every signature in the file** with those keys, so it notices a text that was changed after it was signed.
+- **The present set is what the server says.** The page cannot check it. The device refuses a change that does not fit its own.
+
+The console names everybody whose signature is missing: enough of the present holders, and each one who is added. An added holder
+signs in with their own account, finds the change in the same list and signs it there. The console does not offer a change that
+[could not be completed](./trust-and-keys.md#changing-the-key-holders) because an added key belongs to nobody who may act for the
+user. If it cannot know whether an ally may act or only read, it says so. It calls a change in force only once the device reports
+exactly that set. For a device that only MDM manages it offers none, because nothing there takes a change.
+
+`web/src/sign-holders.ts` makes what `vigilctl sign-key-holders` makes, and is tested against `vigil-core` with
+`crates/vigil-server/testdata/holders_sign_kat.json`, which also has changes that `vigil-core` refuses.
 
 ### Organizations
 
@@ -832,7 +855,7 @@ one of the signing key. The address is not sent with them. For a signed-in moder
 always the caller's own. The page drops it at sign-out. The field for a signature or recovery code takes only
 text of that shape. Anything else is cleared and not sent, because it could be the signing key. The user's sign-in code is marked
 as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
-takes a signing key (`/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign` and `/release-sign` do), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
+takes a signing key (`/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign`, `/release-sign` and `/holders-sign` do), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
 with a random topic that the page makes, shows once and drops at sign-out, or when a request shows that the session has ended. The settings for a Linux computer
 hold an enrollment token. The link that saves them as a file is made in the page, so the server gets no request for it.
 They are hidden at sign-out, when the dashboard finds that the session has ended, and when the
