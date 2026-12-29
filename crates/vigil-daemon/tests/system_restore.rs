@@ -421,9 +421,14 @@ impl Computer {
 
     /// Run the command of `step` that edits a file, below the root of this computer and without what comes after.
     fn follow(&self, step: &Step) {
-        let command = step.detail.split_once("run as root: ").expect("command").1;
-        let (edit, _) = command.split_once(" && ").expect("two commands");
+        let command = step.detail.find("sed -i").expect("command");
+        let (edit, _) = step.detail[command..]
+            .split_once(" && ")
+            .expect("two commands");
         let root = self.root.path().display();
+        // As the text says for a file whose name is private.
+        let file = step.only_for_root.as_deref().unwrap_or_default();
+        let edit = edit.replace("'FILE'", &format!("'{file}'"));
         let edit = edit.replace(" '/etc/", &format!(" '{root}/etc/"));
         assert!(edit.starts_with("sed ") && edit.contains(&root.to_string()));
         let status = Command::new("sh").args(["-c", &edit]).status();
@@ -634,12 +639,254 @@ fn what_cannot_be_read_is_said_to_be_unchecked() {
     assert!(log.contains("not_checked") && !log.contains("Sam"));
 }
 
+const NETWORK: &str = "/etc/systemd/network/10-wired.network";
+const INTERFACES: &str = "/etc/network/interfaces";
+const IFCFG: &str = "/etc/sysconfig/network-scripts";
+
+#[test]
+fn networks_of_systemd_networkd_are_reported_with_a_command_that_works() {
+    let computer = Computer::new();
+    computer.write(
+        NETWORK,
+        "[Match]\nName=eth0\n[Network]\nDHCP=yes\nDNS=127.0.0.1\nDNS=192.0.2.1 127.0.0.1\n",
+    );
+    let drop_in = "/etc/systemd/network/20-other.network.d/dns.conf";
+    computer.write("/usr/lib/systemd/network/20-other.network", "[Network]\n");
+    computer.write(drop_in, "[Network]\nDNS=127.0.0.1\n");
+    let wifi = "/etc/systemd/network/Home of Sam.network";
+    computer.write(
+        wifi,
+        "[Match]\nSSID=Home of Sam\n[Network]\nDNS=127.0.0.1\n",
+    );
+    let netplan = "/run/systemd/network/10-netplan-eth1.network";
+    computer.write(netplan, "[Network]\nDNS=127.0.0.1\n");
+    let before = computer.read(NETWORK);
+    let report = computer.restore();
+    assert!(!report.is_complete());
+    let private = "a file in /etc/systemd/network";
+    for what in [NETWORK, drop_in, private] {
+        assert_eq!(outcome(&report, what), Some(Outcome::NotRestored), "{what}");
+        assert!(step(&report, what).detail.contains(" && networkctl reload"));
+    }
+    assert_eq!(step(&report, private).only_for_root.as_deref(), Some(wifi));
+    assert_eq!(outcome(&report, netplan), Some(Outcome::NotRestored));
+    let detail = &step(&report, netplan).detail;
+    assert!(detail.contains("netplan apply") && !detail.contains("sed "));
+    assert_eq!(computer.read(NETWORK), before, "nothing was changed");
+    computer.system().record(&report).expect("record");
+    let log = computer.read(RELEASE_LOG);
+    assert!(!log.contains("Sam") && !log.contains("192.0.2."));
+
+    for what in [NETWORK, drop_in, private] {
+        computer.follow(step(&report, what));
+    }
+    assert_eq!(
+        computer.read(NETWORK),
+        "[Match]\nName=eth0\n[Network]\nDHCP=yes\n#DNS=127.0.0.1\nDNS=192.0.2.1 \n"
+    );
+    fs::remove_file(computer.at(netplan)).expect("remove");
+    assert!(computer.restore().is_complete());
+}
+
+#[test]
+fn only_the_networks_of_systemd_networkd_that_count_are_reported() {
+    let computer = Computer::new();
+    let ours = "[Network]\nDNS=127.0.0.1\n";
+    // A drop-in takes the servers back.
+    computer.write(NETWORK, ours);
+    computer.write(&format!("{NETWORK}.d/no.conf"), "[Network]\nDNS=\n");
+    // A file of the same name in /etc takes the place of this one.
+    computer.write("/usr/lib/systemd/network/20.network", ours);
+    computer.write("/etc/systemd/network/20.network", "[Network]\n");
+    computer.write("/usr/lib/systemd/network/30.network", ours);
+    let off = computer.at("/etc/systemd/network/30.network");
+    symlink("/dev/null", off).expect("link");
+    computer.write("/etc/systemd/network/readme", ours);
+    // Without the network of its name, a drop-in is not read.
+    computer.write("/etc/systemd/network/40.network.d/a.conf", ours);
+    computer.write(
+        "/etc/systemd/network/50.network",
+        "[Address]\nDNS=127.0.0.1\n",
+    );
+    assert!(computer.restore().is_complete());
+}
+
+#[test]
+fn interfaces_of_ifupdown_are_reported_with_a_command_that_works() {
+    let computer = Computer::new();
+    let text = "source interfaces.d/*\nsource-directory /etc/network/more\nauto eth0\niface eth0 inet static\n  \
+                address 192.0.2.7/24\n  # dns-nameservers 127.0.0.1\n  dns-nameservers 192.0.2.1 127.0.0.1\n";
+    computer.write(INTERFACES, text);
+    let wired = "/etc/network/interfaces.d/wired";
+    computer.write(wired, "iface eth1 inet dhcp\n\tdns-nameservers 127.0.0.1\n");
+    let wifi = "/etc/network/more/home_of_sam";
+    computer.write(
+        wifi,
+        "iface wlan0 inet dhcp\n wpa-ssid Home of Sam\n wpa-psk a password\n dns-nameserver 127.0.0.1\n",
+    );
+    // Neither is included.
+    computer.write("/etc/network/more/old.bak", " dns-nameservers 127.0.0.1\n");
+    computer.write("/etc/network/unused", " dns-nameservers 127.0.0.1\n");
+    let report = computer.restore();
+    let private = "a file in /etc/network/more";
+    for what in [INTERFACES, wired, private] {
+        assert_eq!(outcome(&report, what), Some(Outcome::NotRestored), "{what}");
+        let detail = &step(&report, what).detail;
+        assert!(detail.contains(" && ifdown IFACE && ifup IFACE, with "));
+    }
+    assert_eq!(step(&report, private).only_for_root.as_deref(), Some(wifi));
+    assert_eq!(computer.read(INTERFACES), text, "nothing was changed");
+    computer.system().record(&report).expect("record");
+    let log = computer.read(RELEASE_LOG).to_lowercase();
+    for private in ["of sam", "of_sam", "password", "192.0.2."] {
+        assert!(!log.contains(private), "the log has something private");
+    }
+
+    for what in [INTERFACES, wired, private] {
+        computer.follow(step(&report, what));
+    }
+    let edited = computer.read(INTERFACES);
+    assert!(edited.ends_with("  dns-nameservers 192.0.2.1 \n"));
+    let edited = computer.read(wired);
+    assert_eq!(
+        edited,
+        "iface eth1 inet dhcp\n#\tdns-nameservers 127.0.0.1\n"
+    );
+    assert!(computer.restore().is_complete());
+}
+
+#[test]
+fn what_interfaces_include_in_a_way_that_is_not_understood_is_unchecked() {
+    for line in [
+        "source $HOME/interfaces",
+        "source /etc/*/interfaces.d/a",
+        "source-directory ~/network",
+        "iface a inet dhcp\n dns-nameservers \\\n 127.0.0.1",
+    ] {
+        let computer = Computer::new();
+        computer.write(INTERFACES, &format!("{line}\n"));
+        let report = computer.restore();
+        let what = "what a file in /etc/network includes";
+        assert_eq!(outcome(&report, what), Some(Outcome::NotChecked), "{line}");
+        assert!(!report.is_complete());
+    }
+    // A file that includes itself ends, and one that is not there names nothing.
+    let computer = Computer::new();
+    computer.write(
+        INTERFACES,
+        "source /etc/network/interfaces\nsource /etc/network/none\n",
+    );
+    assert!(computer.restore().is_complete());
+}
+
+#[test]
+fn ifcfg_files_are_reported_as_connections_without_their_names() {
+    let computer = Computer::new();
+    let automatic = format!(
+        "NAME=\"Home of Sam\"\nESSID='Home of Sam'\nUUID={UUID}\nBOOTPROTO=\"dhcp\"\nPEERDNS=no\nDNS1=\"127.0.0.1\"\n"
+    );
+    computer.write(&format!("{IFCFG}/ifcfg-Home_of_Sam"), &automatic);
+    computer.write(&format!("{IFCFG}/ifcfg-old.rpmsave"), &automatic);
+    computer.write(&format!("{IFCFG}/keys-Home_of_Sam"), "DNS1=127.0.0.1\n");
+    let fixed = "0b0c8a0e-1111-4222-8333-444455556667";
+    computer.write(
+        &format!("{IFCFG}/ifcfg-eth0"),
+        &format!("UUID={fixed}\nBOOTPROTO=none\nIPADDR=192.0.2.7\nDNS1=127.0.0.1 # Vigil\n"),
+    );
+    let several = "1c0c8a0e-1111-4222-8333-444455556668";
+    computer.write(
+        &format!("{IFCFG}/ifcfg-eth1"),
+        &format!("UUID={several}\nBOOTPROTO=none\nDNS2=127.0.0.1\nDNS1=192.0.2.1\n"),
+    );
+    computer.write(&format!("{IFCFG}/ifcfg-eth2"), "DNS1=192.0.2.1\nDNS2=\n");
+    let report = computer.restore();
+    for (uuid, command) in [
+        (UUID, " -ipv4.dns 127.0.0.1 ipv4.ignore-auto-dns no; "),
+        (fixed, " ipv4.dns ADDRESS, with the address"),
+        (several, " -ipv4.dns 127.0.0.1; "),
+    ] {
+        let what = format!("NetworkManager connection {uuid}");
+        assert_eq!(outcome(&report, &what), Some(Outcome::NotRestored));
+        let detail = &step(&report, &what).detail;
+        let expected = format!("nmcli connection modify uuid {uuid}{command}");
+        assert!(detail.contains(&expected), "{detail}");
+        assert!(detail.contains("run ifdown and ifup"));
+    }
+    let named = step(&report, &format!("NetworkManager connection {UUID}"));
+    assert_eq!(named.only_for_root.as_deref(), Some("Home of Sam"));
+    let count = report.steps.iter().filter(|s| s.what.contains("Network"));
+    assert_eq!(count.count(), 3);
+    computer.system().record(&report).expect("record");
+    let log = computer.read(RELEASE_LOG);
+    assert!(!log.contains("Sam") && !log.contains("192.0.2."));
+}
+
+#[test]
+fn network_files_that_cannot_be_read_are_said_to_be_unchecked() {
+    let computer = Computer::new();
+    // Root could read a file without permissions.
+    let network = "/etc/systemd/network/Sam.network";
+    let interface = "/etc/network/interfaces.d/sam";
+    let connection = format!("{IFCFG}/ifcfg-Sam");
+    for path in [network, interface, &connection] {
+        fs::create_dir_all(computer.at(path)).expect("directory");
+    }
+    computer.write("/run/systemd/network", "in place of a directory");
+    computer.write(INTERFACES, "source /etc/network/interfaces.d/*\n");
+    let report = computer.restore();
+    for (what, name) in [
+        ("a file in /etc/systemd/network", Some(network)),
+        ("a file in /etc/network/interfaces.d", Some(interface)),
+        (
+            "1 of the connections in /etc/sysconfig/network-scripts",
+            Some("ifcfg-Sam"),
+        ),
+        ("/run/systemd/network", None),
+    ] {
+        assert_eq!(outcome(&report, what), Some(Outcome::NotChecked), "{what}");
+        assert_eq!(step(&report, what).only_for_root.as_deref(), name);
+    }
+    assert!(!report.is_complete());
+    computer.system().record(&report).expect("record");
+    assert!(!computer.read(RELEASE_LOG).to_lowercase().contains("sam"));
+
+    let computer = Computer::new();
+    fs::create_dir_all(computer.at(INTERFACES)).expect("directory");
+    let report = computer.restore();
+    assert_eq!(outcome(&report, INTERFACES), Some(Outcome::NotChecked));
+}
+
+#[test]
+fn a_link_to_a_file_that_still_names_vigil_is_back_but_not_fine() {
+    let computer = Computer::new();
+    let generated = "/run/resolvconf/resolv.conf";
+    computer.write(
+        generated,
+        "# Generated by resolvconf\nnameserver 127.0.0.1\n",
+    );
+    computer.write(RESOLV_CONF, VIGIL_RESOLVER);
+    let before = computer.at(RESOLV_CONF_BEFORE);
+    fs::create_dir_all(before.parent().expect("parent")).expect("directory");
+    symlink("../run/resolvconf/resolv.conf", before).expect("link");
+    // The second time there is nothing left to put back.
+    for _ in 0..2 {
+        let report = computer.restore();
+        assert_eq!(outcome(&report, RESOLV_CONF), Some(Outcome::NotRestored));
+        let detail = &step(&report, RESOLV_CONF).detail;
+        assert!(detail.contains("the link from before"));
+        assert!(computer.at(RESOLV_CONF).is_symlink());
+    }
+    computer.write(generated, "nameserver 192.0.2.1\n");
+    assert!(computer.restore().is_complete());
+}
+
 #[test]
 fn the_dns_settings_of_an_enrolled_device_are_not_even_looked_at() {
     let computer = Computer::protected();
     computer.enroll("dev_1", &Keys::new().server_key());
     computer.connect(CONNECTIONS, "a.nmconnection", UUID, "dns=127.0.0.1;");
     computer.write(RESOLVED, "[Resolve]\nDNS=127.0.0.1\n");
+    computer.write(NETWORK, "[Network]\nDNS=127.0.0.1\n");
     // There is nothing to run without an end.
     assert!(matches!(
         computer.refusal(),

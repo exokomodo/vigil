@@ -1,4 +1,5 @@
-//! Finds settings of `NetworkManager` and `systemd-resolved` that still send lookups to Vigil after it has ended.
+//! Finds settings of `NetworkManager`, `systemd-resolved`, `systemd-networkd` and `ifupdown`, and `ifcfg` files, that still
+//! send lookups to Vigil after it has ended.
 //!
 //! Vigil never writes these. A person did, so they are named with the command that undoes them, and never changed.
 //!
@@ -41,7 +42,7 @@ struct Program {
     drop_ins: &'static [&'static str],
     is_section: fn(&str) -> bool,
     keys: &'static [&'static str],
-    /// As in a regular expression.
+    /// The keys and what follows them, as a regular expression.
     key_pattern: &'static str,
     /// Whether an empty value takes back what the files before it named.
     empty_resets: bool,
@@ -64,7 +65,7 @@ const PROGRAMS: [Program; 2] = [
         ],
         is_section: |section| section == "Resolve",
         keys: &["DNS", "FallbackDNS"],
-        key_pattern: "(Fallback)?DNS",
+        key_pattern: r"(Fallback)?DNS\s*=",
         empty_resets: true,
         then: "systemctl restart systemd-resolved",
     },
@@ -77,7 +78,7 @@ const PROGRAMS: [Program; 2] = [
         ],
         is_section: |section| section.starts_with("global-dns-domain-"),
         keys: &["servers"],
-        key_pattern: "servers",
+        key_pattern: r"servers\s*=",
         empty_resets: false,
         then: "nmcli general reload",
     },
@@ -87,9 +88,12 @@ const PROGRAMS: [Program; 2] = [
 /// own, because nobody knows what it says.
 pub(crate) fn find(root: &Path) -> Vec<Step> {
     let mut steps = connections(root);
+    steps.extend(ifcfg_connections(root));
     for program in &PROGRAMS {
         steps.extend(program.steps(root));
     }
+    steps.extend(networks(root));
+    steps.extend(interfaces(root));
     steps
 }
 
@@ -122,8 +126,32 @@ fn names_in(root: &Path, dir: &str) -> io::Result<BTreeSet<String>> {
     entries.map(name).collect()
 }
 
-/// Pass each setting in the file to `see`, as section, key and value, and forget it. `None` if there is no such file.
-fn read_settings(path: &Path, mut see: impl FnMut(&str, &str, &str)) -> io::Result<Option<()>> {
+/// The files in `dirs` that end with `extension`, by name. Of two with the same name, the one in the earlier directory
+/// counts. Then the directories that cannot be read.
+fn files_by_name(
+    root: &Path,
+    dirs: &[impl AsRef<str>],
+    extension: &str,
+) -> (BTreeMap<String, String>, Vec<(String, io::Error)>) {
+    let (mut files, mut unreadable) = (BTreeMap::new(), Vec::new());
+    for dir in dirs.iter().map(AsRef::as_ref) {
+        match names_in(root, dir) {
+            Ok(names) => {
+                let has_extension =
+                    |name: &String| Path::new(name).extension().is_some_and(|e| e == extension);
+                for name in names.into_iter().filter(has_extension) {
+                    let path = format!("{dir}/{name}");
+                    files.entry(name).or_insert(path);
+                }
+            }
+            Err(err) => unreadable.push((dir.to_owned(), err)),
+        }
+    }
+    (files, unreadable)
+}
+
+/// Pass each line of the file to `see`, without the space around it, and forget it. `None` if there is no such file.
+fn read_lines(path: &Path, mut see: impl FnMut(&str)) -> io::Result<Option<()>> {
     // Opening a pipe would wait for ever.
     match fs::metadata(path) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -139,10 +167,18 @@ fn read_settings(path: &Path, mut see: impl FnMut(&str, &str, &str)) -> io::Resu
         }
     }
     let mut file = BufReader::new(File::open(path)?.take(MAX_BYTES));
-    let (mut section, mut raw) = (String::new(), Vec::new());
+    let mut raw = Vec::new();
     while file.read_until(b'\n', &mut raw)? > 0 {
-        let line = String::from_utf8_lossy(&raw);
-        let line = line.trim();
+        see(String::from_utf8_lossy(&raw).trim());
+        raw.clear();
+    }
+    Ok(Some(()))
+}
+
+/// Pass each setting in the file to `see`, as section, key and value. `None` if there is no such file.
+fn read_settings(path: &Path, mut see: impl FnMut(&str, &str, &str)) -> io::Result<Option<()>> {
+    let mut section = String::new();
+    read_lines(path, |line| {
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             name.clone_into(&mut section);
         } else if !line.starts_with(['#', ';'])
@@ -150,9 +186,7 @@ fn read_settings(path: &Path, mut see: impl FnMut(&str, &str, &str)) -> io::Resu
         {
             see(&section, key.trim(), value.trim());
         }
-        raw.clear();
-    }
-    Ok(Some(()))
+    })
 }
 
 /// Whether one DNS server in a setting is Vigil's proxy, however it is written: with a port, an interface, the name of a
@@ -240,53 +274,72 @@ impl Connection {
 }
 
 fn connections(root: &Path) -> Vec<Step> {
-    const UNREADABLE: &str = "connections in ";
-    let mut steps = Vec::new();
     let mut seen = BTreeSet::new();
-    for dir in CONNECTIONS {
-        let names = match names_in(root, dir) {
-            Ok(names) => names,
-            Err(err) => {
-                steps.push(not_checked(format!("{UNREADABLE}{dir}"), &err));
-                continue;
-            }
-        };
-        let is_connection = |name: &String| {
+    let in_dir = |dir: &&str| {
+        let is_connection = |name: &str| {
             !name.starts_with('.')
                 && (name.ends_with(".nmconnection")
                     || dir.starts_with("/etc")
                         && !NOT_A_CONNECTION.iter().any(|end| name.ends_with(end)))
         };
-        // The names of the files stay out of what is written down, so they share a step.
-        let mut unreadable = Vec::new();
-        let mut last_error = None;
-        for name in names.into_iter().filter(is_connection) {
-            let connection = match Connection::read(&below(root, dir).join(&name)) {
-                Ok(Some(connection)) => connection,
-                Ok(None) => continue,
-                Err(err) => {
-                    unreadable.push(name);
-                    last_error = Some(err);
-                    continue;
-                }
-            };
-            if connection.uuid.is_some_and(|uuid| !seen.insert(uuid))
-                || connection.of_vigil.is_empty()
-            {
+        connections_in(root, dir, is_connection, Connection::read, "", &mut seen)
+    };
+    CONNECTIONS.iter().flat_map(in_dir).collect()
+}
+
+fn ifcfg_connections(root: &Path) -> Vec<Step> {
+    let is_connection = |name: &str| {
+        let mut others = NOT_A_CONNECTION.iter().chain(&[".orig", ".rej"]);
+        name.starts_with("ifcfg-") && !others.any(|end| name.ends_with(end))
+    };
+    let read = Connection::read_ifcfg;
+    let seen = &mut BTreeSet::new();
+    connections_in(root, IFCFG_DIR, is_connection, read, IFCFG_NOTE, seen)
+}
+
+/// The connections in `dir` that name Vigil's proxy and whose UUID is not in `seen`.
+fn connections_in(
+    root: &Path,
+    dir: &str,
+    is_connection: impl Fn(&str) -> bool,
+    read: fn(&Path) -> io::Result<Option<Connection>>,
+    note: &str,
+    seen: &mut BTreeSet<Uuid>,
+) -> Vec<Step> {
+    const UNREADABLE: &str = "connections in ";
+    let names = match names_in(root, dir) {
+        Ok(names) => names,
+        Err(err) => return vec![not_checked(format!("{UNREADABLE}{dir}"), &err)],
+    };
+    let mut steps = Vec::new();
+    // The names of the files stay out of what is written down, so they share a step.
+    let mut unreadable = Vec::new();
+    let mut last_error = None;
+    for name in names.into_iter().filter(|name| is_connection(name)) {
+        let connection = match read(&below(root, dir).join(&name)) {
+            Ok(Some(connection)) => connection,
+            Ok(None) => continue,
+            Err(err) => {
+                unreadable.push(name);
+                last_error = Some(err);
                 continue;
             }
-            steps.push(connection_step(&connection, dir, &name));
+        };
+        if connection.uuid.is_some_and(|uuid| !seen.insert(uuid)) || connection.of_vigil.is_empty()
+        {
+            continue;
         }
-        if let Some(err) = last_error {
-            let what = format!("{} of the {UNREADABLE}{dir}", unreadable.len());
-            let step = not_checked(what, &err);
-            steps.push(step.only_for_root(&unreadable.join(", ")));
-        }
+        steps.push(connection_step(&connection, dir, &name, note));
+    }
+    if let Some(err) = last_error {
+        let what = format!("{} of the {UNREADABLE}{dir}", unreadable.len());
+        steps.push(not_checked(what, &err).only_for_root(&unreadable.join(", ")));
     }
     steps
 }
 
-fn connection_step(connection: &Connection, dir: &str, file: &str) -> Step {
+/// `note` is what else there is to say about the kind of file.
+fn connection_step(connection: &Connection, dir: &str, file: &str, note: &str) -> Step {
     let (what, run) = if let Some(uuid) = connection.uuid {
         let undo = connection.undo(&format!("uuid {uuid}"));
         (
@@ -312,7 +365,7 @@ fn connection_step(connection: &Connection, dir: &str, file: &str) -> Step {
         Outcome::NotRestored,
         format!(
             "it sends lookups to {VIGIL}, where Vigil answered. Vigil did not set this, so it does not change it. Unless \
-             another resolver runs there, {run}"
+             another resolver runs there, {run}{note}"
         ),
     )
     .only_for_root(name)
@@ -327,6 +380,33 @@ struct Lines {
     with_others: bool,
 }
 
+impl Lines {
+    fn add(&mut self, value: &str) {
+        let ours = servers(value).filter(|server| is_vigil(server)).count();
+        let is_alone = ours == servers(value).count();
+        self.alone |= ours > 0 && is_alone;
+        self.with_others |= ours > 0 && !is_alone;
+    }
+
+    const fn name_vigil(self) -> bool {
+        self.alone || self.with_others
+    }
+
+    /// The command that takes Vigil's proxy out of the lines in `file` that begin with `key`, a regular expression. A line
+    /// that names nothing else becomes a comment, because an empty one could take back servers that another file names.
+    fn undo(self, key: &str, file: &str) -> String {
+        const OURS: &str = r"([a-z+]+:\/\/)?127\.0\.0\.1(:53)?([%#][^,; \t]*)?";
+        let mut command = "sed -i -E".to_owned();
+        if self.alone {
+            let _ = write!(command, r" -e '/^\s*{key}\s*({OURS}[,; \t]*)+$/s/^/#/'");
+        }
+        if self.with_others {
+            let _ = write!(command, r" -e '/^\s*{key}/s/\b{OURS}([,; \t]+|$)//g'");
+        }
+        format!("{command} '{}'", file.replace('\'', r"'\''"))
+    }
+}
+
 impl Program {
     fn steps(&self, root: &Path) -> Vec<Step> {
         let mut steps = Vec::new();
@@ -339,20 +419,11 @@ impl Program {
                 break;
             }
         }
-        let is_drop_in = |name: &String| Path::new(name).extension().is_some_and(|e| e == "conf");
-        let mut drop_ins = BTreeMap::new();
-        for dir in self.drop_ins {
-            match names_in(root, dir) {
-                Ok(names) => {
-                    for name in names.into_iter().filter(is_drop_in) {
-                        let path = format!("{dir}/{name}");
-                        drop_ins.entry(name).or_insert(path);
-                    }
-                }
-                Err(err) => steps.push(not_checked(*dir, &err)),
-            }
-        }
+        let (drop_ins, unreadable) = files_by_name(root, self.drop_ins, "conf");
         files.extend(drop_ins.into_values());
+        for (dir, err) in unreadable {
+            steps.push(not_checked(dir, &err));
+        }
 
         // By key, because an empty value takes back only its own.
         let mut found: BTreeMap<(String, String), Lines> = BTreeMap::new();
@@ -364,12 +435,9 @@ impl Program {
                 if value.is_empty() && self.empty_resets {
                     found.retain(|(_, other), _| other != key);
                 }
-                let ours = servers(value).filter(|server| is_vigil(server)).count();
-                if ours > 0 {
+                if servers(value).any(is_vigil) {
                     let lines = found.entry((path.clone(), key.to_owned())).or_default();
-                    let is_alone = ours == servers(value).count();
-                    lines.alone |= is_alone;
-                    lines.with_others |= !is_alone;
+                    lines.add(value);
                 }
             });
             if let Err(err) = read {
@@ -386,27 +454,286 @@ impl Program {
         steps.extend(by_file.into_iter().map(|(path, lines)| {
             let detail = format!(
                 "it sends lookups to {VIGIL}, where Vigil answered. Vigil did not set this, so it does not change it. \
-                 Unless another resolver runs there, run as root: {}",
-                self.undo(&path, lines)
+                 Unless another resolver runs there, run as root: {} && {}",
+                lines.undo(self.key_pattern, &path),
+                self.then
             );
             Step::new(path, Outcome::NotRestored, detail)
         }));
         steps
     }
+}
 
-    /// The commands that take Vigil's proxy out of the file at `path`. A line that names nothing else becomes a comment,
-    /// because an empty one could take back servers that another file names.
-    fn undo(&self, path: &str, lines: Lines) -> String {
-        const OURS: &str = r"([a-z+]+:\/\/)?127\.0\.0\.1(:53)?([%#][^,; \t]*)?";
-        let key = format!(r"^\s*{}\s*=", self.key_pattern);
-        let mut command = "sed -i -E".to_owned();
-        if lines.alone {
-            let _ = write!(command, r" -e '/{key}\s*({OURS}[,; \t]*)+$/s/^/#/'");
+/// Older connections of `NetworkManager`, which the `network-scripts` of Red Hat read too.
+const IFCFG_DIR: &str = "/etc/sysconfig/network-scripts";
+
+const IFCFG_NOTE: &str = ". If nmcli does not know this connection, NetworkManager does not read the file. Then only the \
+     older network scripts can use it, if they are installed: take the line with 127.0.0.1 out of the file, and PEERDNS=no \
+     too, and run ifdown and ifup for the interface";
+
+impl Connection {
+    /// Read an `ifcfg` file, which is made of assignments for a shell.
+    fn read_ifcfg(path: &Path) -> io::Result<Option<Self>> {
+        let mut found = Self {
+            is_plain: true,
+            ..Self::default()
+        };
+        // By number, because the lines can be in any order. The last one counts.
+        let mut dns = BTreeMap::new();
+        let read = read_settings(path, |_, key, value| {
+            let value = shell_word(value);
+            match key {
+                "UUID" => found.uuid = Uuid::try_parse(value).ok(),
+                "NAME" => value.clone_into(&mut found.id),
+                "BOOTPROTO" => found.is_automatic = matches!(value, "dhcp" | "bootp"),
+                "PEERDNS" => {
+                    found.ignores_automatic_dns = matches!(value, "no" | "false" | "n" | "f" | "0");
+                }
+                _ => {
+                    if let Some(number) = key.strip_prefix("DNS").and_then(|n| n.parse().ok()) {
+                        let number: u32 = number;
+                        let server = (!value.is_empty()).then(|| is_vigil(value));
+                        dns.insert(number, server);
+                    }
+                }
+            }
+        })?;
+        let servers: Vec<bool> = dns.into_values().flatten().collect();
+        found.servers = servers.len();
+        let ours = servers.iter().enumerate().filter(|(_, ours)| **ours);
+        found.of_vigil = ours.map(|(index, _)| index).collect();
+        found.is_plain = found.of_vigil.len() == 1;
+        Ok(read.map(|()| found))
+    }
+}
+
+/// The first word of a value in a shell file, without its quotes.
+fn shell_word(value: &str) -> &str {
+    match value.chars().next() {
+        Some(quote @ ('"' | '\'')) => value[1..].split(quote).next().unwrap_or_default(),
+        _ => value.split([' ', '\t', '#']).next().unwrap_or_default(),
+    }
+}
+
+/// A file of `systemd-networkd` or `ifupdown` that names Vigil's proxy.
+struct NetworkFile {
+    path: String,
+    lines: Lines,
+    /// Whether it is about one Wi-Fi network, whose name the file often has.
+    is_private: bool,
+}
+
+impl NetworkFile {
+    /// `key` is a regular expression for the setting, and `then` is what to run after the edit, with what else to know.
+    fn step(&self, key: &str, then: &str) -> Step {
+        let (file, hint) = if self.is_private {
+            ("FILE", ", with the path of the file in place of FILE")
+        } else {
+            (self.path.as_str(), "")
+        };
+        let undo = self.lines.undo(key, file);
+        self.step_with(&format!("run as root{hint}: {undo} && {then}"))
+    }
+
+    fn step_with(&self, advice: &str) -> Step {
+        let detail = format!(
+            "it names {VIGIL}, where Vigil answered, as a DNS server. Vigil did not set this, so it does not change it. \
+             Unless another resolver runs there, {advice}"
+        );
+        if self.is_private {
+            Step::new(a_file_beside(&self.path), Outcome::NotRestored, detail)
+                .only_for_root(&self.path)
+        } else {
+            Step::new(self.path.as_str(), Outcome::NotRestored, detail)
         }
-        if lines.with_others {
-            let _ = write!(command, r" -e '/{key}/s/\b{OURS}([,; \t]+|$)//g'");
+    }
+}
+
+fn directory(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+fn a_file_beside(path: &str) -> String {
+    format!("a file in {}", directory(path))
+}
+
+/// For a file that may be about a Wi-Fi network. Nobody knows, because it could not be read.
+fn file_not_checked(path: &str, err: &io::Error) -> Step {
+    not_checked(a_file_beside(path), err).only_for_root(path)
+}
+
+const NETWORKS: [&str; 4] = [
+    "/etc/systemd/network",
+    "/run/systemd/network",
+    "/usr/local/lib/systemd/network",
+    "/usr/lib/systemd/network",
+];
+
+/// The networks of `systemd-networkd`, each with its drop-ins.
+fn networks(root: &Path) -> Vec<Step> {
+    const THEN: &str = "networkctl reload. If lookups still fail, the network gives no DNS server by itself, or UseDNS=no \
+         ignores it: then take that line out, or write DNS=ADDRESS below [Network], with the address of a DNS server that \
+         works, often that of the router, and run the last command again";
+    const NETPLAN: &str = "take it out of the files in /etc/netplan, from which netplan makes this one, and run as root: \
+         netplan apply. If lookups still fail, write the address of a DNS server that works there, often that of the router";
+    let (networks, unreadable) = files_by_name(root, &NETWORKS, "network");
+    let cannot_list = |(dir, err): (String, io::Error)| not_checked(dir, &err);
+    let mut steps: Vec<Step> = unreadable.into_iter().map(cannot_list).collect();
+    for (name, path) in networks {
+        let dirs = NETWORKS.map(|dir| format!("{dir}/{name}.d"));
+        let (drop_ins, unreadable) = files_by_name(root, &dirs, "conf");
+        for (dir, err) in unreadable {
+            steps.push(file_not_checked(&dir, &err));
         }
-        let quoted = path.replace('\'', r"'\''");
-        format!("{command} '{quoted}' && {}", self.then)
+        let mut is_private = false;
+        let mut found: BTreeMap<String, Lines> = BTreeMap::new();
+        for path in std::iter::once(path).chain(drop_ins.into_values()) {
+            let read = read_settings(&below(root, &path), |section, key, value| {
+                match (section, key) {
+                    ("Match", "SSID") => is_private = true,
+                    // An empty value takes back what was named before.
+                    ("Network", "DNS") if value.is_empty() => found.clear(),
+                    ("Network", "DNS") => found.entry(path.clone()).or_default().add(value),
+                    _ => {}
+                }
+            });
+            if let Err(err) = read {
+                steps.push(file_not_checked(&path, &err));
+            }
+        }
+        for (path, lines) in found.into_iter().filter(|(_, lines)| lines.name_vigil()) {
+            let is_from_netplan = path.starts_with("/run/") && path.contains("netplan");
+            let file = NetworkFile {
+                path,
+                lines,
+                is_private,
+            };
+            steps.push(if is_from_netplan {
+                file.step_with(NETPLAN)
+            } else {
+                file.step(r"DNS\s*=", THEN)
+            });
+        }
+    }
+    steps
+}
+
+const INTERFACES: &str = "/etc/network/interfaces";
+
+/// The interfaces of `ifupdown`, with the files that the main one includes.
+fn interfaces(root: &Path) -> Vec<Step> {
+    const THEN: &str = "ifdown IFACE && ifup IFACE, with the name of the interface in place of IFACE, or restart the \
+         computer. If lookups still fail, the network gives no DNS server by itself: then write dns-nameservers ADDRESS in \
+         place of that line, with the address of a DNS server that works, often that of the router, and do the same again";
+    let mut steps = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut files = vec![INTERFACES.to_owned()];
+    while let Some(path) = files.pop() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let mut lines = Lines::default();
+        let mut is_private = false;
+        let mut is_understood = true;
+        let read = read_lines(&below(root, &path), |line| {
+            let (key, value) = line.split_once([' ', '\t']).unwrap_or((line, ""));
+            let mut include = |includes: io::Result<Vec<String>>| match includes {
+                Ok(more) => files.extend(more),
+                Err(_) => is_understood = false,
+            };
+            match key {
+                // The setting goes on in the next line.
+                "dns-nameservers" | "dns-nameserver" if value.ends_with('\\') => {
+                    is_understood = false;
+                }
+                "dns-nameservers" | "dns-nameserver" => lines.add(value),
+                "wpa-ssid" | "wireless-essid" => is_private = true,
+                "source" => {
+                    for pattern in value.split_whitespace() {
+                        include(included(root, &path, pattern));
+                    }
+                }
+                "source-directory" => include(included_directory(root, &path, value.trim())),
+                _ => {}
+            }
+        });
+        if let Err(err) = read {
+            steps.push(if path == INTERFACES {
+                not_checked(path, &err)
+            } else {
+                file_not_checked(&path, &err)
+            });
+            continue;
+        }
+        if !is_understood {
+            let what = format!("what {} includes", a_file_beside(&path));
+            let err = io::ErrorKind::InvalidData.into();
+            steps.push(not_checked(what, &err).only_for_root(&path));
+        }
+        if lines.name_vigil() {
+            let file = NetworkFile {
+                path,
+                lines,
+                is_private,
+            };
+            steps.push(file.step(r"dns-nameservers?\s", THEN));
+        }
+    }
+    steps
+}
+
+/// The path `path` in the file `from`. An error if a shell would have to say what it means.
+fn absolute(from: &str, path: &str) -> io::Result<String> {
+    if path.is_empty() || path.contains(['$', '~', '`', '"', '\'', '\\', '[', '{', '(']) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("{}/{path}", directory(from))
+    })
+}
+
+/// The files that `source PATTERN` in the file `from` includes.
+fn included(root: &Path, from: &str, pattern: &str) -> io::Result<Vec<String>> {
+    const WILD: [char; 2] = ['*', '?'];
+    let pattern = absolute(from, pattern)?;
+    if !pattern.contains(WILD) {
+        return Ok(vec![pattern]);
+    }
+    let (dir, name) = pattern.rsplit_once('/').unwrap_or_default();
+    if dir.contains(WILD) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let names = names_in(root, dir)?.into_iter();
+    let names =
+        names.filter(|n| !n.starts_with('.') && matches_pattern(n.as_bytes(), name.as_bytes()));
+    Ok(names.map(|name| format!("{dir}/{name}")).collect())
+}
+
+/// The files that `source-directory DIR` in the file `from` includes.
+fn included_directory(root: &Path, from: &str, dir: &str) -> io::Result<Vec<String>> {
+    let dir = absolute(from, dir)?;
+    if dir.contains(['*', '?']) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let is_included = |name: &String| {
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+        name.chars().all(is_plain)
+    };
+    let names = names_in(root, &dir)?.into_iter().filter(is_included);
+    Ok(names.map(|name| format!("{dir}/{name}")).collect())
+}
+
+/// Whether `name` matches `pattern`, in which `*` stands for any text and `?` for one character.
+fn matches_pattern(name: &[u8], pattern: &[u8]) -> bool {
+    match (name, pattern) {
+        ([], []) => true,
+        (_, [b'*', rest @ ..]) => {
+            matches_pattern(name, rest) || !name.is_empty() && matches_pattern(&name[1..], pattern)
+        }
+        ([_, name @ ..], [b'?', pattern @ ..]) => matches_pattern(name, pattern),
+        ([a, name @ ..], [b, pattern @ ..]) => a == b && matches_pattern(name, pattern),
+        _ => false,
     }
 }
