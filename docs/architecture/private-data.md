@@ -62,6 +62,7 @@ depend on a private column is something that #38 would have to undo.
   to tell the allies and to check the wait. A notice has no field for a reason.
 - **Deletions of a record.** When somebody asked for one and what became of it, and afterwards the random ID that the person had. A
   [restored backup](./server.md#the-list-for-backups) needs that.
+- **Deletions of an ally's account.** The same, and [whom the ally helped](./server.md#deleting-an-allys-account). The name and the email address are gone afterwards.
 - **The audit log**, which has identifiers and no content. [`audit_details.txt`](../../crates/vigil-server/testdata/audit_details.txt)
   lists what each entry may have. Entries of earlier versions stay as they were written. Before that list, those
   about a check-in of the user had the mood.

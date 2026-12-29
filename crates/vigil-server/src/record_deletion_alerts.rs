@@ -120,6 +120,11 @@ impl PersonMail {
         }
     }
 
+    /// The subject and the body.
+    pub(crate) fn parts(&self) -> (&'static str, String) {
+        (self.subject(), self.body())
+    }
+
     pub(crate) fn body(&self) -> String {
         match self {
             Self::Started { asked, due } => format!(

@@ -11,7 +11,7 @@ export interface ServerStatus {
   checks: Record<string, CheckState>;
   last_sweep_at: number | null;
   deletions: CheckState;
-  /** Whether a backup that is restored would bring back a record that was deleted. */
+  /** Whether a backup that is restored would bring back a record or an account that was deleted. */
   deletion_list: string;
   database_bytes: number;
   alerts: { delivered: number; failed: number; dropped: number; waiting: number };
@@ -66,9 +66,9 @@ function deletionLine(state: CheckState): StatusLine {
   };
 }
 
-/** Without this list, a backup that is restored brings deleted records back. */
+/** Without this list, a backup that is restored brings deleted records and accounts back. */
 function deletionListLine(state: string): StatusLine {
-  const label = "List of deleted records";
+  const label = "List of deleted records and accounts";
   const bad = (word: string, text: string): StatusLine => ({ label, text, badge: { tone: "bad", word } });
   const lines: Record<string, StatusLine> = {
     complete: { label, text: "Saved beside the database and with the backups", badge: { tone: "ok", word: "Saved" } },
@@ -79,16 +79,16 @@ function deletionListLine(state: string): StatusLine {
     },
     not_in_backup_folder: {
       label,
-      text: "It could not be read or saved in the directory given with --backup-dir. A backup that is restored without it can bring back a deleted record.",
+      text: "It could not be read or saved in the directory given with --backup-dir. A backup that is restored without it can bring back a deleted record or account.",
       badge: { tone: "warn", word: "Not with the backups" },
     },
     not_saved: bad("Not saved", "It could not be saved beside the database. The server's log says why."),
     incomplete: bad(
       "Lost",
-      "The file was missing when the server started. If the database is from a backup, deleted records may be back. Put the file back and restart the server.",
+      "The file was missing when the server started. If the database is from a backup, deleted records and accounts may be back. Put the file back and restart the server.",
     ),
     not_repeated: bad("A record is back", "A deletion could not be repeated after a backup was restored. The server's log says why."),
-    damaged: bad("Not readable", "The file beside the database cannot be read, so no record is deleted. Put a good copy in its place and restart the server."),
+    damaged: bad("Not readable", "The file beside the database cannot be read, so no record and no account is deleted. Put a good copy in its place and restart the server."),
   };
   return lines[state] ?? { label, text: "Not known", badge: UNKNOWN };
 }

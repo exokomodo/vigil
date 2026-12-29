@@ -135,6 +135,17 @@
                 <button type="submit" class="btn btn-primary">Change Password</button>
               </form>
             </details>
+            <details id="account-deletion-box" class="details-box user-id-box">
+              <summary>Delete your account</summary>
+              <p class="muted">Your name, email address, password, alert channels and private notes are deleted after 14 days in which the server runs. The people you help and their other allies hear of it at the start and at the end. What you did for them stays in their records, without your name, and so does your public key.</p>
+              <p><strong>If there is a court case or an investigation about somebody you helped, or you expect one, delete nothing and ask a lawyer.</strong></p>
+              <div id="account-deletion"><p class="muted">Not loaded, so it is unknown whether a deletion waits.</p></div>
+              <form id="account-delete-form" method="post" class="form-stack" hidden>
+                <label>There is no court case and no investigation, and I expect none <input id="account-delete-no-case" name="no_court_case" type="checkbox" required /></label>
+                <label>Current password <input id="account-delete-password" name="password" type="password" autocomplete="current-password" required /></label>
+                <button type="submit" class="btn btn-primary">Ask for the Deletion</button>
+              </form>
+            </details>
           </div>
         </div>
 
@@ -785,6 +796,12 @@
       </div>
 
       <div class="card">
+        <h2>Allies Who Leave</h2>
+        <p class="muted">Moderators you share a user with, whose account is to be deleted or was. An account can only go when no device, person or passcode needs it.</p>
+        <div id="mod-leaving-allies"><p class="muted">Sign in to see them.</p></div>
+      </div>
+
+      <div class="card">
         <h2>Server Log Checkpoint</h2>
         <p class="muted">Save a copy now and then, and keep it away from whoever runs the server. It can later show whether entries up to that point were changed or removed, using <code>vigilctl verify-log</code>.</p>
         <p id="mod-log-checkpoint" class="muted">Sign in to get a checkpoint.</p>
@@ -1092,6 +1109,12 @@
         <h2>Changes to Your Allies' Sign-In</h2>
         <p class="muted">When an ally changed their password or got back into their account. If one surprises you or them, talk about it.</p>
         <div id="user-sign-in-changes"><p class="muted">Sign in above to see changes.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Allies Who Leave</h2>
+        <p class="muted">An ally can have their account deleted once your devices no longer need it. What they did stays in your record, without their name. If you want to keep the name, save a copy of your record before then.</p>
+        <div id="user-leaving-allies"><p class="muted">Sign in above to see them.</p></div>
       </div>
 
       <div class="card">

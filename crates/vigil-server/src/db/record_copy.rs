@@ -153,6 +153,17 @@ const PARTS: &[Part] = &[
         ],
     },
     Part {
+        name: "former_allies",
+        from: "ally_deletion_people l JOIN deleted_ally_accounts x ON x.id = l.deletion_id",
+        condition: "l.user_id = ?1",
+        key: &["x.deleted_at", "x.id"],
+        fields: &[
+            plain("id", "l.moderator_id"),
+            plain("name", ally!("l.moderator_id")),
+            plain("account_deleted_at", "x.deleted_at"),
+        ],
+    },
+    Part {
         name: "ally_sign_in_changes",
         from: "moderator_sign_in_changes s",
         condition: "s.moderator_id IN (SELECT moderator_id FROM moderator_assignments WHERE user_id = ?1)",
@@ -824,6 +835,20 @@ pub const LEFT_OUT: &[LeftOut] = &[
         why: "The log in the copy says when somebody asked for one, until when it waits, and whether it was called \
               off.",
         columns: &["record_deletions.*", "record_deletion_told.*"],
+    },
+    LeftOut {
+        what: "When an ally asked for the deletion of their account, and who was told of it",
+        why: "It is about the ally. The copy says which of your allies had their account deleted, and when. Your page says \
+              who is about to leave.",
+        columns: &[
+            "ally_deletions.*",
+            "ally_deletion_told.*",
+            "ally_deletion_people.deletion_id",
+            "deleted_ally_accounts.id",
+            "deleted_ally_accounts.asked_at",
+            "deleted_ally_accounts.started_by",
+            "deleted_ally_accounts.moderator_id",
+        ],
     },
 ];
 

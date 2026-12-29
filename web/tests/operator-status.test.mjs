@@ -62,9 +62,9 @@ test("a deletion that failed stands out, and an unknown one is not shown as work
 });
 
 test("a list of deletions that is lost, old or unknown is never shown as saved", () => {
-  const list = (deletion_list) => line("List of deleted records", { deletion_list });
+  const list = (deletion_list) => line("List of deleted records and accounts", { deletion_list });
   assert.equal(list("complete").badge.tone, "ok");
-  assert.match(list("incomplete").text, /deleted records may be back/);
+  assert.match(list("incomplete").text, /deleted records and accounts may be back/);
   for (const state of ["not_saved", "incomplete", "not_repeated", "damaged"]) {
     assert.equal(list(state).badge.tone, "bad", state);
   }

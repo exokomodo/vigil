@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use rusqlite::{OptionalExtension as _, Row, Transaction, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{RemovalKind, RemovalList, RemovalStarter, ServerKeypair};
 
@@ -230,6 +230,7 @@ const GOES: &[(&str, &str)] = &[
     ("record_holds", OF_USER),
     ("devices", OF_USER),
     ("moderator_assignments", OF_USER),
+    ("ally_deletion_people", OF_USER),
     ("record_deletion_told", OF_USER),
     ("record_deletions", OF_USER),
     ("users", "id = ?1"),
@@ -338,13 +339,43 @@ pub enum Settled {
     Deleted(Option<PersonAddress>),
 }
 
+/// What a deletion in the list for backups deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListedKind {
+    /// Everything about one person.
+    #[default]
+    Record,
+    /// The account of an ally.
+    AllyAccount,
+}
+
+impl ListedKind {
+    /// Whether it is a record, as every line of a list was before accounts could be deleted.
+    #[must_use]
+    #[allow(clippy::trivially_copy_pass_by_ref)] // `serde` passes a reference.
+    pub fn is_record(&self) -> bool {
+        *self == Self::Record
+    }
+
+    /// What the check value of a line begins with, so that a line of one kind is never genuine as the other.
+    const fn check_label(self) -> &'static [u8] {
+        match self {
+            Self::Record => b"exokomodo-vigil:record-deletion-v1:",
+            Self::AllyAccount => b"exokomodo-vigil:ally-account-deletion-v1:",
+        }
+    }
+}
+
 /// A deletion that was carried out, as the list for backups has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedDeletion {
-    /// Its random ID (`del_...`).
+    /// What was deleted.
+    pub kind: ListedKind,
+    /// Its random ID (`del_...` or `ald_...`).
     pub id: String,
-    /// The random ID that the person had.
-    pub user_id: String,
+    /// The random ID that the person or the ally had.
+    pub subject_id: String,
     /// When it was asked for.
     pub asked_at: u64,
     /// When the record was deleted.
@@ -353,7 +384,7 @@ pub struct ListedDeletion {
     pub started_by: RemovalStarter,
 }
 
-const fn starter_name(starter: RemovalStarter) -> &'static str {
+pub(super) const fn starter_name(starter: RemovalStarter) -> &'static str {
     match starter {
         RemovalStarter::Person => "person",
         RemovalStarter::Operator => "operator",
@@ -361,7 +392,7 @@ const fn starter_name(starter: RemovalStarter) -> &'static str {
     }
 }
 
-fn read_starter(row: &Row<'_>, column: usize) -> rusqlite::Result<RemovalStarter> {
+pub(super) fn read_starter(row: &Row<'_>, column: usize) -> rusqlite::Result<RemovalStarter> {
     let name: String = row.get(column)?;
     [
         RemovalStarter::Person,
@@ -625,11 +656,21 @@ impl WriteTransaction<'_> {
     ///
     /// Returns [`DbError::Sqlite`] on failure.
     pub fn deletion_due_at(&self, deletion: &RecordDeletion, now: u64) -> Result<u64, DbError> {
-        let off: u64 = super::gaps::outages_within(&self.0, (deletion.asked_at, now))?
+        self.due_after_outages(deletion.asked_at, deletion.due_at, now)
+    }
+
+    /// `due_at`, moved by the time in which the server was off since `asked_at`.
+    pub(super) fn due_after_outages(
+        &self,
+        asked_at: u64,
+        due_at: u64,
+        now: u64,
+    ) -> Result<u64, DbError> {
+        let off: u64 = super::gaps::outages_within(&self.0, (asked_at, now))?
             .into_iter()
-            .map(|(from, to)| to.min(now).saturating_sub(from.max(deletion.asked_at)))
+            .map(|(from, to)| to.min(now).saturating_sub(from.max(asked_at)))
             .sum();
-        Ok(deletion.due_at.saturating_add(off))
+        Ok(due_at.saturating_add(off))
     }
 
     /// When a deletion ends because of a hold that allies may not know of, or `None` if there is none that will still keep
@@ -791,7 +832,7 @@ impl Database {
             let conn = &tx.0;
             let exists: bool = conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1)",
-                [&listed.user_id],
+                [&listed.subject_id],
                 |r| r.get(0),
             )?;
             if !exists {
@@ -800,7 +841,7 @@ impl Database {
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![
                         listed.id,
-                        listed.user_id,
+                        listed.subject_id,
                         to_i64(listed.asked_at),
                         to_i64(listed.deleted_at),
                         starter_name(listed.started_by),
@@ -812,23 +853,23 @@ impl Database {
             conn.execute(
                 "UPDATE devices SET deadman_state = 'unenrolled', unenrolled_at = ?2
                   WHERE user_id = ?1 AND unenrolled_at IS NULL AND enrolled_at <= ?2",
-                params![listed.user_id, deleted_at],
+                params![listed.subject_id, deleted_at],
             )?;
             let holds_ended_by = to_i64(listed.deleted_at.saturating_sub(HOLD_GRACE_SECS));
             conn.execute(
                 "UPDATE record_holds SET ended_at = ?2
                   WHERE user_id = ?1 AND ended_at IS NULL AND set_at <= ?2",
-                params![listed.user_id, holds_ended_by],
+                params![listed.subject_id, holds_ended_by],
             )?;
             for table in ["record_deletion_told", "record_deletions"] {
                 conn.execute(
                     &format!("DELETE FROM {table} WHERE user_id = ?1"),
-                    [&listed.user_id],
+                    [&listed.subject_id],
                 )?;
             }
             let deletion = RecordDeletion {
                 id: listed.id.clone(),
-                user_id: listed.user_id.clone(),
+                user_id: listed.subject_id.clone(),
                 started_by: listed.started_by,
                 asked_at: listed.asked_at,
                 due_at: listed.asked_at.saturating_add(WAIT_SECS),
@@ -844,7 +885,7 @@ impl Database {
     /// Like [`Self::in_transaction`], and on the disk when it returns. A checkpoint of the log that anybody can read must
     /// never be ahead of the log.
     #[allow(clippy::missing_panics_doc)]
-    fn in_flushed_transaction<T>(
+    pub(super) fn in_flushed_transaction<T>(
         &self,
         work: impl FnOnce(&WriteTransaction<'_>) -> Result<T, DbError>,
     ) -> Result<T, DbError> {
@@ -885,12 +926,20 @@ impl Database {
     pub fn listed_deletions(&self) -> Result<Vec<ListedDeletion>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
-            "SELECT id, user_id, asked_at, deleted_at, started_by FROM deleted_records ORDER BY deleted_at, id",
+            "SELECT id, user_id, asked_at, deleted_at, started_by, 0 FROM deleted_records
+             UNION ALL
+             SELECT id, moderator_id, asked_at, deleted_at, started_by, 1 FROM deleted_ally_accounts
+             ORDER BY 4, 1",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(ListedDeletion {
+                kind: if r.get(5)? {
+                    ListedKind::AllyAccount
+                } else {
+                    ListedKind::Record
+                },
                 id: r.get(0)?,
-                user_id: r.get(1)?,
+                subject_id: r.get(1)?,
                 asked_at: from_i64(r.get(2)?),
                 deleted_at: from_i64(r.get(3)?),
                 started_by: read_starter(r, 4)?,
@@ -946,11 +995,11 @@ impl Database {
     fn deletion_mac(&self, listed: &ListedDeletion) -> HmacSha256 {
         let mut mac =
             HmacSha256::new_from_slice(&self.master_key).expect("HMAC accepts 32-byte key");
-        mac.update(b"exokomodo-vigil:record-deletion-v1:");
+        mac.update(listed.kind.check_label());
         // The length keeps two different lines from having the same bytes.
         for part in [
             listed.id.as_str(),
-            &listed.user_id,
+            &listed.subject_id,
             &listed.asked_at.to_string(),
             &listed.deleted_at.to_string(),
             starter_name(listed.started_by),
@@ -969,7 +1018,13 @@ mod tests {
     /// Tables that a deletion leaves alone, and why nothing in them is about the person.
     const STAYS: &[(&str, &str)] = &[
         ("alert_channels", "belongs to an ally"),
+        ("ally_deletion_told", "about the account of an ally"),
+        ("ally_deletions", "about the account of an ally"),
         ("backup_watch", "about the server"),
+        (
+            "deleted_ally_accounts",
+            "the list for backups, with a random ID",
+        ),
         ("deleted_records", "the list for backups, with a random ID"),
         ("deletion_list", "about the server"),
         ("deletion_notices", "names an ally, and has only a date"),
@@ -1053,8 +1108,9 @@ mod tests {
     fn a_check_value_covers_every_part_of_a_line_and_the_key() {
         let db = Database::open_in_memory([7; 32]).expect("db");
         let line = ListedDeletion {
+            kind: ListedKind::Record,
             id: "del_1".to_owned(),
-            user_id: "usr_1".to_owned(),
+            subject_id: "usr_1".to_owned(),
             asked_at: 1,
             deleted_at: 2,
             started_by: RemovalStarter::Person,
@@ -1068,7 +1124,8 @@ mod tests {
         };
         for other in [
             changed(|l| l.id = "del_2".to_owned()),
-            changed(|l| l.user_id = "usr_2".to_owned()),
+            changed(|l| l.subject_id = "usr_2".to_owned()),
+            changed(|l| l.kind = ListedKind::AllyAccount),
             changed(|l| l.asked_at = 3),
             changed(|l| l.deleted_at = 3),
             changed(|l| l.started_by = RemovalStarter::Operator),

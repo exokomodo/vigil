@@ -977,6 +977,22 @@ sudo -u vigil-server vigil-server delete-record --db /var/lib/vigil-server/vigil
 - **Your backups still have the record.** The script above deletes them after 30 days. Delete by hand the copies that you made yourself, unless a law says that you have to
   keep them. After you [restore an older one](#restore-for-real), the server deletes the record again, if it has [the list of deletions](./architecture/server.md#the-list-for-backups).
 
+### Delete an ally's account
+
+**No lawyer has checked this part of Vigil yet**, as for [a person's record](#delete-a-persons-record). Allies do this themselves, in the console under **Delete your
+account**. Use the command only for one who does not answer:
+
+```sh
+sudo -u vigil-server vigil-server delete-ally --db /var/lib/vigil-server/vigil.db --email ally@example.org --no-court-case
+```
+
+- **`--no-court-case` is your statement** that there is no court case and no investigation about anybody the ally helped. Otherwise ask a lawyer.
+- It refuses while [somebody needs the account](./architecture/server.md#deleting-an-allys-account), for example because a device still trusts the ally's key. It says
+  what has to be handed over first. **It also names a hold that nobody else may know of, so do not pass on what it says.**
+- The ally, the people they help and the other allies are told, and the account goes after 14 days in which the server was running.
+- `cancel-ally-deletion --email ally@example.org` cancels it until then.
+- **Your backups still have the account**, as they have a deleted record.
+
 ## 6. Practise a restore
 
 Do this once after installing, then twice a year. It does not disturb the running server. **An untested backup is a
@@ -1059,7 +1075,7 @@ sudo -u vigil-server vigilctl verify-log --db "$data/vigil.db" \
 sudo rm "$data/vigil-server.pub" "$data/vigil-log-checkpoint.json"
 ```
 
-**Put the newest list of deleted records back**, or a record that was deleted comes back with the backup. On the same computer, the server
+**Put the newest list of deleted records and accounts back**, or what was deleted comes back with the backup. On the same computer, the server
 finds it in `/var/backups/vigil-server` by itself. On a new one, take the copy that you keep with the backups, and never one that is
 only as old as the backup:
 
@@ -1067,7 +1083,8 @@ only as old as the backup:
 sudo install -m 0600 "${own[@]}" vigil.db.deletions /var/lib/vigil-server/vigil.db.deletions
 ```
 
-The server deletes those records again before it answers anybody.
+The server deletes them again before it answers anybody. An [ally's account](./architecture/server.md#the-list-for-backups) stays if the restored database still
+needs it. Hand over what it needs, and restart the server.
 
 Then start the server:
 

@@ -137,6 +137,7 @@ of it. They may ask why. They may not make you wait for a better reason. Vigil c
 - **An ally can write private notes about you.** You cannot read them, but the copy says how many there are and by whom.
 - **You can have your whole record deleted** on your page, once every device is let go. [A lawyer has to look at this before anybody uses it.] It takes 14 days. All your allies can see it at once, those who have alerts switched on get a message,
   and you can cancel it until then. Then nobody can get it back. A hold stops it. If you cannot sign in, ask whoever runs the server: [who to ask, and how].
+- **An ally can have their own account deleted**, once your devices no longer need it. You are told 14 days before. What they did stays in your record, without their name.
 - **Your allies make your sign-in codes**, so one of them could ask for the deletion in your name. That is why all of them can see it, and why it takes 14 days.
 
 The [privacy policy](./privacy-policy.md) of the server has the details.

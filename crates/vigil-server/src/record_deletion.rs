@@ -25,8 +25,9 @@ use vigil_core::{RemovalStarter, ServerKeypair};
 
 use crate::AppState;
 use crate::alert_retries::send_again;
+use crate::ally_deletion;
 use crate::db::{
-    Database, DbError, ListedDeletion, Obstacle, PersonAddress, RecordDeletion, Settled,
+    Database, DbError, ListedDeletion, ListedKind, Obstacle, PersonAddress, RecordDeletion, Settled,
 };
 use crate::keys::replace_private_file;
 use crate::notify::DELIVERY_TIMEOUT;
@@ -205,7 +206,8 @@ const MAIL_WAITS: [Duration; 5] = [
     Duration::from_mins(45),
 ];
 
-/// Do what is due about deletions: [`settle`] them, and tell the allies and the people. Returns whether all of it worked.
+/// Do what is due about deletions of records and of the [accounts of allies](crate::ally_deletion): [`settle`] them, and
+/// tell the allies and the people. Returns whether all of it worked.
 ///
 /// Without [`DeletionLists`] nothing is deleted, because a restored backup could bring it back.
 pub async fn carry_out(state: &Arc<AppState>) -> bool {
@@ -216,17 +218,19 @@ pub async fn carry_out(state: &Arc<AppState>) -> bool {
         let of_thread = Arc::clone(state);
         // The folder of the backups can take seconds to answer.
         let settled = tokio::task::spawn_blocking(move || {
-            of_thread
-                .deletion_lists
-                .as_ref()
-                .map(|lists| settle(&of_thread.db, &of_thread.server_keypair, lists, now))
+            of_thread.deletion_lists.as_ref().map(|lists| {
+                let records = settle(&of_thread.db, &of_thread.server_keypair, lists, now)?;
+                let accounts = ally_deletion::settle(&of_thread.db, lists, now)?;
+                Ok::<_, DbError>((records, accounts))
+            })
         })
         .await;
         match settled {
-            Ok(Some(Ok(report))) => {
-                all_done &= report.all_done;
-                has_messages |= report.deleted > 0;
-                tell_deleted(state, report.addresses, now);
+            Ok(Some(Ok((records, accounts)))) => {
+                all_done &= records.all_done && accounts.all_done;
+                has_messages |= records.deleted > 0 || !accounts.deleted.is_empty();
+                tell_deleted(state, records.addresses, now);
+                ally_deletion::tell_deleted(state, accounts.deleted, now);
             }
             Ok(None) => {}
             Ok(Some(Err(err))) => {
@@ -239,11 +243,13 @@ pub async fn carry_out(state: &Arc<AppState>) -> bool {
             }
         }
     }
-    match tell(state, now) {
-        Ok(is_new) => has_messages |= is_new,
-        Err(err) => {
-            all_done = false;
-            tracing::error!(error = %err, "messages about deletions wait for the next sweep");
+    for told in [tell(state, now), ally_deletion::tell(state, now)] {
+        match told {
+            Ok(is_new) => has_messages |= is_new,
+            Err(err) => {
+                all_done = false;
+                tracing::error!(error = %err, "messages about deletions wait for the next sweep");
+            }
         }
     }
     if has_messages && let Err(err) = send_again(state) {
@@ -260,7 +266,11 @@ fn tell_deleted(state: &AppState, addresses: Vec<PersonAddress>, now: u64) {
     match state.db.utc_date(now) {
         Ok(on) => {
             for address in addresses {
-                mail(state, address, &PersonMail::Deleted { on: on.clone() });
+                mail(
+                    state,
+                    address,
+                    PersonMail::Deleted { on: on.clone() }.parts(),
+                );
             }
         }
         Err(err) => tracing::error!(error = %err, "a person was not told of their deletion"),
@@ -277,7 +287,7 @@ fn tell(state: &AppState, now: u64) -> Result<bool, DbError> {
             tx.person_address(&untold.user_id)
         })?;
         if let Some(address) = address {
-            mail(state, address, &PersonMail::CalledOff);
+            mail(state, address, PersonMail::CalledOff.parts());
         }
     }
     for untold in state.db.deletions_to_tell_person()? {
@@ -295,17 +305,21 @@ fn tell(state: &AppState, now: u64) -> Result<bool, DbError> {
                 asked: state.db.utc_date(deletion.asked_at)?,
                 due: state.db.utc_date(due_at)?,
             };
-            mail(state, address, &text);
+            mail(state, address, text.parts());
         }
     }
     Ok(!called_off.is_empty())
 }
 
-/// Send an email to a person from the mail account of the operator, if there is one, without waiting for it.
+/// Send an email to a person or an ally from the mail account of the operator, if there is one, without waiting for it.
 ///
 /// It is tried for about an hour. The address is only in memory, so that nothing of a deleted record stays in the database.
 /// A stop of the server therefore loses the email.
-fn mail(state: &AppState, PersonAddress(address): PersonAddress, text: &PersonMail) {
+pub(crate) fn mail(
+    state: &AppState,
+    PersonAddress(address): PersonAddress,
+    (subject, body): (&'static str, String),
+) {
     let Some(account) = state.dispatcher.mail_account() else {
         return;
     };
@@ -316,11 +330,10 @@ fn mail(state: &AppState, PersonAddress(address): PersonAddress, text: &PersonMa
         );
         return;
     };
-    let (subject, body) = (text.subject().to_owned(), text.body());
     tokio::spawn(async move {
         for wait in MAIL_WAITS {
             tokio::time::sleep(wait).await;
-            let sending = notifier.send_text(subject.clone(), body.clone());
+            let sending = notifier.send_text(subject.to_owned(), body.clone());
             if matches!(
                 tokio::time::timeout(DELIVERY_TIMEOUT, sending).await,
                 Ok(Ok(()))
@@ -350,7 +363,7 @@ pub enum DeletionListState {
     NotInBackupFolder,
     /// The file was missing. So a record that was deleted may be back, and nobody knows.
     Incomplete,
-    /// A deletion in it could not be repeated, so a record that was deleted is back.
+    /// A deletion in it could not be repeated, so a record or an account that was deleted is back.
     NotRepeated,
     /// The file beside the database is there and cannot be read.
     Damaged,
@@ -395,8 +408,12 @@ pub struct DeletionLists {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ListedLine {
+    /// Left out for a record, so that a line looks as before accounts could be deleted.
+    #[serde(default, skip_serializing_if = "ListedKind::is_record")]
+    kind: ListedKind,
     id: String,
-    user_id: String,
+    #[serde(rename = "user_id")]
+    subject_id: String,
     asked_at: u64,
     deleted_at: u64,
     started_by: RemovalStarter,
@@ -406,8 +423,9 @@ struct ListedLine {
 impl ListedLine {
     fn new(db: &Database, listed: &ListedDeletion) -> Self {
         Self {
+            kind: listed.kind,
             id: listed.id.clone(),
-            user_id: listed.user_id.clone(),
+            subject_id: listed.subject_id.clone(),
             asked_at: listed.asked_at,
             deleted_at: listed.deleted_at,
             started_by: listed.started_by,
@@ -417,8 +435,9 @@ impl ListedLine {
 
     fn listed(&self) -> ListedDeletion {
         ListedDeletion {
+            kind: self.kind,
             id: self.id.clone(),
-            user_id: self.user_id.clone(),
+            subject_id: self.subject_id.clone(),
             asked_at: self.asked_at,
             deleted_at: self.deleted_at,
             started_by: self.started_by,
@@ -517,11 +536,11 @@ impl DeletionLists {
         }
     }
 
-    fn is_damaged(&self) -> bool {
+    pub(crate) fn is_damaged(&self) -> bool {
         self.status().beside == Beside::Damaged
     }
 
-    fn has_news(&self) {
+    pub(crate) fn has_news(&self) {
         let mut status = self.status();
         status.has_news = true;
         status.wal_is_full = true;
@@ -562,7 +581,7 @@ impl DeletionLists {
             (in_backups.as_ref().err(), "in the folder of the backups"),
         ] {
             if let Some(err) = problem {
-                tracing::error!(place, error = %err, "the list of deletions cannot be read, so a deleted record may be back");
+                tracing::error!(place, error = %err, "the list of deletions cannot be read, so a deleted record or account may be back");
             }
         }
 
@@ -584,8 +603,8 @@ impl DeletionLists {
         if status.incomplete_since.is_some() {
             tracing::error!(
                 file = %self.beside.display(),
-                "the list of deletions was lost. If this database is from a backup, records that were deleted since then \
-                 are back, and the server cannot tell"
+                "the list of deletions was lost. If this database is from a backup, records and accounts that were deleted \
+                 since then are back, and the server cannot tell"
             );
         } else if files.is_empty() && status.beside == Beside::Fine && !status.backup_problem {
             tracing::info!(file = %self.beside.display(), "started the list of deletions");
@@ -605,15 +624,19 @@ impl DeletionLists {
                 status.left.insert(line.check.clone(), line);
                 continue;
             }
-            match db.repeat_record_deletion(&listed, keypair, now) {
+            let repeated = match listed.kind {
+                ListedKind::Record => db.repeat_record_deletion(&listed, keypair, now),
+                ListedKind::AllyAccount => db.repeat_ally_deletion(&listed, now),
+            };
+            match repeated {
                 Ok(was_back) => {
                     if was_back {
-                        tracing::warn!(deletion_id = %line.id, "a deleted record was back, and was deleted again");
+                        tracing::warn!(deletion_id = %line.id, "a deleted record or account was back, and was deleted again");
                     }
                     done.insert(line.id);
                 }
                 Err(err) => {
-                    tracing::error!(deletion_id = %line.id, error = %err, "a deleted record is back and was not deleted again");
+                    tracing::error!(deletion_id = %line.id, error = %err, "a deleted record or account is back and was not deleted again");
                     status.left.insert(line.check.clone(), line);
                 }
             }
@@ -625,7 +648,7 @@ impl DeletionLists {
 
     /// Save the list if there is something new, and empty the write-ahead log, which still has what was deleted. Returns
     /// whether nothing is left to do. What failed is tried again the next time.
-    fn save_news(&self, db: &Database) -> bool {
+    pub(crate) fn save_news(&self, db: &Database) -> bool {
         let mut status = self.status();
         if status.wal_is_full {
             match db.empty_write_ahead_log() {
@@ -690,7 +713,7 @@ impl DeletionLists {
                         tracing::error!(
                             error = %err,
                             "could not save the list of deletions in the folder of the backups. A backup that is \
-                             restored without it can bring a deleted record back"
+                             restored without it can bring a deleted record or account back"
                         );
                     }
                 }

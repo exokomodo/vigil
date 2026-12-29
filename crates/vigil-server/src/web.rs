@@ -37,6 +37,7 @@ const PASSCODE_JS: &str = include_str!("../../../web/dist/passcode.js");
 const STATUS_JS: &str = include_str!("../../../web/dist/status.js");
 const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
 const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.js");
+const DELETE_ACCOUNT_JS: &str = include_str!("../../../web/dist/delete-account.js");
 const DELETE_RECORD_JS: &str = include_str!("../../../web/dist/delete-record.js");
 const HOLDS_JS: &str = include_str!("../../../web/dist/holds.js");
 const FAILURE_MESSAGES_JS: &str = include_str!("../../../web/dist/failure-messages.js");
@@ -180,6 +181,11 @@ pub async fn passcode_js() -> Response {
 /// Serve the module that guides a moderator through holding a passcode.
 pub async fn held_passcodes_js() -> Response {
     script(HELD_PASSCODES_JS)
+}
+
+/// Serve the module with which an ally has their own account deleted.
+pub async fn delete_account_js() -> Response {
+    script(DELETE_ACCOUNT_JS)
 }
 
 /// Serve the module with which a person has their record deleted.

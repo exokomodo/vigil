@@ -134,7 +134,8 @@ impl Database {
         })
     }
 
-    /// How lately each moderator assigned to `user_id` opened the user's record.
+    /// How lately each moderator assigned to `user_id` opened the user's record. An ally whose account was deleted stays in
+    /// the list as long as one of their views is within [`VIEW_WINDOW_DAYS`].
     ///
     /// # Errors
     ///
@@ -148,7 +149,11 @@ impl Database {
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
             "SELECT m.display_name, MAX(v.day), COUNT(DISTINCT CASE WHEN v.day > ?2 THEN v.day END)
-               FROM moderator_assignments a
+               FROM (SELECT user_id, moderator_id FROM moderator_assignments
+                     UNION
+                     SELECT v.user_id, v.moderator_id
+                       FROM record_views v JOIN deleted_ally_accounts d ON d.moderator_id = v.moderator_id
+                      WHERE v.day > ?2) a
                JOIN moderators m ON m.id = a.moderator_id
                LEFT JOIN record_views v
                  ON v.user_id = a.user_id AND v.moderator_id = a.moderator_id

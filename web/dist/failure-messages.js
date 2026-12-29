@@ -272,6 +272,35 @@ const WORDINGS = {
         failed: "Whether records that you had access to were deleted is unknown, because it could not be loaded.",
         view: "mod",
     },
+    account_deletion: {
+        failed: "Whether a deletion of your account waits is unknown, because it could not be loaded.",
+        view: "mod",
+    },
+    ask_account_deletion: {
+        failed: "The deletion was not asked for.",
+        view: "mod",
+        unsure: "the deletion was asked for",
+        secret: true,
+        byStatus: {
+            403: "The deletion was not asked for, because the password is not right.",
+            409: "The deletion was not asked for, because others need your account, or one waits already. The page shows what it knows.",
+            429: "The deletion was not asked for, because there were too many wrong passwords or requests. Try again later.",
+        },
+    },
+    cancel_account_deletion: {
+        failed: "The deletion was not cancelled.",
+        view: "mod",
+        unsure: "the deletion was cancelled",
+        byStatus: { 404: "No deletion waits any more. The page shows how it stands." },
+    },
+    mod_leaving_allies: {
+        failed: "Whether an ally leaves is unknown, because it could not be loaded.",
+        view: "mod",
+    },
+    user_leaving_allies: {
+        failed: "Whether an ally leaves is unknown, because it could not be loaded.",
+        view: "user",
+    },
     user_trends: {
         failed: "Your time by week and your goals are unknown, because they could not be loaded.",
         view: "user",

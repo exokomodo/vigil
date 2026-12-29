@@ -88,9 +88,14 @@ pub(crate) mod record_copy;
 mod record_deletion;
 mod record_views;
 
+pub(crate) mod ally_deletion;
+
+pub use ally_deletion::{
+    AllyAddresses, AllyDeletion, AllyObstacle, AllySettled, FORMER_ALLY, InTheWay, LeavingAlly,
+};
 pub use deletion_notices::PersonAddress;
 pub use record_copy::{CopyPage, LeftOut, PrivateNotes};
-pub use record_deletion::{ListedDeletion, Obstacle, RecordDeletion, Settled};
+pub use record_deletion::{ListedDeletion, ListedKind, Obstacle, RecordDeletion, Settled};
 pub use record_views::{ModeratorViews, RecordKind, VIEW_WINDOW_DAYS};
 
 mod trends;
@@ -200,7 +205,7 @@ fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
 /// [`UPGRADES`].
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 
 /// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
 /// also be safe on a new database, which starts at version 0 with the current tables.
@@ -217,6 +222,7 @@ const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [
     holds::upgrade,
     record_deletion::upgrade,
     alert_groups::upgrade,
+    ally_deletion::upgrade,
 ];
 
 /// Why a change to a user's moderator assignments was refused.
@@ -1717,6 +1723,7 @@ impl Database {
         tx.execute_batch(log_chain::SCHEMA)?;
         tx.execute_batch(record_deletion::SCHEMA)?;
         tx.execute_batch(deletion_notices::SCHEMA)?;
+        tx.execute_batch(ally_deletion::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {
             step(&tx)?;
@@ -1878,7 +1885,7 @@ impl Database {
         Ok(done)
     }
 
-    /// Count registered moderators (used to detect bootstrap state).
+    /// Count registered moderators (used to detect bootstrap state). An account that was deleted does not count.
     ///
     /// # Errors
     ///
@@ -1886,7 +1893,12 @@ impl Database {
     #[allow(clippy::missing_panics_doc)]
     pub fn count_moderators(&self) -> Result<u64, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM moderators", [], |r| r.get(0))?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM moderators
+              WHERE id NOT IN (SELECT moderator_id FROM deleted_ally_accounts)",
+            [],
+            |r| r.get(0),
+        )?;
         Ok(u64::try_from(count).unwrap_or(0))
     }
 
@@ -2033,7 +2045,7 @@ impl Database {
         Ok(moderator)
     }
 
-    /// Fetch a moderator by email.
+    /// Fetch a moderator by email. An account that was deleted is not found.
     ///
     /// # Errors
     ///
@@ -2044,7 +2056,8 @@ impl Database {
         conn.query_row(
             "SELECT id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at,
                     organization_id
-             FROM moderators WHERE email = ?1",
+             FROM moderators
+             WHERE email = ?1 AND id NOT IN (SELECT moderator_id FROM deleted_ally_accounts)",
             params![email.trim().to_ascii_lowercase()],
             map_moderator,
         )
@@ -2357,6 +2370,7 @@ impl Database {
             "SELECT EXISTS (
                  SELECT 1 FROM moderators m JOIN users u ON u.organization_id = m.organization_id
                  WHERE m.id = ?1 AND u.id = ?2
+                   AND m.id NOT IN (SELECT moderator_id FROM deleted_ally_accounts)
              )",
             [moderator_id, user_id],
             |r| r.get(0),
@@ -2402,6 +2416,9 @@ impl Database {
         }
         let mut conn = self.conn.lock().expect("db lock");
         let tx = conn.transaction()?;
+        if ally_deletion::is_closed(&tx, moderator_id)? {
+            return Err(DbError::NotFound(format!("moderator {moderator_id}")));
+        }
         if list_assignments(&tx, user_id)?
             .iter()
             .any(|a| is_acting_role(&a.role))
@@ -3455,7 +3472,7 @@ impl Database {
     /// List the latest audit entries that concern `moderator_id`: what they did themselves, what
     /// happened to their account or alert channels, and everything about a user assigned to them, with
     /// that user's devices, requests, policies, grants and MDM commands. A change of the sign-in of a
-    /// moderator concerns everybody who shares a user with them. An entry about the server
+    /// moderator, or of the deletion of an account, concerns everybody who shares a user with them. An entry about the server
     /// itself names nobody and is visible to every moderator, unless it is for one organization. One about an
     /// organization, such as its name, is visible to all its moderators. Nothing of another organization is listed.
     ///
@@ -3491,6 +3508,7 @@ impl Database {
              ), colleagues AS (
                  SELECT ?1 AS id
                  UNION SELECT moderator_id FROM moderator_assignments WHERE user_id IN my_users
+                 UNION SELECT moderator_id FROM ally_deletion_people WHERE user_id IN my_users
              )
              SELECT id, actor_type, actor_id, action, target_id, details_json, created_at
              FROM audit_log
@@ -3516,6 +3534,9 @@ impl Database {
                            FROM mdm_commands c JOIN mdm_enrollments e ON e.udid = c.udid
                            WHERE e.device_id IN my_devices
                        )
+                       WHEN 'ALLY_DELETION_ASKED' THEN target_id IN colleagues
+                       WHEN 'ALLY_DELETION_CALLED_OFF' THEN target_id IN colleagues
+                       WHEN 'ALLY_ACCOUNT_DELETED' THEN target_id IN colleagues
                        WHEN 'MODERATOR_PASSWORD_CHANGED' THEN target_id IN colleagues
                        WHEN 'MODERATOR_RECOVERED' THEN target_id IN colleagues
                        WHEN 'MODERATOR_RECOVERY_CODE_CREATED' THEN target_id IN colleagues
@@ -4885,7 +4906,8 @@ fn insert_moderator(
         .execute(
             "INSERT INTO moderators (id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at, organization_id)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9
-             WHERE NOT ?8 OR NOT EXISTS (SELECT 1 FROM moderators)",
+             WHERE NOT ?8 OR NOT EXISTS (
+                 SELECT 1 FROM moderators WHERE id NOT IN (SELECT moderator_id FROM deleted_ally_accounts))",
             params![
                 moderator.id,
                 moderator.email,

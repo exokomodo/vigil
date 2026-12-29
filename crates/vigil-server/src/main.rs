@@ -8,10 +8,11 @@ use std::time::Duration;
 use clap::{Parser, Subcommand, ValueEnum};
 use tokio::net::TcpListener;
 use vigil_core::{CrossCheckRules, RemovalStarter};
+use vigil_server::ally_deletion;
 use vigil_server::backups::BackupDir;
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_ENV, BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::{ServerClock, SystemServerClock};
-use vigil_server::db::{Database, DbError, Obstacle, RecordDeletion};
+use vigil_server::db::{AllyObstacle, Database, DbError, Obstacle, RecordDeletion};
 use vigil_server::deadman::spawn_deadman_scheduler;
 use vigil_server::destination::{Destination, DestinationPolicy};
 use vigil_server::dns_gateway::DEFAULT_QUERIES_PER_MINUTE;
@@ -249,6 +250,28 @@ enum Command {
         user: String,
     },
 
+    /// Ask for the deletion of the account of an ally who does not answer, then exit.
+    ///
+    /// The same rules as in the console: the ally may act for nobody, no device trusts their key, and they keep no passcode.
+    /// They, the other allies and the people whom they help are told, and nothing is deleted for 14 days. The server has to
+    /// be running to tell them and to delete.
+    DeleteAlly {
+        /// Email address with which the ally signs in.
+        #[arg(long)]
+        email: String,
+
+        /// Say that there is no court case and no investigation about anybody whom this ally helped, and that you expect none.
+        #[arg(long)]
+        no_court_case: bool,
+    },
+
+    /// Cancel the deletion of the account of an ally, also one that the ally asked for, then exit.
+    CancelAllyDeletion {
+        /// Email address with which the ally signs in.
+        #[arg(long)]
+        email: String,
+    },
+
     /// Create a code with which a moderator who lost both their password and their signing key sets a new
     /// password, then exit.
     ///
@@ -280,6 +303,7 @@ fn run_command(
     key_source: &KeySource,
     now: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let open = || open_used_database(db_path, key_source);
     match command {
         Command::AssignPrimary { user, moderator } => {
             assign_primary(db_path, key_source, user, moderator, now)?;
@@ -289,7 +313,7 @@ fn run_command(
             name,
             password_file,
         } => {
-            let db = open_used_database(db_path, key_source)?;
+            let db = open()?;
             let id = create_operator(&db, name, password_file, now)?;
             eprintln!(
                 "Created {id}. Sign in at /operator as {name}. The password is in {}. Delete that file after signing in.",
@@ -297,16 +321,16 @@ fn run_command(
             );
         }
         Command::RemoveOperator { name } => {
-            let db = open_used_database(db_path, key_source)?;
+            let db = open()?;
             let id = remove_operator(&db, name, now)?;
             println!("Removed {id} and ended its sessions");
         }
         Command::SetHold { user, kind } => {
-            let db = open_used_database(db_path, key_source)?;
+            let db = open()?;
             set_hold(&db, user, *kind, now)?;
         }
         Command::ListHolds { user } => {
-            let db = open_used_database(db_path, key_source)?;
+            let db = open()?;
             let holds = list_as_operator(&db, user.as_deref(), now)?;
             println!("{} holds, with those that ended", holds.len());
             for hold in &holds {
@@ -314,7 +338,7 @@ fn run_command(
             }
         }
         Command::KeepHold { id } => {
-            let db = open_used_database(db_path, key_source)?;
+            let db = open()?;
             confirm_as_operator(&db, id, now)?;
             println!("{id} stays. The next question comes in 90 days.");
         }
@@ -323,7 +347,7 @@ fn run_command(
             order_has_ended,
             person_lost_code,
         } => {
-            let db = open_used_database(db_path, key_source)?;
+            let db = open()?;
             let statements = EndStatements {
                 order_has_ended: *order_has_ended,
                 person_lost_code: *person_lost_code,
@@ -338,18 +362,23 @@ fn run_command(
             if !no_court_case {
                 return Err(ASK_ABOUT_A_CASE.into());
             }
-            delete_record(&open_used_database(db_path, key_source)?, user, now)?;
+            delete_record(&open()?, user, now)?;
         }
         Command::CancelDeletion { user } => {
-            let db = open_used_database(db_path, key_source)?;
+            let db = open()?;
             cancel(&db, user, RemovalStarter::Operator, now)?;
             println!(
                 "Cancelled. Nothing was deleted. The running server tells everybody that the deletion was called off, and \
                  not by whom."
             );
         }
+        Command::DeleteAlly {
+            email,
+            no_court_case,
+        } => delete_ally(&open()?, email, *no_court_case, now)?,
+        Command::CancelAllyDeletion { email } => cancel_ally_deletion(&open()?, email, now)?,
         Command::CreateRecoveryCode { email } => {
-            let db = open_used_database(db_path, key_source)?;
+            let db = open()?;
             let code = create_recovery_code(&db, email, now)?;
             println!("{code}");
             eprintln!(
@@ -434,6 +463,68 @@ fn ask_as_operator(db: &Database, user: &str, now: u64) -> Result<RecordDeletion
         }
         AskError::Db(err) => err.to_string(),
     })
+}
+
+const ASK_ABOUT_A_CASE_OF_AN_ALLY: &str = "nothing was asked for. If there is a court case or an investigation about \
+     anybody whom this ally helped, or you are not sure, delete nothing and ask a lawyer. If you are sure that there is none \
+     and expect none, run the same command with --no-court-case";
+
+fn ally_with(db: &Database, email: &str) -> Result<String, DbError> {
+    db.get_moderator_by_email(email)?
+        .map(|ally| ally.id)
+        .ok_or_else(|| DbError::NotFound("no moderator has this email address".to_owned()))
+}
+
+/// Ask for the deletion of the account of an ally, and print what happens next.
+fn delete_ally(
+    db: &Database,
+    email: &str,
+    no_court_case: bool,
+    now: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !no_court_case {
+        return Err(ASK_ABOUT_A_CASE_OF_AN_ALLY.into());
+    }
+    let id = ally_with(db, email)?;
+    let deletion = ally_deletion::ask(db, &id, RemovalStarter::Operator, now).map_err(|err| {
+        let ally_deletion::AskError::Refused(obstacles) = err else {
+            return err.to_string();
+        };
+        let lines: Vec<String> = obstacles
+            .into_iter()
+            .map(|found| {
+                let mut line = found.what.text().to_owned();
+                if !found.user_ids.is_empty() {
+                    line = format!("{line} ({})", found.user_ids.join(", "));
+                }
+                // Only the operator may know of every hold.
+                if found.what == AllyObstacle::Hold {
+                    line.push_str(". See list-holds, and do not show that list to anybody");
+                }
+                line
+            })
+            .collect();
+        format!("nothing was asked for:\n- {}", lines.join("\n- "))
+    })?;
+    println!(
+        "Asked. The account is deleted on {} at the earliest, by the running server. Time in which it is off does not count.\n\
+         The ally and the other allies who have alerts switched on get a message now. With a mail account, the server also writes \
+         to the ally and to the people whom they help.\n\
+         To cancel: cancel-ally-deletion --email with the same address\n\
+         {LAWYER_NOTE}",
+        db.utc_date(deletion.due_at)?
+    );
+    Ok(())
+}
+
+/// Cancel the deletion of the account of an ally, and print who hears of it.
+fn cancel_ally_deletion(db: &Database, email: &str, now: u64) -> Result<(), DbError> {
+    let id = ally_with(db, email)?;
+    ally_deletion::cancel(db, &id, RemovalStarter::Operator, now)?;
+    println!(
+        "Cancelled. The account stays. The running server tells the ally, the other allies and the people."
+    );
+    Ok(())
 }
 
 /// One hold as a line of text.

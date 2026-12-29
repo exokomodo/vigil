@@ -29,6 +29,7 @@ refuse a database that no server has used:
 | `assign-primary --user <id> --moderator <id>` | [Gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator) |
 | `set-hold --user <id> --kind case\|order`, `list-holds`, `keep-hold --id <id>`, `end-hold --id <id>` | Set, list, confirm and end a [hold](#holds) on one person's record |
 | `delete-record --user <id> --no-court-case`, `cancel-deletion --user <id>` | Ask for the [deletion of one person's record](#asking-for-a-deletion), or cancel one that waits |
+| `delete-ally --email <address> --no-court-case`, `cancel-ally-deletion --email <address>` | Ask for the [deletion of an ally's account](#deleting-an-allys-account), or cancel one that waits |
 | `create-recovery-code --email <address>` | [Lets a moderator set a new password](#a-forgotten-password) who lost both the old one and the signing key |
 | `create-operator --name <name> --password-file <path>` | [Creates an account](#operator-accounts) that sees how the server is doing, and writes its password to a new file |
 | `remove-operator --name <name>` | Removes that account and ends its sessions |
@@ -64,6 +65,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `holds.rs`, `db/holds.rs` | [Holds](#holds), which stop the deletion of one person's record |
 | `record_deletion.rs`, `db/record_deletion.rs` | [Deleting the record of a person](#deleting-a-record), and the list that repeats it after a backup was restored |
 | `record_deletion_routes.rs`, `record_deletion_alerts.rs`, `db/deletion_notices.rs` | [Asking for a deletion](#asking-for-a-deletion): the routes, and what everybody is told |
+| `ally_deletion.rs`, `ally_deletion_routes.rs`, `ally_deletion_alerts.rs`, `db/ally_deletion.rs` | [Deleting the account of an ally](#deleting-an-allys-account) |
 | `usage.rs`, `db/usage.rs` | Receiving, storing, showing and deleting [usage](#usage) |
 | `time_use.rs` | The [weekly time-use digest](#weekly-time-use-digest): outliers, its text, its routes and its weekly alert |
 | `trends.rs`, `db/trends.rs` | [Trends and goals](#trends-and-goals): time by day and week for the person, and the goals that they set |
@@ -116,6 +118,7 @@ Step 8 is `upgrade` in `db/record_deletion.rs`, which replaces the triggers that
 [one exception](#deleting-a-record).
 Step 9 is `upgrade` in `db/alert_groups.rs`, which adds the category, the action and the times of content findings to `alert_groups`.
 Counts that are running go on.
+Step 10 is `upgrade` in `db/ally_deletion.rs`, which replaces the trigger on `weekly_reviews`, so that a private note can go with [the account of its writer](#deleting-an-allys-account).
 The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
@@ -149,6 +152,9 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `deleted_records` | Deletions that were carried out: a random ID, the random ID that the person had, when, and who asked |
 | `record_deletion_told` | Which waiting deletions the person was told of, and which ones that were called off everybody was told of. It goes with the record |
 | `deletion_notices` | For each former ally of a record that was deleted: their ID and the date. It does not say whose record it was |
+| `ally_deletions`, `ally_deletion_told` | [Deletions of an ally's account](#deleting-an-allys-account) that somebody asked for, as for a record, and of which ones those concerned were told |
+| `ally_deletion_people` | Whom the ally of such a deletion helped. A row goes with the record of that person |
+| `deleted_ally_accounts` | Accounts that were deleted: a random ID, the ID of the ally, when, and who asked. Triggers keep such an account closed, and refuse to delete a row |
 | `deletion_list` | One row once the server keeps [the list for backups](#the-list-for-backups) |
 | `closed_setups` | Who closed the entry of a setup that never finished, when, and when the device was heard from after all. Rows are deleted only [with the whole record](#deleting-a-record) |
 | `set_up_again_marks` | Which silent device a moderator [marked as set up again](#a-device-that-was-set-up-again), as which one, when, and when that ended. Rows are deleted only [with the whole record](#deleting-a-record) |
@@ -222,6 +228,8 @@ All routes are registered in `build_router` in `api.rs`.
 | Moderator recovery | `/api/v1/mod/recover/challenge` | None. It returns [a challenge](#a-forgotten-password), stores nothing and answers the same for an address without an account |
 | Moderator recovery | `/api/v1/mod/recover/key`, `/api/v1/mod/recover/code` | A challenge signed with the account's signing key, or a recovery code, in the body |
 | Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session, [in a header](#where-the-cookie-is-enough) except on two routes |
+| [Deletion of one's own account](#deleting-an-allys-account) | `GET` and `POST /api/v1/mod/account/deletion`, `POST /api/v1/mod/account/deletion/cancel` | Moderator session, in a header. No assignment and no ID, because it is always the caller's own account. To ask, the password again |
+| Allies who leave | `/api/v1/mod/leaving-allies` | Moderator session, in a header. Only those who share a user with the caller |
 | Age of the last backup | `/api/v1/mod/last-backup` | Moderator session, in a header. No assignment, because it is about the server and not about a user. See [Age of the last backup](#age-of-the-last-backup) |
 | Operator sign-in | `/api/v1/operator/login` | Name and password of an [operator account](#operator-accounts) |
 | Operator | `/api/v1/operator/status`, `/api/v1/operator/organizations`, `/api/v1/operator/logout` | Operator session, as `Authorization: Bearer` only. No other route accepts it |
@@ -236,6 +244,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User's suggestions | `GET` and `POST /api/v1/user/{user_id}/block-suggestions` | User session. Not a device request, because a person suggests. See [Suggesting what to block](#suggesting-what-to-block) |
 | [Holds](#holds) | `GET` and `POST /api/v1/user/{user_id}/holds`, `POST /api/v1/user/{user_id}/holds/private` | User session. Not a device request, because a person decides |
 | [Deletion of the user's record](#asking-for-a-deletion) | `GET` and `POST /api/v1/user/{user_id}/deletion`, `POST /api/v1/user/{user_id}/deletion/cancel` | User session. Not a device request, because only the person decides |
+| Allies who leave | `/api/v1/user/{user_id}/leaving-allies` | User session. Not a device request, because it is for the person. See [Deleting an ally's account](#deleting-an-allys-account) |
 | Time by day and week, and own goals | `GET /api/v1/user/{user_id}/trends`, `POST /api/v1/user/{user_id}/goals`, `DELETE /api/v1/user/{user_id}/goals/{goal_id}` | User session. Not a device request, because goals are for the person only. See [Trends and goals](#trends-and-goals) |
 | What changed in the user's rules | `/api/v1/user/{user_id}/policy-changes` | User session. Not a device request, for the same reason as the gaps. See [What each version changed](#what-each-version-changed) |
 | Copy of the user's record | `POST /api/v1/user/{user_id}/copy`, `GET /api/v1/user/{user_id}/copy/{part}` | User session. Not a device request, because only the person may take a copy. See [A copy of the record](#a-copy-of-the-record) |
@@ -526,7 +535,7 @@ clears the summary.
 
 A session holds no permissions. Every request looks up the moderator's current role, so a moderator who
 becomes a `viewer`, or has no assignment, stays signed in and at once has only
-[what that role allows](#roles-and-routes). There is no way to disable or delete a moderator account, and nobody can
+[what that role allows](#roles-and-routes). A moderator can [delete their own account](#deleting-an-allys-account). There is no way to disable one, and nobody can
 end another person's sessions directly, unless they recover the account. A change of a moderator's role [ends some of a user's](#what-outlasts-a-role).
 
 #### Passwords
@@ -564,7 +573,8 @@ does not touch the signing key or what devices pinned. There are two proofs:
   Sign-in has a counter of its own. As there, somebody who keeps failing on purpose can delay the owner.
 - **Refusals for an existing account are in the audit log** as `MODERATOR_RECOVERY_FAILED` and
   `MODERATOR_RECOVERY_LIMITED`, at most once per account and window. Those of a password change are
-  `MODERATOR_PASSWORD_CHANGE_FAILED` and `MODERATOR_PASSWORD_CHANGE_LIMITED`. An address without an account gets
+  `MODERATOR_PASSWORD_CHANGE_FAILED` and `MODERATOR_PASSWORD_CHANGE_LIMITED`, and those of [the deletion of an account](#deleting-an-allys-account)
+  `ALLY_DELETION_PASSWORD_FAILED` and `ALLY_DELETION_PASSWORD_LIMITED`. An address without an account gets
   the same answers.
 
 ##### Who is told
@@ -1165,7 +1175,7 @@ ends the sessions, and create the account again. The server can keep running for
 The operator signs in at `/operator`. `GET /api/v1/operator/status` returns the server's version, start and time, whether [deleting on
 schedule](#what-is-deleted-on-schedule) works, the
 [check states](#health-and-metrics), the time of the last sweep, the size of the database, the counts of delivered, failed,
-dropped and waiting alerts, the [age of the last backup](#age-of-the-last-backup), the state of [the list of deleted records](#the-list-for-backups), and for each [list of sites that the server
+dropped and waiting alerts, the [age of the last backup](#age-of-the-last-backup), the state of [the list of deleted records and accounts](#the-list-for-backups), and for each [list of sites that the server
 fetches](#lists-that-the-server-fetches) when that last worked and why not since. What is not known is null or
 `unknown`. It names no user, device or moderator and does not count them. Free disk space is not in it.
 
@@ -1827,6 +1837,58 @@ An ally can still find out more:
 The person learns no more than an ally. Nobody tells them privately that a hidden hold was the reason. The page says beforehand
 that a hold of their own, or one that nobody may tell them about, has this effect.
 
+### Deleting an ally's account
+
+An ally can have their own account deleted in the console, and the operator can do it with `delete-ally` for one who does not answer. Nobody else can.
+`ally_deletion.rs` carries it out after 14 days, under the same rules for the wait as for a record. **A lawyer has to look at this before
+anybody outside the owner's household uses it** (#690).
+
+An ally who goes must not weaken anybody's protection. So the account stays as long as somebody needs it:
+
+| In the way (`in_the_way`) | What has to happen first |
+| --- | --- |
+| `still_acts`: the ally can act for somebody | Another `primary` takes over and makes the ally a `viewer` |
+| `key_trusted`: a device that is not released obeys the ally's key or needs it for a release, or a change that would add it is open | The [key holders are changed](./trust-and-keys.md#changing-the-key-holders) on that device and it reports so, or it is released. A silent device counts |
+| `keys_unknown`: a device of somebody they help never reported its keys | It reports them, or is released |
+| `keeps_passcode`: the ally keeps a passcode or is to take one over | [The passcode is handed over](#held-passcodes) |
+| `last_ally`: nobody else is left for a person, or for the people of the organization | Somebody else becomes an ally |
+| `only_alerts`: nobody else who helps a person with a device has an alert channel that is switched on | Another ally switches one on |
+| `hold`: a [hold](#holds) that the ally may see is on, or ended less than 30 days ago | It ends |
+
+- **The conditions are checked at the request, at every sweep and in the transaction that deletes.** One that comes back stops the deletion. Triggers
+  check roles, keys and passcodes on their own.
+- **The ally enters their password again**, so a stolen session is not enough, and states that there is no court case. At most 5 requests a day. Wrong
+  passwords count as [failed sign-ins](#sign-in-attempts).
+- **The ally can cancel** until the end, also what the operator asked for, and the operator with `cancel-ally-deletion`.
+
+What goes: the name, the email address, the password, sessions, recovery codes, alert channels, key check-ups, changes to the sign-in, assignments and the
+text of private notes. What stays, because it is about a person's protection:
+
+- **Everything the ally did**, in the records and in the [log chain](#log-chain), which is not touched. Everybody reads "Former ally" in place of the name.
+- **The random ID, the public key and its ID.** Without them nobody could check an old signature, also not a device. The key cannot be used for a new account.
+- **The date, who asked, and whom the ally helped.**
+
+A closed account cannot sign in, recover, or get a role, a session, a channel or a passcode. It does not count as the first moderator either. If the
+last account of a server goes, a restart prints [a new token](./trust-and-keys.md#first-moderator).
+
+#### Who is told that an ally leaves
+
+| Message | To the other allies | To the ally | To the people they help |
+| --- | --- | --- | --- |
+| `ALLY_DELETION_STARTED`, `OWN_DELETION_STARTED` | At once, on every channel | At once on every channel, and by email | By email with the next sweep |
+| `ALLY_DELETION_CALLED_OFF` | With the next sweep, the same text for every reason | The same | The same |
+| `ALLY_ACCOUNT_DELETED` | At once | By email only, because the channels are gone | By email |
+
+They name nobody. The console says who it is: `GET /api/v1/mod/leaving-allies` and `GET /api/v1/user/{user_id}/leaving-allies` have the name until the account is gone,
+and the dates afterwards. Email needs a [mail account](#email-from-the-servers-account) on the server.
+
+#### Holds and an ally's account
+
+A [hidden hold](#hidden-holds) neither refuses nor stops the deletion, because the ally would learn of it. What it keeps about the ally and their
+notes about that person is copied to `kept_rows` when the account goes. Every answer to an ally has the same `note`, that something can be kept
+for longer. Only `delete-ally` refuses for a hidden hold, because the operator sees all holds. So an ally who is told by the operator that the command does not
+work, although their own page shows nothing in the way, can conclude that there is one. The command says not to pass its answer on.
+
 ### The list for backups
 
 A backup from before a deletion still has the record. So the server keeps a list of deletions in a file beside the
@@ -1837,11 +1899,15 @@ database, `vigil.db.deletions`, and with the same name in `--backup-dir`. It has
 person as released, and the holds as ended, as they were at the time of the deletion. Then the same triggers decide. So a hold that was set after the restore
 is stronger, and the record stays until somebody has looked at it.
 
+The list has [the accounts of allies](#deleting-an-allys-account) too. Such an account is deleted again only if nobody needs it in the restored
+database. Otherwise the state is `not_repeated`, and the server tries again at each start. Nothing is marked as handed over, because that
+could leave a device without the only key it obeys.
+
 - **Each line has a check value** made with the master key, because otherwise whoever can write to the folder of the backups could have any
   record deleted. A line that does not fit is not carried out. It is reported, and stays in the file. That also happens to
   old lines after the [keys were replaced](./trust-and-keys.md#lost-keys), if the database comes from before a deletion.
 - **One file is enough.** What only one of them has is added to the other.
-- **A file that cannot be read is never overwritten.** While it is the one beside the database, no record is deleted.
+- **A file that cannot be read is never overwritten.** While it is the one beside the database, no record and no account is deleted.
 - **A missing file is said**, at every start in the log and always to the [operator](#operator-accounts), until the old one is put back.
 
 | `deletion_list` for the operator | Meaning |
@@ -1850,8 +1916,8 @@ is stronger, and the record stays until somebody has looked at it.
 | `only_beside_database` | The server was started without `--backup-dir` |
 | `not_in_backup_folder` | That folder could not be read or written, or did not answer within three seconds |
 | `not_saved` | The file beside the database could not be written |
-| `incomplete` | The file was missing. If the database is from a backup, records that were deleted may be back, and the server does not know which |
-| `not_repeated` | A line could not be carried out. That record is back, or the line is not genuine |
+| `incomplete` | The file was missing. If the database is from a backup, records and accounts that were deleted may be back, and the server does not know which |
+| `not_repeated` | A line could not be carried out. That record or account is back, or the line is not genuine |
 | `damaged` | The file beside the database cannot be read |
 | `unknown` | Nobody looked yet |
 
@@ -2196,11 +2262,11 @@ exception. Its body holds the whole summary: hours by category, unusual days, li
 findings with their evidence. A moderator asks for it by setting a channel to `INFO`. The other is a
 [count of content findings](#repeated-alerts), which names their category from a fixed list. That count and the alert about a finding that
 arrived late say when it was made. The body of an alert about new rules, a new
-device, devices to check, a device marked as set up again, leaving alone or the deletion of a record also has what its `metadata` says.
+device, devices to check, a device marked as set up again, leaving alone, or the deletion of a record or an account also has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `ASKED_TO_GET_IN_TOUCH`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `MODERATOR_SIGN_IN_CHANGED`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, `RECORD_DELETION_STARTED`, `RECORD_DELETION_CALLED_OFF`, `RECORD_DELETED`, the ten that begin with [`SOLO_EXIT_`](#what-the-allies-are-told), `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `MODERATOR_SIGN_IN_CHANGED`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `HOLD_SET`, `HOLD_RENEWED`, `HOLD_ENDS_SOON`, `HOLD_ENDED`, `RECORD_DELETION_STARTED`, `RECORD_DELETION_CALLED_OFF`, `RECORD_DELETED`, the four about [the account of an ally](#who-is-told-that-an-ally-leaves), the ten that begin with [`SOLO_EXIT_`](#what-the-allies-are-told), `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console. The same goes for
 `KEY_CHECK_DUE`, which only the holder of the key gets, for `WEEKLY_REVIEW_MISSED`, which only the moderator who missed the week gets, and for the two [about backups](#when-backups-stop).
@@ -2213,7 +2279,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Missing device | `elapsed_sec`, `heartbeat_grace_sec`, `last_heartbeat_at`, `last_heartbeat_seq`. If it is [marked as set up again](#a-device-that-was-set-up-again), also `set_up_again` with `moderator_id`, `new_device_id` and `marked_at`, and its body says so |
 | Several missing devices that are marked as set up again | `devices`: for each its `device_id`, `elapsed_sec` and `set_up_again` as above. Its body names each |
 | [Hold](#holds) set, renewed or ending soon | `days_left`, null if it has no end date |
-| [Deletion of a record](#asking-for-a-deletion) | `deleted_at_the_earliest` in UTC, or `deleted_on` once it is gone |
+| [Deletion of a record](#asking-for-a-deletion) or of [an ally's account](#who-is-told-that-an-ally-leaves) | `deleted_at_the_earliest` in UTC, or `deleted_on` once it is gone |
 | Device marked as set up again | `moderator_id`, `new_device_id` |
 | [Leaving alone](#what-the-allies-are-told) | `ends_at_the_earliest` in UTC, `declared_in_30_days`, `policy_days`, `days_left`, `waited_days` or `difference`, whichever the kind has |
 | Moderator sign-in | `moderator_id`, `change`, `changed_at` |
@@ -2297,7 +2363,7 @@ Each delivery runs in a background task. The request or sweep that raised the al
 - new rules that loosen something, or may do so,
 - a request to get in touch, and a new device,
 - a [changed sign-in](#who-is-told) of a moderator,
-- everything about [leaving alone](#what-the-allies-are-told) and the [deletion of a record](#asking-for-a-deletion).
+- everything about [leaving alone](#what-the-allies-are-told) and the [deletion of a record](#asking-for-a-deletion) or of [an ally's account](#who-is-told-that-an-ally-leaves).
 
 Messages [about backups](#when-backups-stop) and [reminders of key check-ups](./trust-and-keys.md#reminders-of-a-check-up) or of [missed reviews](#reminder-of-a-missed-review) wait
 there too, but keep their text. The rules are:
@@ -2658,7 +2724,7 @@ itself. Every read of a user's usage or week of time use is logged, and for each
 `GET /api/v1/mod/audit` returns the latest 200 entries that concern the moderator who asks:
 
 - what they did themselves, and what happened to their account or alert channels
-- password changes and recoveries of [moderators who share a user with them](#who-is-told)
+- password changes, recoveries and [deletions of the account](#deleting-an-allys-account) of [moderators who share a user with them](#who-is-told)
 - everything about a user assigned to them in any role, with that user's devices, requests, policies, grants and MDM
   commands, whoever did it. The assignment counts as it is now, so a new moderator also sees earlier entries
 - entries about the server itself, which name no target. `SERVER_KEYS_REPLACED` has the IDs of devices and channels,

@@ -722,6 +722,8 @@ fn remaining_calls() -> Vec<Call> {
         "key-checks",
         "last-backup",
         "deleted-records",
+        "leaving-allies",
+        "account/deletion",
         "organization",
         "readiness",
         "alerts/channels",
@@ -745,6 +747,12 @@ fn remaining_calls() -> Vec<Call> {
             "mod/password",
             json!({ "current_password": "", "new_password": "" }),
         ),
+        call(
+            Method::POST,
+            "mod/account/deletion",
+            json!({ "current_password": "", "no_court_case": true }),
+        ),
+        call(Method::POST, "mod/account/deletion/cancel", json!({})),
         call(Method::POST, "mod/users", json!({ "display_name": "New" })),
         call(
             Method::PATCH,
@@ -947,6 +955,10 @@ async fn every_route_that_shows_a_record_records_the_view() {
         "/api/v1/mod/organization",
         // Dates only. The records are gone, and nobody knows whose they were.
         "/api/v1/mod/deleted-records",
+        // Names of allies whom the caller works with.
+        "/api/v1/mod/leaving-allies",
+        // About the caller's own account.
+        "/api/v1/mod/account/deletion",
     ];
     let reads = reading_calls().into_iter().chain(remaining_calls());
     for call in reads.filter(|c| c.method == Method::GET) {
