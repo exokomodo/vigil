@@ -296,7 +296,9 @@ async function loadDashboard(notice) {
         readiness.show(deviceLabels(data.devices), { devices: data.devices, running: data.running_pauses });
         void alertChannels.show(data.moderator_id);
         void modDeletions.showFormer();
-        void deleteAccount.show((id) => users.find((user) => user.id === id)?.display_name || id);
+        const ownEmail = data.moderator_email ?? "";
+        passwords.showAccount(ownEmail);
+        void deleteAccount.show((id) => users.find((user) => user.id === id)?.display_name || id, ownEmail);
         void modLeavingAllies.show("/api/v1/mod/leaving-allies");
         void loadLastBackup();
         void organization.show();

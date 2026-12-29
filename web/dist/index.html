@@ -100,6 +100,7 @@
             </form>
             <div id="recover-command"></div>
             <form id="recover-form" method="post" class="form-stack form-next">
+              <label>Your account, from the email address above <input id="recover-account" name="username" type="email" autocomplete="username" readonly /></label>
               <label>Signature, or recovery code <input id="recover-proof" name="recovery_proof" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required /></label>
               <label>New password, at least 15 characters <input id="recover-new" name="new_password" type="password" autocomplete="new-password" required /></label>
               <label>New password again <input id="recover-repeat" name="new_password_again" type="password" autocomplete="new-password" required /></label>
@@ -131,6 +132,7 @@
               <summary>Change your password</summary>
               <p class="muted">This signs you out everywhere else. The people you support and their other moderators can see that you changed it. Your signing key stays the same.</p>
               <form id="password-form" method="post" class="form-stack">
+                <label>Your account <input id="password-account" name="username" type="email" autocomplete="username" readonly /></label>
                 <label>Current password <input id="password-current" name="password" type="password" autocomplete="current-password" required /></label>
                 <label>New password, at least 15 characters <input id="password-new" name="new_password" type="password" autocomplete="new-password" required /></label>
                 <label>New password again <input id="password-repeat" name="new_password_again" type="password" autocomplete="new-password" required /></label>
@@ -143,6 +145,7 @@
               <p><strong>If there is a court case or an investigation about somebody you helped, or you expect one, delete nothing and ask a lawyer.</strong></p>
               <div id="account-deletion"><p class="muted">Not loaded, so it is unknown whether a deletion waits.</p></div>
               <form id="account-delete-form" method="post" class="form-stack" hidden>
+                <label>Your account <input id="account-delete-account" name="username" type="email" autocomplete="username" readonly /></label>
                 <label>There is no court case and no investigation, and I expect none <input id="account-delete-no-case" name="no_court_case" type="checkbox" required /></label>
                 <label>Current password <input id="account-delete-password" name="password" type="password" autocomplete="current-password" required /></label>
                 <button type="submit" class="btn btn-primary">Ask for the Deletion</button>

@@ -161,6 +161,21 @@ test("signing out leaves nothing of the account on the page", async (t) => {
   assert.match(p.byId("account-deletion").shown(), /unknown/);
 });
 
+test("the form names the account for password managers, never sends it, and forgets it at sign-out", async (t) => {
+  const p = page(t, [NONE, NONE, WAITING]);
+  const card = setupDeleteAccount(p);
+  const account = p.byId("account-delete-account");
+  await card.show(String, "ally@example.org");
+  assert.equal(account.value, "ally@example.org");
+  await card.show();
+  assert.equal(account.value, "ally@example.org");
+  p.byId("account-delete-no-case").checked = true;
+  await card.ask();
+  assert.deepEqual(Object.keys(p.asked.at(-1)[2]).sort(), ["current_password", "no_court_case"]);
+  card.showUnavailable();
+  assert.equal(account.value, "");
+});
+
 test("the list of allies tells none from not loaded", async (t) => {
   const p = page(t, [{ allies: [] }, new Error("offline")]);
   const list = setupLeavingAllies("user-leaving-allies", "user_leaving_allies", p.request);

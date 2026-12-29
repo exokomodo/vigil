@@ -770,7 +770,10 @@ known.
 #### Console forms
 
 Password managers can save and fill the moderator sign-in, update it when the password is changed or recovered, and save the password of a moderator who is being registered. A
-signing key that they fill in there is [taken out](#key-setup-page). The field for a signature or recovery code takes only
+signing key that they fill in there is [taken out](#key-setup-page). The forms that change a password, set a new one or ask for the
+deletion of the account show the email address of that account in a read-only field, so that a password manager can tell its entry from the
+one of the signing key. The address is not sent with them. For a signed-in moderator it is `moderator_email` on `/api/v1/mod/dashboard`, which is
+always the caller's own. The page drops it at sign-out. The field for a signature or recovery code takes only
 text of that shape. Anything else is cleared and not sent, because it could be the signing key. The user's sign-in code is marked
 as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
 takes a signing key (`/key-setup`, `/rules-setup`, `/rules-renew` and `/pause-sign` do), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy

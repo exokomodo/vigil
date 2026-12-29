@@ -24,106 +24,109 @@ fn attribute<'a>(tag: &'a str, name: &str) -> &'a str {
         .unwrap_or_default()
 }
 
+/// The ID, name, type and `autocomplete` of every input of the console, in order.
+const INPUTS: &[[&str; 4]] = &[
+    ["login-email", "username", "email", "username"],
+    ["login-password", "password", "password", "current-password"],
+    ["first-account-token", "setup_token", "text", "off"],
+    ["first-account-name", "own_name", "text", "name"],
+    ["first-account-key", "own_public_key", "text", "off"],
+    ["first-account-email", "new_username", "email", "username"],
+    [
+        "first-account-password",
+        "new_password",
+        "password",
+        "new-password",
+    ],
+    [
+        "first-account-repeated",
+        "repeated_password",
+        "password",
+        "new-password",
+    ],
+    ["recover-email", "username", "email", "username"],
+    ["recover-account", "username", "email", "username"],
+    ["recover-proof", "recovery_proof", "text", "off"],
+    ["recover-new", "new_password", "password", "new-password"],
+    [
+        "recover-repeat",
+        "new_password_again",
+        "password",
+        "new-password",
+    ],
+    ["organization-name", "organization_name", "text", "off"],
+    ["password-account", "username", "email", "username"],
+    [
+        "password-current",
+        "password",
+        "password",
+        "current-password",
+    ],
+    ["password-new", "new_password", "password", "new-password"],
+    [
+        "password-repeat",
+        "new_password_again",
+        "password",
+        "new-password",
+    ],
+    ["account-delete-account", "username", "email", "username"],
+    ["account-delete-no-case", "no_court_case", "checkbox", ""],
+    [
+        "account-delete-password",
+        "password",
+        "password",
+        "current-password",
+    ],
+    ["offline-device-id", "device_id", "text", "off"],
+    ["offline-challenge", "challenge", "text", "off"],
+    ["alerts-server", "ntfy_server", "url", "off"],
+    ["alerts-email", "alert_email", "email", "email"],
+    ["alerts-code", "email_code", "text", "one-time-code"],
+    ["key-check-signature", "key_signature", "text", "off"],
+    ["person-name", "person_name", "text", "off"],
+    ["device-name", "device_name", "text", "off"],
+    ["device-own-key", "public_key", "text", "off"],
+    ["moderator-name", "moderator_name", "text", "off"],
+    ["moderator-email", "moderator_email", "email", "off"],
+    ["moderator-key", "moderator_public_key", "text", "off"],
+    [
+        "moderator-password",
+        "moderator_password",
+        "password",
+        "new-password",
+    ],
+    ["role-moderator", "role_moderator", "text", "off"],
+    ["limits-file", "limits_rules", "file", "off"],
+    ["limit-id", "limit_id", "text", "off"],
+    ["limit-minutes", "limit_minutes", "text", "off"],
+    ["limit-opens", "limit_opens", "text", "off"],
+    ["limit-break", "limit_break", "text", "off"],
+    ["prompts-file", "prompts_rules", "file", "off"],
+    ["prompts-window", "prompts_window", "text", "off"],
+    ["prompts-delay", "prompts_delay", "text", "off"],
+    ["exit-wait-file", "exit_wait_rules", "file", "off"],
+    ["exit-wait-days", "exit_wait_days", "text", "off"],
+    ["rules-file", "rules", "file", "off"],
+    ["rules-list-file", "list", "file", "off"],
+    ["rules-known-sites-file", "known-sites", "file", "off"],
+    ["pause-file", "signed_pause_file", "file", "off"],
+    ["pause-reason", "pause_reason", "text", "off"],
+    ["release-reason", "release_reason", "text", "off"],
+    ["user-login-code", "login_code", "text", "one-time-code"],
+    ["user-portal-id", "user_id", "text", "off"],
+    ["user-ask-site", "site", "text", "off"],
+    ["user-goal-minutes", "goal_minutes", "number", "off"],
+    ["user-hold-code", "hold_code", "text", "off"],
+    ["user-delete-word", "confirm_word", "text", "off"],
+];
+
 #[test]
 fn every_input_says_what_it_holds() {
     let inputs: Vec<[&str; 4]> = opening_tags("input")
         .into_iter()
         .map(|tag| ["id", "name", "type", "autocomplete"].map(|name| attribute(tag, name)))
         .collect();
-    assert_eq!(
-        inputs,
-        [
-            ["login-email", "username", "email", "username"],
-            ["login-password", "password", "password", "current-password"],
-            ["first-account-token", "setup_token", "text", "off"],
-            ["first-account-name", "own_name", "text", "name"],
-            ["first-account-key", "own_public_key", "text", "off"],
-            ["first-account-email", "new_username", "email", "username"],
-            [
-                "first-account-password",
-                "new_password",
-                "password",
-                "new-password"
-            ],
-            [
-                "first-account-repeated",
-                "repeated_password",
-                "password",
-                "new-password"
-            ],
-            ["recover-email", "username", "email", "username"],
-            ["recover-proof", "recovery_proof", "text", "off"],
-            ["recover-new", "new_password", "password", "new-password"],
-            [
-                "recover-repeat",
-                "new_password_again",
-                "password",
-                "new-password"
-            ],
-            ["organization-name", "organization_name", "text", "off"],
-            [
-                "password-current",
-                "password",
-                "password",
-                "current-password"
-            ],
-            ["password-new", "new_password", "password", "new-password"],
-            [
-                "password-repeat",
-                "new_password_again",
-                "password",
-                "new-password"
-            ],
-            ["account-delete-no-case", "no_court_case", "checkbox", ""],
-            [
-                "account-delete-password",
-                "password",
-                "password",
-                "current-password"
-            ],
-            ["offline-device-id", "device_id", "text", "off"],
-            ["offline-challenge", "challenge", "text", "off"],
-            ["alerts-server", "ntfy_server", "url", "off"],
-            ["alerts-email", "alert_email", "email", "email"],
-            ["alerts-code", "email_code", "text", "one-time-code"],
-            ["key-check-signature", "key_signature", "text", "off"],
-            ["person-name", "person_name", "text", "off"],
-            ["device-name", "device_name", "text", "off"],
-            ["device-own-key", "public_key", "text", "off"],
-            ["moderator-name", "moderator_name", "text", "off"],
-            ["moderator-email", "moderator_email", "email", "off"],
-            ["moderator-key", "moderator_public_key", "text", "off"],
-            [
-                "moderator-password",
-                "moderator_password",
-                "password",
-                "new-password"
-            ],
-            ["role-moderator", "role_moderator", "text", "off"],
-            ["limits-file", "limits_rules", "file", "off"],
-            ["limit-id", "limit_id", "text", "off"],
-            ["limit-minutes", "limit_minutes", "text", "off"],
-            ["limit-opens", "limit_opens", "text", "off"],
-            ["limit-break", "limit_break", "text", "off"],
-            ["prompts-file", "prompts_rules", "file", "off"],
-            ["prompts-window", "prompts_window", "text", "off"],
-            ["prompts-delay", "prompts_delay", "text", "off"],
-            ["exit-wait-file", "exit_wait_rules", "file", "off"],
-            ["exit-wait-days", "exit_wait_days", "text", "off"],
-            ["rules-file", "rules", "file", "off"],
-            ["rules-list-file", "list", "file", "off"],
-            ["rules-known-sites-file", "known-sites", "file", "off"],
-            ["pause-file", "signed_pause_file", "file", "off"],
-            ["pause-reason", "pause_reason", "text", "off"],
-            ["release-reason", "release_reason", "text", "off"],
-            ["user-login-code", "login_code", "text", "one-time-code"],
-            ["user-portal-id", "user_id", "text", "off"],
-            ["user-ask-site", "site", "text", "off"],
-            ["user-goal-minutes", "goal_minutes", "number", "off"],
-            ["user-hold-code", "hold_code", "text", "off"],
-            ["user-delete-word", "confirm_word", "text", "off"],
-        ]
-    );
+    assert_eq!(inputs, INPUTS);
 }
 
 #[test]
@@ -163,6 +166,43 @@ fn only_a_password_or_a_key_is_marked_as_one() {
             assert_eq!(attribute(tag, "type"), "text", "<input {tag}>");
         }
     }
+}
+
+/// Without it, a password manager can change the entry of the signing key, which is saved for the same site.
+#[test]
+fn every_form_with_a_password_of_an_account_names_that_account() {
+    let mut read_only = Vec::new();
+    let mut accounts = 0;
+    for form in CONSOLE_PAGE.split("<form ").skip(1) {
+        let form = form.split_once("</form>").expect("end of the form").0;
+        let inputs = opening_tags_in(form, "input");
+        let with = |value: &str| {
+            let found = inputs
+                .iter()
+                .find(|tag| attribute(tag, "autocomplete") == value);
+            found.copied()
+        };
+        // The password of a moderator who is being registered is not the one of the signed-in account.
+        if form.starts_with("id=\"moderator-form\"")
+            || (with("current-password").is_none() && with("new-password").is_none())
+        {
+            continue;
+        }
+        accounts += 1;
+        let username = with("username").expect("a username field");
+        if username.contains(" readonly") {
+            read_only.push(attribute(username, "id"));
+        }
+    }
+    assert_eq!(accounts, 5);
+    assert_eq!(
+        read_only,
+        [
+            "recover-account",
+            "password-account",
+            "account-delete-account"
+        ]
+    );
 }
 
 #[test]

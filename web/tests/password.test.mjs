@@ -61,3 +61,67 @@ test("every change has words, and an unknown one stands out", () => {
   }
   assert.equal(describeSignInChange("recovered_with_code").badge, "badge-bad");
 });
+
+/** The forms with stand-in inputs, and a server that takes everything. */
+function page(t) {
+  const inputs = {
+    "password-form": ["password-account", "password-current", "password-new", "password-repeat"],
+    "recover-start-form": ["recover-email"],
+    "recover-form": ["recover-account", "recover-proof", "recover-new", "recover-repeat"],
+  };
+  const elements = new Map();
+  const byId = (id) => {
+    if (!elements.has(id)) {
+      const listeners = {};
+      elements.set(id, {
+        value: "",
+        hidden: false,
+        open: false,
+        replaceChildren() {},
+        addEventListener: (type, listener) => (listeners[type] = listener),
+        type(text) {
+          this.value = text;
+          listeners.input();
+        },
+        reset: () => inputs[id].forEach((input) => (byId(input).value = "")),
+      });
+    }
+    return elements.get(id);
+  };
+  globalThis.document = { getElementById: byId };
+  t.after(() => delete globalThis.document);
+  const sent = [];
+  const request = async (path, init) => {
+    sent.push([path, JSON.parse(init.body)]);
+    return { sessions_ended: 0 };
+  };
+  const forms = dist.setupPasswords({ request, publicRequest: request, setStatus() {}, reload: async () => {} });
+  return { byId, sent, forms };
+}
+
+test("the form for a change names the account, never sends it, and forgets it at sign-out", async (t) => {
+  const { byId, sent, forms } = page(t);
+  const account = byId("password-account");
+  forms.showFor(true);
+  assert.equal(account.value, "");
+  forms.showAccount("ally@example.org");
+  assert.equal(account.value, "ally@example.org");
+  byId("password-new").value = byId("password-repeat").value = random(16);
+  await forms.change();
+  assert.deepEqual(Object.keys(sent[0][1]).sort(), ["current_password", "new_password"]);
+  assert.equal(byId("password-new").value, "");
+  assert.equal(account.value, "ally@example.org");
+  forms.showFor(false);
+  assert.equal(account.value, "");
+});
+
+test("the form for a forgotten password names the account that was typed above it", async (t) => {
+  const { byId, sent, forms } = page(t);
+  byId("recover-email").type(" ally@example.org ");
+  assert.equal(byId("recover-account").value, "ally@example.org");
+  byId("recover-proof").value = `mrc_${random(32)}`;
+  byId("recover-new").value = byId("recover-repeat").value = random(16);
+  await forms.recover();
+  assert.deepEqual(Object.keys(sent[0][1]).sort(), ["code", "email", "new_password"]);
+  assert.equal(byId("recover-account").value, "");
+});

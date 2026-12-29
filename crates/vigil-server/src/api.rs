@@ -1204,6 +1204,8 @@ fn ensure_known_sites_uploaded(
 #[derive(Debug, Serialize)]
 struct DashboardResp {
     moderator_id: String,
+    /// The caller's own address. The console puts it into the forms about their password, for password managers.
+    moderator_email: String,
     users: Vec<AssignedUserRecord>,
     devices: Vec<DeviceRecord>,
     pending_requests: Vec<AccessRequestRecord>,
@@ -1294,6 +1296,7 @@ async fn mod_dashboard(
     record_view(&state, &moderator.id, None, RecordKind::Overview)?;
     Ok(Json(DashboardResp {
         moderator_id: moderator.id,
+        moderator_email: moderator.email,
         users,
         devices,
         pending_requests,

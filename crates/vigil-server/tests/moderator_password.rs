@@ -590,6 +590,11 @@ async fn the_user_and_the_other_moderators_are_told_and_nobody_else() {
     for (id, seen) in [(ALLY, true), (VIEWER, true), (OUTSIDER, false)] {
         let session = h.session(id);
         let (_, dashboard) = h.get("mod/dashboard", &session).await;
+        let own = dashboard["moderator_email"] == email(id);
+        assert!(
+            own,
+            "the console needs the address of the signed-in account"
+        );
         let shown = kinds(&dashboard["sign_in_changes"]);
         assert_eq!(shown, if seen { &expected[..] } else { &[] }, "{id}");
         let (_, audit) = h.get("mod/audit", &session).await;
