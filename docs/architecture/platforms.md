@@ -565,7 +565,7 @@ hears that it did.
   process at once, and decides and orders by what it read then.
 - **The window is asked first**, as if the user had closed it, so that the program can ask about unsaved work. That is a
   kindness and no condition: the 10 seconds run whether the question arrives or not. Then the daemon decides again. An app
-  that may run by now, for example because a grant arrived, stays. If the program has ended by itself, no order follows.
+  that may run by now, for example because a grant arrived, stays. If the local time is unknown by then, blocked hours and a curfew count as in force. If the program has ended by itself, no order follows.
 - **How it is asked.** On X11 the daemon sends `WM_DELETE_WINDOW` to the window, if the window knows it and still belongs to the
   process. In a Wayland session the answer to the next report of `report-foreground` is that the window in it shall close, and
   that program passes it on to Hyprland, sway, KWin or GNOME Shell. A session hears that once for each time. A second question

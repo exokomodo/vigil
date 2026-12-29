@@ -640,6 +640,9 @@ fn decision_reason_label(reason: &DecisionReason) -> String {
         DecisionReason::ExplicitAllow => "explicit_allow".to_owned(),
         DecisionReason::CategoryDeny { category } => format!("category_deny:{category}"),
         DecisionReason::ScheduleCurfew { schedule_id } => format!("schedule_curfew:{schedule_id}"),
+        DecisionReason::CurfewTimeUnknown { schedule_id } => {
+            format!("curfew_time_unknown:{schedule_id}")
+        }
         DecisionReason::LimitReached { limit_id, kind } => {
             format!("limit_reached:{}:{limit_id}", kind.as_str())
         }

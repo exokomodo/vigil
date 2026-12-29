@@ -2032,7 +2032,11 @@ impl DaemonAgent {
             let rule = match (grant_id, reason) {
                 (Some(grant_id), _) => format!("{grant_id}:grant"),
                 (None, DecisionReason::LimitReached { limit_id, .. }) => limit_id,
-                (None, DecisionReason::ScheduleCurfew { schedule_id }) => {
+                (
+                    None,
+                    DecisionReason::ScheduleCurfew { schedule_id }
+                    | DecisionReason::CurfewTimeUnknown { schedule_id },
+                ) => {
                     format!("{schedule_id}:curfew")
                 }
                 _ => return None,
@@ -2366,7 +2370,7 @@ impl DaemonAgent {
     /// grants, and start its session if it may. A `soft` limit that is reached allows, with
     /// [`DecisionReason::LimitReached`] so that the caller can warn; the limit and the override are
     /// reported with the next heartbeat. `utc_offset_min` is how far local time is ahead of UTC, or
-    /// `None` if unknown, which leaves any limit on the app reached.
+    /// `None` if unknown, which leaves any limit on the app reached and any curfew in force.
     pub fn open_app(
         &mut self,
         app: &AppId,

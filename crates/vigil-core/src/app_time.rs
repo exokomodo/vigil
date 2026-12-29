@@ -20,8 +20,6 @@ const SECS_PER_DAY: u64 = 86_400;
 pub enum AppTimeLeft {
     /// Nothing denies the app within [`APP_TIME_LOOKAHEAD_SECS`].
     NoEnd,
-    /// A curfew covers the app, and the local time is unknown, so nobody can say when it begins.
-    Unknown,
     /// The app is denied from this moment on.
     Until {
         /// Unix timestamp (seconds), in trusted time. It is the current time if the app is denied already.
@@ -102,11 +100,7 @@ impl PolicyEvaluator {
                 continue;
             }
             let Some((ends_at, reason)) = forecast.next_denial(at) else {
-                return if forecast.a_curfew_is_unknown() {
-                    AppTimeLeft::Unknown
-                } else {
-                    AppTimeLeft::NoEnd
-                };
+                return AppTimeLeft::NoEnd;
             };
             if ends_at > horizon {
                 return AppTimeLeft::NoEnd;
@@ -170,6 +164,11 @@ impl<U: Fn(&AppLimit) -> Option<LimitUsage>> Forecast<'_, U> {
                 )
             })
             .filter_map(|curfew| {
+                if self.utc_offset_min.is_none() {
+                    let schedule_id = curfew.id.clone();
+                    let reason = DecisionReason::CurfewTimeUnknown { schedule_id };
+                    return curfew.blocks_at_some_time().then_some((at, reason));
+                }
                 let (start, end) = (&curfew.block_start_local, &curfew.block_end_local);
                 let begins = self.next_window(&curfew.days, start, end, at)?;
                 let schedule_id = curfew.id.clone();
@@ -259,18 +258,6 @@ impl<U: Fn(&AppLimit) -> Option<LimitUsage>> Forecast<'_, U> {
             .map(|midnight| midnight.saturating_add(begins_after))
             .find(|begins| {
                 *begins > at && days.contains(&LocalTimeContext::from_unix(*begins, offset).weekday)
-            })
-    }
-
-    fn a_curfew_is_unknown(&self) -> bool {
-        self.utc_offset_min.is_none()
-            && self.evaluator.policy().apps.schedules.iter().any(|curfew| {
-                targets_app(
-                    &curfew.apps,
-                    self.app_id,
-                    self.categories,
-                    self.evaluator.app_names(),
-                )
             })
     }
 }
@@ -552,16 +539,25 @@ mod tests {
 
         let night = curfew(&EVERY_DAY, "13:00", "14:00");
         let night_only = PolicyEvaluator::new(rules(Vec::new(), vec![night.clone()]));
-        assert_eq!(
-            left_with(&night_only, None, &uses, Some(used(0))),
-            AppTimeLeft::Unknown
-        );
+        let night_unknown = |grant_id: Option<&str>, ends_at| AppTimeLeft::Until {
+            ends_at,
+            reason: DecisionReason::CurfewTimeUnknown {
+                schedule_id: "night".to_owned(),
+            },
+            grant_id: grant_id.map(str::to_owned),
+        };
+        let without_time =
+            |evaluator: &PolicyEvaluator| left_with(evaluator, None, &uses, Some(used(0)));
+        assert_eq!(without_time(&night_only), night_unknown(None, NOON));
         let both = PolicyEvaluator::new(rules(vec![budget(60)], vec![night]));
+        assert_eq!(without_time(&both), night_unknown(None, NOON));
+        let granted = both.with_grants(vec![allow_game("g", 0, NOON + 9_000)]);
         assert_eq!(
-            left_with(&both, None, &uses, Some(used(0))),
-            by_limit(NOON + 60 * MIN, "budget", LimitKind::DailyBudget),
-            "at the latest"
+            without_time(&granted),
+            night_unknown(Some("g"), NOON + 9_001)
         );
+        let never = PolicyEvaluator::new(rules(Vec::new(), vec![curfew(&[], "13:00", "14:00")]));
+        assert_eq!(without_time(&never), AppTimeLeft::NoEnd);
     }
 
     #[test]
