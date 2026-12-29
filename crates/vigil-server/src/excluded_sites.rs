@@ -1,8 +1,9 @@
-//! The sites that a user's rules leave out of content analysis, for the user and for their moderators, and a check of
-//! sites that a moderator wants to add.
+//! Whether a user's rules ask for reports of what content analysis finds, and the sites that they leave out of it, for the
+//! user and for their moderators, and a check of sites that a moderator wants to add.
 //!
-//! The list is in the signed policy, so nothing here changes it. No client analyses pages yet. The browser
-//! extension uses the list for searches that are typed and not sent.
+//! Both are in the signed policy, so nothing here changes them. No client reads the text or the pictures of pages yet. The
+//! browser extension reports blocked searches and pages that label themselves as adult, but nothing from these sites. It
+//! also uses the list for searches that are typed and not sent.
 
 use std::sync::Arc;
 
@@ -39,7 +40,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
 }
 
-/// The latest policy of some devices, and the sites that it leaves out.
+/// The latest policy of some devices, whether it asks for findings, and the sites that it leaves out.
 #[derive(Debug, Serialize)]
 struct ExcludedSites {
     /// The devices. Empty if the user has none yet.
@@ -48,6 +49,8 @@ struct ExcludedSites {
     not_in_use_device_ids: Vec<String>,
     /// Version of the policy. `None` if there is none.
     version: Option<u64>,
+    /// Whether the policy asks devices to report findings. `None` if it cannot be read. Without a policy, it does not.
+    reports_findings: Option<bool>,
     /// `None` if the policy cannot be read. Without a policy, it is empty.
     sites: Option<Vec<String>>,
 }
@@ -111,18 +114,20 @@ fn excluded_sites(state: &AppState, user_id: &str) -> Result<Vec<ExcludedSites>,
 }
 
 fn sites_of(policy: Option<&PolicyRecord>) -> ExcludedSites {
-    let sites = policy.map_or_else(
-        || Some(Vec::new()),
+    let analysis = policy.map_or_else(
+        || Some((false, Vec::new())),
         |record| {
             let written = serde_json::from_str(&record.payload_jcs).ok()?;
             let (policy, _) = read(&written).ok()?;
-            Some(policy.local_ai.excluded_sites)
+            Some((policy.local_ai.enabled, policy.local_ai.excluded_sites))
         },
     );
+    let (reports_findings, sites) = analysis.unzip();
     ExcludedSites {
         device_ids: Vec::new(),
         not_in_use_device_ids: Vec::new(),
         version: policy.map(|record| record.version),
+        reports_findings,
         sites,
     }
 }

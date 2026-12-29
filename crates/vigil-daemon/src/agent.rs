@@ -5,6 +5,7 @@
 mod ask_ally;
 mod connections;
 mod find_server;
+mod findings;
 mod list_delivery;
 mod release;
 
@@ -26,10 +27,10 @@ use vigil_core::usage_collect::{categorize_app, identify_app};
 use vigil_core::{
     Anchored, AnswerRecord, AnswerTaken, AppCategory, AppId, AppLimit, AppNames, AppTimeLeft,
     AppsConfig, BrowserProblem, CategoryReport, Challenge, ClockHealth, CloseOrder, CloserAnswer,
-    ContentAnalysisState, CryptoError, DENIED_APPS_RULE, Decision, DecisionReason, DeviceClock,
-    DeviceKeypair, EnrollmentAnswer, EnrollmentError, EnrollmentRequest, GrantRefusal, GrantScope,
-    GrantUse, GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse, JournalRecord,
-    LimitKind, LimitProblemReason, ModeratorPublicKey, OfflineAction, OfflineError, OfflineSecret,
+    CryptoError, DENIED_APPS_RULE, Decision, DecisionReason, DeviceClock, DeviceKeypair,
+    EnrollmentAnswer, EnrollmentError, EnrollmentRequest, GrantRefusal, GrantScope, GrantUse,
+    GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse, JournalRecord, LimitKind,
+    LimitProblemReason, ModeratorPublicKey, OfflineAction, OfflineError, OfflineSecret,
     OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget, PolicyVersionGuard,
     ReleaseKeyHolders, ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters,
     TelemetryEvent, TelemetrySeverity, UnlockGrant, UsageAggregator, UsageReport, UseReports,
@@ -43,6 +44,7 @@ use crate::ally_requests::AllyRequests;
 use crate::app_closing::{AppClosing, CloseJob, Denied, Look, Outcome, Verdict, is_about_opening};
 use crate::app_limits::{AppLimitTracker, Moment, stays_open, unnamed_browser};
 use crate::app_sessions;
+use crate::browser_findings::{AnalysisWatch, RecentFindings};
 use crate::browser_link::{BrowserGrant, BrowserState};
 use crate::browsers::{
     BrowserSurvey, add_missing_extensions, browser_report, hold_back_versions,
@@ -402,6 +404,10 @@ pub struct DaemonAgent {
     usage_sampled_at: u64,
     /// Whether [`Self::note_start`] was called.
     start_noted: bool,
+    /// When each kind of finding of the browsers was last kept.
+    recent_findings: RecentFindings,
+    /// Whether the browsers report what they recognise.
+    analysis_watch: AnalysisWatch,
     /// What the people here asked of their ally, and whether the server reads that.
     ally_requests: AllyRequests,
     /// The version of the usage report that the server reads, by its last answer, or 0 if it reads none.
@@ -451,6 +457,12 @@ pub struct DaemonAgent {
     /// What happened that the server has not acknowledged, signed and chained. `None` without a state
     /// directory, or if the journal there could not be opened.
     journal: Option<Journal>,
+}
+
+/// The host in `url`, if it has one.
+fn host_of(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    url.host_str().map(str::to_owned)
 }
 
 impl DaemonAgent {
@@ -793,10 +805,8 @@ impl DaemonAgent {
             ClockHealth::Verified { trusted_now },
             upstream_resolver,
         );
-        if let Ok(url) = reqwest::Url::parse(&opts.server_url)
-            && let Some(host) = url.host_str()
-        {
-            dns_proxy = dns_proxy.with_server_host(host);
+        if let Some(host) = host_of(&opts.server_url) {
+            dns_proxy = dns_proxy.with_server_host(&host);
         }
         let connections = Connections::new(
             &*firewall_backend,
@@ -859,6 +869,8 @@ impl DaemonAgent {
             unread_before_start: None,
             usage_sampled_at: monotonic_now_secs,
             start_noted: false,
+            recent_findings: RecentFindings::default(),
+            analysis_watch: AnalysisWatch::default(),
             ally_requests: AllyRequests::default(),
             server_usage_version: 0,
             use_reports: UseReports::default(),
@@ -2925,19 +2937,20 @@ impl DaemonAgent {
     /// Probe what this device enforces at this moment.
     ///
     /// Whatever cannot be measured is false, and the server treats the device as degraded. Only
-    /// `device_owner_or_mdm_active` is left out then, which says "unknown". It does not count for that, and the ally is
-    /// told which of the two it is.
+    /// `device_owner_or_mdm_active` and `local_ai_state` are left out then, which says "unknown". They do not count for
+    /// that, and the ally is told which of the two it is.
     async fn measure_health(&mut self) -> HealthFlags {
         let now = Instant::now();
         let fresh = self.rights_check.filter(|(_, until)| now < *until);
         let rights_check = fresh.map(|(lack_root, _)| lack_root);
+        let analysis = self.analysis_watch.state(self.wants_findings());
         HealthFlags {
             dns_proxy_active: Some(self.dns_proxy.answers_queries().await),
             network_filter_active: Some(self.firewall_enforced()),
             device_owner_or_mdm_active: both_looks(people_lack_root(&self.etc), rights_check),
             // After a restart, the time is only what the wall clock says until the server confirms it.
             clock_verified: Some(self.clock.is_verified()),
-            local_ai_state: Some(ContentAnalysisState::Disabled.into()),
+            local_ai_state: analysis.map(Into::into),
         }
     }
 

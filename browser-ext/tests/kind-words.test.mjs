@@ -51,7 +51,7 @@ test("the words blame nobody and do not name the search", () => {
       /\b(?:violat|attempt|caught|again|still a|block|porn|gambl|bet\b|time|first|second time|third)/i,
     );
     assert.match([title, ...text].join(" "), /stays closed/);
-    assert.match(text.join(" "), /Vigil has not told anybody about this search\./);
+    assert.doesNotMatch(text.join(" "), /\b(?:told|tell|report|ally)\b/i, "blocked.ts asks whether anybody hears of it");
   }
 });
 

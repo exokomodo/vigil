@@ -4,7 +4,7 @@
 // starts for this extension. A grant or a policy counts only with the signature of the ally, and a time only with that
 // of the server. How long ago the server signed it is not signed.
 import { readAllyAnswer } from "./ask-ally.js";
-import { isTextList, SignedClock, verifyGrant, verifyPolicy, verifyServerTime, } from "./grants.js";
+import { isHostName, isTextList, SignedClock, verifyGrant, verifyPolicy, verifyServerTime, } from "./grants.js";
 import { isInterrupts } from "./interrupts.js";
 /** The name in the file that tells the browser about `vigil-browser-helper`. */
 const NATIVE_HOST = "org.exokomodo.vigil";
@@ -78,10 +78,14 @@ function readRules(stored, keys) {
     if (![null, true, false].includes(hide_unknown_site_images) || !isTextList(approved_sites)) {
         throw new TypeError("these are not the rules of an ally");
     }
+    const report_findings = rules.report_findings ?? null;
+    if (![null, true, false].includes(report_findings)) {
+        throw new TypeError("these are not the rules of an ally");
+    }
     const isForKeys = rules.ally === keys.ally && rules.device === keys.device && isForUser(rules, keys);
     if (!isForKeys)
         return null;
-    const later = { excluded_sites, interrupts, hide_unknown_site_images, approved_sites };
+    const later = { excluded_sites, report_findings, interrupts, hide_unknown_site_images, approved_sites };
     return { ...rules, block_unlisted_sites, ...later };
 }
 export class DaemonLink {
@@ -117,6 +121,12 @@ export class DaemonLink {
     #settleAlly = null;
     /** Whether the daemon was told that this browser hides pictures on unknown sites. */
     #saidHides = false;
+    /** An older daemon ends the connection over a finding. */
+    #readsFindings = false;
+    /** Whether the settings of this browser recognise everything that is reported, and nothing was lost. */
+    #canReport = false;
+    /** Whether the daemon was told that this browser reports findings. */
+    #saidReports = false;
     /** `null` unless an administrator set the keys that grants are checked with. */
     static forPolicy(policy, host) {
         if (!policy?.ally_public_key || !policy.server_public_key || !policy.device_id) {
@@ -308,6 +318,45 @@ export class DaemonLink {
             console.error("vigil: hiding of pictures not reported", error);
         }
     }
+    /** Whether the ally hears of findings: the rules ask for them, and no daemon says that it is too old to take them. */
+    async tellsAlly() {
+        await this.#answered;
+        return asksForFindings(await this.#rules) && (this.#port === null || this.#readsFindings);
+    }
+    /** `can` says whether this browser recognises everything that is reported, and lost nothing. */
+    setCanReport(can) {
+        this.#canReport = can;
+        void this.#tellReports();
+    }
+    /** Tells the daemon whether this browser reports findings, when that changes. */
+    async #tellReports() {
+        const reports = asksForFindings(await this.#rules) && this.#canReport;
+        if (!this.#readsFindings || reports === this.#saidReports)
+            return;
+        try {
+            this.#port?.postMessage({ reports_findings: reports });
+            this.#saidReports = reports;
+        }
+        catch {
+            // The daemon goes on with what it was told last, and the connection is about to end.
+            console.error("vigil: reporting of findings not announced");
+        }
+    }
+    /** Hands `finding` to the daemon, which keeps it until the server has it. Returns whether it was handed over. */
+    report({ category, surface, action, at }) {
+        if (!this.#readsFindings || !this.#port)
+            return false;
+        const age_secs = Math.max(0, Math.floor((Date.now() - at) / 1000));
+        try {
+            // The list of terms and the label are certain. What people look for with them is not judged.
+            this.#port.postMessage({ finding: { category, confidence_percent: 100, surface, action, age_secs } });
+            return true;
+        }
+        catch {
+            console.error("vigil: finding not handed over");
+            return false;
+        }
+    }
     /**
      * The newest rules that the ally signed, or `null` if none have arrived yet. With `wait`, it gives the daemon time to
      * send the first ones.
@@ -400,6 +449,8 @@ export class DaemonLink {
         this.#readsFront = false;
         this.#answers = new Set();
         this.#saidHides = false;
+        this.#readsFindings = false;
+        this.#saidReports = false;
         this.#asksAlly = false;
         this.#settleAlly?.(undefined);
         for (const question of ["page", "pictures"]) {
@@ -408,7 +459,8 @@ export class DaemonLink {
         }
     }
     async #take(port, message) {
-        const { time, grants, policy, uses, reads_front, answers_hosts, answers_pictures, asks_ally } = (message ?? {});
+        const sent = (message ?? {});
+        const { time, grants, policy, uses, reads_front, answers_hosts, answers_pictures, asks_ally } = sent;
         const { ally, server, device } = this.#keys;
         const signedTime = await verifyServerTime(time, server, device);
         const clock = await this.#clock;
@@ -435,6 +487,10 @@ export class DaemonLink {
         this.#answers = new Set(answers.filter(([, does]) => does === true).map(([question]) => question));
         this.#asksAlly = asks_ally === true;
         this.#reportHides((isAccepted ? rules : knownRules)?.hide_unknown_site_images === true);
+        this.#readsFindings = sent.reads_findings === true;
+        void this.#tellReports();
+        if (this.#readsFindings)
+            this.#host.handleFindings();
         if (reads_front === true && !this.#readsFront) {
             this.#readsFront = true;
             this.tellFront(this.#front);
@@ -462,8 +518,15 @@ function isNewer(rules, known) {
     if (!known)
         return true;
     const isFuller = rules.policy_version === known.policy_version &&
-        [known.excluded_sites, known.interrupts, known.hide_unknown_site_images].includes(null);
+        [known.excluded_sites, known.report_findings, known.interrupts, known.hide_unknown_site_images].includes(null);
     return rules.user_id === known.user_id && (isFuller || rules.policy_version > known.policy_version);
+}
+/**
+ * Whether these rules ask for findings, and say of which sites there are none. A name in that list that is not one of a
+ * website could be meant for any site.
+ */
+export function asksForFindings(rules) {
+    return rules?.report_findings === true && rules.excluded_sites?.every(isHostName) === true;
 }
 /** The kinds that open pages. */
 function opensPages({ scope }) {

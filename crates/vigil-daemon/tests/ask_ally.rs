@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use vigil_core::{ALLY_REQUEST_NOTE, GrantUses};
 use vigil_daemon::ally_requests::{AllyCall, GAP_SECS, ally_calls};
+use vigil_daemon::browser_findings::browser_findings;
 use vigil_daemon::extension_watch::BrowserLinks;
 use vigil_daemon::{DaemonAgent, browser_link};
 use vigil_server::db::CheckInRecord;
@@ -41,6 +42,7 @@ impl Desk {
             agent.dns_proxy(),
             BrowserLinks::default(),
             sender,
+            browser_findings().0,
         ));
         let extension = UnixStream::connect(&path).await.expect("connect");
         Self {

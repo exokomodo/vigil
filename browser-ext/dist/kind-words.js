@@ -1,14 +1,14 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
 // What `blocked.html` says when somebody searched for something that people get help for. It should read like a friend
-// who steps in: no blame, no counting, and never the words of the search.
+// who steps in: no blame, no counting, and never the words of the search. Whether anybody hears about it is in findings.ts.
 import { helpFor } from "./help.js";
 import { promptIn } from "./interrupts.js";
 const WORDS = {
     pause: {
         title: "Let's take a second.",
         text: [
-            "This search stays closed in this browser. Nothing bad has happened, and Vigil has not told anybody about this search.",
+            "This search stays closed in this browser. Nothing bad has happened.",
             "What would help right now?",
         ],
     },
@@ -16,20 +16,20 @@ const WORDS = {
         title: "A rough moment?",
         text: [
             "Get up, drink some water, look out of a window. This page waits here with you.",
-            "This search stays closed after the wait too, and Vigil has not told anybody about this search.",
+            "This search stays closed after the wait too.",
         ],
     },
     ally_prompt: {
         title: "You don't have to do this alone.",
         text: [
             "Would you like to write to somebody you trust? A few words are enough.",
-            "This search stays closed, and Vigil has not told anybody about this search.",
+            "This search stays closed.",
         ],
     },
     block: {
         title: "This stays closed.",
         text: [
-            "That is what you wanted Vigil for, and you can leave this page now. Vigil has not told anybody about this search.",
+            "That is what you wanted Vigil for, and you can leave this page now.",
             "If it is hard right now, you don't have to be alone with it.",
         ],
     },

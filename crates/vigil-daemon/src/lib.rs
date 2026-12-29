@@ -39,6 +39,7 @@ pub mod ally_requests;
 pub mod app_closing;
 pub mod app_limits;
 pub mod app_sessions;
+pub mod browser_findings;
 pub mod browser_link;
 pub mod browsers;
 pub mod category_list;

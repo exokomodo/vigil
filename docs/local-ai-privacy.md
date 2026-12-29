@@ -48,11 +48,11 @@ Before any screen frame is captured or passed to a `VisionClassifier`, `Sensitiv
 4. **Healthcare & Medical Apps (hardcoded baseline):** MyChart, Apple Health, telehealth/pharmacy apps, and any app categorized as `healthcare`, `medical`, or `health`.
 5. **OS Lock Screens & Authentication Prompts (hardcoded baseline):** `loginwindow`, `LocalAuthentication`, `keyguard`, `swaylock`, `hyprlock`, `gnome-screensaver`, `winlogon`, `logonui`, `credentialui`.
 6. **Policy-Extensible Exclusions (`local_ai.extra_excluded_apps`):** Merged **additively** on top of the hardcoded baseline. No Moderator policy can disable or remove baseline exclusions.
-7. **Sites that an ally adds (`local_ai.excluded_sites`):** The signed policy can hold them, and [their format and bounds](./architecture/protocol.md#sites-that-content-analysis-leaves-out) are fixed. No client analyses pages yet. The browser extension uses them only to [leave out search engines while somebody types](./architecture/platforms.md#browser-extension).
+7. **Sites that an ally adds (`local_ai.excluded_sites`):** The signed policy can hold them, and [their format and bounds](./architecture/protocol.md#sites-that-content-analysis-leaves-out) are fixed. No client reads the text or the pictures of pages yet. The browser extension uses them to [leave out search engines while somebody types](./architecture/platforms.md#browser-extension), and [reports nothing from them](./architecture/platforms.md#findings-of-the-browser-extension).
 
 ### 2.1 Web pages that are never looked at
 
-One rule says whether a page may be analysed at all, before anything of it is read. **No client analyses pages yet.** The browser extension asks the rule only about the address of a search engine, before it judges [what somebody types there](./architecture/platforms.md#browser-extension). It is `check_may_analyse` in `crates/vigil-core/src/page_exclusions.rs` and `judgePage` in `browser-ext/src/page-exclusions.ts`, and both are tested with the same examples. When the rule cannot decide, the answer is no.
+One rule says whether a page may be analysed at all, before anything of it is read. **No client reads the text or the pictures of pages yet.** The browser extension asks the rule about addresses only: of a search engine, before it judges [what somebody types there](./architecture/platforms.md#browser-extension), and of a page, before it [reports a blocked search or an adult label](./architecture/platforms.md#findings-of-the-browser-extension). It is `check_may_analyse` in `crates/vigil-core/src/page_exclusions.rs` and `judgePage` in `browser-ext/src/page-exclusions.ts`, and both are tested with the same examples. When the rule cannot decide, the answer is no.
 
 | Left out | How it is recognised |
 | --- | --- |
@@ -76,7 +76,7 @@ One rule says whether a page may be analysed at all, before anything of it is re
 
 ### 3.1 `ResourceBudgetGuard`
 
-To keep mobile battery overhead below 3%/day and prevent silent failures. The reported state goes into [`local_ai_state`](./architecture/protocol.md#health-flags) once a client runs the pipeline; none does yet.
+To keep mobile battery overhead below 3%/day and prevent silent failures. The reported state goes into [`local_ai_state`](./architecture/protocol.md#health-flags) once a client runs the pipeline; none does yet. Until then the Linux daemon uses that field for [what the browser extension recognises](./architecture/platforms.md#findings-of-the-browser-extension).
 
 - **`local_ai.enabled == false`:** Reported as `disabled` (off by default).
 - **`battery_percent < 15`:** Pauses inference. Reported as `paused_battery`.

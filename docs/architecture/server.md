@@ -913,9 +913,11 @@ the action items, with a link to the [page for renewing](#page-for-renewing-rule
 #### Sites left out of content analysis
 
 `src/excluded_sites.rs` shows and checks
-[`local_ai.excluded_sites`](./protocol.md#sites-that-content-analysis-leaves-out). It changes no policy.
+[`local_ai.excluded_sites`](./protocol.md#sites-that-content-analysis-leaves-out). It also shows whether the policy asks for
+[findings](./protocol.md#content-findings), as `reports_findings`. That is null if the server cannot read the policy. It changes no
+policy.
 
-- `GET /api/v1/user/{user_id}/excluded-sites` shows a user the sites, and
+- `GET /api/v1/user/{user_id}/excluded-sites` shows a user both, and
   `GET /api/v1/mod/users/{user_id}/excluded-sites` gives every assigned moderator the same, as a view of the record. The
   answer has an entry for each latest policy among the user's devices, and names the devices that did not report using it.
   `sites` is `null` if the policy cannot be read. A user has 30 requests a minute, and each writes
@@ -1869,7 +1871,8 @@ run. Each accepted heartbeat updates it in the same transaction as `gaps`, from
 - **Silence does not end it.** A device that is not heard from has reported nothing new.
 
 The table has the same [permanence](#permanence) triggers as `gaps`: only `ended_at` and `ended_by_release` change,
-once. Because the daemon always reports `disabled`, every Linux device has one open period from its first heartbeat.
+once. Under a policy that does not ask for findings the daemon reports `disabled`, so such a device has one open period from
+its first heartbeat.
 
 ### Reading it
 

@@ -103,6 +103,7 @@ for (const [label, mod] of [
       block_image_search: true,
       block_video_search: false,
       excluded_sites: [],
+      report_findings: false,
       interrupts: DEFAULTS,
       hide_unknown_site_images: false,
       approved_sites: [],

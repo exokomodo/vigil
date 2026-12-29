@@ -117,7 +117,7 @@ function parseGrant(grant) {
     return { grant_id, device_id, scope, not_before, expires_at, single_use };
 }
 /** `is_host_name` in crates/vigil-core/src/content.rs. */
-function isHostName(host) {
+export function isHostName(host) {
     if (typeof host !== "string" || host.length > 253)
         return false;
     const labels = host.split(".");
@@ -182,7 +182,10 @@ function parsePolicy(policy, deviceId) {
     if (typeof hide_unknown_site_images !== "boolean" || typeof (known_sites_sha256 ?? "") !== "string") {
         return null;
     }
-    const { excluded_sites = [] } = local_ai;
+    const { excluded_sites = [], enabled: report_findings = false } = local_ai;
+    if (typeof report_findings !== "boolean") {
+        return null;
+    }
     const approved_sites = hide_unknown_site_images && isObject(policy.domains) ? (policy.domains.allow ?? []) : [];
     if (!isTextList(excluded_sites) || !isTextList(approved_sites)) {
         return null;
@@ -194,6 +197,7 @@ function parsePolicy(policy, deviceId) {
         block_video_search,
         block_unlisted_sites,
         excluded_sites,
+        report_findings,
         interrupts,
         hide_unknown_site_images,
         approved_sites,

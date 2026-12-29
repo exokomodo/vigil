@@ -74,6 +74,8 @@ struct Connection {
     front: Mutex<Option<(Instant, AppCategory)>>,
     /// Whether the extension said last that it hides pictures on unknown sites.
     hides_pictures: AtomicBool,
+    /// Whether the extension said last that it reports what it recognises.
+    reports_findings: AtomicBool,
 }
 
 /// The connections of `vigil-browser-helper` that are open.
@@ -101,6 +103,7 @@ impl BrowserLinks {
             is_browser,
             front: Mutex::default(),
             hides_pictures: AtomicBool::new(false),
+            reports_findings: AtomicBool::new(false),
         });
         let mut links = self.0.lock().expect("browser links lock");
         links.push(Arc::clone(&connection));
@@ -158,6 +161,13 @@ impl BrowserLink {
             .hides_pictures
             .store(hides, Ordering::Relaxed);
     }
+
+    /// Note whether the extension in this browser reports what it recognises.
+    pub fn set_reports_findings(&self, reports: bool) {
+        self.connection
+            .reports_findings
+            .store(reports, Ordering::Relaxed);
+    }
 }
 
 impl Drop for BrowserLink {
@@ -176,6 +186,8 @@ pub struct ExtensionLook {
     linked: BTreeSet<u32>,
     /// Those with a connection that does not say that it hides pictures. A browser has one for each profile.
     shows_pictures: BTreeSet<u32>,
+    /// The same for one that does not say that it reports what it recognises.
+    keeps_findings: BTreeSet<u32>,
 }
 
 impl ExtensionLook {
@@ -191,6 +203,9 @@ impl ExtensionLook {
             linked: links.nearest(&first, |_| true),
             shows_pictures: links
                 .nearest(&first, |link| !link.hides_pictures.load(Ordering::Relaxed)),
+            keeps_findings: links.nearest(&first, |link| {
+                !link.reports_findings.load(Ordering::Relaxed)
+            }),
             running,
         }
     }
@@ -202,6 +217,15 @@ impl ExtensionLook {
             let mut first = running.values().flatten();
             first.any(|pid| !self.linked.contains(pid))
         })
+    }
+
+    /// The first process of each running browser that does not report what it recognises, also because it has no
+    /// extension. `None` if the processes cannot be seen.
+    #[must_use]
+    pub(crate) fn without_findings(&self) -> Option<BTreeSet<u32>> {
+        let first = self.running.as_ref()?.values().flatten();
+        let reports = |pid: &u32| self.linked.contains(pid) && !self.keeps_findings.contains(pid);
+        Some(first.copied().filter(|pid| !reports(pid)).collect())
     }
 }
 
@@ -306,7 +330,7 @@ impl ExtensionWatch {
 }
 
 /// `counts` for each of `processes` with one more look. The others are forgotten.
-fn one_more(
+pub(crate) fn one_more(
     counts: &BTreeMap<u32, u32>,
     processes: impl Iterator<Item = u32>,
 ) -> BTreeMap<u32, u32> {
@@ -612,6 +636,46 @@ mod tests {
         device.proc.stop(1);
         assert_eq!(look(&mut device, 1), Followed, "once can be an accident");
         assert_eq!(look(&mut device, 1), PictureRule::Unknown);
+    }
+
+    #[test]
+    fn content_analysis_runs_only_if_every_open_browser_reports_what_it_finds() {
+        use crate::browser_findings::AnalysisWatch;
+        use vigil_core::ContentAnalysisState::{Failed, Running};
+        let device = Device::new();
+        let mut analysis = AnalysisWatch::default();
+        let mut look = |times: usize| {
+            for _ in 0..times {
+                let look = ExtensionLook::take(device.proc.0.path(), &device.links);
+                analysis.update(true, Some(&look));
+            }
+            analysis.state(true)
+        };
+        assert_eq!(look(1), Some(Running), "there is nothing to look at");
+        device.proc.start(11, "chromium", 1);
+        device.proc.start(12, "vigil-browser-h", 11);
+        device.proc.start(13, "vigil-browser-h", 11);
+        assert_eq!(look(7), Some(Running), "it may still connect");
+        assert_eq!(look(1), Some(Failed), "it has no extension");
+        let one = device.connect(12);
+        assert_eq!(look(1), Some(Failed), "it does not say so");
+        one.set_reports_findings(true);
+        assert_eq!(look(1), Some(Running));
+
+        // Another profile has an older extension.
+        let other = device.connect(13);
+        assert_eq!(look(8), Some(Failed));
+        other.set_reports_findings(true);
+        assert_eq!(look(1), Some(Running));
+        other.set_reports_findings(false);
+        assert_eq!(look(8), Some(Failed));
+        drop(other);
+        assert_eq!(look(1), Some(Running));
+
+        device.proc.start(21, "firefox", 1);
+        assert_eq!(look(8), Some(Failed), "another browser");
+        device.proc.stop(21);
+        assert_eq!(look(1), Some(Running));
     }
 
     #[test]

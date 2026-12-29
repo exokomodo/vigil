@@ -6,12 +6,13 @@ import {
   addSteps,
   checkSites,
   excludedSection,
+  reportSection,
   setupExcludedSites,
   setupSiteForm,
 } from "../dist/excluded-sites.js";
 
 const label = (id) => ({ dev_laptop: "Laptop", dev_phone: "Phone" })[id] ?? id;
-const ENTRY = { device_ids: ["dev_laptop"], not_in_use_device_ids: [], version: 3, sites: ["example.com"] };
+const ENTRY = { device_ids: ["dev_laptop"], not_in_use_device_ids: [], version: 3, reports_findings: true, sites: ["example.com"] };
 
 /** As much of an element as the list and the form here use. */
 class StandInElement {
@@ -90,6 +91,18 @@ test("unknown sites are not shown as none", () => {
   assert.match(text({ not_in_use_device_ids: ["dev_laptop"] }).notes[0], /may be another one: Laptop/);
 });
 
+test("the person learns whether reports are on and all that is in one, and unknown is not off", () => {
+  const section = (change) => reportSection({ ...ENTRY, ...change }, label);
+  const text = (change) => [section(change).heading, ...section(change).notes].join(" ");
+  assert.match(text({}), /^Laptop: On in version 3 of the rules\..*never has the words, the address or name of the website/);
+  assert.match(text({}), /which of these it was, when, on which device, and whether it was blocked/);
+  assert.match(text({}), /During a pause these can open, and are still reported/);
+  assert.match(text({ reports_findings: false }), /^Laptop: Off in version 3/);
+  for (const reports_findings of [null, undefined]) assert.match(text({ reports_findings }), /^Laptop: Unknown/);
+  assert.match(text({ version: null, reports_findings: false }), /no rules yet/);
+  assert.match(text({ not_in_use_device_ids: ["dev_laptop"] }), /may be different there: Laptop/);
+});
+
 test("the steps have the sites as the files of rules write them", () => {
   const codes = addSteps(["a.example", "b.example"]).map(({ code }) => code);
   assert.deepEqual(codes.slice(0, 3), [
@@ -114,13 +127,15 @@ test("the list says so when it could not be loaded, and an older answer is dropp
   answers[0].resolve([ENTRY]);
   await first;
   assert.match(shown(), /second\.example/);
+  assert.match(byId("user-finding-reports").shown(), /On in version 3/);
   assert.doesNotMatch(shown(), /example\.com/);
   const third = list.show("usr_2", label);
   answers[2].reject(new Error("broken"));
   await third;
-  assert.match(shown(), /unknown/);
+  const both = () => [shown(), byId("user-finding-reports").shown()];
+  for (const text of both()) assert.match(text, /unknown/);
   list.showUnavailable();
-  assert.match(shown(), /unknown/);
+  for (const text of both()) assert.match(text, /unknown/);
 });
 
 test("the form shows what a site loosens and forgets the answer when the sites change", async (t) => {
@@ -147,11 +162,11 @@ test("the form shows what a site loosens and forgets the answer when the sites c
   assert.doesNotMatch(shown(), /Can be added/);
 });
 
-test("both views say that no client analyses pages yet, and what the list does today", () => {
+test("both views say what the list does today, and that nothing reads pages yet", () => {
   const page = fs.readFileSync(new URL("../dist/index.html", import.meta.url), "utf8");
-  const cards = page.split("<h2>Sites That Content Analysis Never Looks At</h2>").slice(1);
+  const cards = page.split("<h3>Sites That Are Left Out</h3>").slice(1);
   assert.equal(cards.length, 2);
   for (const card of cards) {
-    assert.match(card.slice(0, 500), /No Vigil client analyses pages yet.*one use: on a search engine.*before it is sent.*connected to Vigil on Linux/);
+    assert.match(card.slice(0, 600), /No Vigil client reads the text.*Nothing is reported from.*on a search engine.*before it is sent.*connected to Vigil on Linux/);
   }
 });

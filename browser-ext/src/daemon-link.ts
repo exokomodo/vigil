@@ -6,8 +6,10 @@
 
 import { readAllyAnswer, type AllyQuestion, type AllyReply } from "./ask-ally.js";
 import type { ClockContext, ExtensionPolicy } from "./filter.js";
+import type { Finding } from "./findings.js";
 import type { SiteCategory } from "./site-categories.js";
 import {
+  isHostName,
   isTextList,
   SignedClock,
   verifyGrant,
@@ -48,6 +50,8 @@ export interface LinkHost {
   /** The rules that `saveRules` was given last, whatever is stored there now. */
   loadRules(): Promise<unknown>;
   saveRules(rules: StoredRules): Promise<void>;
+  /** Called when the daemon can take findings, after each of its messages. */
+  handleFindings(): void;
 }
 
 /** `MAX_HOST_BYTES` in crates/vigil-daemon/src/browser_link.rs. The daemon ends the connection over a longer one. */
@@ -157,9 +161,13 @@ function readRules(stored: unknown, keys: Keys): SignedRules | null {
   if (![null, true, false].includes(hide_unknown_site_images) || !isTextList(approved_sites)) {
     throw new TypeError("these are not the rules of an ally");
   }
+  const report_findings = rules.report_findings ?? null;
+  if (![null, true, false].includes(report_findings)) {
+    throw new TypeError("these are not the rules of an ally");
+  }
   const isForKeys = rules.ally === keys.ally && rules.device === keys.device && isForUser(rules as StoredRules, keys);
   if (!isForKeys) return null;
-  const later = { excluded_sites, interrupts, hide_unknown_site_images, approved_sites };
+  const later = { excluded_sites, report_findings, interrupts, hide_unknown_site_images, approved_sites };
   return { ...(rules as StoredRules), block_unlisted_sites, ...later };
 }
 
@@ -196,6 +204,12 @@ export class DaemonLink {
   #settleAlly: ((answer: unknown) => void) | null = null;
   /** Whether the daemon was told that this browser hides pictures on unknown sites. */
   #saidHides = false;
+  /** An older daemon ends the connection over a finding. */
+  #readsFindings = false;
+  /** Whether the settings of this browser recognise everything that is reported, and nothing was lost. */
+  #canReport = false;
+  /** Whether the daemon was told that this browser reports findings. */
+  #saidReports = false;
 
   /** `null` unless an administrator set the keys that grants are checked with. */
   static forPolicy(policy: ExtensionPolicy | null, host: LinkHost): DaemonLink | null {
@@ -389,6 +403,45 @@ export class DaemonLink {
     }
   }
 
+  /** Whether the ally hears of findings: the rules ask for them, and no daemon says that it is too old to take them. */
+  async tellsAlly(): Promise<boolean> {
+    await this.#answered;
+    return asksForFindings(await this.#rules) && (this.#port === null || this.#readsFindings);
+  }
+
+  /** `can` says whether this browser recognises everything that is reported, and lost nothing. */
+  setCanReport(can: boolean): void {
+    this.#canReport = can;
+    void this.#tellReports();
+  }
+
+  /** Tells the daemon whether this browser reports findings, when that changes. */
+  async #tellReports(): Promise<void> {
+    const reports = asksForFindings(await this.#rules) && this.#canReport;
+    if (!this.#readsFindings || reports === this.#saidReports) return;
+    try {
+      this.#port?.postMessage({ reports_findings: reports });
+      this.#saidReports = reports;
+    } catch {
+      // The daemon goes on with what it was told last, and the connection is about to end.
+      console.error("vigil: reporting of findings not announced");
+    }
+  }
+
+  /** Hands `finding` to the daemon, which keeps it until the server has it. Returns whether it was handed over. */
+  report({ category, surface, action, at }: Finding): boolean {
+    if (!this.#readsFindings || !this.#port) return false;
+    const age_secs = Math.max(0, Math.floor((Date.now() - at) / 1000));
+    try {
+      // The list of terms and the label are certain. What people look for with them is not judged.
+      this.#port.postMessage({ finding: { category, confidence_percent: 100, surface, action, age_secs } });
+      return true;
+    } catch {
+      console.error("vigil: finding not handed over");
+      return false;
+    }
+  }
+
   /**
    * The newest rules that the ally signed, or `null` if none have arrived yet. With `wait`, it gives the daemon time to
    * send the first ones.
@@ -484,6 +537,8 @@ export class DaemonLink {
     this.#readsFront = false;
     this.#answers = new Set();
     this.#saidHides = false;
+    this.#readsFindings = false;
+    this.#saidReports = false;
     this.#asksAlly = false;
     this.#settleAlly?.(undefined);
     for (const question of ["page", "pictures"] as const) {
@@ -492,7 +547,7 @@ export class DaemonLink {
   }
 
   async #take(port: NativePort, message: unknown): Promise<void> {
-    const { time, grants, policy, uses, reads_front, answers_hosts, answers_pictures, asks_ally } = (message ?? {}) as {
+    const sent = (message ?? {}) as {
       time?: { age_secs?: unknown } | null;
       grants?: unknown;
       policy?: unknown;
@@ -501,7 +556,9 @@ export class DaemonLink {
       answers_hosts?: unknown;
       answers_pictures?: unknown;
       asks_ally?: unknown;
+      reads_findings?: unknown;
     };
+    const { time, grants, policy, uses, reads_front, answers_hosts, answers_pictures, asks_ally } = sent;
     const { ally, server, device } = this.#keys;
     const signedTime = await verifyServerTime(time, server, device);
     const clock = await this.#clock;
@@ -527,6 +584,9 @@ export class DaemonLink {
     this.#answers = new Set(answers.filter(([, does]) => does === true).map(([question]) => question));
     this.#asksAlly = asks_ally === true;
     this.#reportHides((isAccepted ? rules : knownRules)?.hide_unknown_site_images === true);
+    this.#readsFindings = sent.reads_findings === true;
+    void this.#tellReports();
+    if (this.#readsFindings) this.#host.handleFindings();
     if (reads_front === true && !this.#readsFront) {
       this.#readsFront = true;
       this.tellFront(this.#front);
@@ -557,8 +617,16 @@ function isNewer(rules: SignedRules, known: SignedRules | null): boolean {
   if (!known) return true;
   const isFuller =
     rules.policy_version === known.policy_version &&
-    [known.excluded_sites, known.interrupts, known.hide_unknown_site_images].includes(null);
+    [known.excluded_sites, known.report_findings, known.interrupts, known.hide_unknown_site_images].includes(null);
   return rules.user_id === known.user_id && (isFuller || rules.policy_version > known.policy_version);
+}
+
+/**
+ * Whether these rules ask for findings, and say of which sites there are none. A name in that list that is not one of a
+ * website could be meant for any site.
+ */
+export function asksForFindings(rules: SignedRules | null): boolean {
+  return rules?.report_findings === true && rules.excluded_sites?.every(isHostName) === true;
 }
 
 /** The kinds that open pages. */

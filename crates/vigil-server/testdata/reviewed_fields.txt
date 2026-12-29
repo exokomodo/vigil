@@ -1228,6 +1228,7 @@ field SafeSearchTomlFile.providers: BTreeMap<String, SafeSearchProvider>
 field SeenReq.exit_id: String
 field SeenResp.exit_id: String
 field SendCodeReq.address: String
+field SentFinding::Unknown.0: IgnoredAny
 field ServerEmailConfig.to: String
 field ServerStatusResp.version: &'static str
 field ServerTime.boot: String
