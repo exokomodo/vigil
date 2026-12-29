@@ -54,11 +54,11 @@ const UNKNOWN_HOUR_SECS: u64 = 60;
 /// How long before a daily budget is used up the user is told, as on Linux.
 const WARN_BEFORE_SECS: u64 = 300;
 
-/// While an app with a budget is in front, its time is counted at least this often, so that little is lost if the phone
+/// While an app with a budget is on the screen, its time is counted at least this often, so that little is lost if the phone
 /// goes off without storing what happened.
 const COUNT_AGAIN_SECS: u64 = 60;
 
-/// While none is in front, the phone does not look more often than this. One that is opened then can go on past its
+/// While none is on the screen, the phone does not look more often than this. One that is opened then can go on past its
 /// budget for as long.
 const LEAST_WAIT_SECS: u64 = 30;
 
@@ -259,7 +259,7 @@ pub enum BudgetNoticeKind {
     UsedUp,
 }
 
-/// What the user has to be told about the daily budget of the app in front.
+/// What the user has to be told about the daily budget of an app on the screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BudgetNotice {
     /// What it says.
@@ -845,7 +845,7 @@ impl AppBlocks {
         steps
     }
 
-    /// Say what the user has to know about the budgets of the app in front, and when to look at them again.
+    /// Say what the user has to know about the budgets of the apps on the screen, and when to look at them again.
     ///
     /// `closes` is whether a used up budget closes an app, and `is_lifted` whether a grant opens it.
     fn follow_budgets(
@@ -875,23 +875,21 @@ impl AppBlocks {
             let budget_secs = u64::from(limit.daily_budget_minutes.unwrap_or_default()) * 60;
             let left = budget_secs.saturating_sub(used.foreground_secs_today);
             let is_used_up = limit.reached(Some(used), 0, None) == Some(LimitKind::DailyBudget);
-            let front = usage.app_in_front(&limit);
+            let mut visible = usage.visible_apps(&limit);
             if !is_used_up {
                 let next = left
                     .checked_sub(WARN_BEFORE_SECS)
                     .filter(|secs| *secs > 0)
                     .unwrap_or(left);
-                let wait = if front.is_some() {
-                    next.clamp(1, COUNT_AGAIN_SECS)
-                } else {
+                let wait = if visible.is_empty() {
                     next.max(LEAST_WAIT_SECS)
+                } else {
+                    next.clamp(1, COUNT_AGAIN_SECS)
                 };
                 again = Some(again.map_or(wait, |again| again.min(wait)));
             }
-            let Some(app) = front.filter(|app| !is_lifted(app)) else {
-                continue;
-            };
-            if left > WARN_BEFORE_SECS {
+            visible.retain(|app| !is_lifted(app.as_str()));
+            if visible.is_empty() || left > WARN_BEFORE_SECS {
                 continue;
             }
             let id = format!("{}:{}", limit.id, budget_secs / 60);
@@ -911,7 +909,7 @@ impl AppBlocks {
                     BudgetNoticeKind::EndsSoon
                 },
                 minutes_left: left.div_ceil(60),
-                closes: closes(&limit, app),
+                closes: visible.iter().any(|app| closes(&limit, app.as_str())),
             });
         }
         steps.check_budgets_in_secs = again;
@@ -2047,6 +2045,27 @@ mod tests {
         spend(&mut phone, 1, None);
         assert_eq!(phone.check(), NONE);
         assert!(phone.is_open(GAME));
+    }
+
+    #[test]
+    fn an_app_beside_the_one_opened_last_is_warned_about_and_closed_too() {
+        use BudgetNoticeKind::{EndsSoon, UsedUp};
+        let other = "org.example.other";
+        let mut phone = phone_with(vec![budget(&[GAME], 30, LimitMode::Strict)]);
+        spend(&mut phone, 20 * 60, Some(GAME));
+        phone.check();
+        spend(&mut phone, 5 * 60 + 10, Some(other));
+        phone.check();
+        assert_eq!(told(&phone), [(EndsSoon, 5, true)]);
+        assert_eq!(phone.last.check_budgets_in_secs, Some(60));
+        spend(&mut phone, 4 * 60, Some(other));
+        phone.check();
+        assert_eq!(phone.last.check_budgets_in_secs, Some(50));
+        assert!(phone.is_open(GAME));
+        spend(&mut phone, 50, Some(other));
+        assert_eq!(phone.check(), r#"APPS_BLOCKED ["named"] []"#);
+        assert_eq!(told(&phone), [(UsedUp, 0, true)]);
+        assert!(!phone.is_open(GAME) && phone.is_open(other));
     }
 
     #[test]

@@ -42,16 +42,27 @@ pub fn counters_for_confirmed_day(
         .unwrap_or(0)
 }
 
-/// Seconds in one app, and the category that they were reported with.
+/// Seconds in which one app was the only one on the screen, and the category that it was reported with last.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct AppSecs {
     category: AppCategory,
     secs: u64,
 }
 
+/// Seconds in which several apps were on the screen at once. Kept apart, so that a limit on two of them counts each
+/// second once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SharedSecs {
+    /// Sorted. Each of them is in [`Counters::apps`] too, which has its category.
+    names: Vec<String>,
+    secs: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Counters {
     apps: BTreeMap<String, AppSecs>,
+    #[serde(default)]
+    shared: Vec<SharedSecs>,
     /// Seconds that count against every budget, because the user stopped the measuring.
     #[serde(default)]
     hidden: u64,
@@ -60,14 +71,48 @@ struct Counters {
 impl Counters {
     fn add(&mut self, secs: u64, spent: Spent<'_>) {
         match spent {
-            Spent::In(app, category) => {
-                let entry = self.apps.entry(app.as_str().to_owned());
-                let app = entry.or_insert(AppSecs { category, secs: 0 });
-                app.category = category;
-                app.secs = app.secs.saturating_add(secs);
+            Spent::In(on_screen) => {
+                for (app, category) in on_screen {
+                    let entry = self.apps.entry(app.as_str().to_owned());
+                    let category = *category;
+                    entry.or_insert(AppSecs { category, secs: 0 }).category = category;
+                }
+                self.add_to(on_screen.keys().map(AppId::as_str).collect(), secs);
             }
             Spent::Hidden => self.hidden = self.hidden.saturating_add(secs),
         }
+    }
+
+    /// `names` are sorted, and all of them are in `apps`.
+    fn add_to(&mut self, names: Vec<&str>, secs: u64) {
+        let counter = if let [name] = names[..] {
+            self.apps.get_mut(name).map(|app| &mut app.secs)
+        } else if let Some(place) = self.shared.iter().position(|s| s.names == names) {
+            Some(&mut self.shared[place].secs)
+        } else {
+            let names = names.into_iter().map(str::to_owned).collect();
+            self.shared.push(SharedSecs { names, secs: 0 });
+            self.shared.last_mut().map(|shared| &mut shared.secs)
+        };
+        if let Some(counter) = counter {
+            *counter = counter.saturating_add(secs);
+        }
+    }
+
+    /// Seconds in which at least one app that `limit` covers was on the screen.
+    fn used(&self, limit: &AppLimit) -> u64 {
+        let covers = |name: &str| {
+            self.apps.get(name).is_some_and(|app| {
+                limit.applies_to(name, &[app.category.as_str()], AppNames::Whole)
+            })
+        };
+        let alone = self.apps.iter().filter(|(name, _)| covers(name));
+        let shared = self.shared.iter();
+        let shared = shared.filter(|shared| shared.names.iter().any(|name| covers(name)));
+        alone
+            .map(|(_, app)| app.secs)
+            .chain(shared.map(|shared| shared.secs))
+            .fold(self.hidden, u64::saturating_add)
     }
 }
 
@@ -82,7 +127,8 @@ struct Since {
 /// What some seconds were spent on.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Spent<'a> {
-    In(&'a AppId, AppCategory),
+    /// All apps that were on the screen, at least one.
+    In(&'a BTreeMap<AppId, AppCategory>),
     /// Nobody knows, because the user stopped the measuring.
     Hidden,
 }
@@ -142,8 +188,10 @@ impl DayCounts {
         let began = since.iter().map(|since| since.began);
         let right = counters_for_confirmed_day(began, midnight, at.now, own_clock);
         let mut counters = since.swap_remove(right).counters;
-        for app in counters.apps.values_mut() {
-            app.secs = app.secs.min(at.now - midnight);
+        let alone = counters.apps.values_mut().map(|app| &mut app.secs);
+        let shared = counters.shared.iter_mut().map(|shared| &mut shared.secs);
+        for secs in alone.chain(shared) {
+            *secs = (*secs).min(at.now - midnight);
         }
         self.begin(today, at.utc_offset_min);
         self.today = counters;
@@ -224,13 +272,8 @@ impl DayCounts {
         if self.lost {
             return None;
         }
-        let covered =
-            self.today.apps.iter().filter(|(id, app)| {
-                limit.applies_to(id, &[app.category.as_str()], AppNames::Whole)
-            });
-        let in_apps: u64 = covered.map(|(_, app)| app.secs).sum();
         Some(LimitUsage {
-            foreground_secs_today: in_apps.saturating_add(self.today.hidden),
+            foreground_secs_today: self.today.used(limit),
             ..LimitUsage::default()
         })
     }

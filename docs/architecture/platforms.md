@@ -1616,12 +1616,20 @@ the same mechanism as for [blocked hours](#blocked-hours-on-android), with the s
 only tells the user. `AppLimit::reached` decides, as on Linux, by the seconds that `crates/vigil-core/src/day_counts.rs` keeps in
 `usage.json`. The server gets nothing of these counters beyond [time in apps](#android).
 
-- **What counts** is what counts as [time in apps](#android): the app that was opened last, while the screen is on. All targets of
-  a limit count together, also a category such as `category:games`. Time goes on counting during a pause.
-- **How exact.** While the app is in front, the phone counts at least once a minute, and again at the second at which the time is used up. If
-  no such app was in front at the last look, one that is opened with little time left can go on up to 30 seconds longer. The timer stands still while the phone
+- **What counts** is every app that can be seen while the screen is on, not only the one that was opened last. So this can be more than
+  the [time in apps](#android) that the ally sees, which gives each second to one app. Two apps side by side each use up their own budget. All targets of
+  a limit count together, also a category such as `category:games`, and a second in which two of them can be seen counts once. Time goes on counting during a pause.
+- **An app can be seen from when one of its activities opens until Android says that it stopped.** By [Android's
+  documentation](https://developer.android.com/guide/components/activities/activity-lifecycle) a paused activity can still be visible, and
+  it is stopped once it is not. So an app in a [picture-in-picture](https://developer.android.com/develop/ui/views/picture-in-picture)
+  window counts, and so does one behind a dialog or another transparent page.
+- **An event that is missing does not count on for ever.** Android stops what is open when the screen goes off, and has a new event for
+  what is seen again. So an app without one while the screen was off for a minute no longer counts, unless it was opened last. After a
+  restart only what was opened since then counts.
+- **How exact.** While the app can be seen, the phone counts at least once a minute, and again at the second at which the time is used up. If
+  no such app could be seen at the last look, one that is opened with little time left can go on up to 30 seconds longer. The timer stands still while the phone
   sleeps, so it wakes nothing.
-- **Notices.** The user is told five minutes before the end and at the end, once each a day for each limit, if the app is in front.
+- **Notices.** The user is told five minutes before the end and at the end, once each a day for each limit, if the app can be seen.
   The notification does not name the app. What was not saved in the app can be lost when it closes.
 - **A new day begins only by time that the server confirmed** since the app started, as [on
   Linux](#app-limits-before-the-server-confirms-the-time). Until then the counters of the saved day go on. An app whose time was used up
@@ -1801,7 +1809,7 @@ Linux. `VigilUsage.kt` keeps the state in a file of its own, and `VigilUsageAcce
 - **Without access the time is unknown**, never zero: the report says that it could not be read. `USAGE_NOT_MEASURED` goes out once,
   as `WARN` if the user never gave access and as `HIGH_TAMPER` if it was taken away. What happened meanwhile is not read later,
   although Android keeps it.
-- **An app counts while it was opened last and the screen is on.** Of two apps side by side only that one counts. Before the
+- **An app counts while it was opened last and the screen is on.** Of two apps side by side only that one counts here, so that the hours add up. [Daily budgets](#daily-budgets-on-android) count both. Before the
   first event, after a crash of the phone and for events older than three days, what was open is unknown.
 - **Which kind of app it is** comes from Vigil's own lists, then from what the app says about itself (`ApplicationInfo.category`).
   Android has one kind for social networks, chat and email, which counts as `social`. Most apps say nothing and are

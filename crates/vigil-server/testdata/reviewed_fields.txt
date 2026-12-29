@@ -1369,6 +1369,7 @@ field SettleJournalUploadResponse.journal: String
 field SetupClosure.closed_by: String
 field SetupClosure.closed_by_name: String
 field SharedDomains.domains: Vec<String>
+field SharedSecs.names: Vec<String>
 field ShowAccessRequestsRequest.awaited: Option<Vec<String>>
 field ShownRequest.id: String
 field SignReviewReq.note: Option<String>
