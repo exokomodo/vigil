@@ -170,7 +170,7 @@ fn sign_in_accepts_passwords_from_before_the_length_rule() {
 #[test]
 fn no_form_can_put_its_values_in_the_url() {
     let forms = opening_tags("form");
-    assert_eq!(forms.len(), 33);
+    assert_eq!(forms.len(), 34);
     let operator_forms = opening_tags_in(OPERATOR_PAGE, "form");
     assert_eq!(operator_forms.len(), 2);
     for form in forms.into_iter().chain(operator_forms) {
