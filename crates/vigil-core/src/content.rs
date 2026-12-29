@@ -24,6 +24,24 @@ pub enum ContentCategory {
     ProxyBypass,
 }
 
+impl ContentCategory {
+    /// The name used in a finding.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Adult => "adult",
+            Self::ProxyBypass => "proxy-bypass",
+        }
+    }
+
+    /// The category with this name, or `None` if this version does not know it.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        let name: serde::de::value::StrDeserializer<'_, ValueError> = name.into_deserializer();
+        Self::deserialize(name).ok()
+    }
+}
+
 /// Where the content was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,6 +103,20 @@ pub enum ContentAction {
     AllyPrompt,
     /// Blocked the site or app.
     Block,
+}
+
+impl ContentAction {
+    /// The name used in a finding.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Pause => "pause",
+            Self::Delay => "delay",
+            Self::AllyPrompt => "ally_prompt",
+            Self::Block => "block",
+        }
+    }
 }
 
 /// How sure the classifier was, in whole percent from 0 to 100.
@@ -412,6 +444,24 @@ mod tests {
     };
 
     const TS: u64 = 1_797_600_000;
+
+    #[test]
+    fn categories_and_actions_have_the_names_of_a_finding() {
+        for category in [ContentCategory::Adult, ContentCategory::ProxyBypass] {
+            assert_eq!(json!(category), category.as_str());
+            assert_eq!(ContentCategory::parse(category.as_str()), Some(category));
+        }
+        assert_eq!(ContentCategory::parse("something-newer"), None);
+        for action in [
+            ContentAction::None,
+            ContentAction::Pause,
+            ContentAction::Delay,
+            ContentAction::AllyPrompt,
+            ContentAction::Block,
+        ] {
+            assert_eq!(json!(action), action.as_str());
+        }
+    }
 
     fn finding() -> ContentFinding {
         ContentFinding {

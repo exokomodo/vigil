@@ -14,8 +14,8 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
-    AllyRequest, AskedAt, BlockChoice, BlockChoices, Challenge, DevicePublicKey, GrantScope,
-    HeartbeatResponse, ListSources, MAX_HEARTBEAT_GRACE_SECS, MIN_ASKED_HEARTBEAT_SECS,
+    AllyRequest, AskedAt, BlockChoice, BlockChoices, Challenge, ContentReport, DevicePublicKey,
+    GrantScope, HeartbeatResponse, ListSources, MAX_HEARTBEAT_GRACE_SECS, MIN_ASKED_HEARTBEAT_SECS,
     MobileConfigOptions, ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia,
     ReportedAnalysisState, SignedEnvelope, StarterProfileMetadata, TamperEventKind, TelemetryEvent,
     TelemetrySeverity, compute_response_code, contains_binary_data, derive_offline_secret,
@@ -3219,7 +3219,6 @@ fn audit_removed_media(
 }
 
 /// Record the events that a device reported, and return the alerts to send once `tx` is committed.
-/// Repeated alerts are only [counted](alert_groups).
 ///
 /// Image data is taken out of an event before anything else reads it. The event itself is kept, because
 /// it may report tampering.
@@ -3239,7 +3238,7 @@ fn ingest_device_events(
             ReportedEvent::Known(event) => ingest_device_event(tx, device, seq, event, now)?,
             ReportedEvent::Unknown(event) => ingest_unknown_event(tx, device, seq, event, now)?,
         };
-        alerts.extend(alert.filter(|alert| !alert_groups::is_counted(tx, alert, now)));
+        alerts.extend(alert);
     }
     audit_removed_media(tx, &device.id, "events", removed, now)?;
     Ok(alerts)
@@ -3321,7 +3320,8 @@ async fn send_reported_alerts(state: &AppState, user_id: &str, alerts: &[AlertMe
     }
 }
 
-/// Record one event that a device reported, and return the alert it calls for.
+/// Record one event that a device reported, and return the alert it calls for. A repeated alert is only
+/// [counted](alert_groups).
 ///
 /// [`TamperEventKind::report_rule`] decides whether the device may report the kind and how severe it
 /// is at least. A refused claim is recorded as a tamper event of its own and is not an error, because
@@ -3423,23 +3423,43 @@ fn ingest_device_event(
     // The allies were told that the person left alone when the notice of that came.
     let alerts =
         left_alone.is_none() && (event.severity >= TelemetrySeverity::Warn || release.is_some());
-    let details = release.and_then(|release| release.handed_over_at).map_or(
-        AlertDetails::None,
-        |handed_over_at| AlertDetails::LateRelease {
+    let handed_over_at = release.and_then(|release| release.handed_over_at);
+    Ok(alerts
+        .then(|| alert_about_event(tx, device, &event, handed_over_at, now))
+        .flatten())
+}
+
+/// The alert about an event as it was stored, unless it is only [counted](alert_groups). `handed_over_at` is set for
+/// a release that was reported late.
+fn alert_about_event(
+    tx: &WriteTransaction<'_>,
+    device: &DeviceRecord,
+    event: &TelemetryEvent,
+    handed_over_at: Option<u64>,
+    now: u64,
+) -> Option<AlertMessage> {
+    // A malformed finding, or one under a used ID, was stored as something else and is not read as one.
+    let finding = match ContentReport::from_event(event) {
+        Ok(ContentReport::Finding(finding)) => Some(finding),
+        Ok(ContentReport::Dropped(_)) | Err(_) => None,
+    };
+    let details = match (handed_over_at, &finding) {
+        (Some(handed_over_at), _) => AlertDetails::LateRelease {
             handed_over_at,
             received_at: now,
         },
+        (None, Some(finding)) => AlertDetails::finding(finding.found_at, now),
+        (None, None) => AlertDetails::None,
+    };
+    let alert = AlertMessage::new(
+        event.severity,
+        event.kind,
+        device.id.clone(),
+        device.user_id.clone(),
+        now,
+        &details,
     );
-    Ok(alerts.then(|| {
-        AlertMessage::new(
-            event.severity,
-            event.kind,
-            device.id.clone(),
-            device.user_id.clone(),
-            now,
-            &details,
-        )
-    }))
+    (!alert_groups::is_counted(tx, &alert, finding.as_ref(), now)).then_some(alert)
 }
 
 /// Mark a device as released by the event that is stored in the same transaction.

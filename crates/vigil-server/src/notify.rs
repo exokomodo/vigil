@@ -25,7 +25,7 @@ use sha2::Sha256;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
-use vigil_core::{TamperEventKind, TelemetrySeverity};
+use vigil_core::{ContentCategory, TamperEventKind, TelemetrySeverity};
 
 use crate::alert_retries::{Attempt, is_retried};
 use crate::db::{AlertChannelRecord, Database, SignInChange};
@@ -343,7 +343,8 @@ impl PartialEq<TamperEventKind> for AlertKind {
 /// Everything an alert may say beyond its kind, severity, time, device and user.
 ///
 /// Alerts pass through third-party services. Only numbers the server holds and identifiers the
-/// server generated belong here: never text a person typed, and never metadata a device sent.
+/// server generated belong here: never text a person typed, and never metadata a device sent. The one exception
+/// is the time of a content finding, and the category of [counted ones](RepeatedFindings). Neither can hold text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AlertDetails {
     /// Nothing more. The detail is read in the console.
@@ -460,6 +461,15 @@ pub enum AlertDetails {
         from: u64,
         /// When the last one was counted.
         to: u64,
+    },
+    /// Further content findings of one category, which were counted and not sent.
+    RepeatedFindings(RepeatedFindings),
+    /// A content finding that arrived long after it was made. Build it with [`Self::finding`].
+    LateFinding {
+        /// When the device made it, by its own clock.
+        found_at: u64,
+        /// When it arrived.
+        received_at: u64,
     },
     /// An alert that is sent again, because the channel did not take it when it was raised.
     Late {
@@ -597,8 +607,76 @@ fn with_note(mut metadata: serde_json::Value, note: Option<&SetUpAgainNote>) -> 
     metadata
 }
 
-/// From when on the alert about a request to get in touch says that it is late.
-const LATE_REQUEST_SECS: u64 = 5 * 60;
+/// From when on an alert about a request to get in touch, or about a content finding, says that it is late.
+const LATE_REPORT_SECS: u64 = 5 * 60;
+
+/// Content findings of one category that were counted and not sent. The site and what the device did are not part
+/// of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepeatedFindings {
+    /// What they are about.
+    pub category: ContentCategory,
+    /// How many there were.
+    pub count: u64,
+    /// When the first alert was sent, which is not part of the count.
+    pub from: u64,
+    /// When the last one arrived.
+    pub to: u64,
+    /// When the first of them was made, by the clock of the device.
+    pub found_from: u64,
+    /// When the last of them was made.
+    pub found_to: u64,
+}
+
+impl RepeatedFindings {
+    fn metadata(&self) -> serde_json::Value {
+        serde_json::json!({
+            "repeated": self.count,
+            "from": self.from,
+            "to": self.to,
+            "category": self.category,
+            "found_from": self.found_from,
+            "found_to": self.found_to,
+        })
+    }
+
+    fn text(&self) -> String {
+        let reports = if self.count == 1 { "report" } else { "reports" };
+        let what = match self.category {
+            ContentCategory::Adult => "adult content",
+            ContentCategory::ProxyBypass => "looking for ways around the filter",
+        };
+        let arrived = format!(
+            "{} more {reports} of {what} arrived within {} of the first alert.",
+            self.count,
+            minutes_between(self.from, self.to)
+        );
+        let is_late = |found_at: u64| self.from.saturating_sub(found_at) >= LATE_REPORT_SECS;
+        if !is_late(self.found_from) {
+            return arrived;
+        }
+        let first = time_between(self.found_from, self.from);
+        let last = time_between(self.found_to, self.from);
+        let late = if !is_late(self.found_to) {
+            format!("some of them late: by its clock, the earliest was found {first}")
+        } else if self.count == 1 {
+            format!("it late: by its clock, it was found {first}")
+        } else if first == last {
+            format!("them late: by its clock, they were found {first}")
+        } else {
+            format!("them late: by its clock, they were found between {first} and {last}")
+        };
+        format!("{arrived} The device sent {late} before that alert.")
+    }
+}
+
+/// The time from `from` to `to` in minutes, rounded up.
+fn minutes_between(from: u64, to: u64) -> String {
+    match to.saturating_sub(from).div_ceil(60).max(1) {
+        1 => "1 minute".to_owned(),
+        minutes => format!("{minutes} minutes"),
+    }
+}
 
 /// The time from `from` to `to` in words.
 fn time_between(from: u64, to: u64) -> String {
@@ -612,6 +690,19 @@ fn time_between(from: u64, to: u64) -> String {
 }
 
 impl AlertDetails {
+    /// What the alert about a single content finding says: nothing more, unless it arrived late.
+    #[must_use]
+    pub const fn finding(found_at: u64, received_at: u64) -> Self {
+        if received_at.saturating_sub(found_at) >= LATE_REPORT_SECS {
+            Self::LateFinding {
+                found_at,
+                received_at,
+            }
+        } else {
+            Self::None
+        }
+    }
+
     // One arm for each kind, so that no field is sent without being named here.
     #[allow(clippy::too_many_lines)]
     fn metadata(&self) -> serde_json::Value {
@@ -711,6 +802,10 @@ impl AlertDetails {
             Self::Repeated { count, from, to } => {
                 serde_json::json!({ "repeated": count, "from": from, "to": to })
             }
+            Self::RepeatedFindings(findings) => findings.metadata(),
+            Self::LateFinding { found_at, .. } => {
+                serde_json::json!({ "reported_late": true, "found_at": found_at })
+            }
             Self::SoloExit(exit) => exit.metadata(),
             Self::Late { .. }
             | Self::LateMissing(_)
@@ -802,7 +897,7 @@ impl AlertDetails {
                 asked_at,
                 received_at,
                 ..
-            } if received_at.saturating_sub(*asked_at) >= LATE_REQUEST_SECS => format!(
+            } if received_at.saturating_sub(*asked_at) >= LATE_REPORT_SECS => format!(
                 "This was asked {} before it arrived here, because the device could not send it earlier. {SIGN_IN}",
                 time_between(*asked_at, *received_at)
             ),
@@ -817,10 +912,9 @@ impl AlertDetails {
             }
             Self::Repeated { count, from, to } => {
                 let reports = if *count == 1 { "report" } else { "reports" };
-                let minutes = to.saturating_sub(*from).div_ceil(60).max(1);
-                let unit = if minutes == 1 { "minute" } else { "minutes" };
+                let time = minutes_between(*from, *to);
                 format!(
-                    "{count} more {reports} of this kind within {minutes} {unit} of the first alert. {SIGN_IN}"
+                    "{count} more {reports} of this kind within {time} of the first alert. {SIGN_IN}"
                 )
             }
             Self::Late { heard_since } => {
@@ -872,8 +966,8 @@ impl AlertDetails {
         format!("{text} {LAW}")
     }
 
-    /// What an alert about devices set up again, several silent devices, a changed sign-in or leaving alone says
-    /// before the line about the console.
+    /// What an alert about devices set up again, several silent devices, a changed sign-in, leaving alone or
+    /// content findings says before the line about the console.
     fn text_before_sign_in(&self) -> Option<String> {
         match self {
             Self::MissedHeartbeat { set_up_again, .. } => {
@@ -905,6 +999,14 @@ impl AlertDetails {
                 ..
             } => Some(sign_in_text(moderator_id, *change)),
             Self::SoloExit(exit) => Some(exit.text()),
+            Self::RepeatedFindings(findings) => Some(findings.text()),
+            Self::LateFinding {
+                found_at,
+                received_at,
+            } => Some(format!(
+                "The device reported this late: by its clock, this was found {} before the report arrived.",
+                time_between(*found_at, *received_at)
+            )),
             _ => None,
         }
     }
