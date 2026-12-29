@@ -4,6 +4,7 @@
 // starts for this extension. A grant or a policy counts only with the signature of the ally, and a time only with that
 // of the server. How long ago the server signed it is not signed.
 import { readAllyAnswer } from "./ask-ally.js";
+import { readSiteAnswer } from "./ask-site.js";
 import { isHostName, isTextList, SignedClock, verifyGrant, verifyPolicy, verifyServerTime, } from "./grants.js";
 import { isInterrupts } from "./interrupts.js";
 /** The name in the file that tells the browser about `vigil-browser-helper`. */
@@ -25,6 +26,8 @@ const PAGE_HOSTS = new Set([
     "list_missing",
 ]);
 const PICTURE_HOSTS = new Set(["known", "approved", "unknown", "list_missing"]);
+/** The fields that have the answers to questions for the ally. */
+const ANSWER_FIELDS = ["ally", "asked_site"];
 function startClock(reached) {
     try {
         return new SignedClock(reached);
@@ -115,10 +118,12 @@ export class DaemonLink {
     };
     /** Whether the daemon can ask the ally to get in touch. An older one ends the connection over it. */
     #asksAlly = false;
+    /** Whether the daemon can ask the ally for a site, for this account. An older one ends the connection over it. */
+    #asksSites = false;
     /** Settles when the last question for the ally has its answer. The answers do not say which question they are for. */
     #allyQuestions = Promise.resolve();
-    /** Takes the answer to the question for the ally that is under way. */
-    #settleAlly = null;
+    /** Takes the answer to the question for the ally that is under way, and the field that has it. */
+    #allyAnswer = null;
     /** Whether the daemon was told that this browser hides pictures on unknown sites. */
     #saidHides = false;
     /** An older daemon ends the connection over a finding. */
@@ -180,9 +185,11 @@ export class DaemonLink {
             let work = Promise.resolve();
             port.onMessage.addListener((message) => {
                 // Anything else in such a message is no state of the daemon, which would end the grants.
-                if (typeof message === "object" && message !== null && Object.hasOwn(message, "ally")) {
-                    if (this.#port === port)
-                        this.#settleAlly?.(message.ally);
+                const field = ANSWER_FIELDS.find((name) => typeof message === "object" && message && Object.hasOwn(message, name));
+                if (field) {
+                    const waiting = this.#allyAnswer;
+                    if (this.#port === port && waiting?.field === field)
+                        waiting.settle(message[field]);
                     return;
                 }
                 if (isAnswer(message)) {
@@ -267,25 +274,40 @@ export class DaemonLink {
      * Asks the ally to get in touch, or what became of the last request. Only a press of the button may be an `ask`. A
      * question that could not be sent in time is not sent later.
      */
-    async askAlly(question) {
+    askAlly(question) {
+        return this.#askOnce({ ally: question }, "ally", () => this.#asksAlly, readAllyAnswer);
+    }
+    /**
+     * Asks the ally for the site of `host` with a `reason`, or without one what became of the last request for it. The same
+     * rules hold as for `askAlly`.
+     */
+    askSite(host, reason) {
+        if (host.length > MAX_HOST_LENGTH)
+            return Promise.resolve(null);
+        const message = reason === null ? { site_status: host } : { ask_site: { host, reason } };
+        return this.#askOnce(message, "asked_site", () => this.#asksSites, readSiteAnswer);
+    }
+    /** Sends `message` once the question before it has its answer, if the daemon `canAnswer` then. */
+    async #askOnce(message, field, canAnswer, read) {
         await this.#answered;
         let isSent = false;
         let isLate = false;
         const answered = this.#allyQuestions.then(() => {
             const port = this.#port;
-            if (isLate || !port || !this.#asksAlly)
+            if (isLate || !port || !canAnswer())
                 return null;
             return new Promise((resolve) => {
-                this.#settleAlly = (answer) => {
-                    this.#settleAlly = null;
-                    resolve(readAllyAnswer(answer));
+                const settle = (answer) => {
+                    this.#allyAnswer = null;
+                    resolve(read(answer));
                 };
+                this.#allyAnswer = { field, settle };
                 try {
-                    port.postMessage({ ally: question });
+                    port.postMessage(message);
                     isSent = true;
                 }
                 catch {
-                    this.#settleAlly = null;
+                    this.#allyAnswer = null;
                     resolve(null);
                 }
             });
@@ -452,7 +474,8 @@ export class DaemonLink {
         this.#readsFindings = false;
         this.#saidReports = false;
         this.#asksAlly = false;
-        this.#settleAlly?.(undefined);
+        this.#asksSites = false;
+        this.#allyAnswer?.settle(undefined);
         for (const question of ["page", "pictures"]) {
             for (const host of [...this.#questions[question].keys()])
                 this.#settle(question, host, null);
@@ -486,6 +509,7 @@ export class DaemonLink {
         const answers = [["page", answers_hosts], ["pictures", answers_pictures]];
         this.#answers = new Set(answers.filter(([, does]) => does === true).map(([question]) => question));
         this.#asksAlly = asks_ally === true;
+        this.#asksSites = sent.asks_sites === true;
         this.#reportHides((isAccepted ? rules : knownRules)?.hide_unknown_site_images === true);
         this.#readsFindings = sent.reads_findings === true;
         void this.#tellReports();

@@ -58,9 +58,9 @@ async function writeHelper() {
 }
 
 /** The same under a policy that blocks every site that nobody listed. It says what each host is. */
-function writeListedHelper() {
+function writeListedHelper(name = "listed", { asks_sites, sites } = {}) {
   const time = timekeeper.signTime(DEVICE, Math.floor(Date.now() / 1000));
-  const message = { time, grants: [], policy: ally.signListed({ block_video_search: true }), answers_hosts: true };
+  const message = { time, grants: [], policy: ally.signListed({ block_video_search: true }), answers_hosts: true, asks_sites };
   const hosts = {
     "known.test": "site",
     "search.yahoo.co.jp": "site",
@@ -71,7 +71,14 @@ function writeListedHelper() {
     "192.0.2.1": "not_listed",
     "192.0.2.7": "site",
   };
-  return writeAnsweringHelper("listed", { message, hosts });
+  return writeAnsweringHelper(name, { message, hosts, sites });
+}
+
+/** The same for a daemon that can ask the ally for a site. */
+function writeSiteHelper() {
+  const none = { state: "none", site: "*.unlisted.test", asked_at: null, is_new: false };
+  const sites = { status: none, ask: { ...none, state: "sent", asked_at: ASKED_AT, is_new: true } };
+  return writeListedHelper("sites", { asks_sites: true, sites });
 }
 
 /** The same for a policy that hides pictures on unknown sites. */
@@ -874,6 +881,64 @@ const NOT_ASKING_CHECKS = {
   },
 };
 
+/** The block page of a site that nobody listed. */
+async function openUnlisted(browser) {
+  const tab = await browser.open("http://unlisted.test/private?q=words");
+  await tab.assertBlocked("not_listed");
+  return tab;
+}
+
+/** With a daemon that can ask the ally for a site. */
+const SITE_CHECKS = {
+  async "a press on the block page asks for the site with a reason, and nothing else does"(browser) {
+    const tab = await openUnlisted(browser);
+    await until("the button", () => tab.eval(isShown("#ask-site")));
+    assert.equal(await tab.eval("document.getElementById('site-name').textContent"), "unlisted.test and everything under it");
+    assert.equal(await tab.eval(isShown("#blocked-exception")), false);
+    await sleep(600);
+    await tab.press("#ask-site");
+    const lead = "document.getElementById('site-lead').textContent";
+    await until("the objection", async () => (await tab.eval(lead)) === "Write why you need it.");
+    await tab.eval("void (document.getElementById('site-reason').value = 'For work')");
+    await tab.eval("void document.getElementById('ask-site').click()");
+    await sleep(500);
+    assert.ok((await askedForAlly("sites")).every((request) => "site_status" in request), "a script pressed it");
+
+    await tab.press("#ask-site");
+    await until("the answer", async () => (await tab.eval(lead)) === "Your request was sent.");
+    assert.equal(await tab.eval(isShown("#ask-site")), false);
+    assert.equal(await tab.eval("document.activeElement.id"), "site-status");
+    const sent = (await askedForAlly("sites")).filter((request) => "ask_site" in request);
+    assert.deepEqual(sent, [{ ask_site: { host: "unlisted.test", reason: "For work" } }]);
+  },
+
+  async "the block page has no such button for another reason, or where nothing was blocked"(browser) {
+    const address = await (await openUnlisted(browser)).eval("location.href");
+    await sleep(500);
+    const before = await askedForAlly("sites");
+    const denied = await browser.open("http://denied.test/");
+    await denied.assertBlocked("domain_deny");
+    for (const place of [denied, await browser.open(address)]) {
+      await until("the block page has run", () => place.eval("document.readyState === 'complete'"));
+      await sleep(500);
+      assert.equal(await place.eval(isShown("#blocked-site")), false);
+      assert.equal(await place.eval(isShown("#blocked-exception")), true);
+    }
+    assert.deepEqual(await askedForAlly("sites"), before);
+  },
+};
+
+/** With a daemon from before that. */
+const NO_SITE_CHECKS = {
+  async "without a daemon that can ask for a site, the block page is as it was"(browser) {
+    const tab = await openUnlisted(browser);
+    await sleep(1000);
+    assert.equal(await tab.eval(isShown("#blocked-site")), false);
+    assert.equal(await tab.eval(isShown("#blocked-exception")), true);
+    assert.deepEqual(await askedForAlly("listed"), []);
+  },
+};
+
 /** With the managed setting, and without a daemon or a policy. */
 const MANAGED_CHECKS = {
   async "the managed settings hide pictures too, without an answer"(browser) {
@@ -1128,6 +1193,8 @@ try {
   await run(MANAGED_CHECKS, { ...listed, path: "/bin/false" }, { ...SETTINGS, hide_unknown_site_images: true });
   await run(ASKING_CHECKS, await writeAskingHelper("asking", true));
   await run(NOT_ASKING_CHECKS, await writeAskingHelper("not-asking", undefined));
+  await run(SITE_CHECKS, await writeSiteHelper());
+  await run(NO_SITE_CHECKS, listed);
   await run(SILENT_CHECKS, { ...listed, path: "/bin/false" }, { ...SETTINGS, block_unlisted_sites: true });
   await run(UNMANAGED_CHECKS, listed, null);
   for (const [checks, settings] of POLICY_RUNS) await run(checks, listed, settings, { byPolicy: true });

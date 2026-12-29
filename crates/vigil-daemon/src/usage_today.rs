@@ -387,6 +387,20 @@ mod socket {
         }
     }
 
+    /// The number of the account `name`, once this computer knows it.
+    pub async fn known_account(name: String) -> u32 {
+        loop {
+            match account_id(&name).await {
+                Ok(account) => return account,
+                Err(err) => tracing::warn!(
+                    error = %err,
+                    "the account that may ask for sites is not known yet"
+                ),
+            }
+            tokio::time::sleep(LOOKUP_RETRY).await;
+        }
+    }
+
     /// Listen at `path` for the account `name`, once this computer knows it. `command` is what does not work until then.
     pub(crate) async fn offer(path: &Path, name: &str, command: &str) -> (UnixListener, u32) {
         loop {
@@ -492,7 +506,7 @@ mod socket {
 }
 
 #[cfg(unix)]
-pub use socket::{account_id, ask_usage, offer_usage, serve_usage};
+pub use socket::{account_id, ask_usage, known_account, offer_usage, serve_usage};
 #[cfg(unix)]
 pub(crate) use socket::{ask, offer, serve_account};
 

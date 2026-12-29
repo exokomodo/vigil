@@ -611,6 +611,45 @@ any order.
 The answers do not say which question they are for, so an extension sends the next question only after the answer to the last
 one. [The block page](./platforms.md#asking-the-ally-from-the-block-page) has the button.
 
+### Asking an ally for a site from the browser
+
+The Linux daemon can also send an [access request](./server.md#asking-for-access) for a site that is blocked because it
+is `not_listed`. To the server it is the same signed `POST /access-requests` as from any device. Only the messages on
+[the local socket](./platforms.md#linux) are its own. A message of the daemon has `"asks_sites": true` if the account at
+the other end may ask, and the extension may then send:
+
+| The extension sends | Meaning |
+| --- | --- |
+| `{ "ask_site": { "host": "www.shop.example", "reason": "For work" } }` | The person pressed the button |
+| `{ "site_status": "www.shop.example" }` | What became of the last request of this account for that site |
+
+The answer to both is `{ "asked_site": { "state": "sent", "site": "*.shop.example", "asked_at": 1797600000, "is_new":
+true } }`, and only the connection that asked gets it. `site` is what is asked for: the host without a leading `www.`
+and everything under it, or the exact host if anybody can have a site under it. `is_new` is `false` if this question
+made no request.
+
+| `state` | Meaning |
+| --- | --- |
+| `none` | Nobody asked for this site in the last day |
+| `waiting` | The server does not have it yet. It is sent later |
+| `sent` | The server has it. That does not say that the ally read it, or what they answered |
+| `refused` | The server does not take it, so no ally sees it. It is not tried again by itself |
+| `too_many` | There were 10 in the last hour, 10 wait, or the server has no room for another. Nothing is kept |
+| `bad_reason` | The reason is empty, longer than 500 characters or holds a signing key. Nothing is kept |
+| `not_askable` | The host is not blocked for being unlisted, is not the name of a website, or belongs to a site that is denied. Nothing is kept |
+| `unavailable` | This device cannot send it now, or not for this account. Nothing is kept |
+
+The daemon decides all of this itself, whatever the extension says. It asks for 30 days, the longest that a grant may
+last, and the ally can give less. A request that is `waiting` or `sent` is not made again for a day. The request opens
+nothing: only a grant or a policy that the ally signed does.
+
+A request without an answer from the server may have arrived. Before the daemon sends it again, after the next heartbeat
+that the server acknowledged, it reads the requests that the server has for the device, so that the ally does not get
+one twice.
+
+**Old and new versions.** An older daemon ends the connection over the question, so an extension asks only after
+`"asks_sites": true`. An older extension ignores that field. The server needs nothing new.
+
 ## Heartbeats
 
 `POST /api/v1/heartbeat` carries a `SignedHeartbeat` (`crates/vigil-core/src/protocol.rs`). It is

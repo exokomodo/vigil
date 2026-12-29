@@ -3,6 +3,7 @@
 //! signed `UnlockGrant` verification, offline break-glass unlocks, and clean unenrollment.
 
 mod ask_ally;
+mod ask_site;
 mod connections;
 mod find_server;
 mod findings;
@@ -65,6 +66,7 @@ use crate::learning_week::Gap;
 use crate::limit_watch::{ForegroundRead, LimitWatch, has_strict_rules, limit_that_denied};
 use crate::notices::NoticeFor;
 use crate::outbox::{Batch, Outbox};
+use crate::site_requests::SiteRequests;
 use crate::solo_exit::{RunningClock, SoloExits};
 use crate::state::{DaemonState, PauseState, StateError, StateStore};
 use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
@@ -254,11 +256,6 @@ struct ActiveGrantsApiResponse {
     server_unix_ts: u64,
 }
 
-#[derive(Debug, Deserialize)]
-struct AccessRequestApiResponse {
-    id: String,
-}
-
 /// Result summary returned after a [`DaemonAgent::send_heartbeat`] cycle.
 #[derive(Debug, Clone, Serialize)]
 #[allow(clippy::struct_excessive_bools)]
@@ -425,6 +422,9 @@ pub struct DaemonAgent {
     analysis_watch: AnalysisWatch,
     /// What the people here asked of their ally, and whether the server reads that.
     ally_requests: AllyRequests,
+    /// The sites that the people here asked for, and the account that may.
+    site_requests: SiteRequests,
+    site_asker: Option<u32>,
     /// The version of the usage report that the server reads, by its last answer, or 0 if it reads none.
     server_usage_version: u32,
     /// The grants for one use that the server still hears about.
@@ -606,7 +606,7 @@ impl DaemonAgent {
         agent.resume_connections(state.connection_count, saved_at, wall_now_unix_ts);
         agent.limit_watch.start(agent.usage_sampled_at);
         agent.closing = AppClosing::with_notices(state.notices);
-        agent.ally_requests = state.ally_requests;
+        agent.resume_requests(state.ally_requests, state.site_requests);
         agent.warnings = Warnings::new(state.warned);
         agent.resume_exits(state.solo_exits, released)?;
         agent.release_not_counted = state.release_not_counted;
@@ -814,11 +814,8 @@ impl DaemonAgent {
             ClockHealth::Verified { trusted_now },
             upstream_resolver,
         );
-        let connections = Connections::new(
-            &*firewall_backend,
-            &opts.nft_config.daemon_user,
-            &opts.server_url,
-        );
+        let daemon_user = &opts.nft_config.daemon_user;
+        let connections = Connections::new(&*firewall_backend, daemon_user, &opts.server_url);
         Self {
             server_url: opts.server_url.trim_end_matches('/').to_owned(),
             http: http_client(),
@@ -881,6 +878,8 @@ impl DaemonAgent {
             recent_findings: RecentFindings::default(),
             analysis_watch: AnalysisWatch::default(),
             ally_requests: AllyRequests::default(),
+            site_requests: SiteRequests::default(),
+            site_asker: None,
             server_usage_version: 0,
             use_reports: UseReports::default(),
             server_reads_grant_uses: false,
@@ -1196,6 +1195,7 @@ impl DaemonAgent {
         state.connection_count.clone_from(&self.connections.count);
         state.notices.clone_from(self.closing.notices());
         state.ally_requests.clone_from(&self.ally_requests);
+        state.site_requests.clone_from(&self.site_requests);
         state.warned.clone_from(self.warnings.given());
         state.solo_exits.clone_from(&self.solo_exits);
         state.released = self.released;
@@ -2748,6 +2748,7 @@ impl DaemonAgent {
         self.try_to_send_exit_notices(wall_unix_ts).await;
         self.follow_ally_requests(answer.reads_ally_requests, now)
             .await;
+        self.send_site_requests(now).await;
         if let Err(err) = self.upload_journal(wall_unix_ts).await {
             tracing::warn!(error = %err, "could not send the journal; it stays on disk");
         }
@@ -3070,38 +3071,6 @@ impl DaemonAgent {
         Ok(count)
     }
 
-    /// Submit a transparent user exception / access request to `POST /api/v1/access-requests`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DaemonError::Http`] if submission fails.
-    pub async fn submit_access_request(
-        &self,
-        requested_scope: &str,
-        requested_ttl_s: u64,
-        user_reason: &str,
-        wall_unix_ts: u64,
-    ) -> Result<String, DaemonError> {
-        let body = serde_json::to_vec(&serde_json::json!({
-            "requested_scope": requested_scope,
-            "requested_ttl_s": requested_ttl_s,
-            "user_reason": user_reason,
-        }))?;
-        let resp = self
-            .signed_post("/api/v1/access-requests", wall_unix_ts, body)
-            .await
-            .map_err(|e| http_error(&e))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            return Err(DaemonError::Http(format!(
-                "POST /api/v1/access-requests failed ({status}): {text}"
-            )));
-        }
-        let parsed: AccessRequestApiResponse = resp.json().await.map_err(|e| http_error(&e))?;
-        Ok(parsed.id)
-    }
-
     /// Fetch the grants if there are any, then a release. Returns whether the device was released.
     ///
     /// Grants that cannot be fetched must not hold back a release, so their error waits. After a release
@@ -3301,6 +3270,8 @@ impl DaemonAgent {
 
     /// End enforcement after a release or an exit that is saved, and try to report it before.
     async fn report_and_end(&mut self, now_secs: u64) -> Result<(), DaemonError> {
+        // They name sites, and there is nothing to ask for any more.
+        self.site_requests = SiteRequests::default();
         // The report goes out first. Once enforcement has ended, a device whose release the server never
         // heard of looks like one that went silent.
         for attempt in 1..=FINAL_REPORT_ATTEMPTS {

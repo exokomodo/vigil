@@ -25,6 +25,7 @@ use crate::learning_week::LearningWeek;
 use crate::limit_watch::LimitWatch;
 use crate::notices::Notices;
 use crate::outbox::Outbox;
+use crate::site_requests::SiteRequests;
 use crate::solo_exit::SoloExits;
 use crate::usage_today::UsageDay;
 use crate::warnings::Warned;
@@ -247,6 +248,9 @@ pub struct DaemonState {
     /// What the people here asked of their ally.
     #[serde(default)]
     pub ally_requests: AllyRequests,
+    /// The sites that the people here asked for.
+    #[serde(default, skip_serializing_if = "SiteRequests::is_empty")]
+    pub site_requests: SiteRequests,
     /// The warnings of today that an app will be closed, so that none is repeated.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warned: Vec<Warned>,
@@ -311,6 +315,7 @@ impl DaemonState {
             connection_count: ConnectionCount::default(),
             notices: Notices::default(),
             ally_requests: AllyRequests::default(),
+            site_requests: SiteRequests::default(),
             warned: Vec::new(),
             solo_exits: Box::default(),
             released: false,

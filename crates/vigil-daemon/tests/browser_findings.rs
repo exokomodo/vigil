@@ -18,7 +18,7 @@ use tokio::time::timeout;
 use vigil_core::{GrantScope, PolicyBundle, StarterProfileKind, build_starter_policy};
 use vigil_daemon::browser_findings::{BrowserFinding, browser_findings};
 use vigil_daemon::extension_watch::{BrowserLinks, ExtensionLook};
-use vigil_daemon::{DaemonAgent, ally_requests, browser_link};
+use vigil_daemon::{DaemonAgent, ally_requests, browser_link, site_requests};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 /// How many looks a browser may take to say that it reports findings.
@@ -53,6 +53,7 @@ impl Desk {
             agent.dns_proxy(),
             links.clone(),
             ally_requests::ally_calls().0,
+            site_requests::site_calls().0,
             sender,
         ));
         let extension = UnixStream::connect(&path).await.expect("connect");

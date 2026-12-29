@@ -7,6 +7,7 @@
 
 import { blocksLabelledPages, isBlockedForLabel } from "./adult-label.js";
 import type { AllyQuestion, AllyReply } from "./ask-ally.js";
+import { usableReason, type SiteReply } from "./ask-site.js";
 import { asksForFindings, DaemonLink, type Exceptions, type LinkHost, type NativePort, type PageHost } from "./daemon-link.js";
 import { usableEngines } from "./engines.js";
 import {
@@ -85,6 +86,7 @@ declare const chrome: {
             searches?: string[];
             page?: PagePictures;
             question?: string;
+            reason?: unknown;
           },
           sender: Sender,
           sendResponse: (resp: unknown) => void,
@@ -718,6 +720,8 @@ interface OpenPages {
   before?: string | null;
   /** Whether a search that people get help for was blocked in the tab, and nothing opened in it since. */
   mayAskAlly?: boolean;
+  /** `digestOf` the block page, if it stands for a site that nobody listed and nothing opened in the tab since. */
+  unlisted?: string;
 }
 
 /** Where the addresses of the last two pages in a tab are kept, in memory only, for "Go Back" on the block page. */
@@ -728,12 +732,15 @@ function openPageKey(tabId: number): string {
 let openPageUpdates = Promise.resolve();
 
 /** Changes what is known of a tab, one update at a time. `change` returns null to forget all of it. */
-function updateOpenPages(tabId: number, change: (pages: OpenPages) => OpenPages | null): Promise<void> {
+function updateOpenPages(
+  tabId: number,
+  change: (pages: OpenPages) => OpenPages | null | Promise<OpenPages>,
+): Promise<void> {
   const key = openPageKey(tabId);
   openPageUpdates = openPageUpdates
     .then(async () => {
       const pages: OpenPages = (await chrome.storage.session.get(key))[key] ?? {};
-      const changed = change(pages);
+      const changed = await change(pages);
       await (changed ? chrome.storage.session.set({ [key]: changed }) : chrome.storage.session.remove(key));
     })
     .catch((error: unknown) => console.error("vigil: page for Go Back not remembered", error));
@@ -757,14 +764,24 @@ function hasPrompt(blockedUrl: string): boolean {
   return new URL(blockedUrl).searchParams.has("prompt");
 }
 
+/** The digest of an address, so that no website is written down. */
+async function digestOf(address: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(address));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 /** `url` is blocked with `blockedUrl`, maybe only after it had begun to open. "Go Back" must not lead to it. */
 async function forgetOpenPage(tabId: number, url: string, blockedUrl: string): Promise<void> {
   lastBlocked.set(tabId, url);
   const blocked = pageAddress(url);
-  await updateOpenPages(tabId, ({ page, before }) => {
+  const isUnlisted = new URL(blockedUrl).searchParams.get("reason") === UNLISTED_REASONS.not_listed;
+  await updateOpenPages(tabId, async ({ page, before }) => {
     const known = before === blocked ? undefined : before;
-    const mayAskAlly = hasPrompt(blockedUrl) || undefined;
-    return page === blocked ? { page: known, mayAskAlly } : { page, before: known, mayAskAlly };
+    const mayAsk = {
+      mayAskAlly: hasPrompt(blockedUrl) || undefined,
+      unlisted: isUnlisted ? await digestOf(blockedUrl) : undefined,
+    };
+    return page === blocked ? { page: known, ...mayAsk } : { page, before: known, ...mayAsk };
   });
 }
 
@@ -802,15 +819,39 @@ async function noteBlockedSearch({ frameId, tab }: Sender, blockedUrl: string | 
  * Passes a question of the block page for the ally on to the daemon. Only the page that fills a tab may ask, and only
  * where a search was blocked, because a website can open the block page too. Nothing of the search is passed on.
  */
-async function askAlly(question: string | undefined, { url, frameId, tab }: Sender): Promise<AllyReply> {
+async function askAlly(question: string | undefined, sender: Sender): Promise<AllyReply> {
+  const pages = isAllyQuestion(question) ? await pagesBehindBlock(sender) : null;
+  return pages?.mayAskAlly === true ? ((await linkFor(await policy)?.askAlly(question as AllyQuestion)) ?? null) : null;
+}
+
+/** What is known of the tab that a block page fills, or null if `sender` is anything else. */
+async function pagesBehindBlock({ url, frameId, tab }: Sender): Promise<OpenPages | null> {
   const isBlockPage = url?.startsWith(`${chrome.runtime.getURL("blocked.html")}?`) === true;
-  if (!isBlockPage || frameId !== 0 || tab?.id === undefined || !isAllyQuestion(question)) {
+  if (!isBlockPage || frameId !== 0 || tab?.id === undefined) {
     return null;
   }
   const key = openPageKey(tab.id);
   await openPageUpdates;
-  const pages = (await chrome.storage.session.get(key))[key] as OpenPages | undefined;
-  return pages?.mayAskAlly === true ? ((await linkFor(await policy)?.askAlly(question)) ?? null) : null;
+  return ((await chrome.storage.session.get(key))[key] as OpenPages | undefined) ?? null;
+}
+
+/**
+ * Asks the ally for the site that the block page stands for, or without a `reason` what became of the last request. The
+ * page does not say which site: it is the one that was blocked last in its tab, because a website can open the block page
+ * with any address. Nothing but the host and the reason is passed on.
+ */
+async function askSite(reason: unknown, sender: Sender): Promise<SiteReply> {
+  const words = reason === undefined ? null : usableReason(reason);
+  if (reason !== undefined && words === null) {
+    return { state: "bad_reason", site: null, asked_at: null, is_new: false };
+  }
+  const address = sender.url ?? "";
+  const unlisted = (await pagesBehindBlock(sender))?.unlisted;
+  if (unlisted === undefined || unlisted !== (await digestOf(address))) {
+    return null;
+  }
+  const host = new URL(address).searchParams.get("host") ?? "";
+  return (await linkFor(await policy)?.askSite(host, words)) ?? null;
 }
 
 function isAllyQuestion(question: string | undefined): question is AllyQuestion {
@@ -1003,6 +1044,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       // If this fails, nobody knows whether the daemon was reached.
       void askAlly(message.question, sender)
         .catch((): AllyReply => "unknown")
+        .then(sendResponse);
+      return true;
+    case "vigil:site":
+      void askSite(message.reason, sender)
+        .catch((): SiteReply => "unknown")
         .then(sendResponse);
       return true;
     case "vigil:go_back":

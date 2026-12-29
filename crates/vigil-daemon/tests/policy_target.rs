@@ -267,7 +267,7 @@ async fn a_saved_policy_for_another_device_gives_way_to_the_right_one() {
 /// The version of the policy that the browser extension is sent, if any.
 fn version_for_browsers(agent: &DaemonAgent) -> Option<u64> {
     let state = agent.browser_state().borrow().clone();
-    let message = state.to_message(&GrantUses::default()).expect("message");
+    let message = state.to_message(&GrantUses::default(), 0).expect("message");
     let message: serde_json::Value = serde_json::from_slice(&message[4..]).expect("json");
     let payload = message["policy"]["payload_jcs"].as_str()?;
     let policy: PolicyBundle = serde_json::from_str(payload).expect("policy");

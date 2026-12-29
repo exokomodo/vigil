@@ -92,6 +92,7 @@ impl DaemonAgent {
         let can_ask = self.can_ask_ally();
         self.browser_state
             .send_if_modified(|state| state.set_asks_ally(can_ask));
+        self.tell_browsers_about_site_requests();
     }
 
     /// Send every request that the server does not have, the oldest first. The next heartbeat that the server

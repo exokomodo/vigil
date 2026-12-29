@@ -39,6 +39,7 @@ use vigil_daemon::notice_link::{self, serve_notices};
 use vigil_daemon::notices::{DEFAULT_NOTICE_SOCKET, NoticeFor};
 #[cfg(target_os = "linux")]
 use vigil_daemon::session_link::{self, receive_sessions};
+use vigil_daemon::site_requests::{self, SiteCall};
 use vigil_daemon::state::{PauseState, read_saved, uncounted_release};
 use vigil_daemon::status::{
     DNS_PROBE_TIMEOUT, probe_dns_proxy, probe_service_state, render_operational_lines,
@@ -56,7 +57,7 @@ use vigil_daemon::usage::{
 use vigil_daemon::usage_chart::{render_chart, render_ring, render_ring_without_numbers};
 use vigil_daemon::usage_today::{DEFAULT_USAGE_SOCKET, UsageToday};
 #[cfg(unix)]
-use vigil_daemon::usage_today::{ask_usage, offer_usage, render_usage_lines};
+use vigil_daemon::usage_today::{ask_usage, known_account, offer_usage, render_usage_lines};
 use vigil_daemon::{
     DaemonAgent, DaemonError, EnrollOptions, HeartbeatTickReport, MACOS_LAUNCHDAEMON_LABEL,
     MacosStatusReport, MacosWatchdogBackend, NftablesBackend, NftablesConfig, StateStore,
@@ -276,7 +277,8 @@ enum Commands {
 
         /// The account that may read the list of a learning week with `vigil-daemon learning-week`, which names
         /// websites. When omitted, `VIGIL_LEARNING_ACCOUNT` is read from the environment. Without either, it is the
-        /// account for the screen time.
+        /// account for the screen time. This account can also ask the ally for a site on the block page of the
+        /// connected browser extension, and no other can.
         #[arg(long)]
         learning_account: Option<String>,
 
@@ -913,10 +915,10 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     }
     serve_dns(&agent, options.dns_bind).await?;
     let links = BrowserLinks::default();
-    let (calls, mut asked_of_ally) = ally_requests::ally_calls();
+    let (calls, site_calls, mut asked) = AskedOfAlly::new(options.learning.as_ref());
     let (finders, mut found) = browser_findings::browser_findings();
     let socket = options.browser_socket.as_deref();
-    let browser_link = serve_browsers(socket, &agent, &links, &calls, finders);
+    let browser_link = serve_browsers(socket, &agent, &links, &calls, site_calls, finders);
     // Looked for even if the socket could not be opened, because the extension does not work then.
     let links = options.browser_socket.as_ref().map(|_| links);
     let sessions = SessionReports::default();
@@ -955,7 +957,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
                 }
                 continue;
             }
-            Some(call) = asked_of_ally.recv() => {
+            Some(call) = asked.next() => {
                 tokio::select! {
                     () = &mut stop => break,
                     () = take_ally_call(&mut agent, call, started, &mut next_heartbeat) => continue,
@@ -1118,20 +1120,85 @@ fn log_heartbeat(report: &HeartbeatTickReport) {
     }
 }
 
-/// Answer what the extension asks of the ally. If a request could not be sent, `next_heartbeat` comes sooner, because
-/// that tries again.
+/// What people on this computer want from their ally.
+struct AskedOfAlly {
+    calls: mpsc::Receiver<AllyCall>,
+    site_calls: mpsc::Receiver<SiteCall>,
+    /// Looks up the account that may ask for sites.
+    site_asker: JoinSet<u32>,
+}
+
+enum Asked {
+    Ally(AllyCall),
+    Site(SiteCall),
+    /// This account may ask for sites.
+    SiteAsker(u32),
+}
+
+impl AskedOfAlly {
+    /// Also returns where the sockets put the questions. `learning` names the account that may ask for sites.
+    fn new(
+        learning: Option<&(String, PathBuf)>,
+    ) -> (mpsc::Sender<AllyCall>, mpsc::Sender<SiteCall>, Self) {
+        let (ally_sender, calls) = ally_requests::ally_calls();
+        let (site_sender, site_calls) = site_requests::site_calls();
+        let asked = Self {
+            calls,
+            site_calls,
+            site_asker: find_site_asker(learning),
+        };
+        (ally_sender, site_sender, asked)
+    }
+
+    /// The next one. Nothing is lost if this is not waited for to the end.
+    async fn next(&mut self) -> Option<Asked> {
+        tokio::select! {
+            Some(call) = self.calls.recv() => Some(Asked::Ally(call)),
+            Some(call) = self.site_calls.recv() => Some(Asked::Site(call)),
+            Some(Ok(account)) = self.site_asker.join_next() => Some(Asked::SiteAsker(account)),
+            else => None,
+        }
+    }
+}
+
+/// Answer what somebody `asked`. After a new request for a site, and while a request to get in touch waits,
+/// `next_heartbeat` comes sooner, because that tries again.
 async fn take_ally_call(
     agent: &mut DaemonAgent,
-    call: AllyCall,
+    asked: Asked,
     started: Instant,
     next_heartbeat: &mut tokio::time::Instant,
 ) {
     let uptime = started.elapsed().as_secs();
-    agent.take_ally_call(call, uptime, unix_now()).await;
-    if agent.has_waiting_ally_requests() {
+    let is_urgent = match asked {
+        Asked::Ally(call) => {
+            agent.take_ally_call(call, uptime, unix_now()).await;
+            agent.has_waiting_ally_requests()
+        }
+        Asked::Site(call) => agent.take_site_call(call, uptime, unix_now()).await,
+        Asked::SiteAsker(account) => {
+            agent.let_ask_for_sites(account);
+            false
+        }
+    };
+    if is_urgent {
         let soon = tokio::time::Instant::now() + ALLY_RETRY_DELAY;
         *next_heartbeat = soon.min(*next_heartbeat);
     }
+}
+
+/// Finds the number of the account that may ask for sites, which is the one that `learning` names.
+#[cfg(unix)]
+fn find_site_asker(learning: Option<&(String, PathBuf)>) -> JoinSet<u32> {
+    learning
+        .map(|(account, _)| known_account(account.clone()))
+        .into_iter()
+        .collect()
+}
+
+#[cfg(not(unix))]
+fn find_site_asker(_: Option<&(String, PathBuf)>) -> JoinSet<u32> {
+    JoinSet::new()
 }
 
 fn delay_after_success(report: &HeartbeatTickReport, interval: Duration) -> Duration {
@@ -1166,13 +1233,15 @@ fn take_waiting_findings(
 }
 
 /// Open the socket for the browser extension, until the returned set is dropped. Everything else goes on without
-/// it. `calls` takes what the extension asks of the ally, and `findings` what it recognised.
+/// it. `calls` takes what the extension asks of the ally, `site_calls` which sites it asks for, and `findings` what it
+/// recognised.
 #[cfg(unix)]
 fn serve_browsers(
     path: Option<&Path>,
     agent: &DaemonAgent,
     links: &BrowserLinks,
     calls: &mpsc::Sender<AllyCall>,
+    site_calls: mpsc::Sender<SiteCall>,
     findings: mpsc::Sender<BrowserFinding>,
 ) -> JoinSet<()> {
     let mut tasks = JoinSet::new();
@@ -1185,6 +1254,7 @@ fn serve_browsers(
                 agent.dns_proxy(),
                 links.clone(),
                 calls.clone(),
+                site_calls,
                 findings,
             ));
         }
@@ -1202,6 +1272,7 @@ fn serve_browsers(
     _: &DaemonAgent,
     _: &BrowserLinks,
     _: &mpsc::Sender<AllyCall>,
+    _: mpsc::Sender<SiteCall>,
     _: mpsc::Sender<BrowserFinding>,
 ) -> JoinSet<()> {
     if path.is_some() {
