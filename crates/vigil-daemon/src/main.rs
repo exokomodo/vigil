@@ -105,9 +105,9 @@ const fn default_platform() -> &'static str {
     }
 }
 
-/// Where the daemon answers lookups. The packages for Linux use the usual port.
+/// Where the daemon answers lookups. The packages for Linux and the `LaunchDaemon` for macOS use the usual port.
 const fn default_lookup_address() -> &'static str {
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         "127.0.0.1:53"
     } else {
         "127.0.0.1:5353"
@@ -2286,6 +2286,7 @@ expires_at = 1
             enrollment_token,
             moderator_pk,
             release_holders,
+            dns_bind,
             state_dir,
             category_list,
             ..
@@ -2298,6 +2299,7 @@ expires_at = 1
         assert_eq!(moderator_pk, settings[1].1);
         assert_eq!(release_holders, settings[2].1);
         assert_eq!(resolved_token, expected_token);
+        assert_eq!(dns_bind, SocketAddr::from(([127, 0, 0, 1], 53)));
         assert_eq!(state_dir, Path::new(expected_dir));
         assert_eq!(category_list, Path::new("/etc/vigil/lists.blk"));
     }

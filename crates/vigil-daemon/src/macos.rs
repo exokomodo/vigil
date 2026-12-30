@@ -582,8 +582,9 @@ fn make_event(
 
 /// What the `LaunchDaemon` runs. launchd cannot read settings from a file or fill them in, so a shell
 /// exports the settings from `$1` (a systemd-style `EnvironmentFile`) into the process environment and
-/// replaces itself with the daemon binary `$0`, keeping `VIGIL_ENROLLMENT_TOKEN` out of `argv`.
-const LAUNCH_SCRIPT: &str = r#"set -a && . "$1" && set +a && exec "$0" run --server-url "$VIGIL_SERVER_URL" --moderator-pk "$VIGIL_MODERATOR_PK" --release-holders "$VIGIL_RELEASE_HOLDERS" --state-dir /var/db/vigil"#;
+/// replaces itself with the daemon binary `$0`, keeping `VIGIL_ENROLLMENT_TOKEN` out of `argv`. macOS itself uses the port
+/// that `run` listens on by default, 5353, so the daemon could not start there.
+const LAUNCH_SCRIPT: &str = r#"set -a && . "$1" && set +a && exec "$0" run --server-url "$VIGIL_SERVER_URL" --moderator-pk "$VIGIL_MODERATOR_PK" --release-holders "$VIGIL_RELEASE_HOLDERS" --state-dir /var/db/vigil --dns-bind 127.0.0.1:53"#;
 
 fn validate_plist_path(name: &str, value: &str) -> Result<(), MacosError> {
     if value.is_empty() || value.chars().any(char::is_control) {
