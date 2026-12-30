@@ -126,14 +126,20 @@ else
 	exit 1
 endif
 
-# Only the library: the package's other product, the menu bar app, is for macOS. Needs Xcode,
-# not just its command line tools.
+IOS_SIMULATOR ?= iPhone 16
+IOS_XCODEBUILD = xcodebuild -project shims/apple/ios/Vigil.xcodeproj -scheme Vigil -derivedDataPath shims/apple/.build/ios
+
+# Needs Xcode 16 or later, not just its command line tools, and no signing identity: the simulator asks for none, and the
+# build for phones is not signed, so no phone installs it.
 .PHONY: build/shims/apple/ios
-build/shims/apple/ios: ## Build the shim library for iOS (macOS with Xcode only)
+build/shims/apple/ios: ## Build the iPhone app with its extensions, for the simulator and for phones (macOS with Xcode only)
 ifeq ($(UNAME_S),Darwin)
-	cd shims/apple && xcodebuild build -scheme VigilAppleShims -destination 'generic/platform=iOS' -derivedDataPath .build/ios
+	CARGO="$(CARGO)" scripts/build-apple-ffi.bash
+	$(IOS_XCODEBUILD) -destination 'generic/platform=iOS Simulator' build
+	$(IOS_XCODEBUILD) -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO build
+	scripts/check-ios-app.bash shims/apple/.build/ios/Build/Products/Release-iphoneos/Vigil.app
 else
-	echo "Error: the Swift package builds only on macOS (found $(UNAME_S))." >&2
+	echo "Error: the iPhone app builds only on macOS (found $(UNAME_S))." >&2
 	exit 1
 endif
 
@@ -288,6 +294,16 @@ test/e2e/browser-daemon/chromium: ## The same in Chromium only (CHROMIUM=path)
 test/e2e/browser-daemon/firefox: ## The same in Firefox only (FIREFOX=path)
 	$(CARGO) build -p vigil-server -p vigil-daemon -p vigil-cli
 	$(SUDO) scripts/e2e/browser-daemon.bash "$${CARGO_TARGET_DIR:-target}/debug" firefox "$(FIREFOX)" browser-ext
+
+.PHONY: test/e2e/ios
+test/e2e/ios: ## Start the iPhone app in a simulator and read its first screen (macOS with Xcode only, IOS_SIMULATOR=name)
+ifeq ($(UNAME_S),Darwin)
+	CARGO="$(CARGO)" scripts/build-apple-ffi.bash
+	$(IOS_XCODEBUILD) -destination 'platform=iOS Simulator,name=$(IOS_SIMULATOR)' test
+else
+	echo "Error: the iPhone app runs only on macOS (found $(UNAME_S))." >&2
+	exit 1
+endif
 
 # With VIGIL_E2E_LOGS=path the logs of a run that failed are kept there.
 .PHONY: test/e2e/android

@@ -1,0 +1,18 @@
+// Settings of every target. Your team ID, and a bundle ID of your own, go into Local.xcconfig, which git ignores.
+// docs/ios-hardening.md says how.
+
+// The IDs of the extensions, the app group and the keychain group are made from this one.
+VIGIL_BUNDLE_ID = com.exokomodo.vigil
+
+IPHONEOS_DEPLOYMENT_TARGET = 16.0
+TARGETED_DEVICE_FAMILY = 1,2
+MARKETING_VERSION = 0.0.0
+CURRENT_PROJECT_VERSION = 1
+CODE_SIGN_STYLE = Automatic
+
+// scripts/build-apple-ffi.bash puts libvigil_ffi.a there, one for phones and one for the simulator.
+LIBRARY_SEARCH_PATHS = $(inherited) $(SRCROOT)/../.build/ffi/$(PLATFORM_NAME)
+// The library for the simulator is for Macs with an Apple chip only.
+EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64
+
+#include? "Local.xcconfig"

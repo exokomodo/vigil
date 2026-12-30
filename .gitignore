@@ -16,6 +16,11 @@ node_modules/
 web/node_modules/
 shims/apple/.build/
 
+# iPhone app: your own team and bundle ID, and what Xcode keeps for one person
+shims/apple/ios/Local.xcconfig
+shims/apple/ios/Vigil.xcodeproj/project.xcworkspace/
+xcuserdata/
+
 # Android shim: Gradle output, local SDK path and cross-compiled Rust libraries
 shims/android/.gradle/
 shims/android/.kotlin/

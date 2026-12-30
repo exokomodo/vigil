@@ -267,7 +267,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.apple != 'false' }}
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -275,16 +275,21 @@ jobs:
       - name: Build Swift package
         run: make build/shims/apple
 
-      - name: Build shim library for iOS
-        if: ${{ !cancelled() }}
-        run: make build/shims/apple/ios
-
-      # The tests link vigil-ffi.
+      # The app and the tests link vigil-ffi.
       - name: Set up Rust
         if: ${{ !cancelled() }}
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
+          target: aarch64-apple-ios,aarch64-apple-ios-sim
           rustflags: ""
+
+      - name: Build iPhone app
+        if: ${{ !cancelled() }}
+        run: make build/shims/apple/ios
+
+      - name: Run iPhone app in the simulator
+        if: ${{ !cancelled() }}
+        run: make test/e2e/ios
 
       - name: Test Swift package
         if: ${{ !cancelled() }}
