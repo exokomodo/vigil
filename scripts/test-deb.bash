@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs, upgrades, removes and purges the .deb on a small system of its own, with systemd, Polkit, nftables
-# and a real server.
+# and a real server. While a device is enrolled, it restarts that system twice.
 #
 #   scripts/test-deb.bash <package> <directory with vigil-server> <directory from make build/exit-states>
 #
@@ -84,10 +84,18 @@ EOF
   mkdir -p "${root}/etc/systemd/system/default.target.wants"
   ln -s ../vigil-deb-test.service "${root}/etc/systemd/system/default.target.wants/"
 
+  # So that a failure after a restart shows what happened before it.
+  mkdir -p "${root}/var/log/journal"
+
   # Without systemd on this machine there is nobody to register the container with.
   [[ -d /run/systemd/system ]] || options=(--register=no --keep-unit)
-  timeout --kill-after=10 600 systemd-nspawn --quiet --boot --private-network --machine="vigil-deb-$$" \
-    --directory="${root}" "${options[@]}" </dev/null >"${work}/console.log" 2>&1 || status=$?
+  while :; do
+    status=0
+    timeout --kill-after=10 900 systemd-nspawn --quiet --boot --private-network --machine="vigil-deb-$$" \
+      --directory="${root}" "${options[@]}" </dev/null >>"${work}/console.log" 2>&1 || status=$?
+    # With --keep-unit it ends with this status when the system restarts, and does not start it again itself.
+    ((status == 133)) || break
+  done
   if [[ ! -e ${root}/test/log ]]; then
     tail -n 25 "${work}/console.log" >&2
     fail "the system did not start the test (status ${status})"
@@ -185,6 +193,27 @@ same_device() {
   [[ $(devices length) == 1 && $(devices '.[0].id') == "${device}" ]] || fail "it enrolled as another device"
   ok "it is still the same device"
 }
+
+# The daemon stops before it, so a restart of the system does not take the server away first.
+start_server() {
+  systemd-run --quiet --unit vigil-test-server --working-directory /test --property Before="${unit}" \
+    /test/vigil-server --db vigil.db --bootstrap-token-file bootstrap --fetch-lists false
+  wait_for "the server is healthy" 30 curl -fsS "${server}/api/v1/health"
+}
+
+# Asks the daemon for the address of a name, and prints the code of its answer.
+lookup() {
+  perl -MIO::Socket::INET -e '
+    my $daemon = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => 53, Proto => "udp") or die "$!\n";
+    my $name = join "", map { pack "C/a*", $_ } split /[.]/, $ARGV[0];
+    $daemon->send(pack("n6", 7, 0x100, 1, 0, 0, 0) . $name . pack("C n2", 0, 1, 1));
+    alarm 5;
+    defined $daemon->recv(my $answer, 512) or die "$!\n";
+    print unpack("x2 n", $answer) & 15;' "$1"
+}
+# 3 says that there is no such name. Nothing here reaches the resolver that the daemon asks, so for a name that is not
+# blocked there is no such answer.
+blocks_listed_site() { [[ $(lookup denied.test) == 3 && $(lookup ordinary.test) != 3 ]]; }
 
 # Sends an account's order to the helper that ends programs, and prints the answer.
 ask() {
@@ -319,15 +348,17 @@ left_alone() {
   ok "nothing but the account and the record is left"
 }
 
+finish() {
+  local status=$?
+  if ((status != 0)); then
+    [[ ! -e /test/window ]] || cat /test/window
+    journalctl --no-pager --lines 60 --unit "${unit}" --unit vigil-test-server
+  fi
+}
+
+# Ends with a device that is enrolled. What comes later needs `device`, `token` and `second_token`.
 inside() {
-  local pid seq before changed linked below other password operator user device second second_token request restarts
-  finish() {
-    local status=$?
-    if ((status != 0)); then
-      [[ ! -e /test/window ]] || cat /test/window
-      journalctl --no-pager --lines 60 --unit "${unit}" --unit vigil-test-server
-    fi
-  }
+  local pid seq before changed linked below other password operator user second restarts
   trap finish EXIT
 
   step "Install on a system that already has a Firefox policy"
@@ -414,9 +445,7 @@ inside() {
   vigilctl keygen --out moderator.key --pub-out moderator.pub >/dev/null
   (umask 077 && head -c 32 /dev/urandom | sha256sum | cut -d ' ' -f 1 >bootstrap)
   password=$(head -c 16 /dev/urandom | sha256sum | cut -d ' ' -f 1)
-  systemd-run --quiet --unit vigil-test-server --working-directory /test \
-    /test/vigil-server --db vigil.db --bootstrap-token-file bootstrap --fetch-lists false
-  wait_for "the server is healthy" 30 curl -fsS "${server}/api/v1/health"
+  start_server
   jq -n --arg pw "${password}" '{name: "robin", password: $pw}' >operator.json
   curl -fsS "${server}/api/v1/operator/register" -H 'Content-Type: application/json' \
     -H "X-Bootstrap-Token: $(cat bootstrap)" -d @operator.json >/dev/null
@@ -434,6 +463,8 @@ inside() {
   vigilctl init-policy --profile standard --user-id "${user}" --out policy.toml >/dev/null
   sed -i 's/^heartbeat_interval_sec = .*/heartbeat_interval_sec = 2/' policy.toml
   grep -q '^heartbeat_interval_sec = 2$' policy.toml || fail "the policy template changed, so this script has to"
+  sed -i '/^\[domains\]/,/^\[/ s/^deny = \[\]/deny = ["denied.test"]/' policy.toml
+  grep -q 'denied.test' policy.toml || fail "the policy template changed, so this script has to"
   printf '\n[[apps.limits]]\nid = "games"\napps = ["quiet-game"]\nmax_opens_per_day = 1\nmode = "strict"\n' >>policy.toml
   vigilctl sign-policy --policy policy.toml --key moderator.key --out policy.json >/dev/null
   api mod/policies -d @policy.json >/dev/null
@@ -901,6 +932,10 @@ END
   ok "it is protected as before"
   same_device
   rm "${exit_proof}"
+}
+
+release_and_purge() {
+  local before request
 
   step "Release the device, then purge"
   vigilctl sign-release --device-id "${device}" --holders-version 1 --reason "package test" \
@@ -957,10 +992,101 @@ END
   printf '\nAll package checks passed.\n'
 }
 
+# --- Restarts of the whole system. The containers of podman leave them out ---
+
+# Restarts the system once this script has ended, as `systemctl reboot` does, and goes on with a function after that.
+restart_system() { # <function>
+  local next=$1 boot_id policy seq limit
+  boot_id=$(cat /proc/sys/kernel/random/boot_id)
+  policy=$(jq --sort-keys .policy "${state}" | sha256sum)
+  seq=$(jq .last_seq "${state}")
+  limit=$(property TimeoutStopUSec)
+  [[ ${limit} =~ ^[0-9]+s$ ]] || fail "systemd would wait ${limit} for a daemon that is stuck"
+  limit=${limit%s}
+  declare -p next boot_id policy seq limit device token second_token >/test/after-restart
+
+  # Notes when systemd begins to stop the daemon, and how that ended.
+  cat >/test/note-stop <<END
+#!/bin/sh
+read -r now _ </proc/uptime
+case \$1 in
+began) echo "\${now}" >/test/stop-began ;;
+ended) echo "\${SERVICE_RESULT} \${EXIT_CODE} \${EXIT_STATUS} \$(jq .stopped_cleanly ${state}) \${now}" >/test/stop-ended ;;
+esac
+END
+  chmod 755 /test/note-stop
+  rm -f /test/stop-began /test/stop-ended
+  # The restart deletes these settings too.
+  mkdir -p "/run/systemd/system/${unit}.d" /run/systemd/system/vigil-deb-test.service.d
+  printf '[Service]\nExecStop=+/test/note-stop began\nExecStopPost=+/test/note-stop ended\n' \
+    >"/run/systemd/system/${unit}.d/test.conf"
+  printf '[Unit]\nSuccessAction=reboot\n' >/run/systemd/system/vigil-deb-test.service.d/test.conf
+  systemctl daemon-reload
+  running || fail "the daemon does not run before the restart"
+}
+
+# Checks the restart, and that protection goes on. Nothing has touched the daemon since, and there is no server yet.
+is_protected_after_restart() {
+  local result code status saved began ended millis
+  [[ $(cat /proc/sys/kernel/random/boot_id) != "${boot_id}" ]] || fail "the system did not restart"
+  [[ -s /test/stop-began && -s /test/stop-ended ]] || fail "nobody noted how the daemon was stopped"
+  read -r began </test/stop-began
+  read -r result code status saved ended </test/stop-ended
+  [[ "${result} ${code} ${status}" == "success exited 143" ]] || fail "the daemon did not end by itself: ${result} ${code} ${status}"
+  [[ ${saved} == true ]] || fail "the daemon did not save its state at the end"
+  # Both have two decimals.
+  millis=$(((${ended/./} - ${began/./}) * 10))
+  ((millis * 3 < limit * 1000)) || fail "it took ${millis} ms to stop, and systemd waits ${limit} s"
+  ok "the daemon saved its state and ended by itself after ${millis} ms, and systemd would have waited ${limit} s"
+
+  wait_for "the daemon runs without being told to" 30 running
+  wait_for "the firewall rules are in place" 30 rules
+  wait_for "a listed site is blocked, and only that" 30 blocks_listed_site
+  enabled && all_browsers_are_filtered && grep -q 127.0.0.1 /etc/resolv.conf || fail "it is not protected as before"
+  [[ $(jq -r .device_id "${state}") == "${device}" ]] || fail "it is another device"
+  [[ $(jq --sort-keys .policy "${state}" | sha256sum) == "${policy}" ]] || fail "it has other rules"
+  wait_for "the helper that ends programs answers" 10 helper_works
+  wait_for "the check of rights does too" 10 rights_known
+  ok "the same device is protected by the same rules"
+}
+
+after_first_restart() {
+  is_protected_after_restart
+
+  step "Restart the whole system while the server does not answer"
+  # It takes the connection and says nothing, so the daemon is in the middle of a report when it has to stop.
+  systemd-run --quiet --unit vigil-test-silence --property Before="${unit}" perl -MIO::Socket::INET -e '
+    my $socket = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 8080, Listen => 9, ReuseAddr => 1)
+      or die "$!\n";
+    my @open;
+    while (my $daemon = $socket->accept) {
+      push @open, $daemon;
+      open my $asked, ">", "/test/asked";
+    }'
+  wait_for "the daemon waits for an answer" 60 test -e /test/asked
+  restart_system after_second_restart
+}
+
+after_second_restart() {
+  is_protected_after_restart
+  start_server
+  wait_for "it reports again" 60 heartbeat_after "${seq}"
+  same_device
+  release_and_purge
+}
+
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
   return # to test-deb-podman.bash
-elif [[ ${1:-} == --inside ]]; then
+elif [[ ${1:-} == --inside && ! -e /test/after-restart ]]; then
   inside
+  step "Restart the whole system"
+  restart_system after_first_restart
+elif [[ ${1:-} == --inside ]]; then
+  trap finish EXIT
+  cd /test
+  # shellcheck source=/dev/null
+  . /test/after-restart
+  "${next}"
 elif [[ $# -eq 3 && -f $1 && -x $2/vigil-server && -f $3/left/solo-exit.json ]]; then
   outside "$@"
 else

@@ -30,9 +30,12 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
   packaged unit, that Polkit refuses to let an ordinary user stop, disable or mask it, that systemd replaces a
   daemon that crashed or hangs, that the firewall table is present or absent when it should be, and that an upgrade
   replaces the Firefox policies of earlier versions and no others. It also checks that an upgrade or a removal after a
-  release or an exit leaves the restored system alone, and that neither ends protection before.
-- `make test/arch` runs the same checks with the Arch Linux package in a container of Arch Linux, and also checks what
-  `pacman` does with files that somebody changed.
+  release or an exit leaves the restored system alone, and that neither ends protection before. It restarts the whole
+  system twice while a device is enrolled, the second time while the server takes a report and never answers. Each time the
+  daemon has to save its state and end by itself, in less than a third of the time that systemd allows. Afterwards the
+  same device has to block a listed site again without anybody doing anything.
+- `make test/arch` runs the same checks, but for the restarts of the whole system, with the Arch Linux package in a container
+  of Arch Linux. It also checks what `pacman` does with files that somebody changed.
 - `make test/rpm` does that with the Fedora package in a container of Fedora. A container does not enforce
   [SELinux](#selinux), so this cannot notice that SELinux refuses something.
 - `make test/deb/server` runs the package of the server in a container: installing, a daily backup, upgrades, one of them
@@ -139,6 +142,31 @@ Limits of these labels:
 
 No tier can stop someone with root, administrator or physical access. The dead-man's switch exists for
 that case: removal shows up as silence.
+
+## Restarts and closed windows
+
+Two rules hold for every computer that Vigil runs on:
+
+1. **Vigil never holds up a restart, a shutdown or a logout.**
+2. **Closing or force-quitting a Vigil window never ends protection.**
+
+Breaking the first breaks the second. If an app refuses to quit, the computer cannot restart. Then a person has to
+force-quit it for an ordinary reason, and learns that this also ends the block.
+
+They are a condition for the Mac and Windows clients, neither of which is complete yet:
+
+- No app of Vigil refuses or delays quitting when the system asks.
+- Filtering belongs to a service that the system starts at boot, before anybody signs in. It does not depend on an app that
+  a person opens.
+- The service ends soon when the system tells it to, also while its server does not answer. It saves its state first.
+
+| Platform | Today |
+| --- | --- |
+| Linux | The daemon is a systemd service, and no window belongs to it. It [ends as soon as it is told to](#firewall-checks-and-dns-routing). `make test/deb` restarts a whole system twice with a device enrolled |
+| macOS | The generated `LaunchDaemon` has `RunAtLoad` and `KeepAlive`, and the menu bar app only shows the status. Nobody has tried a restart |
+| Windows | There is no service yet |
+
+A new client has to be tried with a restart on a real computer.
 
 ## Shared Rust, thin shims
 
@@ -1358,6 +1386,12 @@ key, the [release key holders](./trust-and-keys.md#who-can-release-a-device) and
 macOS `LaunchDaemon`, with the daemon's own argument parser. The daemon exits with status 0 only after a reported
 release, and with 143 when it is told to stop, so the unit restarts it in every case but the first. With
 `WatchdogSec` set, it also tells systemd that it is running, and a frozen daemon is killed and restarted.
+
+When it is told to stop, the daemon drops what it is waiting for, such as an answer of the server or a look at the
+screen, saves its state and ends. That takes well under a second. The unit's `TimeoutStopSec` is 15 seconds, and not the
+90 that systemd allows by default, so a daemon that is stuck cannot [hold up a shutdown](#restarts-and-closed-windows) for
+long. The step that restores the system after a release has the same limit for itself. If it is cut off,
+`vigil-daemon restore-system` does the rest.
 
 The [Debian package](../linux-hardening.md#with-the-debian-package) installs this unit with the path
 `/usr/bin/vigil-daemon`. Its maintainer scripts are in `crates/vigil-daemon/deb/`.

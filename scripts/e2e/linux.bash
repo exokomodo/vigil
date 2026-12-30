@@ -321,11 +321,33 @@ wait_for "the server has a DAEMON_KILLED_RESTARTED event" 15 event DAEMON_KILLED
 [[ $(api mod/devices | jq length) == 1 && $(device id) == "${device_id}" ]] || fail "it enrolled as another device"
 ok "it is still the same device"
 
+# Tells the daemon to stop. A restart of the computer waits for it, whatever it is doing.
+stops_soon() {
+  local began=${EPOCHREALTIME/[.,]/} millis
+  kill -TERM "${daemon}"
+  status=0
+  wait "${daemon}" || status=$?
+  millis=$(((${EPOCHREALTIME/[.,]/} - began) / 1000))
+  ((millis < 4000)) || fail "it took ${millis} ms to stop"
+  ok "it stopped after ${millis} ms"
+}
+
 step "Survive being told to stop"
-kill -TERM "${daemon}"
-status=0
-wait "${daemon}" || status=$?
+# Each answer comes just before the daemon would give up on it.
+cat >"${work}/bin/loginctl" <<END
+#!/bin/sh
+echo >>'${work}/run/looks'
+sleep 4
+echo 1
+END
+chmod 755 "${work}/bin/loginctl"
+touch "${work}/run/looks"
+chmod 666 "${work}/run/looks"
+wait_for "the daemon looks at a screen that answers slowly" 30 test -s "${work}/run/looks"
+stops_soon
+rm "${work}/bin/loginctl"
 ((status == 143)) || fail "it ended with ${status}, so systemd would take the stop for a release"
+jq -e .stopped_cleanly state/state.json >/dev/null || fail "it did not save its state at the end"
 direct_dns_is_blocked stopped || fail "stopping the daemon removed the rules"
 ok "it ends with 143 and leaves the rules in place"
 # As if a day had passed, so that the next start reports the number.
@@ -438,11 +460,14 @@ ok "a connection of NetworkManager that names Vigil is reported, and only the te
 step "Release a device whose server takes no report"
 rm "${system}/etc/resolv.conf"
 set_up_system
-# Passes everything on but the reports, until there is a file that says so.
+# Passes everything on but the reports, until there is a file that says so. Another file lets them wait for an answer.
 node -e '
   const { createServer, request } = require("http");
   createServer((asked, answer) => {
-    if (asked.url.startsWith("/api/v1/events") && !require("fs").existsSync("takes-reports")) return asked.socket.destroy();
+    const { existsSync, writeFileSync } = require("fs");
+    if (asked.url.startsWith("/api/v1/events") && !existsSync("takes-reports")) {
+      return existsSync("never-answers") ? writeFileSync("waits", "") : asked.socket.destroy();
+    }
     const { url: path, method, headers } = asked;
     const passed = request({ host: "127.0.0.1", port: 8080, path, method, headers }, (got) => {
       answer.writeHead(got.statusCode, got.headers);
@@ -476,8 +501,11 @@ start_daemon
 wait_for "the daemon passes every lookup on" 20 resolves "${proxy}" denied.test
 sleep 10
 ! ended || fail "it ended again"
-kill -TERM "${daemon}"
-wait "${daemon}" || true
+touch never-answers
+wait_for "the daemon waits for an answer to its report" 30 test -e waits
+stops_soon
+((status == 143)) || fail "it ended with ${status}, so systemd would not start it again"
+[[ -e state/state.json ]] || fail "the report was not kept"
 # As after an upgrade of the package.
 vigil-daemon print-templates --kind chromium >"${chromium_policy}"
 after_stop && [[ ! -e ${chromium_policy} ]] || fail "a browser policy that came back was left"

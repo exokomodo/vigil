@@ -449,8 +449,21 @@ enum Commands {
     },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("error: could not start: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = runtime.block_on(run_command());
+    // Dropping it would wait for a look at the screen or a lookup that is still under way, and hold up a restart.
+    runtime.shutdown_background();
+    code
+}
+
+async fn run_command() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -943,7 +956,10 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
             () = &mut stop => break,
             _ = checkpoints.tick() => {
                 let uptime = started.elapsed().as_secs();
-                let utc_offset_min = checkpoint(&mut agent, uptime, links.as_ref(), &sessions).await;
+                let utc_offset_min = tokio::select! {
+                    () = &mut stop => break,
+                    offset = checkpoint(&mut agent, uptime, links.as_ref(), &sessions) => offset,
+                };
                 user_links.publish(&mut agent, utc_offset_min, uptime);
                 closer.continue_with(&mut agent);
                 if let Some(wait) = until_notice_ends(&agent) {
@@ -1001,9 +1017,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         }
         next_heartbeat = tokio::time::Instant::now() + delay;
     }
-    take_waiting_findings(&mut agent, &mut found, started);
-    agent.stop();
-    tracing::info!("stopping; the state is saved");
+    save_and_stop(&mut agent, &mut found, started);
     Ok(Ended::Stopped)
 }
 
@@ -1221,8 +1235,8 @@ fn delay_after_failure(err: &DaemonError, failures: u32, interval: Duration) -> 
     delay
 }
 
-/// Keep the findings that nobody has looked at yet, before the daemon stops.
-fn take_waiting_findings(
+/// Keep the findings that nobody has looked at yet, and save everything, before the daemon ends.
+fn save_and_stop(
     agent: &mut DaemonAgent,
     found: &mut mpsc::Receiver<BrowserFinding>,
     started: Instant,
@@ -1230,6 +1244,8 @@ fn take_waiting_findings(
     while let Ok(finding) = found.try_recv() {
         agent.take_finding(finding, started.elapsed().as_secs(), unix_now());
     }
+    agent.stop();
+    tracing::info!("stopping; the state is saved");
 }
 
 /// Open the socket for the browser extension, until the returned set is dropped. Everything else goes on without
@@ -1750,7 +1766,16 @@ async fn report_release(
     mut stop: Pin<&mut impl Future<Output = ()>>,
 ) -> Result<Ended, String> {
     let mut failures = 0u32;
-    while let Err(err) = agent.finish_release(unix_now()).await {
+    loop {
+        // Giving up on the report halfway loses nothing: it is saved until the server has answered.
+        let result = tokio::select! {
+            () = &mut stop => break,
+            result = agent.finish_release(unix_now()) => result,
+        };
+        let Err(err) = result else {
+            tracing::info!("the release was verified and reported; exiting");
+            return Ok(Ended::Released);
+        };
         failures = failures.saturating_add(1);
         let delay = retry_delay(failures, heartbeat_interval);
         tracing::warn!(
@@ -1766,15 +1791,12 @@ async fn report_release(
             return Ok(Ended::Stopped);
         }
         tokio::select! {
-            () = &mut stop => {
-                tracing::warn!("stopped before the release was reported; the report is saved");
-                return Ok(Ended::Stopped);
-            }
+            () = &mut stop => break,
             () = tokio::time::sleep(delay) => {}
         }
     }
-    tracing::info!("the release was verified and reported; exiting");
-    Ok(Ended::Released)
+    tracing::warn!("stopped before the release was reported; the report is saved");
+    Ok(Ended::Stopped)
 }
 
 /// Tell systemd at intervals that this process is running, if the unit sets `WatchdogSec`. A process
@@ -2406,6 +2428,17 @@ expires_at = 1
         assert!(after_stop);
         assert_eq!(state_dir, Path::new("/var/lib/vigil"));
         assert_eq!(root, Path::new("/"));
+    }
+
+    /// Without a limit of its own, a daemon that is stuck holds up a shutdown for the 90 seconds of systemd.
+    #[test]
+    fn the_systemd_unit_does_not_let_a_stuck_daemon_hold_up_a_shutdown() {
+        let limit = SYSTEMD_UNIT_TEMPLATE
+            .lines()
+            .find_map(|line| line.strip_prefix("TimeoutStopSec="))
+            .expect("a limit");
+        let limit: u32 = limit.parse().expect("seconds");
+        assert!((10..=20).contains(&limit));
     }
 
     /// Runs the job as launchd would, with a program in place of the daemon that prints its environment

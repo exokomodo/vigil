@@ -103,6 +103,7 @@ main() {
     ! mountpoint --quiet /etc/resolv.conf || umount /etc/resolv.conf
     changed_files
     inside
+    release_and_purge
   elif [[ $# -eq 3 && -f $1 && -x $2/vigil-server && -f $3/left/solo-exit.json ]]; then
     start "$@"
   else
