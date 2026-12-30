@@ -90,6 +90,9 @@ const INPUTS: &[[&str; 4]] = &[
     ["pause-reason", "pause_reason", "text", "off"],
     ["release-file", "signed_release_file", "file", "off"],
     ["release-reason", "release_reason", "text", "off"],
+    ["holders-threshold", "release_threshold", "number", "off"],
+    ["holders-file", "signed_change_file", "file", "off"],
+    ["holders-reason", "change_reason", "text", "off"],
     ["user-login-code", "login_code", "text", "one-time-code"],
     ["user-portal-id", "user_id", "text", "off"],
     ["user-ask-site", "site", "text", "off"],
@@ -205,7 +208,7 @@ fn sign_in_accepts_passwords_from_before_the_length_rule() {
 #[test]
 fn no_form_can_put_its_values_in_the_url() {
     let forms = opening_tags("form");
-    assert_eq!(forms.len(), 36);
+    assert_eq!(forms.len(), 37);
     let operator_forms = opening_tags_in(OPERATOR_PAGE, "form");
     assert_eq!(operator_forms.len(), 4);
     let invitation_forms = opening_tags_in(INVITATION_PAGE, "form");

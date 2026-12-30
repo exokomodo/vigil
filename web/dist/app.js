@@ -39,6 +39,7 @@ import { setupExcludedSites, setupSiteForm } from "./excluded-sites.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
 import { browserCoverageHtml, canModeratorAct, checkInTimeHtml, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, lateReleaseHtml, eventKindHtml, formatDuration, hasLeftAlone, isSetupClosed, parsedDetails, appBlocksHtml, unlistedSitesHtml, hiddenPicturesHtml, limitEnforcementHtml, unnamedConnectionsHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
+import { setupChangeHolders } from "./change-holders.js";
 import { setupReleaseDevice } from "./release-device.js";
 import { releaseKeysHtml } from "./release-keys.js";
 import { runningPausesHtml } from "./running-pauses.js";
@@ -163,6 +164,7 @@ const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
 });
 const pauseDevice = setupPauseDevice(answerConsole);
 const releaseDevice = setupReleaseDevice(answerConsole);
+const changeHolders = setupChangeHolders(answerConsole);
 const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
 const limitsEditor = setupLimitsEditor({ request: apiFetch, setStatus });
 const promptsEditor = setupPromptsEditor({ request: apiFetch, setStatus });
@@ -289,7 +291,9 @@ async function loadDashboard(notice) {
         promptsEditor.show(data.moderator_id, users, distinct);
         exitWaitEditor.show(data.moderator_id, users, distinct);
         pauseDevice.show(data.moderator_id, users, distinct);
-        void releaseDevice.show(data.moderator_id, users, distinct, data.release_keys ?? []);
+        const releaseKeys = data.release_keys ?? [];
+        const releases = releaseDevice.show(data.moderator_id, users, distinct, releaseKeys);
+        void changeHolders.show(data.moderator_id, users, distinct, releaseKeys, releases);
         addDevice.show(data.moderator_id, users, data.devices);
         void moderators.show(data.moderator_id, users);
         void allyInvitations.show(data.moderator_id, users);
@@ -322,6 +326,7 @@ async function loadDashboard(notice) {
         exitWaitEditor.showUnavailable();
         pauseDevice.showUnavailable();
         releaseDevice.showUnavailable();
+        changeHolders.showUnavailable();
         addDevice.showUnavailable();
         moderators.showUnavailable();
         allyInvitations.showUnavailable();
@@ -341,6 +346,7 @@ async function loadDashboard(notice) {
             siteForm.clear();
             pauseDevice.clear();
             releaseDevice.clear();
+            changeHolders.clear();
             addDevice.clear();
             moderators.clear();
             allyInvitations.clear();
@@ -1464,6 +1470,7 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(exitWaitEditor.form, exitWaitEditor.submit);
     onSubmit(pauseDevice.form, pauseDevice.submit);
     onSubmit(releaseDevice.form, releaseDevice.submit);
+    onSubmit(changeHolders.form, changeHolders.submit);
     onSubmit(addDevice.personForm, addDevice.submitPerson);
     onSubmit(addDevice.deviceForm, addDevice.submitDevice);
     onSubmit(moderators.roleForm, moderators.submitRole);

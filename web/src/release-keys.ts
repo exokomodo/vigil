@@ -1,6 +1,7 @@
 // Who can release a device, and whether that still works after somebody loses their key.
 
 import { escapeHtml, timeHtml } from "./readable.js";
+import { oneLostKeyLocks } from "./sign-holders.js";
 
 /** Who can release a device, as the device last reported it. */
 export interface ReleaseKeys {
@@ -10,11 +11,6 @@ export interface ReleaseKeys {
   threshold: number;
   holders: string[];
   release_not_before: number;
-}
-
-/** Whether a device could never be released again once one of its key holders lost their key. */
-export function oneLostKeyLocks(holders: number, threshold: number): boolean {
-  return holders <= threshold;
 }
 
 /** `known` is `undefined` if the device has not reported its key holders. Whoever left alone was not released by them. */

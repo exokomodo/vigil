@@ -474,18 +474,23 @@ has been answered.
 
 ### Changing the key holders
 
-`vigilctl sign-key-holders` makes a message with the complete new set and the new threshold. It goes to
+A change is one message with the complete new set and the new threshold. A holder signs it on
+[a page of the console](./server.md#page-for-signing-a-change-of-the-key-holders) or with `vigilctl sign-key-holders`. It goes to
 `POST /api/v1/mod/devices/{id}/key-holders` and is completed like a release. The device accepts it when:
 
 - as many of the present holders signed it as a release needs,
 - every key that is added signed it too, which proves that somebody has that key,
 - its version is exactly one higher than the present one, so an earlier set can never come back.
 
+**Everybody who is added needs an account first.** The server takes a signature only from the moderator whose key made it, and
+only while they have an acting role for the user. Nobody can hand it in for them. So a change that adds somebody without such an
+account can never be completed through the server, and the console refuses to begin one.
+
 A change cancels every release signed before it, because a release names the version it was signed for.
 
 **A change does not replace the key that signs the rules.** The device keeps the moderator key that it pinned at
 enrollment, also when that key is not in the new set. To stop trusting that key, release the device and enroll it
-again. `vigilctl` says so before anybody signs a change, and so does the console beside the list of keys.
+again. `vigilctl` and the console say so before anybody signs a change.
 
 The server alerts the moderators when a device reports a new set. If no approved change leads to that set, it
 records a `POLICY_ROLLBACK_ATTEMPT` at `HIGH_TAMPER`.

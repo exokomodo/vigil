@@ -1226,6 +1226,21 @@ If somebody cannot sign, the console says why. Once both have signed, the device
 report, which can take 15 minutes. It then shows as **Released**.
 [After a release](./linux-hardening.md#7-after-a-release) says what a Linux computer looks like afterwards.
 
+### Change who can release a device
+
+Do this to add a third key holder, or to remove somebody who no longer helps. Everybody who is added needs an account with a role
+for the person first, [as a second moderator](#add-a-second-moderator) gets one, because they have to sign too.
+
+1. **Ask the new person for their public key**, face to face or in a call. It has 43 characters.
+2. **One of the present key holders** opens **Change Who Can Release a Device** in the console and chooses the device. They untick
+   whoever should go, paste the new public key and choose how many signatures a release needs. The console says what that changes.
+   They sign it on the page for signing, as for a release, and press **Ask for This Change**.
+3. **The others sign**, each in their own account: as many of the present key holders as a release needs, and everybody who is
+   added. The console says whose signature is missing. It waits for 24 hours.
+
+The device takes over the change at its next report. Releases that were signed before no longer count. If it had only one key
+holder, it accepts no release for 14 days.
+
 ### Release a device from the command line
 
 The same steps without the console:

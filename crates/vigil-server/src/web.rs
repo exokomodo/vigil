@@ -61,6 +61,13 @@ const RULES_FILE_JS: &str = include_str!("../../../web/dist/rules-file.js");
 const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
 const RELEASE_SIGN_HTML: &str = include_str!("../../../web/dist/release-sign.html");
 const RELEASE_SIGN_JS: &str = include_str!("../../../web/dist/release-sign.js");
+const HOLDERS_SIGN_HTML: &str = include_str!("../../../web/dist/holders-sign.html");
+const HOLDERS_SIGN_JS: &str = include_str!("../../../web/dist/holders-sign.js");
+const SIGN_HOLDERS_JS: &str = include_str!("../../../web/dist/sign-holders.js");
+const COSIGN_PAGE_JS: &str = include_str!("../../../web/dist/cosign-page.js");
+const COSIGN_PANEL_JS: &str = include_str!("../../../web/dist/cosign-panel.js");
+const CHANGE_HOLDERS_JS: &str = include_str!("../../../web/dist/change-holders.js");
+const HOLDERS_TEXT_JS: &str = include_str!("../../../web/dist/holders-text.js");
 const SIGN_RELEASE_JS: &str = include_str!("../../../web/dist/sign-release.js");
 const PAUSE_SIGN_HTML: &str = include_str!("../../../web/dist/pause-sign.html");
 const PAUSE_SIGN_JS: &str = include_str!("../../../web/dist/pause-sign.js");
@@ -699,6 +706,47 @@ pub async fn release_sign_js() -> Response {
 /// Serve the module that makes and signs a release.
 pub async fn sign_release_js() -> Response {
     script(SIGN_RELEASE_JS)
+}
+
+/// Serve the page on which a key holder signs a change of the people who can release a device.
+///
+/// Like [`pause_sign`] it takes a private key, may send nothing, and is the same for everybody.
+pub async fn holders_sign() -> Response {
+    (
+        [(header::CONTENT_SECURITY_POLICY, KEY_SETUP_CSP)],
+        Html(HOLDERS_SIGN_HTML),
+    )
+        .into_response()
+}
+
+/// Serve the script of the page for signing a change of the key holders.
+pub async fn holders_sign_js() -> Response {
+    script(HOLDERS_SIGN_JS)
+}
+
+/// Serve the module that makes and signs a change of the key holders.
+pub async fn sign_holders_js() -> Response {
+    script(SIGN_HOLDERS_JS)
+}
+
+/// Serve the module that the pages share on which key holders sign one after the other.
+pub async fn cosign_page_js() -> Response {
+    script(COSIGN_PAGE_JS)
+}
+
+/// Serve the module that the cards share in which key holders sign one after the other.
+pub async fn cosign_panel_js() -> Response {
+    script(COSIGN_PANEL_JS)
+}
+
+/// Serve the card for changing the key holders of a device.
+pub async fn change_holders_js() -> Response {
+    script(CHANGE_HOLDERS_JS)
+}
+
+/// Serve what the console says about a change of the key holders.
+pub async fn holders_text_js() -> Response {
+    script(HOLDERS_TEXT_JS)
 }
 
 /// Serve the script of the page for signing a pause.

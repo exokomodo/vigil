@@ -698,6 +698,54 @@
       </div>
 
       <div class="card">
+        <h2>Change Who Can Release a Device</h2>
+        <p>Use this to add another key holder, to remove one, or to change how many of them have to sign a release. At its next contact, usually within 15 minutes, the device checks the signatures itself and takes over the new set.</p>
+        <p class="muted">As many of the present key holders have to sign as a release needs, and everybody who is added has to sign too. Each of them hands in their signature here, from their own account. Somebody without an account that may act for the person cannot do that, so add them as an ally first.</p>
+        <p class="muted">Changing the key that signs the rules is something else, and cannot be done here.</p>
+        <h3>Changes</h3>
+        <div id="holders-list"><p class="muted">Sign in to see whether a change waits for signatures.</p></div>
+        <h3>Ask for a Change</h3>
+        <form id="holders-form" method="post" class="form-stack">
+          <label>Device
+            <select id="holders-device" name="device" required><option value="">Sign in to load devices…</option></select>
+          </label>
+          <p id="holders-problem" class="field-note" hidden></p>
+          <div id="holders-steps" class="form-stack" hidden>
+            <fieldset id="holders-present" class="check-group"></fieldset>
+            <label>Public keys to add, each on a line of its own
+              <textarea id="holders-added" name="added_keys" rows="3" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea>
+            </label>
+            <p class="muted field-note">Get each key from its owner yourself, face to face or in a call. It has 43 characters. Never ask for a private key.</p>
+            <label>Signatures that a release needs
+              <input id="holders-threshold" name="release_threshold" type="number" min="2" max="16" step="1" autocomplete="off" />
+            </label>
+            <p id="holders-set-problem" class="form-problem" role="status"></p>
+            <div id="holders-sign-steps" class="form-stack" hidden>
+              <div id="holders-summary"></div>
+              <p class="muted field-note">You sign with a reason. The person's other allies read it before they sign. The person sees that you asked and when, but not the reason, so tell them yourself. Write nothing private.</p>
+              <div class="actions"><a id="holders-sign-link" class="btn" target="_blank" rel="noopener" hidden>Open the Page for Signing</a></div>
+              <p id="holders-sign-note" class="muted field-note"></p>
+              <label>Signed change that you saved
+                <input id="holders-file" name="signed_change_file" type="file" accept=".json,application/json" autocomplete="off" />
+              </label>
+              <details class="details-box">
+                <summary>Or sign with vigilctl on your own computer</summary>
+                <p>Whoever runs this server controls the page for signing, and could change it to keep your key. If you do not trust them, use this command instead.</p>
+                <label>Reason
+                  <input id="holders-reason" name="change_reason" type="text" autocomplete="off" maxlength="200" />
+                </label>
+                <div id="holders-command"></div>
+                <label>Signed change
+                  <textarea id="holders-signed" name="signed_change" rows="6" autocomplete="off" spellcheck="false"></textarea>
+                </label>
+              </details>
+              <div class="actions"><button type="submit" class="btn btn-primary">Ask for This Change</button></div>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
         <h2>What Changed in the Rules</h2>
         <p class="muted">Every version of the rules that an ally published for the user selected under Daily Ally Check-In, newest first, with what it loosened and tightened. The user sees the same list. Alerts tell you when new rules loosen something, or when that is unknown. The server made this comparison. Not every device enforces every setting.</p>
         <div id="mod-rule-changes"><p class="muted">Select a protected user to see what changed in their rules.</p></div>

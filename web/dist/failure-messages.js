@@ -715,6 +715,28 @@ const WORDINGS = {
             409: "Your signature was not added. The release has expired, was already completed or signed by you, or the people who can release the device changed. Press Refresh Dashboard to see how it stands.",
         },
     },
+    ask_holders: {
+        failed: "The change was not asked for.",
+        view: "mod",
+        unsure: "the change was asked for",
+        byStatus: {
+            400: "The change was not asked for. It has to be signed with your own key, for this device, and still be valid. Sign a new one.",
+            403: "The change was not asked for. Your role for this person can only read.",
+            404: "The change was not asked for, because Vigil does not know this device any more. Press Refresh Dashboard.",
+            409: "The change was not asked for. The device was released already, or the people who can release it changed. Press Refresh Dashboard to see how it stands, then sign a new one if you still need it.",
+        },
+    },
+    sign_holders: {
+        failed: "Your signature was not added.",
+        view: "mod",
+        unsure: "your signature was added",
+        byStatus: {
+            400: "Your signature was not added. It has to be made with your own key, over exactly this change, while it is valid. Save the message again and sign that one.",
+            403: "Your signature was not added. Your role for this person can only read.",
+            404: "Your signature was not added, because this change no longer exists. Press Refresh Dashboard.",
+            409: "Your signature was not added. The change has expired, was already completed or signed by you, or the people who can release the device changed. Press Refresh Dashboard to see how it stands.",
+        },
+    },
     load_solo_exits: {
         failed: "It is not known whether somebody is leaving Vigil alone, because it could not be loaded.",
         view: "mod",

@@ -2,7 +2,7 @@
 // pasted message is the right one. The device checks every signature itself. Nothing here takes a private key.
 import { holdsPrivateKey, textForCommand } from "./grant-text.js";
 import { canModeratorAct, localTime } from "./readable.js";
-import { readCosigned, readRelease } from "./sign-release.js";
+import { messageEnd, readCosigned, readRelease } from "./sign-release.js";
 const RELEASE = "unenroll";
 const SHOWN_SECS = 30 * 86_400;
 const NOT_REPORTED = "This device has not reported who can release it, so it is not known whether it would accept a release. It may need a newer version of Vigil, or its first contact.";
@@ -33,7 +33,8 @@ function deviceProblem(keys, now) {
     }
     return null;
 }
-function keyProblem(deviceId, facts) {
+/** Why a signature of the reader would not count or could not be handed in, or `null`. */
+export function keyProblem(deviceId, facts) {
     if (facts.role === undefined)
         return "It is not known what you may do for this person, so you cannot sign here.";
     if (!canModeratorAct(facts.role)) {
@@ -56,10 +57,27 @@ export function knownRequest(entry, known) {
     const { device_id, action, created_at } = entry.request;
     return known?.requests.find((r) => r.device_id === device_id && r.action === action && r.asked_at === created_at);
 }
+/** Who asked, as the start of a sentence. */
+export function askerOf(entry, facts) {
+    return entry.request.requested_by === facts.moderatorId
+        ? "You"
+        : (knownRequest(entry, facts.known)?.asked_by ?? "An ally whose name is not known");
+}
+/** Who signed so far, and whose signature lost its worth since. */
+export function signedBy({ approvals, envelope }, { moderatorId, known }) {
+    const counted = envelope?.signatures.map((s) => s.moderator_key_id);
+    const names = approvals.map(({ moderator_id, moderator_key_id }) => {
+        const name = moderator_id === moderatorId
+            ? "you"
+            : (known?.holders.find((h) => h.key_id === moderator_key_id)?.display_name ?? "an ally whose name is not known");
+        return counted && !counted.includes(moderator_key_id) ? `${name} (no longer counts)` : name;
+    });
+    return names.join(", ") || "nobody";
+}
 /** Until when others can sign. The signed message can end before the request. */
 export function signableUntil(entry) {
-    const message = entry.envelope ? readRelease(entry.envelope) : null;
-    return Math.min(entry.request.expires_at, message?.expiresAt ?? Number.POSITIVE_INFINITY);
+    const end = entry.envelope ? messageEnd(entry.envelope) : null;
+    return Math.min(entry.request.expires_at, end ?? Number.POSITIVE_INFINITY);
 }
 function answeredState(entry, known) {
     switch (knownRequest(entry, known)?.state) {
@@ -149,11 +167,11 @@ export function signatureCount(entry) {
     const missing = Math.max(message.threshold - have, 0);
     return `Signatures: ${have} of ${message.threshold}, ${missing} missing.`;
 }
-/** Every release that still waits for a device that is not known to be released, and for each device the newest answered one of the last 30 days. */
-export function releasesToShow(entries, devices, now) {
+/** Every release, or other `action`, that still waits for a device that is not known to be released, and for each device the newest answered one of the last 30 days. */
+export function releasesToShow(entries, devices, now, action = RELEASE) {
     const released = new Set(devices.filter((d) => d.deadman_state === "unenrolled").map((d) => d.id));
     const releases = entries
-        .filter(({ request }) => request.action === RELEASE && !released.has(request.device_id))
+        .filter(({ request }) => request.action === action && !released.has(request.device_id))
         .sort((a, b) => b.request.created_at - a.request.created_at);
     const isOpen = (entry) => entry.request.status === "pending" && signableUntil(entry) >= now;
     return releases.filter((entry) => isOpen(entry) ||
@@ -171,23 +189,31 @@ export function signReleaseCommand(deviceId, keys, reason) {
 }
 export const SAVED_NAME = "vigil-release.json";
 export const COSIGN_COMMAND = `vigilctl cosign --envelope="${SAVED_NAME}" --key="PATH-TO-YOUR-KEY-FILE"`;
-function checkPasted(text, ownKeyId, now) {
+/** Reads a message that was signed on another page or with vigilctl. */
+export function checkPasted(text, read, { ownKeyId, now }) {
     if (text.trim() === "")
         return { problem: "empty" };
     if (holdsPrivateKey(text))
         return { problem: "private_key" };
     const envelope = readCosigned(text);
-    const message = envelope && readRelease(envelope);
+    const message = envelope && read(envelope);
     if (!envelope || !message)
-        return { problem: "not_a_release" };
+        return { problem: "unreadable" };
     if (!envelope.signatures.some((s) => s.moderator_key_id === ownKeyId))
         return { problem: "not_signed_by_you" };
     if (message.expiresAt <= now)
         return { problem: "expired" };
     return { envelope, message };
 }
+function checkRelease(text, facts) {
+    const checked = checkPasted(text, readRelease, facts);
+    if (!("problem" in checked))
+        return checked;
+    const { problem } = checked;
+    return { problem: problem === "unreadable" ? "not_a_release" : problem };
+}
 export function checkNewRelease(text, deviceId, facts) {
-    const checked = checkPasted(text, facts.ownKeyId, facts.now);
+    const checked = checkRelease(text, facts);
     if ("problem" in checked)
         return checked;
     const { message } = checked;
@@ -200,7 +226,7 @@ export function checkNewRelease(text, deviceId, facts) {
     return checked;
 }
 export function checkCosigned(text, asked, facts) {
-    const checked = checkPasted(text, facts.ownKeyId, facts.now);
+    const checked = checkRelease(text, facts);
     if ("problem" in checked)
         return checked;
     if (checked.envelope.payload_jcs !== asked.payload_jcs)
