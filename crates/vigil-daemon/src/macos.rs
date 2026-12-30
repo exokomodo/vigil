@@ -24,6 +24,8 @@ use vigil_core::{
     TamperEventKind, TelemetryEvent, TelemetrySeverity, xml_escape,
 };
 
+use crate::pf::MACOS_DAEMON_GROUP;
+
 /// Default macOS `LaunchDaemon` reverse-DNS label.
 pub const MACOS_LAUNCHDAEMON_LABEL: &str = "com.exokomodo.vigil.daemon";
 
@@ -637,7 +639,7 @@ pub fn render_launchdaemon_plist(binary_path: &str, config_path: &str) -> String
 	<key>UserName</key>
 	<string>root</string>
 	<key>GroupName</key>
-	<string>wheel</string>
+	<string>{MACOS_DAEMON_GROUP}</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/bin/sh</string>
@@ -1002,6 +1004,11 @@ if [[ ! -f "$CONFIG_PATH" ]]; then
   exit 1
 fi
 
+# The firewall lets the daemon through by this group. Nobody may be a member. launchd does not start the daemon without it.
+if ! dscl . -read "/Groups/{MACOS_DAEMON_GROUP}" >/dev/null 2>&1; then
+  dseditgroup -o create -r "Vigil daemon" {MACOS_DAEMON_GROUP}
+fi
+
 mkdir -p "$(dirname "$CONFIG_PATH")" /var/db/vigil /var/log/vigil "/Library/Managed Preferences"
 
 install -m 0644 -o root -g wheel "$BUNDLE_DIR/com.google.Chrome.plist" "/Library/Preferences/com.google.Chrome.plist"
@@ -1059,6 +1066,7 @@ mod tests {
         assert!(daemon_plist.contains("<key>KeepAlive</key>\n\t<true/>"));
         assert!(daemon_plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
         assert!(daemon_plist.contains("<key>UserName</key>\n\t<string>root</string>"));
+        assert!(daemon_plist.contains("<key>GroupName</key>\n\t<string>_vigil</string>"));
         assert!(daemon_plist.contains(MACOS_XPC_MACH_SERVICE));
 
         let chrome = render_macos_chrome_doh_plist(Some("vigilextid;https://example.test/ext.xml"));
@@ -1211,6 +1219,7 @@ mod tests {
         assert!(script.starts_with("#!/usr/bin/env bash"));
         assert!(script.contains("/opt/vigil/vigil-daemon"));
         assert!(script.contains("/Library/LaunchDaemons/"));
+        assert!(script.contains("dseditgroup -o create -r \"Vigil daemon\" _vigil"));
         assert!(script.contains("com.google.Chrome.plist"));
         assert!(script.contains("vigil-macos.mobileconfig"));
 

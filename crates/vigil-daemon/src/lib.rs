@@ -4,6 +4,8 @@
 //! - Local enforcing DNS resolver proxy (`dns_proxy`) with `SafeSearch`, CNAME-cloaking defense,
 //!   ECH stripping, and anti-bypass telemetry;
 //! - Linux `nftables` (`inet vigil`) declarative ruleset generator and drift watchdog (`firewall`);
+//! - The same rules for `pf` (`pf`) and the DNS settings of a Mac (`mac_dns`), through its own programs
+//!   (`system_command`);
 //! - macOS `LaunchDaemon` watchdog, XPC policy bridge, and managed plist renderers (`macos`);
 //! - Windows Filtering Platform (WFP) persistent filter compiler, tamper subscription watchdog,
 //!   Service DACL SDDL, and Chrome/Edge/Firefox Group Policy templates (`windows`);
@@ -78,11 +80,13 @@ pub mod journal;
 pub mod learning_week;
 pub mod limit_watch;
 pub mod linux_status;
+pub mod mac_dns;
 pub mod macos;
 #[cfg(target_os = "linux")]
 pub mod notice_link;
 pub mod notices;
 pub mod outbox;
+pub mod pf;
 #[cfg(unix)]
 pub mod rights_link;
 #[cfg(target_os = "linux")]
@@ -95,6 +99,7 @@ pub mod site_requests;
 pub mod solo_exit;
 pub mod state;
 pub mod status;
+pub mod system_command;
 #[cfg(target_os = "linux")]
 pub mod system_restore;
 pub mod templates;
