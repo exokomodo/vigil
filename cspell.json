@@ -122,6 +122,8 @@
     "inspectable",
     "Instacart",
     "IPFORWARD",
+    "iphoneos",
+    "iphonesimulator",
     "isch",
     "journalctl",
     "kcalc",
@@ -286,6 +288,8 @@
     "wettbonus",
     "WHQL",
     "winlogon",
+    "xcconfig",
+    "xcodeproj",
     "xhost",
     "xpinstall",
     "xprop"

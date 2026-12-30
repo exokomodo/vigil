@@ -10,7 +10,7 @@ guide describes more than this page, this page reflects what the code does today
 | macOS | Network extension shims, posture checks and profile generators. No complete client |
 | Windows | Rule compiler and policy templates. No native enforcement backend |
 | Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats, time in apps, policy sync, grants, answers to allowed DNS queries, and TCP connections and other UDP of the apps after a decision. Tried in an emulator, and never on a phone |
-| iOS and iPadOS | Screen Time and packet tunnel shims, plus MDM on the server. No enrollment, heartbeat or policy sync |
+| iOS and iPadOS | An app that protects nothing yet and says so, with Screen Time and packet tunnel shims, plus MDM on the server. No enrollment, heartbeat or policy sync |
 | Browser extension | Working URL and search filter, configured by managed browser policy |
 
 ## What CI covers
@@ -23,7 +23,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers, the daemon under `launchd`, quitting the menu bar app | Most Swift code, a loaded network extension, a restart of the whole Mac |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server. The debug app [in an emulator](#the-android-app-in-an-emulator) with the real server | Release build, lint, a phone, setup from a QR code, gambling apps, grants for an app or for one use, a pause, a release, Android's own events about apps |
-| iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
+| iOS and iPadOS | The app with its extensions and `libvigil_ffi.a`, for the simulator and for phones, not signed for a phone | The first screen of the app [in the simulator](#the-iphone-app-in-the-simulator), with one call into Rust | Any phone, the extensions, signing |
 | Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, the extension running in Chromium and Firefox, also with the real daemon and server on Linux, and installed by policy in Chromium | The extension installed by policy in Firefox, or running in another browser |
 
 - `make test/deb` boots a small system with systemd and no network. It checks that the daemon runs under the
@@ -76,8 +76,8 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 
   It loads the extension by hand, not by policy, and leaves out the learning week, steps such as sign-in, hidden pictures and
   a missing list.
-- The network extension and Screen Time code needs entitlements and, for some of it, a supervised device, so a
-  CI runner cannot exercise it.
+- The network extension and Screen Time code needs entitlements that Apple gives to a paid developer account and, for some
+  of it, a supervised device, so a CI runner cannot exercise it.
 
 ### The Android app in an emulator
 
@@ -1536,7 +1536,7 @@ cargo build --release -p vigil-daemon
 - The generated `LaunchDaemon` starts `vigil-daemon run` with the settings in `/etc/vigil/daemon.env`. Because of the
   first point above, it loads no firewall rules, and it reports that. It listens on port 53, because macOS itself uses the port
   5353 that `run` has by default. Without `--dns-bind`, `run` therefore does not start on a Mac.
-- The repository has no Xcode project, extension target or entitlements.
+- The repository has no Xcode project, extension target or entitlements for macOS.
 
 **Build.** On a Mac with Swift:
 
@@ -2078,16 +2078,48 @@ still checks each query and each answer, and the block for the apps stays. The l
 - No curfew is registered. Schedules have to come from a verified policy, and the C ABI cannot derive them yet.
 - Nothing in the shim removes or narrows a shield. The C ABI can verify a release, but the shim pins no release key
   holders and does not call it.
-- There is no app target, extension target or entitlements in the repository.
+- Nobody has installed the app on a phone.
 - Usage signals are planned in #33. Whether the strongest mode should require supervision is open in #37.
 
-**Build.** `make build/shims/apple/ios` compiles the shim library on a Mac with Xcode. For an app, build the Rust
-library, then add the Swift sources to an app project:
+### The iPhone app
 
-```sh
-rustup target add aarch64-apple-ios
-cargo build --release --target aarch64-apple-ios -p vigil-ffi
-```
+`shims/apple/ios/Vigil.xcodeproj` builds the app and four extensions. The project is written by hand, and its folders are
+synchronised groups of Xcode 16, so a new Swift file needs no change to it. No project generator is used.
+
+| Part | Bundle ID | What it does today |
+| --- | --- | --- |
+| App | `com.exokomodo.vigil` | Says that it protects nothing, and shows what it can read |
+| Packet tunnel | `com.exokomodo.vigil.tunnel` | Contains `VigilPacketTunnelProvider`. Nothing turns it on |
+| Content filter | `com.exokomodo.vigil.netext` | Contains `VigilFilterDataProvider`. Nothing in the app turns it on |
+| Activity monitor | `com.exokomodo.vigil.monitor` | Logs that an interval started. Nothing registers one |
+| Shield | `com.exokomodo.vigil.shield` | The text over an app or site that Screen Time blocks. Nothing blocks one yet |
+
+- All five may use the app group `group.com.exokomodo.vigil` and the keychain group `com.exokomodo.vigil.shared`. The app
+  checks that it can reach both. Nothing is stored in either yet.
+- The app, the packet tunnel and the content filter link `libvigil_ffi.a`. The two Screen Time extensions ask Rust nothing
+  yet, so they do not contain it.
+- The app shows whether Rust answers, whether it reaches the two shared stores, whether a tunnel or a filter is set up, and
+  the Screen Time permission. It asks for no permission. What it cannot read is shown as unknown.
+- **Do not install it on a device that has the supervised profile.** The profile names this app for its content filter. If
+  iOS then starts the filter, it drops all traffic, because it has no policy.
+- There is no extension for the DNS proxy. Which of the providers carries the filter is open in #572.
+
+### The iPhone app in the simulator
+
+`make test/e2e/ios` starts the app in a simulator and reads its first screen: that it says it protects nothing, and that
+Rust answered.
+
+The simulator does not show whether:
+
+- a network extension starts, filters or stays under Apple's memory limit;
+- Screen Time gives its permission, blocks an app or shows the shield;
+- the entitlements are accepted when the app is signed, and whether the extensions then share the storage and the keychain.
+
+Those need a real phone and a paid developer account.
+
+**Build.** `make build/shims/apple/ios` builds everything on a Mac with an Apple chip, Xcode 16 or later, and the Rust
+targets `aarch64-apple-ios` and `aarch64-apple-ios-sim`. It needs no signing identity. The [iOS
+guide](../ios-hardening.md#3-reproducible-personal-apple-developer-self-signing) says how to sign it for your own phone.
 
 ## Browser extension
 

@@ -45,28 +45,47 @@ vigilctl verify-lists --file lists.blk --lookup sub.explicit-mirror.test
 
 Community App Store / TestFlight distribution is deferred; self-hosted deployments compile and sign directly with a **personal Apple Developer account** (no third-party cloud dependency).
 
-### 3.1 Cross-Compile `libvigil_ffi.a` for iOS (`aarch64-apple-ios`)
+> **The app protects nothing yet.** It cannot enroll or fetch rules, and it says so on its first screen. Install it only to work on it, and not on a device with the supervised profile of section 4: [platforms](./architecture/platforms.md#the-iphone-app) says why.
+
+### 3.1 Build `libvigil_ffi.a` for iOS
+
+You need a Mac with an Apple chip and Xcode 16 or later.
 
 ```sh
-rustup target add aarch64-apple-ios
-cargo build --release --target aarch64-apple-ios -p vigil-ffi
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+scripts/build-apple-ffi.bash
 ```
 
-Artifact paths:
+Run the script again whenever the Rust code changes. Xcode does not do it. Artifact paths:
 
-- Static library: `target/aarch64-apple-ios/release/libvigil_ffi.a`
+- Static libraries: `shims/apple/.build/ffi/iphoneos/libvigil_ffi.a` and `shims/apple/.build/ffi/iphonesimulator/libvigil_ffi.a`
 - C ABI header & modulemap: `shims/apple/include/vigil_ffi.h`, `shims/apple/include/module.modulemap`
 
-### 3.2 Configure App IDs, Entitlements & Provisioning Profiles
+### 3.2 Sign the App for Your Own Phone
 
-In the [Apple Developer Portal](https://developer.apple.com/account/resources/identifiers/list) under your **Team ID** (`10-char OU`):
+The project has no team and no signing identity. Put yours into `shims/apple/ios/Local.xcconfig`, which git ignores:
 
-1. **Container App** (`com.exokomodo.vigil`): enable **Family Controls** (Tier 1), **Network Extensions**, and **App Groups** (`group.com.exokomodo.vigil`).
+```text
+DEVELOPMENT_TEAM = TEAM123456
+VIGIL_BUNDLE_ID = org.example.vigil
+```
+
+Leave out the second line if your team owns `com.exokomodo.vigil`. Apple gives each bundle ID to one team only. The IDs of the extensions, the app group and the keychain group follow from it.
+
+Then open `shims/apple/ios/Vigil.xcodeproj`, choose the scheme **Vigil** and your phone, and run it. Xcode signs automatically and registers the IDs below for a paid account. Nobody has tried this yet.
+
+### 3.3 App IDs and Entitlements
+
+To register them by hand, in the [Apple Developer Portal](https://developer.apple.com/account/resources/identifiers/list) under your **Team ID** (`10-char OU`):
+
+1. **Container App** (`com.exokomodo.vigil`): enable **Family Controls** (Tier 1), **Network Extensions**, and **App Groups** (`group.com.exokomodo.vigil`). Every extension below uses the same app group.
 2. **Packet Tunnel Extension** (`com.exokomodo.vigil.tunnel`, Tier 1): enable **Network Extensions: Packet Tunnel** + **App Groups**.
-3. **Supervised Extensions** (Tier 2 only):
+3. **Screen Time Extensions** (`com.exokomodo.vigil.monitor` and `com.exokomodo.vigil.shield`, Tier 1): enable **Family Controls** + **App Groups**.
+4. **Supervised Extensions** (Tier 2 only):
    - `com.exokomodo.vigil.netext` (**Network Extensions: Content Filter**)
-   - `com.exokomodo.vigil.dnsproxy` (**Network Extensions: DNS Proxy**)
-4. Add `shims/apple/Package.swift` (`VigilAppleShims`) and link `libvigil_ffi.a` in your Xcode project targets, then sign and deploy to your iPhone/iPad over USB using Xcode or `ios-deploy`.
+   - `com.exokomodo.vigil.dnsproxy` (**Network Extensions: DNS Proxy**). The project does not build this one yet.
+
+A development build on your own phone needs only the paid account. To give the app to others, Apple also has to approve Family Controls for distribution.
 
 ---
 
