@@ -1,8 +1,38 @@
 #!/bin/sh
 # What opening the file from the console starts, in a terminal window. It takes nothing from the file itself: it asks for
-# the password of an administrator, and `vigil-daemon set-up` shows the keys and waits for a yes.
-if [ $# -ne 1 ]; then
-    echo "Open the file setup.vigil that the console saved." >&2
+# the password of an administrator, and `vigil-daemon set-up` shows the keys and waits for a yes. Without a file, as from
+# the list of apps or a software centre, it only says what to do next.
+if [ $# -eq 0 ]; then
+    if /usr/bin/systemctl --quiet is-active vigil-daemon.service; then
+        cat <<'EOF'
+Vigil is running on this computer. There is nothing to do here.
+
+Whether the protection works is in the console, under "Is Protection Working?".
+EOF
+    elif /usr/bin/systemctl --quiet is-enabled vigil-daemon.service 2>/dev/null; then
+        cat <<'EOF'
+Vigil was set up on this computer, but it is not running now. Tell your ally.
+
+An administrator can see why with: sudo systemctl status vigil-daemon
+EOF
+    else
+        cat <<'EOF'
+Vigil is installed. It filters and reports nothing until this computer
+is set up. Do this together, the user of this computer and their ally:
+
+  1. Each key holder has their public key at hand. You will compare them.
+  2. The ally signs in to the Vigil console and opens
+     "Add a Person or a Device". It saves a file with the name setup.vigil,
+     which works for 30 minutes.
+  3. Bring that file to this computer, for example on a USB stick.
+  4. Open the file with a double click. This window comes back, asks for the
+     password of an administrator, and shows the keys. The computer does not
+     join before you type yes.
+EOF
+    fi
+    status=0
+elif [ $# -ne 1 ]; then
+    echo "Open one file only: the file setup.vigil that the console saved." >&2
     status=2
 # pkexec takes the password of any administrator. sudo only works in the account of one.
 elif [ -x /usr/bin/pkexec ]; then

@@ -1,9 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Set Up Vigil
-Comment=Join Vigil with the file that the console saved
-# This starts the installed command. The file is only read, and nothing in it is run.
+Comment=What to do after installing Vigil, or join with the file that the console saved
+# This starts the installed command. The file is only read, and nothing in it is run. Without a file, it says what to do.
 Exec=/usr/libexec/vigil-set-up-window %f
+Icon=com.exokomodo.vigil.set-up
 Terminal=true
-NoDisplay=true
+Categories=System;
+Keywords=Vigil;filter;accountability;
 MimeType=application/vnd.exokomodo.vigil-setup;

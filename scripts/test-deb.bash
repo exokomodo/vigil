@@ -508,6 +508,11 @@ EOF
   rm 'setup (1).vigil' /usr/local/bin/xdg-terminal-exec
   [[ $(sha256sum "${settings}" setup.vigil) == "${before}" ]] && ! enabled || fail "opening the file changed something"
   ok "opening the file asks about the keys, and changes nothing by itself"
+  # As a software centre and the list of apps start it.
+  /usr/libexec/vigil-set-up-window </dev/null >/test/window || true
+  grep -qF 'Open the file with a double click' /test/window || fail "the window without a file does not say what is next"
+  ! enabled || fail "the window without a file changed something"
+  ok "without a file, the window says what to do next"
   vigil-daemon set-up setup.vigil <<<yes | tee /test/output
   said "$(cat moderator.pub)"
   said "$(cat second.pub)"
@@ -530,6 +535,8 @@ EOF
   [[ ! -e /run/vigil/foreground.sock ]] || fail "the socket for Wayland sessions is open without being asked for"
   [[ ! -e /run/vigil/notices.sock ]] || fail "the socket for notices is open without being asked for"
   before=$(sha256sum "${settings}")
+  /usr/libexec/vigil-set-up-window </dev/null >/test/window || true
+  grep -qF 'Vigil is running on this computer' /test/window || fail "the window does not say that Vigil runs"
   ! vigil-daemon set-up setup.vigil <<<yes || fail "a device was set up again"
   [[ $(sha256sum "${settings}") == "${before}" ]] || fail "the settings of a device were changed"
   ! vigil-daemon restore-system || fail "the settings were restored without a release"
