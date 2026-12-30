@@ -251,6 +251,18 @@ test/e2e/linux: ## Run server, daemon and vigilctl with real nftables in a names
 	$(CARGO) build -p vigil-server -p vigil-daemon -p vigil-cli
 	$(SUDO) scripts/e2e/linux.bash "$${CARGO_TARGET_DIR:-target}/debug"
 
+# There are no namespaces on a Mac: this installs the service, and removes it at the end. It calls sudo by itself.
+.PHONY: test/e2e/macos
+test/e2e/macos: ## Run the daemon under launchd, with a server and the menu bar app (macOS only, refuses if Vigil is installed)
+ifeq ($(UNAME_S),Darwin)
+	$(CARGO) build -p vigil-server -p vigil-daemon -p vigil-cli
+	swift build --package-path shims/apple --product vigil-menubar
+	scripts/e2e/macos.bash "$${CARGO_TARGET_DIR:-target}/debug" shims/apple/.build/debug/vigil-menubar
+else
+	echo "Error: this test runs only on macOS (found $(UNAME_S))." >&2
+	exit 1
+endif
+
 # SUDO=sudo is for machines that do not let an ordinary account create a user namespace.
 .PHONY: test/e2e/browser-ext test/e2e/browser-ext/chromium test/e2e/browser-ext/firefox
 test/e2e/browser-ext: test/e2e/browser-ext/chromium test/e2e/browser-ext/firefox ## Run the extension in real browsers with managed settings (Linux only, SUDO=sudo)

@@ -37,6 +37,7 @@ jobs:
       browser_daemon: ${{ steps.filter.outputs.browser_daemon }}
       web: ${{ steps.filter.outputs.web }}
       apple: ${{ steps.filter.outputs.apple }}
+      macos_service: ${{ steps.filter.outputs.macos_service }}
       android: ${{ steps.filter.outputs.android }}
       android_emulator: ${{ steps.filter.outputs.android_emulator }}
       text: ${{ steps.filter.outputs.text }}
@@ -288,6 +289,26 @@ jobs:
       - name: Test Swift package
         if: ${{ !cancelled() }}
         run: make test/unit/shims/apple
+
+  # Not a step of the macOS tests above, because those do not read the menu bar app.
+  macos-service:
+    name: macOS Service
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.macos_service != 'false' }}
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          rustflags: ""
+
+      # It installs the service on the runner, which is thrown away afterwards.
+      - name: Run the daemon under launchd
+        run: make test/e2e/macos
 
   android-shim:
     name: Android Shim Build

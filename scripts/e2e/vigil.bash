@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # What linux.bash and browser-daemon.bash share: namespaces of their own, two networks, and the real vigil-server,
-# vigilctl and vigil-daemon in them. They source this file.
+# vigilctl and vigil-daemon in them. They source this file. macos.bash does too, for the helpers and the server only, so
+# those have to run with bash 3.2.
 
 # Run the calling script, given with its arguments, again in new network, mount and process namespaces. Goes on if it
 # runs in them already.
@@ -121,7 +122,7 @@ start_server() {
     printf '%s\n' "${bootstrap}" >bootstrap
     chmod 600 bootstrap
   fi
-  vigil-server --listen 0.0.0.0:8080 --db vigil.db --bootstrap-token-file bootstrap --sweep-interval-sec 1 --fetch-lists false >>server.log 2>&1 &
+  vigil-server --listen "${server_address:-0.0.0.0}:8080" --db vigil.db --bootstrap-token-file bootstrap --sweep-interval-sec 1 --fetch-lists false >>server.log 2>&1 &
   # shellcheck disable=SC2034 # For the scripts that stop it.
   server_process=$!
   wait_for "the server is healthy" 20 curl -fsS "${server}/api/v1/health"

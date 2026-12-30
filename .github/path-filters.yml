@@ -109,6 +109,10 @@ apple:
   - Cargo.toml
   - Cargo.lock
   - rust-toolchain.toml
+# The daemon under launchd, with the server and the menu bar app.
+macos_service:
+  - *rust
+  - shims/apple/**
 android: &android
   - *ci
   - *licenses
