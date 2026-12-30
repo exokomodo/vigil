@@ -29,6 +29,9 @@ Restart=always
 RestartPreventExitStatus=0
 SuccessExitStatus=143
 RestartSec=2
+# Told to stop, the daemon saves its state and ends at once. This is only for one that is stuck, so that it cannot hold up
+# a shutdown. ExecStopPost has as long again
+TimeoutStopSec=15
 # The daemon reports twice in this time that it is running
 WatchdogSec=30
 NotifyAccess=main

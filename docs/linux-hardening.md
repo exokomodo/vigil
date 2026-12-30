@@ -244,6 +244,7 @@ Key properties enforced by [`vigil-daemon.service`](../crates/vigil-daemon/templ
 
 - Runs as `_vigil` with minimal ambient capabilities (`CAP_NET_ADMIN`, `CAP_NET_BIND_SERVICE`) instead of full root. It may not end programs of other accounts. Only `vigil-closer` may, which has no other right.
 - `Restart=always`, `RestartSec=2`, and `WatchdogSec=30` automatically recover from crashes, kills and a frozen process, and the daemon emits `DAEMON_KILLED_RESTARTED`. Only a release that enough key holders signed ends it for good.
+- `TimeoutStopSec=15` keeps a daemon that is stuck from holding up a restart or a shutdown of the computer for long. One that works ends [as soon as it is told to](./architecture/platforms.md#restarts-and-closed-windows), and starts again with the computer.
 - `ProtectSystem=strict`, `NoNewPrivileges=true`, `ProtectHome=true`, and `StateDirectoryMode=0700` isolate device identity keys and anti-rollback state in `/var/lib/vigil`.
 - [`50-vigil-lockdown.rules`](../crates/vigil-daemon/templates/50-vigil-lockdown.rules) blocks non-root users from stopping, restarting, disabling or masking `vigil-daemon.service`, the units of `vigil-closer` and `vigil-rights-check`, and `nftables.service`, overriding NetworkManager DNS, or editing the system clock via `timedatectl`.
 
