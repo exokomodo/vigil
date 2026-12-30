@@ -29,6 +29,36 @@ Vigil checks this and tells the Moderator if somebody still has these rights. If
 
 ## 2. Install the Daemon
 
+### By opening the package
+
+No command is needed on the desktops in the table below. You need the password of an administrator, once for this and
+once for the setup. The `.deb` for Debian and Ubuntu comes with a
+[release](https://github.com/exokomodo/vigil/releases) after 0.2.0. The `.rpm` for Fedora is no download yet: somebody
+has to [build it](#with-the-fedora-package). Put the package on the user's computer, for example into **Downloads**.
+
+1. Open the folder and double-click the package, a file that ends in `.deb` or `.rpm`. The program for installing
+   software opens. The first time, it can take half a minute.
+2. Press **Install**. The desktop asks for the password of an administrator in a window of its own.
+3. Open **Set Up Vigil** in the list of apps. It says what to do next. **Installing filters and reports nothing yet**:
+   the computer joins only when you [open the file from the console](#set-up-with-the-file-from-the-console) and say that
+   the keys are right. The browsers do get [their settings](#managed-browser-policies) at once.
+
+The desktop warns that the package is untrusted or potentially unsafe, because it is not signed and does not come from the
+system's own collection. So take it only from the release or from somebody you trust. An administrator can compare it
+with the release's `SHA256SUMS`.
+
+Tried on 30 December 2026 in virtual machines, each with its default desktop. The user's account had no administrator
+rights, and the password was that of `root`. On Ubuntu and Fedora it also worked in the account of an administrator:
+
+| System | What you see |
+| --- | --- |
+| Debian 13, GNOME 48 | The program **Software**. After installing, its **Open** button opens **Set Up Vigil** too |
+| Ubuntu 26.04 | The **App Center**. It asks once more whether you are sure. Afterwards there is no button to open anything, so use the list of apps |
+| Fedora 45, GNOME 51 | The program **Software**. The first time it may ask about third-party repositories, which Vigil does not need: choose **Ignore**. Afterwards it offers only **Uninstall…**, so use the list of apps |
+
+Other systems and desktops were not tried, and neither was Ubuntu 24.04. If yours does not open the package, use the
+commands for your system below. After the setup, continue with the [content categories](#content-categories).
+
 ### With the Debian package
 
 On Debian and Ubuntu, a [release](https://github.com/exokomodo/vigil/releases) after 0.2.0 comes with
@@ -53,7 +83,7 @@ section 4 describe by hand. So continue with the [content categories](#content-c
 | `/usr/libexec/vigil-rights-check`, with a `.socket` and a `@.service` unit of the same name | [A helper that checks who has administrator rights](./architecture/platforms.md#the-helper-that-checks-administrator-rights). The [protection tier](./architecture/platforms.md#protection-tiers) needs it where `sudo` is installed. Do not enable its socket either |
 | `/usr/share/polkit-1/rules.d/50-vigil-lockdown.rules` | The Polkit rule. It needs Polkit 0.106 or later, which Ubuntu 22.04 does not have |
 | `/usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com` | An extension for [screen time in GNOME](#screen-time-in-a-wayland-session). It is off until a user turns it on |
-| `/usr/libexec/vigil-set-up-window`, `com.exokomodo.vigil.set-up.desktop` and `com.exokomodo.vigil.set-up.xml` | The window for [the file from the console](#set-up-with-the-file-from-the-console), and what binds files that end in `.vigil` to it |
+| `/usr/libexec/vigil-set-up-window`, and `com.exokomodo.vigil.set-up` with the endings `.desktop`, `.svg` and `.xml` | The window for [the file from the console](#set-up-with-the-file-from-the-console), its entry **Set Up Vigil** in the list of apps, and what binds files that end in `.vigil` to it |
 | `/etc/vigil/daemon.env` | The settings, readable by `root` only. Created once and never replaced |
 | `/etc/vigil/enrolled-device.json` | Which device this is and the key of its server, readable by `root` only. Written by `root` after the computer joined |
 | `/var/lib/vigil` | The device's key and unsent reports, readable by `_vigil` only |
@@ -93,11 +123,12 @@ to the user's record, so carry it on a USB stick and do not send it through a ch
 password of an administrator and then starts the command below. Nothing in the file is run. Keep the file on the stick or
 in the home folder: the administrator's account may not be able to read a folder on a phone or in the network.
 
-In virtual machines with Debian 13, a double click opened a terminal window on GNOME 48 and Plasma 6.3, and the desktop
-asked for the password of the administrator. On GNOME the whole setup went through. Other desktops were not tried. On
-Ubuntu 24.04 the window says "Not authorized" to a right password if the desktop has no window of its own that asks for
-passwords, as with sway. `pkexec` of that system does that with every program. If the window does not work or does not open, an administrator runs this in the folder with the file. As `root`,
-leave out `sudo`:
+In virtual machines, a double click opened a terminal window on GNOME and Plasma 6.3 with Debian 13, and on the default
+desktops of Ubuntu 26.04 and Fedora 45, and the desktop asked for the password of the administrator. On Debian with
+GNOME the whole setup went through. On the others, nothing after the question about the keys was tried. Other desktops
+were not tried. On Ubuntu 24.04 the window says "Not authorized" to a right password if the desktop has no window of its
+own that asks for passwords, as with sway. `pkexec` of that system does that with every program. If the window does not
+work or does not open, an administrator runs this in the folder with the file. As `root`, leave out `sudo`:
 
 ```sh
 sudo vigil-daemon set-up setup.vigil
@@ -116,7 +147,7 @@ daemon does not answer lookups, the resolver is not changed and websites may not
 continue with the system resolver by hand. The command refuses a computer that joined already, so it cannot give it
 another server or other keys.
 
-What stays to be done by hand: installing the package, [taking away the user's administrator rights](#1-threat-posture--account-separation-mandatory-for-tier-2),
+What stays to be done by hand: [taking away the user's administrator rights](#1-threat-posture--account-separation-mandatory-for-tier-2),
 restarting the browsers, and publishing rules.
 
 ### With the Arch Linux package

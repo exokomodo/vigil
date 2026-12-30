@@ -1380,6 +1380,7 @@ that the console writes and nothing else, and refuses a computer that has a devi
 the keys are right. The resolver is changed last, once the daemon answers a lookup that it passes on.
 The packages bind the ending `.vigil` to `/usr/libexec/vigil-set-up-window`, which gets administrator rights with `pkexec`,
 or `sudo` without it, and starts the same command in a terminal window. It takes nothing from the file.
+Without a file, as from the list of apps, it only says what to do next, or whether the service runs.
 
 **Running it as a service.** The unit in `crates/vigil-daemon/templates/` reads the server address, the moderator
 key, the [release key holders](./trust-and-keys.md#who-can-release-a-device) and the first enrollment token from `/etc/vigil/daemon.env`. A test parses its command line, and that of the

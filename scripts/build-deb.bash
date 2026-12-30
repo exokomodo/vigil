@@ -101,6 +101,7 @@ window=crates/vigil-daemon/desktop/set-up
 install -D -m 0755 -t "${root}/usr/libexec" "${window}/vigil-set-up-window"
 install -D -m 0644 -t "${root}/usr/share/applications" "${window}/com.exokomodo.vigil.set-up.desktop"
 install -D -m 0644 -t "${root}/usr/share/mime/packages" "${window}/com.exokomodo.vigil.set-up.xml"
+install -D -m 0644 web/dist/favicon.svg "${root}/usr/share/icons/hicolor/scalable/apps/com.exokomodo.vigil.set-up.svg"
 install -D -m 0644 LICENSE "${root}/usr/share/doc/vigil-daemon/copyright"
 # A release builds the server in the same command.
 node scripts/third-party-licenses.mjs --output "${root}/usr/share/doc/vigil-daemon/THIRD-PARTY-LICENSES.txt" \

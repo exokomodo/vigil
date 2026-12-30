@@ -186,7 +186,7 @@ The two guides have the commands. Tick a line only when you saw the last column 
 | ☐ | The first rules, with the test site below. Use the steps with `vigilctl`: the page in the console cannot add a single site | [First rules](./self-hosting.md#4-publish-the-first-rules) | The console shows them in plain words |
 | ☐ | Backups | [Back up](./self-hosting.md#5-back-up) | There is a file, a copy on another computer, and a [log checkpoint](./self-hosting.md#save-a-log-checkpoint) |
 | ☐ | Section 2 of this page: passwords and rights | [Accounts](./linux-hardening.md#1-threat-posture--account-separation-mandatory-for-tier-2) | The user's account can no longer use `sudo` |
-| ☐ | Vigil on the user's computer. Install the package first. Then make the file `setup.vigil` in the console, because it is good for 30 minutes only, and open it on the computer. If no window opens, or it says "Not authorized", run `sudo vigil-daemon set-up setup.vigil`. **Compare the three keys that it shows** with the copies that their owners saved | [Set up with the file](./linux-hardening.md#set-up-with-the-file-from-the-console) | The command says "This computer joined, and its lookups go through Vigil". **Is Protection Working?** in the console says yes. Ordinary sites open, and the test site does not |
+| ☐ | Vigil on the user's computer. Install the package first: [open it with a double click](./linux-hardening.md#by-opening-the-package), and the desktop asks for the administrator's password. If it does not open the file, the guide has the commands. Then make the file `setup.vigil` in the console, because it is good for 30 minutes only, and open it on the computer. If no window opens, or it says "Not authorized", run `sudo vigil-daemon set-up setup.vigil`. **Compare the three keys that it shows** with the copies that their owners saved | [Set up with the file](./linux-hardening.md#set-up-with-the-file-from-the-console) | The command says "This computer joined, and its lookups go through Vigil". **Is Protection Working?** in the console says yes. Ordinary sites open, and the test site does not |
 | ☐ | Practise the way back | [Section 1](#1-the-way-back) | You were out, and in again |
 
 The browser extension is optional. It filters searches and single pages, and is [installed by hand](./linux-hardening.md#exceptions-in-the-browser-extension). Leave it out in the
@@ -343,6 +343,8 @@ These are new. Expect the first snags here, and write them down even if they wor
   runs. So far only its health check, HTTPS, the backup and the download of the lists were looked at.
 - The setup on a computer that somebody uses. It was tried in containers and in virtual machines, on 28 December 2026 also with
   the window that opens the file, on GNOME 48 on Debian 13.
+- Installing the package with a double click on a computer that somebody uses. On 30 December 2026 it worked in virtual
+  machines with [three desktops](./linux-hardening.md#by-opening-the-package).
 - Alerts through the real ntfy service, and through a mail account with a password.
 - Any of this by people who did not build Vigil.
 - Closing an app, and the notices before it, on a desktop that somebody uses. It worked with calculators in sway, GNOME and

@@ -12,5 +12,8 @@ Description: accountability and content filtering for a consenting user
  The Vigil device agent filters DNS, blocks ways around the filter with
  nftables, and reports to a server run by or for somebody the user trusts.
  .
+ After installing, open "Set Up Vigil" in the list of apps. It says what to do
+ next. Until then, nothing is filtered or reported.
+ .
  This package holds vigil-daemon, its systemd unit, a Polkit rule, managed
  policies for browsers built on Firefox and Chromium, and the vigilctl command.
