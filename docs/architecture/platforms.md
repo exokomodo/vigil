@@ -20,7 +20,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Platform | Built | Tested | Not covered |
 | --- | --- | --- | --- |
 | Linux | Workspace, release binaries, Debian, Arch Linux and Fedora packages | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the packages in containers: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser, SELinux |
-| macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
+| macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers, the daemon under `launchd`, quitting the menu bar app | Most Swift code, a loaded network extension, a restart of the whole Mac |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server. The debug app [in an emulator](#the-android-app-in-an-emulator) with the real server | Release build, lint, a phone, setup from a QR code, gambling apps, grants for an app or for one use, a pause, a release, Android's own events about apps |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
@@ -44,6 +44,15 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 - `make test/e2e/linux` runs the real programs in network namespaces of their own: enrollment on a computer whose lookups already go to the daemon, blocked names and
   blocked direct DNS, removed rules, a temporary grant, and a daemon that is killed or stopped. An account that is
   not root plays the person who tries to get around it.
+- `make test/e2e/macos` installs the generated `LaunchDaemon` on a Mac and enrolls it at a real server on the same Mac:
+  - When `launchd` stops the service, the daemon ends within 3 seconds with its state saved, before `launchd` would kill it.
+    This also holds while the server does not answer, and while there is none.
+  - After the process is killed or told to end, `launchd` starts it again, and it goes on as the same device.
+  - The menu bar app quits when macOS asks it to, also while it waits for an answer of the daemon. After the app is forced to
+    quit, the service goes on without a break.
+
+  It restarts no Mac: it stops and starts the service, as a restart does. It publishes no policy, because the daemon loads no
+  firewall rules [on macOS](#macos), so it says nothing about blocking. The generated install script and browser settings are not used.
 - `make test/e2e/browser-ext` loads `browser-ext/` into a headless Chromium and a headless Firefox with managed
   settings: page loads, addresses changed with `history.pushState`, embedded frames, searches in
   addresses and forms, exceptions from a stand-in for the daemon, and the first page after the background script has stopped. It also runs the
@@ -1335,7 +1344,7 @@ heartbeat, the policy version in the saved state, and how long ago the server la
 is saved with the state and survives a restart. Anything it cannot tell is shown as unknown. The firewall result
 comes only from the snapshot that `run --status-file` writes. The DNS check depends on the upstream resolver and
 counts as one query. Reading the state directory (`--state-dir`, `/var/lib/vigil` by default) needs the daemon's
-user. `--dns-addr` defaults to `run`'s `127.0.0.1:5353`. On Windows the command says that there is no report.
+user. `--dns-addr` is `127.0.0.1:53` unless it is given, as in the generated `LaunchDaemon`. On Windows the command says that there is no report.
 
 **Setting it up.** `vigil-daemon set-up <file>` (`crates/vigil-daemon/src/set_up.rs`, Linux only) takes
 [the file that the console saves](../linux-hardening.md#set-up-with-the-file-from-the-console). It accepts the five settings
@@ -1490,7 +1499,8 @@ cargo build --release -p vigil-daemon
   earlier, and nothing does that yet.
 - The filter does not examine inbound connections.
 - The generated `LaunchDaemon` starts `vigil-daemon run` with the settings in `/etc/vigil/daemon.env`. Because of the
-  first point above, it loads no firewall rules, and it reports that.
+  first point above, it loads no firewall rules, and it reports that. It listens on port 53, because macOS itself uses the port
+  5353 that `run` has by default. Without `--dns-bind`, `run` therefore does not start on a Mac.
 - The repository has no Xcode project, extension target or entitlements.
 
 **Build.** On a Mac with Swift:

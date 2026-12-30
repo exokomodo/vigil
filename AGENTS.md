@@ -91,6 +91,7 @@ these matter day to day.
 | `make test/unit/desktop` | The KWin script, the GNOME Shell extension, the Cinnamon applet, the command for the Xfce panel and the logic of the Plasma widget, against stand-ins for the desktops. Needs Node.js |
 | `make test/unit/licenses` | The script that collects licence texts. Needs Node.js |
 | `make test/e2e/linux` | The server, daemon and `vigilctl` with real `nftables` rules, in namespaces that leave your machine alone. Needs Linux with `nft`, `ip`, `jq` and Node.js. Not part of `make test` |
+| `make test/e2e/macos` | The daemon as the `LaunchDaemon` that it generates, under the real `launchd`, with the server and the menu bar app. **Installs Vigil on your Mac** and removes it at the end, and refuses to run where Vigil is installed. Needs a Mac with Swift, `jq` and Node.js, a person signed in at the screen, and `sudo`. Not part of `make test` |
 | `make test/e2e/browser-ext` | The extension in a real Chromium and a real Firefox with managed settings, in a namespace that leaves your browsers' settings alone. Needs Linux, both browsers and Node.js; add `/chromium` or `/firefox` for one of them. Not part of `make test` |
 | `make test/e2e/browser-daemon` | The extension in a real Chromium and a real Firefox with the real daemon, helper, server and `vigilctl`, in namespaces that leave your machine alone. Needs what the two above need; add `/chromium` or `/firefox` for one browser. Not part of `make test` |
 | `make test/e2e/android` | The Android app in an emulator, as Device Owner, with the real server and `vigilctl`. Needs Linux with KVM, what `make build/shims/android` needs, and the emulator with its Android 14 image. Not part of `make test` |
@@ -149,6 +150,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `test/unit/web` and `check/browser-ext/package` |
 | Spelling & Markdown | `check/spelling` and `check/markdown` |
 | Swift Package Build | `build/shims/apple`, `build/shims/apple/ios` and `test/unit/shims/apple`, on macOS |
+| macOS Service | `test/e2e/macos` |
 | Android Shim Build | Checks the Gradle wrapper jar against Gradle's published checksums, then `build/shims/android` and `test/unit/shims/android` |
 | Android Emulator | `test/e2e/android` |
 | Release Build | The release binaries for macOS, Linux and Windows, and the licence texts of their dependencies |
