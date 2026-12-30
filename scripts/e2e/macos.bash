@@ -52,7 +52,7 @@ server_address=127.0.0.1
 work=$(mktemp -d)
 made_program_directory=
 clean_up() {
-  local status=$? job
+  local status=$? job path
   trap - EXIT
   set +e
   if ((status != 0)); then
@@ -75,6 +75,15 @@ clean_up() {
     kill -KILL "${job}" 2>/dev/null
   done
   rm -rf "${work}"
+  for path in "${plist}" "${program}" /etc/vigil "${state}" "${logs}"; do
+    [[ -e ${path} ]] || continue
+    echo "This test could not remove ${path}." >&2
+    status=1
+  done
+  if launchctl print "${service}" >/dev/null 2>&1; then
+    echo "This test could not remove the service ${label}." >&2
+    status=1
+  fi
   exit "${status}"
 }
 trap clean_up EXIT
@@ -114,14 +123,14 @@ stop_service() { # <when>
   [[ -n ${pid} ]] || fail "the service does not run"
   kills_after=$(service_says "exit timeout")
   [[ -n ${kills_after} ]] || fail "launchd does not say when it would kill the service"
-  ((kills_after > ends_within + 1)) || fail "launchd kills after ${kills_after} s, so this test cannot tell who ended it"
+  ((kills_after > ends_within)) || fail "launchd kills after ${kills_after} s, so this test cannot tell who ended it"
   began=${SECONDS}
   sudo launchctl bootout "${service}" || echo "   launchctl bootout ended with $?"
   until has_ended "${pid}"; do
-    ((SECONDS - began <= ends_within)) || fail "the daemon still runs ${ends_within} s after launchd asked it to end $1"
+    ((SECONDS - began < ends_within)) || fail "the daemon still runs ${ends_within} s after launchd asked it to end $1"
     sleep 0.1
   done
-  ((SECONDS - began <= ends_within)) || fail "the daemon took more than ${ends_within} s to end $1"
+  ((SECONDS - began < ends_within)) || fail "the daemon took more than ${ends_within} s to end $1"
   ok "it ends within ${ends_within} s $1, and launchd would kill it after ${kills_after} s"
   [[ $(sudo jq .stopped_cleanly "${state}/state.json") == true ]] || fail "it did not save its state before it ended"
   ok "its state is saved"
