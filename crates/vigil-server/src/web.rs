@@ -42,6 +42,7 @@ const HOLDS_JS: &str = include_str!("../../../web/dist/holds.js");
 const FAILURE_MESSAGES_JS: &str = include_str!("../../../web/dist/failure-messages.js");
 const CLOSE_SETUP_JS: &str = include_str!("../../../web/dist/close-setup.js");
 const SET_UP_AGAIN_JS: &str = include_str!("../../../web/dist/set-up-again.js");
+const DEVICE_ROWS_JS: &str = include_str!("../../../web/dist/device-rows.js");
 const DEVICE_NAMES_JS: &str = include_str!("../../../web/dist/device-names.js");
 const ANSWER_REQUEST_JS: &str = include_str!("../../../web/dist/answer-request.js");
 const ADD_DEVICE_JS: &str = include_str!("../../../web/dist/add-device.js");
@@ -311,6 +312,11 @@ pub async fn close_setup_js() -> Response {
 /// Serve the module that marks a device as set up again.
 pub async fn set_up_again_js() -> Response {
     script(SET_UP_AGAIN_JS)
+}
+
+/// Serve the module that draws the rows of a device.
+pub async fn device_rows_js() -> Response {
+    script(DEVICE_ROWS_JS)
 }
 
 /// Serve the module that names devices.

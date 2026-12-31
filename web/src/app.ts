@@ -33,6 +33,7 @@ import { setupReadiness } from "./readiness.js";
 import { type RulesToRenew, renewalsHtml } from "./renewals.js";
 import { setupRecordCopy } from "./record-copy.js";
 import { type ModeratorViews, recordViewText } from "./record-views.js";
+import { deviceRowsHtml } from "./device-rows.js";
 import { type DeviceEnroller, enrollerHtml, setUpHtml } from "./device-enroller.js";
 import { setupLimitsEditor } from "./limits-editor.js";
 import { setupExitWaitEditor } from "./exit-wait-editor.js";
@@ -93,7 +94,7 @@ import {
 } from "./readable.js";
 import { setupChangeHolders } from "./change-holders.js";
 import { setupReleaseDevice } from "./release-device.js";
-import { type ReleaseKeys, releaseKeysHtml } from "./release-keys.js";
+import { type ReleaseKeys, releaseKeysBadgeHtml, releaseKeysHintHtml, releaseKeysHtml } from "./release-keys.js";
 import { type RunningPauses, runningPausesHtml } from "./running-pauses.js";
 import { healthyDevices, lowestLabel, lowestOf, type TopNumber } from "./top-numbers.js";
 import { serverRequest } from "./server-request.js";
@@ -388,9 +389,9 @@ function topNumberHtml({ value, notes }: TopNumber): string {
   return escapeHtml(value) + notes.map((note) => ` <span class="kpi-label">${escapeHtml(note)}</span>`).join("");
 }
 
-function releaseBadge(device: DeviceSummary, keys: ReleaseKeys[]): string {
+function releaseBadge(device: DeviceSummary, keys: ReleaseKeys[], html = releaseKeysHtml): string {
   const known = keys.find((k) => k.device_id === device.id);
-  return releaseKeysHtml(known, device.deadman_state === "unenrolled", hasLeftAlone(device));
+  return html(known, device.deadman_state === "unenrolled", hasLeftAlone(device));
 }
 
 function triageBadgeClass(severity: string): string {
@@ -1139,18 +1140,45 @@ function renderDevices(
   }
   const labels = deviceLabels(devices);
   tbody.innerHTML = devices
-    .map(
-      (d) => `
-      <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id), labels(d.id))}${runningPausesHtml(d, runningPauses)}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${unlistedOf(d, unlisted)}${picturesOf(d, unlisted, coverage)}${limitsOf(d, limits)}${connectionsOf(d, connections)}${appBlocksOf(d, appBlocks)}${setUpHtml(d, devices, Date.now() / 1000)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
-        <td>${escapeHtml(d.platform)}</td>
-        <td>${tierBadgeHtml(d.protection_tier)}</td>
-        <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}${setUpAgainHtml(d, devices)}${setUpAgainFormHtml(d, devices, roles.get(d.user_id))}</td>
-        <td>${releaseBadge(d, releaseKeys)}</td>
-        <td>${d.last_heartbeat_at === null ? "unknown" : `v${d.active_policy_version}`}</td>
-        <td>${d.last_heartbeat_at === null ? "never" : `${timeHtml(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}${deletedHeartbeatsHtml(d.heartbeats_deleted)}</td>
-      </tr>`
-    )
+    .map((d, place) => {
+      const role = roles.get(d.user_id);
+      const isReleased = d.deadman_state === "unenrolled";
+      return deviceRowsHtml(
+        {
+          name: d.name,
+          label: labels(d.id),
+          cells: {
+            "Dead-Man State": deviceStateHtml(d),
+            "Last Heartbeat": `${d.last_heartbeat_at === null ? "never" : `${timeHtml(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}${deletedHeartbeatsHtml(d.heartbeats_deleted)}`,
+            Platform: escapeHtml(d.platform),
+            "Protection Tier": tierBadgeHtml(d.protection_tier),
+            Release: releaseBadge(d, releaseKeys, releaseKeysBadgeHtml),
+            Policy: d.last_heartbeat_at === null ? "unknown" : `v${d.active_policy_version}`,
+          },
+          tools: [
+            `<code>${escapeHtml(d.id)}</code>`,
+            sharedNameHtml(d, devices),
+            renameFormHtml(d, role, labels(d.id)),
+            closeSetupButtonHtml(d, role),
+            setUpAgainFormHtml(d, devices, role),
+          ],
+          topics: [
+            runningPausesHtml(d, runningPauses),
+            setUpAgainHtml(d, devices),
+            browsersOf(d, coverage, false),
+            categoriesOf(d, categories),
+            unlistedOf(d, unlisted),
+            picturesOf(d, unlisted, coverage),
+            limitsOf(d, limits),
+            connectionsOf(d, connections),
+            appBlocksOf(d, appBlocks),
+            releaseBadge(d, releaseKeys, releaseKeysHintHtml),
+            setUpHtml(d, devices, Date.now() / 1000) + enrollerHtml(d.id, enrollers, isReleased),
+          ],
+        },
+        place
+      );
+    })
     .join("");
   tbody.querySelectorAll<HTMLFormElement>("form[data-rename-id]").forEach((form) => {
     onSubmit(form, async () => {
