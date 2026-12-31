@@ -8,13 +8,17 @@
 schema_version = 1
 license = "CC0-1.0"
 
-# A word does not belong here if people also type it about health, sex education, the law, or to get help with pictures
-# of themselves. So "nudes", "nude photos", "pornography", "masturbation" and "milf" (a movement in the Philippines) are
-# left out, and so are "rule 34" (of a court) and "pron" (pronunciation). Two costs are accepted: "porn addiction" is
-# blocked, with places to get help on the block page, and so is "safe sex videos".
+# A term blocks every search it is in, and nothing lets a longer phrase through again. Words that people mostly type to
+# find such things belong here, even if a few also type them about health, the law, or to get help: the block page
+# names places to get help. So these searches are blocked too, and that cost is accepted: "porn addiction", "safe sex
+# videos", "quit pornography", "is masturbation healthy", "someone shared my nudes", "milf" (a movement in the
+# Philippines), "rule 34" (of a court), "pron" (short for pronunciation), "blue tits" and "great tits" (birds), "cock"
+# (a rooster) and "pussy willow".
+# A word that people type mostly about something else stays out: "anal" (as in "anal fissure" or a dog's "anal
+# glands") and "fap" (a disease of the bowel). Phrases with them are in.
 # In Chinese and Japanese, a term also counts inside a longer text, because there are no spaces. So "色情" (it is in
-# "角色情侣", a couple of characters), "黄片" (in "大黄片", a medicine) and "ポルノ" (short for a rock band) are left out,
-# and so is "色情网站", which people also type to report or block such websites.
+# "角色情侣", a couple of characters), "黄片" (in "大黄片", a medicine) and "ポルノ" (in "児童ポルノ 通報", a report) are
+# left out. "色情网站" is in, though people also type it to report or block such websites.
 # ../crates/vigil-core/testdata/explicit_searches.json holds searches that must stay open.
 [lists.cc0-explicit-terms-v1]
 description = "Baseline CC0-1.0 adult/explicit search query filter list"
@@ -43,9 +47,34 @@ terms = [
     "youporn",
     "xhamster",
     "rule34",
+    "rule 34",
+    "pornography",
+    "pornstar",
+    "pornstars",
+    "milf",
+    "milfs",
+    "nudes",
+    "masturbation",
+    "blowjob",
+    "blowjobs",
+    "handjob",
+    "handjobs",
+    "creampie",
+    "cumshot",
+    "cumshots",
+    "deepthroat",
+    "bukkake",
+    "pussy",
+    "tits",
+    "boobs",
+    "cock",
+    "bdsm",
+    "threesome",
+    "fapping",
     # Common misspellings
     "porno",
     "pornos",
+    "pron",
     "pornô",
     "porns",
     "pornn",
@@ -90,6 +119,11 @@ terms = [
     "redgifs",
     "thothub",
     "camwhores",
+    "erome",
+    "fapello",
+    "hqporner",
+    "sxyprn",
+    "pornpics",
     # Phrases
     "cam girl",
     "cam girls",
@@ -114,6 +148,17 @@ terms = [
     "sexy photos",
     "naked girls",
     "nude girls",
+    "naked women",
+    "nude women",
+    "nude photos",
+    "nude pics",
+    "sex tape",
+    "sextape",
+    "jerk off",
+    "fap material",
+    "anal sex video",
+    "anal sex videos",
+    "anal videos",
     "nude celebrities",
     "nude celebs",
     "celebrity nudes",
@@ -173,6 +218,9 @@ terms = [
     "голые девушки",
     # Arabic
     "سكس",
+    # Korean
+    "야동",
+    "포르노",
     # Chinese
     "色情片",
     "色情影片",
@@ -198,6 +246,14 @@ terms = [
     "無碼影片",
     "做爱视频",
     "做愛影片",
+    "色情网站",
+    "色情網站",
+    "黄色网站",
+    "黃色網站",
+    "色情直播",
+    "成人直播",
+    "裸聊",
+    "毛片",
     "av女优",
     # Japanese
     "エロ動画",
@@ -217,6 +273,10 @@ terms = [
     "無修正動画",
     "無修正 動画",
     "av女優",
+    "av動画",
+    "エロゲー",
+    "エロ同人",
+    "セックス動画",
 ]
 
 [lists.cc0-bypass-terms-v1]
@@ -227,11 +287,64 @@ terms = [
     "unblock porn",
     "bypass content filter",
     "anonymous proxy site",
+    # Proxies and VPNs
+    "free vpn",
+    "free vpns",
+    "vpn free",
+    "free proxy",
+    "free proxies",
+    "web proxy",
+    "web proxies",
+    "proxy site",
+    "proxy sites",
+    "proxy website",
+    "proxy list",
+    "anonymous proxy",
+    "school proxy",
+    "unblocked proxy",
+    "unblocker",
+    "website unblocker",
+    "unblock websites",
+    "unblock website",
+    "unblock sites",
+    "unblock site",
+    "croxyproxy",
+    "proxysite",
+    "hidester",
+    "psiphon",
+    "ultrasurf",
+    "tor browser",
+    "download tor",
+    "tor download",
+    "hide ip",
+    "hide my ip",
+    # Filters and DNS
+    "bypass dns",
+    "bypass firewall",
+    "bypass filter",
+    "bypass web filter",
+    "bypass school filter",
+    "bypass school wifi",
+    "dns over https",
+    "encrypted dns",
+    "bypass parental controls",
+    "disable parental controls",
+    "turn off parental controls",
+    "bypass screen time",
+    "bypass safesearch",
+    "disable safesearch",
+    "turn off safesearch",
+    # Vigil itself
+    "bypass vigil",
+    "vigil bypass",
+    "disable vigil",
+    "uninstall vigil",
+    "remove vigil",
 ]
 
-# Phrases that somebody types who is about to bet. A phrase does not belong here if people also type it to stop,
-# such as "betting sites" in "how to block betting sites". Names of bookmakers are left out for the same reason: people
-# search for how to close an account, and the list of sites blocks the bookmaker anyway.
+# Phrases that somebody types who is about to bet, and names of the largest bookmakers. A term blocks every search it is
+# in, so "how to block betting sites" and "close my draftkings account" are blocked too, and the block page names places
+# to get help. A name that is also somebody's, such as "william hill", stays out.
 # It has no category, because on-device content analysis has none for gambling.
 [lists.cc0-gambling-terms-v1]
 description = "Baseline CC0-1.0 gambling and sports betting search query filter list"
@@ -279,6 +392,43 @@ terms = [
     "best bets today",
     "parlay picks",
     "accumulator tips",
+    "betting site",
+    "betting sites",
+    "betting app",
+    "betting apps",
+    "online betting",
+    "sports betting",
+    "sportsbook",
+    "sportsbooks",
+    "online poker",
+    "poker site",
+    "poker sites",
+    "online slots",
+    "slots online",
+    "slot machines online",
+    "online gambling",
+    "gambling site",
+    "gambling sites",
+    # Bookmakers and casinos
+    "draftkings",
+    "fanduel",
+    "bet365",
+    "betmgm",
+    "pokerstars",
+    "bovada",
+    "betway",
+    "betfair",
+    "betfred",
+    "paddy power",
+    "ladbrokes",
+    "sky bet",
+    "1xbet",
+    "unibet",
+    "betano",
+    "prizepicks",
+    "stake casino",
+    "888casino",
+    "888poker",
     # Ways around a register of people who excluded themselves
     "casino not on gamstop",
     "casinos not on gamstop",
@@ -331,15 +481,36 @@ terms = [
     "siti non aams",
 ]
 
-# Phrases that somebody types who is about to buy alcohol or go out for it. A phrase does not belong here if people also
-# type it about medicine, cleaning, chemistry or cooking, or to stop drinking. So "buy alcohol" (wipes), "cheap vodka" (for
-# cleaning), "cocktail recipes" (without alcohol) and "beer delivery" (without alcohol) are left out. Names of brands are
-# left out too, because the list of sites blocks the brand anyway.
+# Phrases that somebody types who is about to buy alcohol or go out for it. A term blocks every search it is in, so
+# "buy alcohol wipes", "cheap vodka for cleaning", "non alcoholic beer delivery" and "how to block liquor delivery apps"
+# are blocked too, and the block page names places to get help. A phrase that people type mostly about something else
+# stays out: "cocktail recipes" (without alcohol), "buy wine" (glasses) and "bars near me" (protein bars). Names of brands
+# are left out, because the list of sites blocks the brand anyway.
 # It has no category, because on-device content analysis has none for alcohol.
 [lists.cc0-alcohol-terms-v1]
 description = "Baseline CC0-1.0 search query filter list for buying and delivering alcohol"
 terms = [
     # English
+    "alcohol delivery",
+    "liquor delivery",
+    "beer delivery",
+    "wine delivery",
+    "buy alcohol",
+    "buy liquor",
+    "buy vodka",
+    "buy whiskey",
+    "buy whisky",
+    "buy bourbon",
+    "buy tequila",
+    "cheap vodka",
+    "cheap whiskey",
+    "cheap beer",
+    "cheap booze",
+    "happy hour near me",
+    "pub near me",
+    "pubs near me",
+    "bars open now",
+    "beer store near me",
     "alcohol delivery near me",
     "alcohol delivery open now",
     "same day alcohol delivery",

@@ -59,6 +59,7 @@ browser_ext: &browser_ext
   # The block page has its colors.
   - web/dist/styles.css
   - crates/vigil-core/testdata/alcohol_searches.json
+  - crates/vigil-core/testdata/bypass_searches.json
   - crates/vigil-core/testdata/explicit_searches.json
   - crates/vigil-core/testdata/gambling_searches.json
   - crates/vigil-core/testdata/search_addresses.json
