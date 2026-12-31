@@ -2106,8 +2106,9 @@ synchronised groups of Xcode 16, so a new Swift file needs no change to it. No p
 
 ### The iPhone app in the simulator
 
-`make test/e2e/ios` starts the app in a simulator and reads its first screen: that it says it protects nothing, and that
-Rust answered.
+`make test/e2e/ios` starts the app in a simulator and reads its first screen: that it says it protects nothing, that
+Rust answered, and that the app reaches the app group and the keychain group. The simulator cannot say whether a tunnel or
+a filter is set up, so the app shows "Unknown" for both there.
 
 The simulator does not show whether:
 

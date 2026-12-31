@@ -12,9 +12,8 @@ final class VigilUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Vigil does not protect this device yet."].waitForExistence(timeout: 60))
         // Only Rust can give this answer, so it also shows that the library runs.
         XCTAssertTrue(app.staticTexts["Answers, but has no rules"].waitForExistence(timeout: 60))
-        print(app.debugDescription)
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.lifetime = .keepAlways
-        add(shot)
+        // The app group, then the keychain group.
+        XCTAssertTrue(app.staticTexts["Reachable"].exists)
+        XCTAssertTrue(app.staticTexts["Reachable, and empty"].exists)
     }
 }

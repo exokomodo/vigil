@@ -33,7 +33,6 @@ struct StatusView: View {
                             Text(reading.name)
                             Text(reading.value)
                                 .foregroundStyle(.secondary)
-                                .accessibilityIdentifier(reading.name)
                         }
                     }
                 }
