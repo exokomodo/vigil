@@ -14,9 +14,10 @@ use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
 const PAGE: &str = include_str!("../../../web/dist/key-setup.html");
-const SCRIPTS: [&str; 2] = [
+const SCRIPTS: [&str; 3] = [
     include_str!("../../../web/dist/key-setup.js"),
     include_str!("../../../web/dist/key-text.js"),
+    include_str!("../../../web/dist/copy-text.js"),
 ];
 
 fn app() -> Router {

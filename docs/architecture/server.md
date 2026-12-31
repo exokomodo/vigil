@@ -359,6 +359,8 @@ matches does the page show the public key, which goes into the registration requ
 
 - **The private key stays in the browser.** The page's content security policy lets it load its own script and
   style and nothing else, so requests and form submissions are blocked. The page stores nothing.
+- **The browser asks before the page goes away while it shows a key**, because a key that was not saved is lost. It does
+  not ask once the moderator has said that the key is saved. Some browsers on phones may not ask at all.
 - **It needs HTTPS**, except on a loopback address. Browsers offer no key functions without it, and someone on the
   network could change the page.
 - **Whoever runs the server controls the page** and could change it to keep keys. A moderator who does not trust

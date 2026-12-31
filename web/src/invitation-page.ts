@@ -1,6 +1,7 @@
 // The page that an invitation leads to. It holds no session, and keeps the secret of the link only while it is open.
 
 import { acceptInvitation, secretIn } from "./accept-invitation.js";
+import { copyText } from "./copy-text.js";
 import { HttpError } from "./failure-messages.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { serverRequest } from "./server-request.js";
@@ -17,6 +18,7 @@ function byId<T extends HTMLElement>(id: string): T {
 const banner = byId<HTMLDivElement>("invitation-status");
 const form = byId<HTMLFormElement>("invitation-form");
 const done = byId<HTMLElement>("invitation-done");
+const moderatorId = byId<HTMLElement>("invitation-moderator");
 const fields = {
   name: byId<HTMLInputElement>("invitation-name"),
   publicKey: byId<HTMLInputElement>("invitation-key"),
@@ -74,7 +76,7 @@ async function submit(): Promise<void> {
   secret = null;
   form.reset();
   form.hidden = true;
-  byId<HTMLElement>("invitation-moderator").textContent = accepted.moderator_id;
+  moderatorId.textContent = accepted.moderator_id;
   byId<HTMLElement>("invitation-no-role").hidden = accepted.has_role;
   byId<HTMLElement>("invitation-has-role").hidden = !accepted.has_role || accepted.awaits_approval;
   byId<HTMLElement>("invitation-awaits-approval").hidden = !accepted.awaits_approval;
@@ -82,6 +84,9 @@ async function submit(): Promise<void> {
   done.querySelector("h2")?.focus();
 }
 
+byId<HTMLButtonElement>("invitation-copy").addEventListener("click", () => {
+  void copyText(moderatorId, "Copied your ID", setStatus);
+});
 let sending = false;
 form.addEventListener("submit", (ev) => {
   ev.preventDefault();

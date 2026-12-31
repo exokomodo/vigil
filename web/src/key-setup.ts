@@ -1,3 +1,4 @@
+import { copyText } from "./copy-text.js";
 import {
   KEY_PROBLEMS,
   KeyTextError,
@@ -121,11 +122,11 @@ async function createKey(): Promise<void> {
 }
 
 async function finishSaving(): Promise<void> {
+  forgetKeyText();
   if (keyIsOnClipboard) {
     keyIsOnClipboard = false;
     await navigator.clipboard.writeText("").catch(() => undefined);
   }
-  forgetKeyText();
   setStatus("The key is no longer on this page. Now check your saved copy.");
   goToStep(confirmStep);
 }
@@ -150,15 +151,8 @@ async function confirmKey(): Promise<void> {
   }
 }
 
-async function copyText(text: string, done: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    setStatus(done);
-    return true;
-  } catch {
-    setStatus("The browser did not allow copying. Select the text and copy it yourself.", "error");
-    return false;
-  }
+function sayCopied(message: string, isError = false): void {
+  setStatus(message, isError ? "error" : "info");
 }
 
 function run(action: () => Promise<void>): void {
@@ -189,7 +183,7 @@ onSubmit(saveForm, finishSaving);
 onSubmit(confirmForm, confirmKey);
 copyKeyButton.addEventListener("click", () =>
   run(async () => {
-    const copied = await copyText(keyText.textContent ?? "", "Key copied. Paste it into your password manager now.");
+    const copied = await copyText(keyText, "Key copied. Paste it into your password manager now.", sayCopied);
     keyIsOnClipboard = keyIsOnClipboard || copied;
   })
 );
@@ -198,9 +192,13 @@ confirmShow.addEventListener("change", () => showPasswordAsTyped(confirmShow.che
 restartButton.addEventListener("click", () => startAgain(true));
 copyPublicButton.addEventListener("click", () =>
   run(async () => {
-    await copyText(publicKeyText.textContent ?? "", "Public key copied.");
+    await copyText(publicKeyText, "Public key copied.", sayCopied);
   })
 );
+// Nobody can get back a key that was not saved, so the browser asks before the page goes away while it shows one.
+window.addEventListener("beforeunload", (ev) => {
+  if (keyText.textContent !== "") ev.preventDefault();
+});
 window.addEventListener("pagehide", () => startAgain(false));
 
 if (window.isSecureContext) {
