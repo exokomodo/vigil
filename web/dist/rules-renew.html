@@ -27,24 +27,24 @@
     <section class="card">
       <h2>1. Check and sign</h2>
       <p>Rules end after 90 days, and their list of sites grows old. Here you sign your last rules again. They get new dates and the newest list on this server. What you chose stays the same.</p>
-      <p>The file and your key stay in this browser. This page cannot send them anywhere. If you do not trust the people who run this server, use <code>vigilctl</code> on your own computer instead, because they control this page.</p>
+      <p>The file and your key stay in this browser: this page cannot send them. But whoever runs this server controls the page. If you do not trust them, use <code>vigilctl</code> on your own computer instead.</p>
       <form id="renew-form" method="post" class="form-stack" hidden>
         <label>Your last signed rules
           <input id="renew-file" name="rules" type="file" accept=".json,application/json" autocomplete="off" required />
         </label>
         <p class="muted field-note">It is the file that you saved when you signed, such as <code>vigil-rules.signed.json</code>. Choose the newest one. If you lost it, the console has a copy under <strong>What Changed in the Rules</strong>. Devices keep the rules that they have if these get no higher version.</p>
+        <div id="renew-summary" aria-live="polite"></div>
         <div id="renew-loss" class="details-box" hidden>
           <p><strong>The new list can block less:</strong></p>
           <ul id="renew-loss-list"></ul>
           <label class="check"><input id="renew-agree" name="agree" type="checkbox" autocomplete="off" /> I read this and want the new list</label>
         </div>
-        <div id="renew-summary" aria-live="polite"></div>
         <p><strong>What you cannot check here:</strong> that every site on the list belongs there, and that the numbers above are true. They come from this server. After you publish the rules, try on the device whether a site that you know is blocked. <a href="/lists" target="_blank" rel="noopener">See where the list comes from</a>.</p>
         <details class="details-box">
           <summary>Exactly what you sign</summary>
           <pre id="renew-exact" class="json-box"></pre>
         </details>
-        <label>Name of the key, for your password manager
+        <label>Name of the key (you can leave this empty). It helps your password manager find the key
           <input id="renew-key-name" name="username" type="text" autocomplete="username" />
         </label>
         <label>Your signing key

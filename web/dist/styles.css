@@ -215,6 +215,7 @@ a { color: inherit; }
 .choice-group { display: block; }
 .choice-group p { margin: 0.35rem 0; font-size: 0.9375rem; }
 .choice-group #sign-choices > div { margin-block-start: 1rem; }
+.choice-group h3 { margin-block-start: 1.5rem; }
 .form-stack .choice-group .check { font-weight: 600; }
 .form-problem { margin: 0; font-weight: 600; }
 .form-problem:empty { display: none; }

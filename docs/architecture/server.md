@@ -385,7 +385,11 @@ publishes that file in the console under **Publish Signed Rules**, where the pag
   does not trust them should use `vigilctl` on their own computer.
 - **The ticked boxes decide what is blocked**, and the rest comes from the profile. What the profile blocks, adult content
   and gambling are ticked at the start. Each box says what it covers, what stays open and where it works, and a ticked one
-  what to ask the person first.
+  what to ask the person first. The boxes that a profile ticks come first. What holds for all of them stands once above them: which
+  devices use the list, or that no website of a kind is blocked while the server has none.
+- **What a profile says about itself** is the summary in `crates/vigil-core/src/profiles.rs`. A test there fails if the rules deny
+  something or set a time that it does not name. It leaves out what the rules hold and no device takes from them, such as the
+  [lists of search words](./platforms.md#policy-sections-by-client).
 - **It says when apps close.** For a profile that [closes denied apps](./protocol.md#closing-denied-apps) it says that work which
   is not saved can be lost and that only Linux computers close apps so far, and the summary names [the browsers](./platforms.md#browsers-that-strict-rules-close) that close.
 - **It makes version 1 only.** Devices refuse a second version 1. Later versions come from [the page for renewing

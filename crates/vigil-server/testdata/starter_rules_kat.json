@@ -245,7 +245,7 @@
         "schema_version": 1,
         "user_id": ""
       },
-      "summary": "Blocks the adult, explicit-video and ai-companions categories, enforces Google/Bing/DuckDuckGo Strict SafeSearch and YouTube Moderate mode, disables iCloud Private Relay/third-party DoH, and checks heartbeats every 15 minutes (4h grace). Warns after 2 hours a day of social and video apps and websites."
+      "summary": "Blocks websites with adult content, explicit video, AI companions and ways around the filter, once the rules name a list of sites. Keeps strict safe search on in Google, Bing and DuckDuckGo, and YouTube in its moderate mode. Blocks iCloud Private Relay, and the common VPNs and DNS services that would go around the filter. The device reports every 15 minutes, and you are told when it is silent for more than 4 hours. Linux computers report when social and video apps and websites take more than 2 hours a day, and close nothing then."
     },
     {
       "name": "Strict Guardrail",
@@ -363,7 +363,7 @@
         "schema_version": 1,
         "user_id": ""
       },
-      "summary": "Denies adult, explicit-video, ai-companions, proxy-bypass and anonymizer categories, and search engines other than Google and DuckDuckGo. Enforces Strict YouTube Restricted Mode, turns off image and video search, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Limits social and video apps and websites to 1 hour a day, and the apps to 20 opens a day with a 15-minute cool-down. Closes the browsers that Vigil has no settings for: Ecosia, Epiphany (GNOME Web), Falkon, FireDragon, Konqueror, Mullvad Browser, Pale Moon, qutebrowser, SeaMonkey, Tor Browser, Yandex Browser. Other apps that the rules deny by name close too. So far only Linux computers close apps."
+      "summary": "Blocks websites with adult content, explicit video, AI companions and ways around the filter, with VPN services and Tor, and search engines other than Google and DuckDuckGo, once the rules name a list of sites. Keeps strict safe search on, and YouTube in its strictest mode. Blocks iCloud Private Relay, and the common VPNs and DNS services that would go around the filter. Turns off image and video search in browsers on Linux that have Vigil's extension. The device reports every 5 minutes, and you are told when it is silent for more than 30 minutes. Limits social and video apps and websites to 1 hour a day, and the apps to 20 opens a day with a wait of 15 minutes after each use. Closes the browsers that Vigil has no settings for: Ecosia, Epiphany (GNOME Web), Falkon, FireDragon, Konqueror, Mullvad Browser, Pale Moon, qutebrowser, SeaMonkey, Tor Browser, Yandex Browser. Other apps that the rules deny by name close too. So far only Linux computers close apps. Nothing closes websites when the time is up: Linux computers report it."
     },
     {
       "name": "Focus & Rest Curfew",
@@ -464,7 +464,7 @@
         "schema_version": 1,
         "user_id": ""
       },
-      "summary": "Combines Standard accountability rules with a local evening curfew blocking distracting browser/social categories between 22:00 and 07:00 while failing closed if system time is tampered. Limits social and video apps and websites to 90 minutes a day, and the apps to a 10-minute cool-down."
+      "summary": "Blocks the same websites as Standard Accountability, and has the same rules for safe search, YouTube, VPNs and DNS. Also closes social and video apps from 22:00 to 07:00, and at any hour while Vigil cannot trust the clock of the device. Social and video websites stay open in those hours. Limits social and video apps and websites to 90 minutes a day, and the apps to a wait of 10 minutes after each use. So far only Linux computers close these apps. Nothing closes websites when the time is up: Linux computers report it. The device reports every 10 minutes, and you are told when it is silent for more than 2 hours."
     }
   ],
   "random": "00ff00ff00ff00ff",
