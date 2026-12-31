@@ -13,8 +13,36 @@ kind=ring
 picture="${XDG_RUNTIME_DIR:-/nonexistent}/vigil-${kind}.svg"
 answer="${picture}.$$"
 
+# What Xfce says about its looks. If it does not answer, the picture is for a dark panel and text of the ordinary size.
+setting() { timeout --kill-after=1 2 xfconf-query --channel "$1" --property "$2" 2>/dev/null; }
+theme=$(setting xsettings /Net/ThemeName)
+# A panel can be dark although the windows are light. The chart opens in a window.
+[ "${kind}" = chart ] || [ "$(setting xfce4-panel /panels/dark-mode)" != true ] || theme=dark
+unknown=${here}/unknown.svg
+set --
+case ${theme} in
+  '' | *[Dd]ark* | *[Bb]lack*) ;;
+  *)
+    unknown=${here}/unknown-light.svg
+    set -- --light
+    ;;
+esac
+if [ "${kind}" = chart ]; then
+  # Text is larger with more dots per inch than 96, or with a larger font than 10 points, as in "Sans 14".
+  scale=$({ setting xsettings /Xft/DPI || echo; setting xsettings /Gtk/FontName; } | LC_ALL=C awk '
+    NR == 1 && $1 + 0 > 0 { dpi = $1 }
+    NR == 2 && $NF + 0 > 0 { size = $NF }
+    END {
+      scale = (dpi ? dpi : 96) / 96 * (size ? size : 10) / 10
+      if (scale < 0.5) scale = 0.5
+      if (scale > 4) scale = 4
+      printf "%.2f", scale
+    }')
+  set -- "$@" --text-scale "${scale:-1}"
+fi
+
 # The plugin waits for the command and shows the old ring until it ends, so it must not hang.
-timeout --kill-after=2 10 vigil-daemon usage-today --svg "${kind}" 2>/dev/null >"${answer}"
+timeout --kill-after=2 10 vigil-daemon usage-today --svg "${kind}" "$@" 2>/dev/null >"${answer}"
 status=$?
 # The numbers in words, if this is a whole picture. They are escaped, so no name of a limit can be taken for one of the
 # tags below.
@@ -30,7 +58,7 @@ if [ "${status}" -ne 0 ] || [ -z "${words}" ] || ! fit "${answer}"; then
   words="Screen time today: unknown
 ${words:-vigil-daemon gave no numbers}"
   # Cut off at the edges it still says the same.
-  fit "${here}/unknown.svg" 2>/dev/null || picture="${here}/unknown.svg"
+  fit "${unknown}" 2>/dev/null || picture="${unknown}"
 fi
 rm -f "${answer}"
 

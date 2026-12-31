@@ -23,6 +23,30 @@ export function reading(answer) {
     return {svg: null, text: `Screen time today: unknown\n${reason}`};
 }
 
+/** Whether something with text of this color is light. The desktop knows the color of its text, and not what is behind. */
+export function isLightBehind({red, green, blue}) {
+    return red * 0.299 + green * 0.587 + blue * 0.114 < 128;
+}
+
+/**
+ * What to add to `vigil-daemon usage-today --svg <kind>`, so that the picture suits the desktop. Nothing is added for
+ * what is not known.
+ *
+ * @param {'ring'|'chart'} kind
+ * @param {{isLight?: boolean, textScale?: number}} look `textScale` is 1 for text of the ordinary size
+ * @returns {string[]}
+ */
+export function optionsFor(kind, {isLight = false, textScale = 1} = {}) {
+    const options = isLight ? ['--light'] : [];
+    // The ring has no text, and the bar decides its size.
+    if (kind === 'chart' && Number.isFinite(textScale)) {
+        const scale = Math.min(Math.max(textScale, 0.5), 4).toFixed(2);
+        if (scale !== '1.00')
+            options.push('--text-scale', scale);
+    }
+    return options;
+}
+
 /**
  * The same picture in the middle of an empty square, because GNOME stretches every icon to a square.
  *

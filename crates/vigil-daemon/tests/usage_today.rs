@@ -118,6 +118,16 @@ async fn the_named_account_gets_the_time_by_category() {
         assert!(picture.contains(inside), "{picture}");
         assert!(!picture.contains("firefox"), "{picture}");
     }
+    let look = ["--svg", "chart", "--light", "--text-scale", "2"];
+    let picture = usage_today(&socket, &look).await;
+    let picture = String::from_utf8(picture.stdout).expect("text");
+    assert!(picture.contains("width=\"1120\""), "{picture}");
+    assert!(picture.contains("fill=\"#fafafa\""), "{picture}");
+    for bad in ["0", "-1", "NaN", "inf", "large"] {
+        let scale = format!("--text-scale={bad}");
+        let refused = usage_today(&socket, &["--svg", "chart", &scale]).await;
+        assert!(error_of(&refused).contains("above 0"), "{bad}");
+    }
 
     let old = UsageToday {
         as_of_unix_ts: now() - 600,

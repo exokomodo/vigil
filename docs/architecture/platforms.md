@@ -481,7 +481,13 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   server, and after a start until the first answer, the report counts all of that time as unread.
   With `--svg ring` or `--svg chart` it prints a picture (`usage_chart.rs`), for example for
   [Waybar](../linux-hardening.md#todays-screen-time). If there are no numbers, the picture is a ring with a question
-  mark.
+  mark. `--light` takes colors for a light background, and `--text-scale` makes the chart larger with its text. The
+  desktops below pass what they know about their looks. In GNOME, Plasma and Cinnamon that is the color of the text in
+  the panel and the size of text, and a chart that is larger than most of the screen scrolls there. For Xfce it is the
+  name of the theme, whether the panel is dark, the font size and the dots per inch, from `xfconf-query`. A light
+  theme whose name says "dark" gets the wrong colors there. Ordinary and double text size and scrolling were
+  tried in GNOME Shell, Cinnamon and Plasma's widget viewer in a container, with made-up answers. A light chart was
+  seen in Plasma only, and Xfce was tried with stand-ins only.
 - **The ring in the top bar of GNOME** is part of the same extension (`desktop/gnome/icon.js`). It runs
   `usage-today --svg ring` once a minute, shows the numbers when the pointer is on it and the chart after a click. The
   command runs beside the shell and is ended after 10 seconds. If it fails, hangs or prints no picture, and after sleep,

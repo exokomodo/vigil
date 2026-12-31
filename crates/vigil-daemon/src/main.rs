@@ -60,6 +60,7 @@ use vigil_daemon::templates::{
 #[cfg(not(target_os = "macos"))]
 use vigil_daemon::usage::sample_foreground;
 use vigil_daemon::usage::{SessionReports, USAGE_SAMPLE_INTERVAL, local_utc_offset};
+use vigil_daemon::usage_chart::PictureLook;
 #[cfg(unix)]
 use vigil_daemon::usage_chart::{render_chart, render_ring, render_ring_without_numbers};
 use vigil_daemon::usage_today::{DEFAULT_USAGE_SOCKET, UsageToday};
@@ -119,6 +120,14 @@ const fn default_lookup_address() -> &'static str {
     } else {
         "127.0.0.1:5353"
     }
+}
+
+fn text_scale(text: &str) -> Result<f64, String> {
+    let scale = text
+        .parse()
+        .ok()
+        .filter(|scale: &f64| scale.is_finite() && *scale > 0.0);
+    scale.ok_or_else(|| "it has to be a number above 0, such as 1.5".to_owned())
 }
 
 fn default_device_name() -> String {
@@ -365,6 +374,14 @@ enum Commands {
         /// Print a picture as SVG. If there are no numbers, it is a ring with a question mark.
         #[arg(long, conflicts_with = "json")]
         svg: Option<PictureKind>,
+
+        /// Draw the picture with colors for a light background.
+        #[arg(long, requires = "svg")]
+        light: bool,
+
+        /// How large the text of the chart is, where 1 is ordinary and 2 is twice as large.
+        #[arg(long, requires = "svg", default_value = "1", value_parser = text_scale)]
+        text_scale: f64,
 
         /// Socket of the running daemon.
         #[arg(long, default_value = DEFAULT_USAGE_SOCKET)]
@@ -700,7 +717,13 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
         } => restore_system(&state_dir, after_stop, &root),
         Commands::ReportForeground { socket } => report_foreground(socket).await,
         Commands::ShowNotices { socket } => show_notices(socket).await,
-        Commands::UsageToday { json, svg, socket } => print_usage_today(json, svg, &socket)
+        Commands::UsageToday {
+            json,
+            svg,
+            light,
+            text_scale,
+            socket,
+        } => print_usage_today(json, svg, PictureLook { light, text_scale }, &socket)
             .await
             .map(|()| ExitCode::SUCCESS),
         Commands::LearningWeek {
@@ -1762,6 +1785,7 @@ fn link_usage(
 async fn print_usage_today(
     json: bool,
     picture: Option<PictureKind>,
+    look: PictureLook,
     socket: &Path,
 ) -> Result<(), String> {
     let now = unix_now();
@@ -1773,15 +1797,15 @@ async fn print_usage_today(
         Err(reason) => {
             // Whoever shows the picture may not look at the exit code.
             if picture.is_some() {
-                print!("{}", render_ring_without_numbers(&reason));
+                print!("{}", render_ring_without_numbers(&reason, look));
             }
             return Err(reason);
         }
     };
     let offset = local_utc_offset();
     match picture {
-        Some(PictureKind::Ring) => print!("{}", render_ring(&today, now, offset)),
-        Some(PictureKind::Chart) => print!("{}", render_chart(&today, now, offset)),
+        Some(PictureKind::Ring) => print!("{}", render_ring(&today, now, offset, look)),
+        Some(PictureKind::Chart) => print!("{}", render_chart(&today, now, offset, look)),
         None if json => {
             let json = serde_json::to_string(&today).map_err(|e| e.to_string())?;
             println!("{json}");
@@ -1792,7 +1816,12 @@ async fn print_usage_today(
 }
 
 #[cfg(not(unix))]
-async fn print_usage_today(_: bool, _: Option<PictureKind>, _: &Path) -> Result<(), String> {
+async fn print_usage_today(
+    _: bool,
+    _: Option<PictureKind>,
+    _: PictureLook,
+    _: &Path,
+) -> Result<(), String> {
     std::future::ready(Err("this is not available on this system".to_owned())).await
 }
 

@@ -20,6 +20,17 @@ class Actor {
   constructor(properties = {}) {
     Object.assign(this, properties);
   }
+  foreground = { red: 255, green: 255, blue: 255 };
+  handlers = {};
+  connect(name, handler) {
+    this.handlers[name] = handler;
+  }
+  get_theme_node() {
+    return { get_foreground_color: () => this.foreground };
+  }
+  set_style(style) {
+    this.style = style;
+  }
   add_actor(child) {
     this.children.push(child);
   }
@@ -87,6 +98,15 @@ const imports = {
   gi: {
     Gio: {
       icon_new_for_string: (path) => path,
+      Settings: class {
+        constructor({ schema_id }) {
+          assert.equal(schema_id, "org.cinnamon.desktop.interface");
+        }
+        get_double(key) {
+          assert.equal(key, "text-scaling-factor");
+          return seen.textScale;
+        }
+      },
       BytesIcon: { new: (bytes) => bytes.text },
       SubprocessFlags: { STDOUT_PIPE: 1, STDERR_SILENCE: 2 },
       Subprocess: { new: (argv) => new Process(argv) },
@@ -106,9 +126,10 @@ const imports = {
       idle_add: (_priority, fire) => addSource(0, fire),
       timeout_add_seconds: (_priority, seconds, fire) => addSource(seconds, fire),
     },
-    St: { Icon: Actor, IconType: { FULLCOLOR: 1 }, Label: Actor, Widget: Actor },
+    St: { BoxLayout: Actor, Icon: Actor, IconType: { FULLCOLOR: 1 }, Label: Actor, ScrollView: Actor, Widget: Actor },
   },
   ui: {
+    main: { layoutManager: { primaryMonitor: { width: 1000, height: 800 } } },
     applet: { Applet: BaseApplet, AppletPopupMenu: Menu, AllowedLayout: { BOTH: 1 } },
     popupMenu: { PopupBaseMenuItem: Actor },
   },
@@ -134,12 +155,14 @@ const look = (secs) => {
   fire(10);
 };
 const icon = (applet) => applet.actor.children[0].gicon;
-const inChart = (applet) => applet.menu.item.children[0].children[0];
+const scroll = (applet) => applet.menu.item.children[0];
+const chart = (applet) => scroll(applet).children[0].children[0];
+const inChart = (applet) => chart(applet).children[0];
 const commands = () => seen.processes.map(({ command }) => command);
 const UNKNOWN = `${DIRECTORY}/unknown.svg`;
 
 async function start({ path = DIRECTORY, isTimeoutMissing = false } = {}) {
-  seen = { now: 1e6, processes: [], sources: new Map(), lastSource: 0, errors: [], iconSize: 24, isTimeoutMissing };
+  seen = { now: 1e6, processes: [], sources: new Map(), lastSource: 0, errors: [], iconSize: 24, textScale: 1, isTimeoutMissing };
   const applet = main({ path }, 0, 40, 1);
   assert.deepEqual([icon(applet), applet.tooltip], [`${path}/unknown.svg`, "Screen time today: unknown"]);
   await settled();
@@ -202,7 +225,8 @@ test("the chart appears after a click, in its own shape, and is asked for again 
   seen.processes[1].end(0, picture("chart"));
   assert.match(inChart(applet).gicon, /width="560" height="560" viewBox="0 -90 560 560"/);
   assert.deepEqual([inChart(applet).at, inChart(applet).icon_size], [[0, -180], 560]);
-  assert.deepEqual(applet.menu.item.children[0].size, [1120, 760]);
+  assert.deepEqual(chart(applet).size, [1120, 760]);
+  assert.equal(scroll(applet).style, "max-width: 400px; max-height: 320px;", "a larger one scrolls");
   applet.on_applet_clicked();
   applet.on_applet_clicked();
   assert.equal(inChart(applet).text, "Loading…");
@@ -240,6 +264,23 @@ test("an applet that cannot load its files stays unknown and says so", async () 
   applet.on_applet_clicked();
   assert.equal(inChart(applet).text, "Screen time today: unknown");
   applet.on_applet_removed_from_panel();
+});
+
+test("the pictures are for a light panel and large text if Cinnamon says so", async () => {
+  const applet = await start();
+  const follow = (shade) => {
+    applet.actor.foreground = { red: shade, green: shade, blue: shade };
+    applet.actor.handlers["style-changed"]();
+  };
+  seen.processes[0].end(1, "");
+  follow(250);
+  assert.equal(seen.processes.length, 1, "nothing that matters changed");
+  follow(20);
+  assert.equal(icon(applet), `${DIRECTORY}/unknown-light.svg`);
+  assert.equal(commands().at(-1), `${RING} --light`);
+  seen.textScale = 2;
+  applet.on_applet_clicked();
+  assert.equal(commands().at(-1), `${CHART} --light --text-scale 2.00`);
 });
 
 test("the ring follows the size of icons in the panel", async () => {
