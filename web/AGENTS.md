@@ -76,7 +76,8 @@ before you add anything, and reuse what is there.
   [`server.md`](../docs/architecture/server.md#editing-time-limits-and-prompts) says why.
 - **Announce what happened.** Status messages go through `web/src/status.ts`, which has one live region for news and one
   for errors. Each view has its own banner: a message belongs to the view that caused it, whichever one is open, and
-  nothing from a moderator's session goes into the user's. The tabs follow the ARIA tab pattern, so keep the roles and the arrow keys.
+  nothing from a moderator's session goes into the user's. `keepResultsInView` there keeps the result of an action at the top
+  of the window, or goes to it where it is too tall to stay. Pass `isResult` as `false` for news that answers no action. The tabs follow the ARIA tab pattern, so keep the roles and the arrow keys.
 - **Times, durations, IDs and event details go through `web/src/readable.ts`.** It shows a time in the reader's time
   zone with the UTC timestamp in the title, and a name before the ID. Event details become labelled fields. A key
   without a label of its own is still shown, and so is the original text when the fields cannot repeat it exactly.

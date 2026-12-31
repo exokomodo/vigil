@@ -95,7 +95,7 @@ import { type ReleaseKeys, releaseKeysHtml } from "./release-keys.js";
 import { type RunningPauses, runningPausesHtml } from "./running-pauses.js";
 import { serverRequest } from "./server-request.js";
 import { setupSoloExits } from "./solo-exits.js";
-import { showStatus } from "./status.js";
+import { keepResultsInView, showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
 import {
   markSetUpAgain,
@@ -434,8 +434,12 @@ function forgetUserSession(token: string): void {
   showSessionControls();
 }
 
-function setViewStatus(view: View, msg: string, isError = false): void {
-  showStatus(byId<HTMLDivElement>(`${view}-status`), msg, isError);
+const keepInView = keepResultsInView(VIEWS.map((view) => byId<HTMLDivElement>(`${view}-status`)));
+
+function setViewStatus(view: View, msg: string, isError = false, isResult = true): void {
+  const banner = byId<HTMLDivElement>(`${view}-status`);
+  showStatus(banner, msg, isError);
+  keepInView(banner, isResult);
 }
 
 function setStatus(msg: string, isError = false): void {
@@ -635,7 +639,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     void heldPasscodes.load(data.moderator_id, users, distinct);
     void soloExits.show(data.moderator_id, users, distinct);
     renderGaps("mod", data.digests ?? [], distinct, userRoles(users));
-    setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
+    setViewStatus("mod", notice ?? `Connected as moderator ${data.moderator_id}`, false, notice !== undefined);
   } catch (err) {
     moderatorUsers = [];
     moderatorDevices = [];
@@ -1706,8 +1710,11 @@ async function fetchUserSummary(userId: string, notice?: string): Promise<void> 
     if (thisLoad !== latestUserLoad) return;
     renderUserSummary(summary);
     void loadUserTimeUse(userId, thisLoad);
-    setUserStatus(
-      notice ?? `Loaded transparent accountability summary for ${summary.display_name}`
+    setViewStatus(
+      "user",
+      notice ?? `Loaded transparent accountability summary for ${summary.display_name}`,
+      false,
+      notice !== undefined
     );
   } catch (err) {
     if (thisLoad !== latestUserLoad) return;
@@ -1743,7 +1750,7 @@ async function restoreUserView(requestedUser: string | null): Promise<void> {
     if (requestedUser) await handleUserSummary();
     return;
   }
-  setUserStatus("Loading your summary");
+  setViewStatus("user", "Loading your summary", false, false);
   try {
     const { user_id } = await userFetch<{ user_id: string }>("/api/v1/user/session");
     if (userToken !== token) return;
