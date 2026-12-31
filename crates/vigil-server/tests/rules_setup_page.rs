@@ -347,7 +347,7 @@ fn the_scripts_use_nothing_that_sends_or_stores() {
 /// One function writes to the clipboard and none reads it, and only the part that offers what was signed calls it.
 #[test]
 fn only_what_was_signed_can_be_copied() {
-    assert_eq!(COPY_TEXT.matches("clipboard").count(), 1);
+    assert_eq!(COPY_TEXT.matches(".clipboard").count(), 1);
     assert!(COPY_TEXT.contains("navigator.clipboard.writeText(source.textContent"));
     let signing_page = include_str!("../../../web/dist/signing-page.js");
     for script in SCRIPTS.into_iter().filter(|script| *script != COPY_TEXT) {

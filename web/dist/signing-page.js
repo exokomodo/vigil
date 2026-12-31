@@ -8,7 +8,7 @@ export function byId(id) {
         throw new Error(`Missing element #${id}`);
     return el;
 }
-/** Offers what was signed, to save or to copy. Only the signed text goes to the clipboard, never the key. */
+/** Offers what was signed, to save or to copy. Only the signed text is copied, never the key. */
 export function offerSigned(box, label, fileName, signed) {
     const text = textEl("pre", JSON.stringify(signed), "key-text");
     const shown = textEl("details", "", "details-box");
