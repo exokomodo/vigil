@@ -1543,7 +1543,9 @@ its own, and none has a route of its own. `rules-file.ts` does what they share:
   in the policy, in a limit and in `interrupts`. Rules that the console cannot write back byte for byte are refused, and so
   are rules with limits, prompts or a wait that it cannot read. A prompt that it does not know is shown with its name, and the form
   stays closed. It never starts from empty rules.
-- **"As usual" takes `interrupts` out.** The form cannot choose a prompt that is gentler than the one before.
+- **"As usual" takes `interrupts` out.** The form cannot choose a prompt that is gentler than the one before. It writes
+  `words` and `adult_pages` only where they are not what applies without them, and words that it does not know are shown with
+  their name, with the form closed.
 - **Default solo-exit settings take the fields out.** The form lets an ally allow or disable leaving alone
   (`solo_exit_enabled`), set a wait from 14 to 365 days (`exit_wait_days`), and opt into leaving without the server
   (`solo_exit_without_server`), and says that nobody can leave alone yet.

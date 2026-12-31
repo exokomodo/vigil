@@ -173,8 +173,8 @@ pub use input_check::{
     validate_web_url,
 };
 pub use interrupts::{
-    INTERRUPT_DELAY_SECONDS, INTERRUPT_WINDOW_MINUTES, InterruptPrompt, InterruptStep, Interrupts,
-    InterruptsError, MAX_INTERRUPT_STEPS, check_interrupts,
+    BlockWords, INTERRUPT_DELAY_SECONDS, INTERRUPT_WINDOW_MINUTES, InterruptPrompt, InterruptStep,
+    Interrupts, InterruptsError, MAX_INTERRUPT_STEPS, WordsName, check_interrupts,
 };
 pub use jcs::{
     JcsError, canonicalize_json_str, canonicalize_value, to_canonical_bytes, to_canonical_string,

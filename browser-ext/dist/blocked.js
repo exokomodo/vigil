@@ -6,7 +6,7 @@ import { MAX_REASON_LENGTH, readSiteAnswer, REASON_MISSING, siteInWords, siteWor
 import { enginesIn } from "./engines.js";
 import { FINDING_OUT, recognisedIn, reportWords } from "./findings.js";
 import { ANY_COUNTRY, helpFor } from "./help.js";
-import { kindWords, timeLeft } from "./kind-words.js";
+import { kindWords, pagePrompt, timeLeft } from "./kind-words.js";
 import { describeReason, describeRule, isWarning, whatToDo } from "./reason.js";
 /** Something that moves under the pointer as the button appears is not meant for it. */
 const NEW_BUTTON_MS = 500;
@@ -57,12 +57,17 @@ const places = blockReason === "policy_unreadable" ? [ANY_COUNTRY] : helpFor(blo
 showList(helpEl, helpListEl, places.map((place) => [linkTo(place), `: ${place.about}`]));
 showList(enginesEl, engineListEl, enginesIn(params.get("engines")).map((engine) => [linkTo(engine)]));
 // A page can embed such a part without the reader opening it, so the frame says which website it was and why.
-const words = isFrame && blockReason === "adult_label" ? null : kindWords(params);
+const shown = isFrame && blockReason === "adult_label" ? null : pagePrompt(params);
+const words = shown && kindWords(params);
 if (isFrame) {
     showInFrame(words !== null);
 }
 if (words) {
     showKindly(words);
+}
+// A frame without kind words stays as small as other blocked parts of a page.
+if (shown && (words || !isFrame)) {
+    showPrompt(shown);
 }
 if (blockReason === "not_listed") {
     void offerSite();
@@ -120,12 +125,13 @@ async function showReport() {
     }
     say("blocked-report", reportWords(params, isReported));
 }
+/** The element with `id`, if there is one. */
+function part(id) {
+    const element = document.getElementById(id);
+    return element ? [element] : [];
+}
 /** Puts `words` first, and the reason and the rule that matched behind "Details". */
-function showKindly({ title, text, messageFirst, waitSecs }) {
-    const part = (id) => {
-        const element = document.getElementById(id);
-        return element ? [element] : [];
-    };
+function showKindly({ title, text }) {
     document.title = title;
     document.body.classList.add("kind");
     say("blocked-title", title);
@@ -139,6 +145,9 @@ function showKindly({ title, text, messageFirst, waitSecs }) {
     const [details] = part("blocked-details");
     details?.removeAttribute("open");
     details?.append(...part("blocked-reason"), ...part("blocked-intro"));
+}
+/** Does what the prompt says, with kind words or direct ones: a message to copy, maybe first, a wait, and the ally. */
+function showPrompt({ messageFirst, waitSecs, what }) {
     const [message] = part("blocked-message");
     if (message)
         message.hidden = false;
@@ -147,12 +156,12 @@ function showKindly({ title, text, messageFirst, waitSecs }) {
         message?.after(...part("blocked-actions"));
     }
     if (waitSecs !== null)
-        startWait(waitSecs);
+        startWait(waitSecs, what);
     void offerAlly();
     document.getElementById("copy-message")?.addEventListener("click", () => void copyMessage());
 }
 /** Shows how much of `secs` is left. Everything on the page works meanwhile, and nothing opens afterwards. */
-function startWait(secs) {
+function startWait(secs, what) {
     const section = document.getElementById("blocked-wait");
     const left = document.getElementById("wait-left");
     const status = document.getElementById("wait-status");
@@ -168,7 +177,7 @@ function startWait(secs) {
             return;
         clearInterval(timer);
         left.hidden = true;
-        status.textContent = "The wait is over. This search stays closed. What would help now?";
+        status.textContent = `The wait is over. This ${what} stays closed. What would help now?`;
     };
     const timer = setInterval(show, 1_000);
     show();

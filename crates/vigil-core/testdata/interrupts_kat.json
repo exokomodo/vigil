@@ -1,34 +1,54 @@
 {
   "accepted": {
-    "no section": { "section": null, "prompts": ["pause", "delay", "ally_prompt", "block"], "window_minutes": 30, "delay_seconds": 60 },
-    "nothing set": { "section": {}, "prompts": ["pause", "delay", "ally_prompt", "block"], "window_minutes": 30, "delay_seconds": 60 },
+    "no section": { "section": null, "prompts": ["pause", "delay", "ally_prompt", "block"], "window_minutes": 30, "delay_seconds": 60, "words": "kind", "adult_pages": false },
+    "nothing set": { "section": {}, "prompts": ["pause", "delay", "ally_prompt", "block"], "window_minutes": 30, "delay_seconds": 60, "words": "kind", "adult_pages": false },
     "everything set, and a field from a later version": {
       "section": { "steps": ["pause", "pause", "delay", "ally_prompt"], "window_minutes": 45, "delay_seconds": 90, "later": true },
-      "prompts": ["pause", "pause", "delay", "ally_prompt"], "window_minutes": 45, "delay_seconds": 90
+      "prompts": ["pause", "pause", "delay", "ally_prompt"], "window_minutes": 45, "delay_seconds": 90, "words": "kind", "adult_pages": false
     },
     "the least of everything": {
       "section": { "steps": ["pause"], "window_minutes": 5, "delay_seconds": 10 },
-      "prompts": ["pause", "pause", "pause", "pause"], "window_minutes": 5, "delay_seconds": 10
+      "prompts": ["pause", "pause", "pause", "pause"], "window_minutes": 5, "delay_seconds": 10, "words": "kind", "adult_pages": false
     },
     "the most of everything": {
       "section": { "steps": ["block", "block", "block", "block"], "window_minutes": 1440, "delay_seconds": 300 },
-      "prompts": ["block", "block", "block", "block"], "window_minutes": 1440, "delay_seconds": 300
+      "prompts": ["block", "block", "block", "block"], "window_minutes": 1440, "delay_seconds": 300, "words": "kind", "adult_pages": false
     },
     "the last prompt stays": {
       "section": { "steps": ["delay", "ally_prompt"] },
-      "prompts": ["delay", "ally_prompt", "ally_prompt", "ally_prompt"], "window_minutes": 30, "delay_seconds": 60
+      "prompts": ["delay", "ally_prompt", "ally_prompt", "ally_prompt"], "window_minutes": 30, "delay_seconds": 60, "words": "kind", "adult_pages": false
     },
     "an unknown prompt, and nothing gentler after it": {
       "section": { "steps": ["pause", "breathe", "delay", "ally_prompt"] },
-      "prompts": ["pause", "block", "block", "block"], "window_minutes": 30, "delay_seconds": 60
+      "prompts": ["pause", "block", "block", "block"], "window_minutes": 30, "delay_seconds": 60, "words": "kind", "adult_pages": false
     },
     "an unknown prompt first": {
       "section": { "steps": ["breathe", "pause"] },
-      "prompts": ["block", "block", "block", "block"], "window_minutes": 30, "delay_seconds": 60
+      "prompts": ["block", "block", "block", "block"], "window_minutes": 30, "delay_seconds": 60, "words": "kind", "adult_pages": false
     },
     "names that are only like a prompt": {
       "section": { "steps": ["Pause", "", "constructor", "0"] },
-      "prompts": ["block", "block", "block", "block"], "window_minutes": 30, "delay_seconds": 60
+      "prompts": ["block", "block", "block", "block"], "window_minutes": 30, "delay_seconds": 60, "words": "kind", "adult_pages": false
+    },
+    "direct words, and adult pages through the prompts": {
+      "section": { "words": "direct", "adult_pages": true },
+      "prompts": ["pause", "delay", "ally_prompt", "block"], "window_minutes": 30, "delay_seconds": 60, "words": "direct", "adult_pages": true
+    },
+    "kind words and no adult pages, said": {
+      "section": { "steps": ["block"], "words": "kind", "adult_pages": false },
+      "prompts": ["block", "block", "block", "block"], "window_minutes": 30, "delay_seconds": 60, "words": "kind", "adult_pages": false
+    },
+    "words from a later version": {
+      "section": { "words": "gentle" },
+      "prompts": ["pause", "delay", "ally_prompt", "block"], "window_minutes": 30, "delay_seconds": 60, "words": "kind", "adult_pages": false
+    },
+    "names that are only like the words": {
+      "section": { "words": "Direct" },
+      "prompts": ["pause", "delay", "ally_prompt", "block"], "window_minutes": 30, "delay_seconds": 60, "words": "kind", "adult_pages": false
+    },
+    "words and adult pages that are null": {
+      "section": { "words": null, "adult_pages": null },
+      "prompts": ["pause", "delay", "ally_prompt", "block"], "window_minutes": 30, "delay_seconds": 60, "words": "kind", "adult_pages": false
     }
   },
   "refused": {
@@ -48,6 +68,10 @@
     "too short a wait": { "delay_seconds": 9 },
     "too long a wait": { "delay_seconds": 301 },
     "a wait below zero": { "delay_seconds": -60 },
-    "a wait that is text": { "delay_seconds": "60" }
+    "a wait that is text": { "delay_seconds": "60" },
+    "words that are a number": { "words": 1 },
+    "words in a list": { "words": ["direct"] },
+    "adult pages that are text": { "adult_pages": "true" },
+    "adult pages that are a number": { "adult_pages": 1 }
   }
 }

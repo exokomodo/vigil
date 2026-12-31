@@ -1,5 +1,6 @@
-// The form with which an ally chooses the prompts on the page for blocked searches. It changes the signed rules in the
-// ally's own file, which they sign again themselves.
+// The form with which an ally chooses the prompts on the page for blocked searches, its words, and whether a page that
+// labels itself as adult goes through them. It changes the signed rules in the ally's own file, which they sign again
+// themselves.
 
 import { problemLine, textEl } from "./elements.js";
 import { nextVersion } from "./limit-rules.js";
@@ -9,6 +10,7 @@ import {
   type PromptRules,
   type TypedPrompts,
   USUAL,
+  hasUnknownWords,
   isSame,
   neverGentler,
   promptText,
@@ -37,8 +39,10 @@ export function setupPromptsEditor(page: Pick<PublishConsole, "request" | "setSt
   const steps = ["first", "second", "third", "later"].map((time) => find<HTMLSelectElement>(`prompts-${time}`));
   const windowMinutes = find<HTMLInputElement>("prompts-window");
   const delaySeconds = find<HTMLInputElement>("prompts-delay");
+  const words = find<HTMLSelectElement>("prompts-words");
+  const adultPages = find<HTMLInputElement>("prompts-adult");
   const showProblem = problemLine(find<HTMLParagraphElement>("prompts-problem"));
-  const fields = { steps: steps[0], windowMinutes, delaySeconds };
+  const fields = { steps: steps[0], windowMinutes, delaySeconds, words, adultPages };
 
   let opened: OpenedRules | null = null;
   // What the file says. `null` is as usual.
@@ -55,6 +59,10 @@ export function setupPromptsEditor(page: Pick<PublishConsole, "request" | "setSt
           ...shown,
           textEl("p", `A device that does not know a prompt shows the firmest one instead, for that time and every later one. ${EDIT_ELSEWHERE}`)
         );
+        return null;
+      }
+      if (read !== null && hasUnknownWords(read)) {
+        file.now.replaceChildren(...shown, textEl("p", `A device that does not know the words shows the kind ones instead. ${EDIT_ELSEWHERE}`));
         return null;
       }
       opened = rules;
@@ -77,6 +85,8 @@ export function setupPromptsEditor(page: Pick<PublishConsole, "request" | "setSt
     steps.forEach((select, time) => (select.value = typed.steps[time]));
     windowMinutes.value = typed.windowMinutes;
     delaySeconds.value = typed.delaySeconds;
+    words.value = typed.words;
+    adultPages.checked = typed.adultPages;
     update();
   }
 
@@ -104,6 +114,8 @@ export function setupPromptsEditor(page: Pick<PublishConsole, "request" | "setSt
       steps: steps.map(({ value }) => value),
       windowMinutes: windowMinutes.value,
       delaySeconds: delaySeconds.value,
+      words: words.value,
+      adultPages: adultPages.checked,
     });
     if ("prompts" in read) return read.prompts;
     showProblem(read.problem, fields[read.field]);

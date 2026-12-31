@@ -1301,6 +1301,8 @@ mod tests {
                 steps: ["pause", second].map(|name| name.to_owned().into()).into(),
                 window_minutes: 60,
                 delay_seconds: 90,
+                words: None,
+                adult_pages: None,
             });
             let signed = sign_policy(&policy, &keypair).expect("sign");
             let after = r#""issued_at""#;

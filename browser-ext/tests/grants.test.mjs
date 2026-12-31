@@ -11,7 +11,13 @@ import { newSigner } from "./signing.mjs";
 import { importSource } from "./sources.mjs";
 
 const tsGrants = await importSource("grants.ts");
-const DEFAULTS = { prompts: ["pause", "delay", "ally_prompt", "block"], window_minutes: 30, delay_seconds: 60 };
+const DEFAULTS = {
+  prompts: ["pause", "delay", "ally_prompt", "block"],
+  window_minutes: 30,
+  delay_seconds: 60,
+  words: "kind",
+  adult_pages: false,
+};
 
 const readExamples = (name) =>
   JSON.parse(fs.readFileSync(new URL(`../../crates/vigil-core/testdata/${name}`, import.meta.url), "utf8"));
@@ -86,6 +92,7 @@ for (const [label, mod] of [
       const interrupts =
         {
           "prompts on a blocked page": {
+            ...DEFAULTS,
             prompts: ["pause", "ally_prompt", "ally_prompt", "ally_prompt"],
             window_minutes: 1_440,
             delay_seconds: 10,

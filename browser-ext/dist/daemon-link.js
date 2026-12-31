@@ -77,8 +77,11 @@ function readRules(stored, keys) {
     if (keywords !== null && !readKeywords(keywords)) {
         throw new TypeError("these are not the rules of an ally");
     }
-    const interrupts = rules.interrupts ?? null;
-    if (interrupts !== null && !isInterrupts(interrupts)) {
+    const storedPrompts = rules.interrupts ?? null;
+    // Rules from before this extension knew `words` and `adult_pages`. Nobody knows the prompts then, as with a field that
+    // was not known at all, and the next copy of the policy says what they are.
+    const interrupts = isInterrupts(storedPrompts) ? storedPrompts : null;
+    if (storedPrompts !== null && interrupts === null && !isInterrupts(storedPrompts, true)) {
         throw new TypeError("these are not the rules of an ally");
     }
     const hide_unknown_site_images = rules.hide_unknown_site_images ?? null;

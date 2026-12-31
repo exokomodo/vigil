@@ -13,7 +13,7 @@ const { accepted, refused } = JSON.parse(
   fs.readFileSync(new URL("../../crates/vigil-core/testdata/interrupts_kat.json", import.meta.url), "utf8"),
 );
 
-for (const [label, { DEFAULT_INTERRUPTS, isInterrupts, promptIn, readInterrupts }] of [
+for (const [label, { DEFAULT_INTERRUPTS, isInterrupts, promptIn, readInterrupts, wordsIn }] of [
   ["dist/interrupts.js", distInterrupts],
   ["src/interrupts.ts", tsInterrupts],
 ]) {
@@ -29,7 +29,16 @@ for (const [label, { DEFAULT_INTERRUPTS, isInterrupts, promptIn, readInterrupts 
   });
 
   test(`[${label}] nothing else counts as stored prompts`, () => {
-    const { prompts, window_minutes, delay_seconds } = DEFAULT_INTERRUPTS;
+    const { prompts, window_minutes, delay_seconds, words, adult_pages } = DEFAULT_INTERRUPTS;
+    // What an extension from before `words` and `adult_pages` stored.
+    const before = { prompts, window_minutes, delay_seconds };
+    assert.equal(isInterrupts(before), false);
+    assert.equal(isInterrupts(before, true), true);
+    assert.equal(isInterrupts(DEFAULT_INTERRUPTS, true), false, "it has them, so it is not from before them");
+    for (const later of [{ words: "gentle" }, { words: null }, { adult_pages: "true" }, { adult_pages: undefined }]) {
+      assert.equal(isInterrupts({ ...DEFAULT_INTERRUPTS, ...later }), false, JSON.stringify(later));
+    }
+    assert.equal(isInterrupts({ ...DEFAULT_INTERRUPTS, words: "direct", adult_pages: true }), true);
     for (const stored of [
       undefined,
       "pause",
@@ -42,7 +51,18 @@ for (const [label, { DEFAULT_INTERRUPTS, isInterrupts, promptIn, readInterrupts 
       { prompts, window_minutes: 1_441, delay_seconds },
       { prompts, window_minutes, delay_seconds: 0 },
     ]) {
-      assert.equal(isInterrupts(stored), false);
+      for (const more of [{}, { words, adult_pages }]) {
+        const shown = typeof stored === "object" ? { ...stored, ...more } : stored;
+        assert.equal(isInterrupts(shown), false, JSON.stringify(shown));
+        if (Object.keys(more).length === 0) assert.equal(isInterrupts(shown, true), false, JSON.stringify(shown));
+      }
+    }
+  });
+
+  test(`[${label}] an address that somebody made up gets the kind words`, () => {
+    assert.equal(wordsIn(new URLSearchParams("words=direct")), "direct");
+    for (const query of ["", "words=", "words=Direct", "words=constructor", "words=kind"]) {
+      assert.equal(wordsIn(new URLSearchParams(query)), "kind", query);
     }
   });
 

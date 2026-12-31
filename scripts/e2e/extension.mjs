@@ -398,6 +398,21 @@ const CHECKS = {
         assert.equal(await page.eval(visible(element)), true, prompt);
       }
     }
+    // With direct words, the page is like every other block page, and the prompt does the same.
+    address.searchParams.set("words", "direct");
+    for (const [prompt, messageFirst] of [["pause", false], ["delay", false], ["ally_prompt", true], ["block", false]]) {
+      address.searchParams.set("prompt", prompt);
+      const page = await browser.open(address.href);
+      await until("the rule", async () => /free bet/.test(await page.eval(text("#blocked-detail"))));
+      assert.equal(await page.eval("document.body.className"), "", prompt);
+      assert.equal(await page.eval(text("h1")), "Page Blocked by Vigil", prompt);
+      assert.equal(await page.eval(visible("#blocked-reason")), true, prompt);
+      assert.equal(await page.eval(isBefore), messageFirst, prompt);
+      assert.equal(await page.eval(visible("#wait-left")), prompt === "delay", prompt);
+      for (const element of ["#go-back", "#copy-message", "#blocked-help a"]) {
+        assert.equal(await page.eval(visible(element)), true, prompt);
+      }
+    }
 
     const other = await browser.open("http://search.test/find?q=forbidden+words");
     await other.assertBlocked("search_query_keyword_deny");

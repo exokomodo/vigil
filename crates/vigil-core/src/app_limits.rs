@@ -4,14 +4,14 @@
 //!
 //! The server refuses a policy outside these bounds and `vigilctl sign-policy` will not sign one. A
 //! device evaluates whatever verified limits it receives. A device checks the bounds of `unlisted_sites` too, except whether
-//! the hosts in it are public, and those of `interrupts`, except whether it knows every prompt.
+//! the hosts in it are public, and those of `interrupts`, except whether it knows every prompt and their words.
 
 use std::collections::BTreeSet;
 
 use crate::close_denied::{CloseDeniedError, check_close_denied};
 use crate::excluded_sites::{ExcludedSitesError, check_excluded_sites};
 use crate::hidden_pictures::{HiddenPicturesError, check_hidden_pictures};
-use crate::interrupts::{InterruptsError, check_interrupts, check_steps_are_known};
+use crate::interrupts::{InterruptsError, check_interrupts, check_names_are_known};
 use crate::jcs::to_canonical_string;
 use crate::policy::{AppLimit, PolicyBundle, parse_hh_mm};
 use crate::silence_limits::{SilenceLimitError, check_silence_limits};
@@ -149,7 +149,7 @@ pub fn check_policy_limits(policy: &PolicyBundle) -> Result<(), PolicyLimitError
     }
     if let Some(section) = &policy.interrupts {
         check_interrupts(section)?;
-        check_steps_are_known(section)?;
+        check_names_are_known(section)?;
     }
     let limits = &policy.apps.limits;
     if limits.len() > MAX_APP_LIMITS {
