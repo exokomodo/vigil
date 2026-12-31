@@ -79,6 +79,8 @@ export function takeFile(file: HTMLInputElement, signed: HTMLTextAreaElement, sa
 }
 
 export interface MessageToSign {
+  /** The ID of the request, under which what was pasted is kept while the list is drawn again. */
+  requestId: string;
   envelope: CosignedEnvelope;
   /** The page for signing, or null if it cannot be opened for this message. */
   address: string | null;
@@ -95,7 +97,7 @@ export interface MessageToSign {
 
 /** The steps in which somebody adds their signature to a message that waits. `submit` returns what became of it. */
 export function signPanel(
-  { envelope, address, noPage, compare, saveAs, command, noun, region, unreadable }: MessageToSign,
+  { requestId, envelope, address, noPage, compare, saveAs, command, noun, region, unreadable }: MessageToSign,
   submit: (text: string) => Promise<string>,
   page: AnswerConsole
 ): HTMLElement {
@@ -157,6 +159,7 @@ export function signPanel(
     )
   );
   const panel = textEl("div", "", "approve-panel form-stack");
+  panel.dataset.work = requestId;
   panel.setAttribute("role", "region");
   panel.setAttribute("aria-label", region);
   panel.append(steps, fileField, own, actions);

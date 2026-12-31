@@ -354,6 +354,14 @@ export function scopeText(scope) {
 export function scopeHtml(scope) {
     return namedHtml(scopeText(scope), scope);
 }
+/** Who asks for what, on which device. The names are written by the person who asks, or by an ally. */
+export function askedHtml(person, scope, seconds, device) {
+    const name = (text, unknown) => text ? `<strong><bdi>${escapeHtml(text)}</bdi></strong>` : unknown;
+    // "Wi-Fi" keeps its capital.
+    const what = scopeText(scope)?.replace(/^[A-Z](?=[a-z]+ )/, (first) => first.toLowerCase());
+    const asked = what === undefined ? `<code>${escapeHtml(scope)}</code>` : `<strong>${escapeHtml(what)}</strong>`;
+    return `${name(person, "Somebody unknown")} asks: ${asked}, for ${formatDuration(seconds)}, on ${name(device, "an unknown device")}`;
+}
 /** A scope in words only. One that has no words yet is shown as it is. */
 export function scopeWordsHtml(scope) {
     const text = scopeText(scope);

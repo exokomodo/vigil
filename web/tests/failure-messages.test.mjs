@@ -42,7 +42,7 @@ for (const [label, failures] of [
     assert.match(say("offline_code", 404), /does not know a device with that ID/);
     assert.match(say("user_summary", 403), /not your user ID/);
     assert.match(say("user_summary", 401), /Sign in with a code from your ally/);
-    assert.match(say("deny_request", 401), /session has ended/);
+    assert.match(say("deny_request", 401), /session has ended\. Sign in again\./);
     assert.match(say("deny_request", 409), /already answered/);
     assert.match(say("load_dashboard", 500), /server had a problem/);
   });

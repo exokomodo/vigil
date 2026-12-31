@@ -11,7 +11,7 @@ export function syncModeratorSession(controls, formNode, signedIn) {
     }
     else if (!controls.form.isConnected) {
         controls.form.reset();
-        controls.session.before(formNode);
+        (controls.next ?? controls.session).before(formNode);
     }
 }
 // User sign-in uses a one-time code that password managers must not save, so hiding the form and the

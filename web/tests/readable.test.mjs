@@ -10,6 +10,7 @@ const AUCKLAND = { locale: "en-GB", timeZone: "Pacific/Auckland" };
 
 for (const [name, readable] of Object.entries({ dist, source })) {
   const {
+    askedHtml,
     browserCoverageHtml,
     canModeratorAct,
     checkInTimeHtml,
@@ -299,6 +300,20 @@ for (const [name, readable] of Object.entries({ dist, source })) {
       "<strong>Allow example.org (only this name)</strong> <code>domain:example.org</code>"
     );
     assert.ok(!tierBadgeHtml('<img src=x>').includes("<img"));
+  });
+
+  test(`${name}: a request says who asks, for what, how long and where`, () => {
+    const text = (...asked) => askedHtml(...asked).replace(/<[^>]+>/g, "");
+    assert.equal(
+      text("Sam", "domain:*.example.com", 3600, "Work laptop"),
+      "Sam asks: allow example.com and everything under it, for 1h, on Work laptop"
+    );
+    assert.equal(text("Sam", "pause_filtering", 900, "Phone"), "Sam asks: pause filtering, for 15m, on Phone");
+    assert.match(text("Sam", "captive_portal_bypass", 900, "Phone"), /asks: Wi-Fi sign-in pause,/);
+    assert.equal(text(undefined, "new_kind", 60, undefined), "Somebody unknown asks: new_kind, for 1m, on an unknown device");
+    const hostile = "<img src=x>";
+    assert.doesNotMatch(askedHtml(hostile, hostile, 60, hostile), /<img/);
+    assert.doesNotMatch(askedHtml("Sam", `domain:${hostile}`, 60, "Phone"), /<img/);
   });
 
   test(`${name}: a denied category is never shown as blocked unless the device said so`, () => {

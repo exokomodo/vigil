@@ -4,6 +4,8 @@ export interface ModeratorSessionControls {
   form: { isConnected: boolean; remove: () => void; reset: () => void };
   password: { value: string };
   session: { hidden: boolean; before: (node: HTMLFormElement) => void };
+  /** What stands right after the form, if that is not `session`. */
+  next?: { before: (node: HTMLFormElement) => void };
 }
 
 export interface UserSessionControls {
@@ -28,7 +30,7 @@ export function syncModeratorSession(
     controls.password.value = "";
   } else if (!controls.form.isConnected) {
     controls.form.reset();
-    controls.session.before(formNode);
+    (controls.next ?? controls.session).before(formNode);
   }
 }
 

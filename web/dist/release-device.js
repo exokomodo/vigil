@@ -5,6 +5,7 @@ import { commandBox, KEY_STAYS } from "./approve-panel.js";
 import { textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { sendCosigned, signPanel, takeFile } from "./cosign-panel.js";
+import { keepWork } from "./kept-work.js";
 import { canModeratorAct, deviceLabels, isSetupClosed, localTime } from "./readable.js";
 import { askProblem, checkCosigned, askerOf, checkNewRelease, COSIGN_COMMAND, holderNames, releasesToShow, releaseState, SAVED_NAME, signableUntil, signatureCount, signedBy, signReleaseCommand, } from "./release-text.js";
 import { readRelease, releasePage } from "./sign-release.js";
@@ -76,6 +77,7 @@ export function setupReleaseDevice(page) {
     const signLink = find("release-sign-link");
     const signNote = find("release-sign-note");
     const taken = takeFile(find("release-file"), signed, () => page.setStatus(PROBLEMS.not_a_release, true));
+    const work = keepWork(list);
     let moderatorId = null;
     let people = [];
     let devices = [];
@@ -140,6 +142,7 @@ export function setupReleaseDevice(page) {
                 })
                 : null;
             row.append(signPanel({
+                requestId: request.id,
                 envelope: toSign,
                 address,
                 compare: [
@@ -226,6 +229,7 @@ export function setupReleaseDevice(page) {
     }
     function clear() {
         latestLoad++;
+        work.clear();
         resetForm();
     }
     /**
@@ -252,6 +256,7 @@ export function setupReleaseDevice(page) {
         deviceSelect.replaceChildren(option("", choices.length > 0 ? "Choose a device…" : "No device that you may act for"), ...choices.map((d) => option(d.id, `${labels(d.id)} of ${personName(d.user_id)}`)));
         deviceSelect.value = choices.some((d) => d.id === chosen) ? chosen : "";
         showProblem(null);
+        work.take();
         list.replaceChildren(textEl("p", "Loading releases…", "muted"));
         const [quorum, proof] = await Promise.allSettled([
             page.request("/api/v1/mod/quorum"),
@@ -275,6 +280,7 @@ export function setupReleaseDevice(page) {
         if (load !== latestLoad)
             return null;
         list.replaceChildren(...(rows.length > 0 ? rows : [textEl("p", "No release waits for signatures.", "muted")]));
+        work.putBack();
         await showChosen();
         return { entries, factsOf };
     }
@@ -283,6 +289,7 @@ export function setupReleaseDevice(page) {
         latestChoice++;
         entries = undefined;
         devices = [];
+        work.take();
         list.replaceChildren(textEl("p", UNKNOWN));
         deviceSelect.replaceChildren(option("", "Devices could not be loaded"));
         deviceSelect.disabled = true;
