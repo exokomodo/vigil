@@ -1,7 +1,8 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
-// What `blocked.html` says when somebody searched for something that people get help for. It should read like a friend
-// who steps in: no blame, no counting, and never the words of the search. Whether anybody hears about it is in findings.ts.
+// What `blocked.html` says when somebody searched for something that people get help for, or opened a page that labels
+// itself as adult. It should read like a friend who steps in: no blame, no counting, and never the words of the search.
+// Whether anybody hears about it is in findings.ts.
 
 import { helpFor } from "./help.js";
 import { promptIn, type Prompt } from "./interrupts.js";
@@ -46,10 +47,24 @@ const WORDS: Readonly<Record<Prompt, { title: string; text: readonly string[] }>
   },
 };
 
+/** Such a page does not count, so it has these words every time. They say why, because the reader may not have known. */
+const ADULT_PAGE: KindWords = {
+  title: "Let's take a second.",
+  text: [
+    "This page says that it is for adults, so it stays closed in this browser. Nothing bad has happened.",
+    "What would help right now?",
+  ],
+  messageFirst: false,
+  waitSecs: null,
+};
+
 /** The words for the block page at `address`, or null if the block is about something else. */
 export function kindWords(address: URLSearchParams): KindWords | null {
   if (helpFor(address.get("reason"), address.get("detail")).length === 0) {
     return null;
+  }
+  if (address.get("reason") === "adult_label") {
+    return ADULT_PAGE;
   }
   const { prompt, waitSecs } = promptIn(address);
   return { ...WORDS[prompt], messageFirst: prompt === "ally_prompt", waitSecs: prompt === "delay" ? waitSecs : null };

@@ -39,6 +39,14 @@ for (const [label, mod] of [
     }
   });
 
+  test(`[${label}] a page that labels itself as adult comes with the places of a search for pornography`, () => {
+    assert.deepEqual(
+      mod.helpFor("adult_label", "the label of the page"),
+      mod.helpFor("search_query_keyword_deny", "cc0-explicit-terms-v1:q:porn"),
+    );
+    assert.ok(names("adult_label", null).includes("Sex Addicts Anonymous"));
+  });
+
   test(`[${label}] any other block, and an address somebody made up, comes with none`, () => {
     assert.deepEqual(names("search_query_keyword_deny", "cc0-bypass-terms-v1:q:free web proxy"), []);
     assert.deepEqual(names("search_query_keyword_deny", "custom:q:forbidden words"), []);

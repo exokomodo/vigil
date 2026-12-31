@@ -47,6 +47,11 @@ export function describeReason(reason: string | null): string {
   return reason !== null && Object.hasOwn(SENTENCES, reason) ? SENTENCES[reason as BlockReason] : "Unknown";
 }
 
+/** Whether `reason` says that Vigil itself is not working as it should. */
+export function isWarning(reason: string | null): boolean {
+  return reason === "list_missing" || reason === "daemon_silent" || reason === "policy_unreadable";
+}
+
 const ASK_FOR_EXCEPTION =
   "If this page should not be blocked, ask your ally for an exception. If it does not work here after they approve it, " +
   "tell them that this browser may not be connected to Vigil. Whoever set up this computer can then change the settings " +

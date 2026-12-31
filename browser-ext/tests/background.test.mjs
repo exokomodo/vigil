@@ -283,6 +283,30 @@ test("the block page learns which prompt is next, for a search that people get h
   assert.deepEqual(browser.local.vigil_blocked_searches, []);
 });
 
+test("a page that labels itself as adult does not make the prompts firmer", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 1, 12) });
+  const browser = await startBackground();
+  await browser.answer({});
+  const sender = { url: "https://labelled.example.test/", frameId: 0, tab: { id: 7 } };
+  const openLabelled = async () => {
+    t.mock.timers.setTime(Date.now() + 60_000);
+    const { blockedUrl } = await browser.ask({ type: "vigil:check_label" }, sender);
+    const { searchParams } = new URL(blockedUrl);
+    assert.equal(searchParams.get("reason"), "adult_label");
+    assert.equal(searchParams.has("prompt"), false);
+  };
+  const search = async () => {
+    t.mock.timers.setTime(Date.now() + 60_000);
+    const { blockedUrl } = await browser.ask({ type: "vigil:check_document" }, { url: "https://find.example.test/?q=porn" });
+    return new URL(blockedUrl).searchParams.get("prompt");
+  };
+  for (let page = 0; page < 5; page++) await openLabelled();
+  assert.equal(browser.local.vigil_blocked_searches, undefined, "nothing is counted");
+  assert.equal(await search(), "pause");
+  for (let page = 0; page < 5; page++) await openLabelled();
+  assert.equal(await search(), "delay");
+});
+
 test("Go back opens the page before the blocked one, also after the worker was stopped", async () => {
   const session = {};
   const goBack = (browser, sender) => browser.ask({ type: "vigil:go_back" }, { frameId: 0, tab: { id: 7, index: 2 }, ...sender });

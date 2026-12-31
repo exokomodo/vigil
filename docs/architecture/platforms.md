@@ -2285,7 +2285,7 @@ guide](../ios-hardening.md#3-reproducible-personal-apple-developer-self-signing)
   picture counts as a video if a running time such as 3:05 is on it, and it is elsewhere if its link or its caption says
   so. Then `pictures.css` hides the pictures and the video players in frames, and the page itself stays.
 - `help.ts` holds the places to get help that `blocked.html` shows when a search matched the gambling, the alcohol or
-  the explicit list. They are among the `help_sites` in `data/list-sources.toml`.
+  the explicit list, or when a page labels itself as adult. They are among the `help_sites` in `data/list-sources.toml`.
 - `content.ts` looks for the label with which a page says that it is for adults: `<meta name="rating">` with `adult` or
   with the RTA label, the two forms that
   [Google reads](https://developers.google.com/search/docs/specialty/explicit/guidelines). It looks in the head only,
@@ -2303,8 +2303,13 @@ guide](../ios-hardening.md#3-reproducible-personal-apple-developer-self-signing)
 - **In an embedded frame**, the block page says that Vigil blocked this part of the page, why, and which website it was. It has no "Go back" there, because
   that would take the whole tab out of the page around the frame. For the searches of `kind-words.ts` it keeps the kind
   words, the message to copy and the places to get help.
-- `kind-words.ts` holds the words of the block page for searches on those two lists. The rule that matched is under
-  "Details", and the page offers a message to copy to the clipboard. The page has four prompts, one for each such search
+- **The look** of the block page and of the notice about hidden pictures is that of the console, in light and dark. If Vigil itself is not working, because
+  the daemon does not answer or the list or the settings are missing, the reason stands in a yellow box.
+- `kind-words.ts` holds the words of the block page for searches on the lists of `help.ts`, and for a page that labels itself as
+  adult. Such a page says why it stays closed, and has the message to copy and the places to get help. It always has the same words, because it does
+  not count towards the prompts below, and it has no button to [ask the ally](#asking-the-ally-from-the-block-page). In a frame it looks like any other
+  blocked part of a page.
+  For a search, the rule that matched is under "Details", and the page offers a message to copy to the clipboard. The page has four prompts, one for each such search
   within 30 minutes: a pause, a wait of one minute, the message to somebody they trust, and plain words that the
   search stays closed. The fourth stays, and after 30 minutes without such a search the first is next. An ally can set the prompts, the
   30 minutes and the wait in the [signed policy](./protocol.md#prompts-on-a-blocked-page), which `interrupts.ts` reads. The

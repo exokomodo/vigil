@@ -53,6 +53,19 @@ function hidePictures(on: boolean): void {
   root?.toggleAttribute("data-vigil-hide-pictures", on);
 }
 
+/**
+ * The look of the console, in light and dark. The page may refuse a style element, so these are copies of the roles in
+ * `web/dist/styles.css`. A test compares them.
+ */
+const NOTICE_COLORS = {
+  "--color-bg-raised": "light-dark(#fffdf7, #1e1d1b)",
+  "--color-text": "light-dark(#111111, #f4f1e8)",
+  "--color-rule": "light-dark(#111111, #8f8c84)",
+  "--color-focus": "light-dark(#1f4fa3, #f5c400)",
+};
+/** It shows only while the browser draws an outline, which is while the keyboard is there. */
+const NOTICE_FOCUS = { "outline-color": NOTICE_COLORS["--color-focus"], "outline-width": "3px" };
+
 /** Says at the bottom of the page why its pictures are hidden. The styles and scripts of the page do not reach it. */
 function showNotice({ title, text }: PicturesNotice): void {
   if (!root) return;
@@ -68,7 +81,7 @@ function showNotice({ title, text }: PicturesNotice): void {
     inset: "auto 0 0 0",
     "z-index": "2147483647",
     display: "block",
-    "color-scheme": "dark",
+    "color-scheme": "light dark",
   });
   const box = element("section", {
     display: "flex",
@@ -76,12 +89,11 @@ function showNotice({ title, text }: PicturesNotice): void {
     "flex-wrap": "wrap",
     "align-items": "flex-start",
     gap: "8px 16px",
-    padding: "9px 15px",
-    // Colors that the user forces on every page leave only the borders.
-    border: "1px solid transparent",
-    background: "#1f2937",
-    color: "#f9fafb",
-    font: "15px/1.45 system-ui, sans-serif",
+    padding: "9px 16px",
+    "border-top": `3px solid ${NOTICE_COLORS["--color-rule"]}`,
+    background: NOTICE_COLORS["--color-bg-raised"],
+    color: NOTICE_COLORS["--color-text"],
+    font: '15px/1.45 "Futura", "Century Gothic", "Avenir Next", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
   });
   box.setAttribute("aria-label", "Vigil");
   // The browser lets the keyboard reach it if there is more to scroll to.
@@ -92,19 +104,21 @@ function showNotice({ title, text }: PicturesNotice): void {
     overflow: "auto",
     "overscroll-behavior": "contain",
     "overflow-wrap": "anywhere",
+    ...NOTICE_FOCUS,
   });
   words.append(element("strong", {}, title), ` ${text}`);
   const close = element(
     "button",
     {
       font: "inherit",
+      "font-weight": "600",
       padding: "3px 11px",
-      color: "#1f2937",
-      background: "#f9fafb",
-      border: "1px solid transparent",
-      "border-radius": "4px",
-      // The browser's own ring for the focus is as light as the button, and would not show at its edge.
-      "outline-offset": "3px",
+      color: NOTICE_COLORS["--color-text"],
+      background: NOTICE_COLORS["--color-bg-raised"],
+      border: `2px solid ${NOTICE_COLORS["--color-rule"]}`,
+      "border-radius": "0",
+      "outline-offset": "2px",
+      ...NOTICE_FOCUS,
     },
     "Close",
   );

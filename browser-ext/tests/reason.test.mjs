@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import * as distReason from "../dist/reason.js";
 import * as tsReason from "../src/reason.ts";
 
-for (const [label, { describeReason, describeRule, whatToDo }] of [
+for (const [label, { describeReason, describeRule, isWarning, whatToDo }] of [
   ["dist/reason.js", distReason],
   ["src/reason.ts", tsReason],
 ]) {
@@ -44,6 +44,13 @@ for (const [label, { describeReason, describeRule, whatToDo }] of [
     assert.doesNotMatch(whatToDo("daemon_silent"), /exception/);
     for (const reason of ["page_part", "page_step", "policy_unreadable"]) assert.equal(whatToDo(reason), null);
     assert.match(describeReason("policy_unreadable"), /Ask your ally, or whoever manages this device, to repair them/);
+  });
+
+  test(`[${label}] only a block because Vigil itself does not work is a warning`, () => {
+    for (const reason of ["list_missing", "daemon_silent", "policy_unreadable"]) assert.equal(isWarning(reason), true, reason);
+    for (const reason of ["domain_deny", "adult_label", "search_query_keyword_deny", "not_listed", "made_up", null]) {
+      assert.equal(isWarning(reason), false, String(reason));
+    }
   });
 
   test(`[${label}] the rule is in words, or unknown if nobody can tell`, () => {

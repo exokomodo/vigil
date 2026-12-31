@@ -410,6 +410,24 @@ const CHECKS = {
     assert.deepEqual(places, places.filter((place) => place >= 0).sort((a, b) => a - b), "why, and then what to do");
   },
 
+  async "a page that labels itself as adult gets a kind page, which says what the ally hears"(browser) {
+    const text = (selector) => `document.querySelector("${selector}").innerText`;
+    const tab = await browser.open("http://fine.test/labelled");
+    await tab.assertBlocked("adult_label");
+    await until("the kind words", async () => (await tab.eval("document.body.className")) === "kind");
+    await until("who hears of it", async () => !/^(?:Finding out|$)/.test(await tab.eval(text("#blocked-report"))));
+    assert.match(await tab.eval(text("#blocked-report")), /Your ally sees that a page that labels itself as adult was blocked/);
+    const shown = await tab.eval("document.title + document.body.innerText");
+    assert.match(shown, /This page .* stays closed/);
+    assert.doesNotMatch(shown, /Page Blocked|[Tt]his search|has not told/);
+    for (const [element, isVisible] of [
+      ["#go-back", true], ["#copy-message", true], ["#blocked-help a", true],
+      ["#blocked-wait", false], ["#blocked-ask", false], ["#blocked-rule", false],
+    ]) {
+      assert.equal(await tab.eval(isShown(element)), isVisible, element);
+    }
+  },
+
   async "the block page waits as long as the ally signed, and opens nothing after it"(browser) {
     const text = (selector) => `document.querySelector("${selector}").textContent`;
     const tab = await browser.open("http://search.test/find?q=free+bet");

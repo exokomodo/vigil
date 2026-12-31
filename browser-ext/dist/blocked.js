@@ -7,7 +7,7 @@ import { enginesIn } from "./engines.js";
 import { FINDING_OUT, recognisedIn, reportWords } from "./findings.js";
 import { ANY_COUNTRY, helpFor } from "./help.js";
 import { kindWords, timeLeft } from "./kind-words.js";
-import { describeReason, describeRule, whatToDo } from "./reason.js";
+import { describeReason, describeRule, isWarning, whatToDo } from "./reason.js";
 /** Something that moves under the pointer as the button appears is not meant for it. */
 const NEW_BUTTON_MS = 500;
 /** Whether this stands for a part of a page that stays. */
@@ -31,6 +31,7 @@ say("blocked-reason", describeReason(blockReason));
 say("blocked-rule", describeRule(blockReason, params.get("detail")) ?? "unknown");
 say("blocked-detail", params.get("detail") || "blocked");
 say("blocked-exception", whatToDo(blockReason));
+document.documentElement.classList.toggle("warning", isWarning(blockReason));
 function linkTo({ name, url }) {
     const link = document.createElement("a");
     link.href = url;
@@ -55,7 +56,8 @@ function showList(section, list, items) {
 const places = blockReason === "policy_unreadable" ? [ANY_COUNTRY] : helpFor(blockReason, params.get("detail"));
 showList(helpEl, helpListEl, places.map((place) => [linkTo(place), `: ${place.about}`]));
 showList(enginesEl, engineListEl, enginesIn(params.get("engines")).map((engine) => [linkTo(engine)]));
-const words = kindWords(params);
+// A page can embed such a part without the reader opening it, so the frame says which website it was and why.
+const words = isFrame && blockReason === "adult_label" ? null : kindWords(params);
 if (isFrame) {
     showInFrame(words !== null);
 }
