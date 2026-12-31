@@ -5,4 +5,6 @@
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="false"
-    android:notificationTimeout="250" />
+    android:description="@string/accessibility_description"
+    android:notificationTimeout="250"
+    android:summary="@string/accessibility_summary" />

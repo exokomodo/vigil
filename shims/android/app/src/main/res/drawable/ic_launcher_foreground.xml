@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution). -->
+<!-- The bars of web/dist/favicon.svg, small enough for a launcher that cuts the icon to a circle -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="1.75"
+        android:scaleY="1.75"
+        android:translateX="26"
+        android:translateY="26">
+        <path
+            android:fillColor="#f4f1e8"
+            android:pathData="M3,3h15v26h-15z" />
+        <path
+            android:fillColor="#f5c400"
+            android:pathData="M21,3h8v11h-8z" />
+        <path
+            android:fillColor="#d42b1e"
+            android:pathData="M21,17h8v12h-8z" />
+    </group>
+</vector>

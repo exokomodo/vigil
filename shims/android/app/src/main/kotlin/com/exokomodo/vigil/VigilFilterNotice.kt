@@ -65,7 +65,7 @@ internal object VigilFilterNotice {
         notifications.notify(
             ID,
             Notification.Builder(app, CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_sys_warning)
+                .setSmallIcon(R.drawable.ic_notice)
                 .setContentTitle(app.getString(R.string.filter_no_internet))
                 .setContentText(app.getString(text))
                 .setStyle(Notification.BigTextStyle().bigText(app.getString(text)))
