@@ -9,10 +9,13 @@ const GLib = imports.gi.GLib;
 const St = imports.gi.St;
 
 const Applet = imports.ui.applet;
+const Main = imports.ui.main;
 const PopupMenu = imports.ui.popupMenu;
 
 /** How often to look whether the ring is due. After sleep the computer does not wait a whole minute then. */
 const LOOK_SECS = 10;
+/** How much of the screen the chart may take. The rest of it is reached by scrolling. */
+const MAX_SHARE = 0.8;
 const SIGTERM = 15;
 /** What a shell says about a command that is not there, and about one that had to be killed. */
 const NOT_FOUND = 127;
@@ -28,7 +31,10 @@ class ScreenTime extends Applet.Applet {
         /** The commands that still run. `Watch` allows one of each kind. */
         this._processes = new Map();
 
-        this._unknown = Gio.icon_new_for_string(`${metadata.path}/unknown.svg`);
+        this._unknown = ['unknown.svg', 'unknown-light.svg'].map(
+            file => Gio.icon_new_for_string(`${metadata.path}/${file}`));
+        this._desktop = new Gio.Settings({schema_id: 'org.cinnamon.desktop.interface'});
+        this._isLight = false;
         this._icon = new St.Icon({icon_size: this.getPanelIconSize(St.IconType.FULLCOLOR)});
         this.actor.add_actor(this._icon);
 
@@ -40,7 +46,11 @@ class ScreenTime extends Applet.Applet {
         this._chart = new St.Widget({clip_to_allocation: true});
         // Without `reactive` Cinnamon would make the text gray.
         const row = new PopupMenu.PopupBaseMenuItem({activate: false, hover: false});
-        row.addActor(this._chart);
+        const box = new St.BoxLayout();
+        box.add_actor(this._chart);
+        this._scroll = new St.ScrollView();
+        this._scroll.add_actor(box);
+        row.addActor(this._scroll);
         this.menu.addMenuItem(row);
 
         this._showRing({svg: null, text: 'Screen time today: unknown'});
@@ -51,12 +61,24 @@ class ScreenTime extends Applet.Applet {
     }
 
     async _load(path) {
-        const [{squared}, {Watch}] = await Promise.all(
+        const [{isLightBehind, squared}, {Watch}] = await Promise.all(
             ['picture.mjs', 'watch.mjs'].map(file => import(GLib.filename_to_uri(`${path}/${file}`, null))));
         // It may have been removed in the meantime.
         if (this._isRemoved)
             return;
         this._squared = squared;
+        const isOnLight = actor => isLightBehind(actor.get_theme_node().get_foreground_color());
+        const followStyle = () => {
+            const isLight = isOnLight(this.actor);
+            if (isLight === this._isLight)
+                return false;
+            this._isLight = isLight;
+            if (!this._hasNumbers)
+                this._icon.gicon = this._unknown[Number(isLight)];
+            return true;
+        };
+        // By now the applet is in the panel, which has the colors.
+        followStyle();
         this._watch = new Watch(
             command => this._start(command),
             command => this._stop(command),
@@ -65,7 +87,17 @@ class ScreenTime extends Applet.Applet {
                     this._showRing(read);
                 else if (this.menu.isOpen)
                     this._showChart(read);
-            });
+            },
+            () => ({
+                // The menu may have other colors than the panel, but both come from one theme.
+                isLight: this._isLight,
+                textScale: this._desktop.get_double('text-scaling-factor'),
+            }));
+        this.actor.connect('style-changed', () => {
+            // Called often, for example when the pointer comes.
+            if (!this._isRemoved && followStyle())
+                this._watch.askForRing(nowSecs());
+        });
         this._watch.look(nowSecs(), false);
         this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, LOOK_SECS, () => {
             this._watch.look(nowSecs(), this.menu.isOpen);
@@ -114,7 +146,8 @@ class ScreenTime extends Applet.Applet {
     }
 
     _showRing({svg, text}) {
-        this._icon.gicon = svg === null ? this._unknown : pictureOf(svg);
+        this._hasNumbers = svg !== null;
+        this._icon.gicon = this._hasNumbers ? pictureOf(svg) : this._unknown[Number(this._isLight)];
         this.set_applet_tooltip(text);
         this.actor.accessible_name = `Screen time today. ${text}`;
     }
@@ -132,6 +165,10 @@ class ScreenTime extends Applet.Applet {
         icon.set_position((width - side) / 2 * scale, (height - side) / 2 * scale);
         this._putInChart(icon);
         this._chart.set_size(width * scale, height * scale);
+        // The style is in units that Cinnamon multiplies.
+        const {width: across, height: down} = Main.layoutManager.primaryMonitor;
+        const most = length => Math.floor(length * MAX_SHARE / scale);
+        this._scroll.set_style(`max-width: ${most(across)}px; max-height: ${most(down)}px;`);
     }
 
     _sayInChart(text) {

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
-import { reading, squared } from "../gnome/picture.js";
+import { isLightBehind, optionsFor, reading, squared } from "../gnome/picture.js";
 
 const picture = (text, size = 'width="32" height="32"') =>
   `<svg xmlns="x" ${size}>\n<title>t</title>\n<desc>${text}</desc>\n</svg>\n`;
@@ -38,6 +38,19 @@ test("a chart is put in the middle of a square, whatever its shape", () => {
   }
 });
 
+test("only what is known and not ordinary is added to the command", () => {
+  assert.deepEqual(optionsFor("chart"), []);
+  assert.deepEqual(optionsFor("chart", { isLight: false, textScale: 1.001 }), []);
+  assert.deepEqual(optionsFor("chart", { isLight: true, textScale: 1.5 }), ["--light", "--text-scale", "1.50"]);
+  assert.deepEqual(optionsFor("ring", { isLight: true, textScale: 1.5 }), ["--light"]);
+  for (const [textScale, option] of [[0, "0.50"], [99, "4.00"]]) {
+    assert.deepEqual(optionsFor("chart", { textScale }), ["--text-scale", option]);
+  }
+  assert.deepEqual(optionsFor("chart", { textScale: NaN }), []);
+  assert.ok(isLightBehind({ red: 46, green: 52, blue: 54 }));
+  assert.ok(!isLightBehind({ red: 242, green: 242, blue: 242 }));
+});
+
 // Each part of GNOME remembers what was done with it here.
 const shell = (globalThis.shell = {
   now: 1_000_000,
@@ -61,6 +74,10 @@ class Signals {
   }
 }
 class Actor extends Signals {
+  foreground = { red: 242, green: 242, blue: 242 };
+  get_theme_node() {
+    return { get_foreground_color: () => this.foreground };
+  }
   children = [];
   width = 100;
   height = 20;
@@ -145,8 +162,10 @@ const monitor = Object.assign(new Signals(), { cancel: () => (monitor.cancelled 
 shell.modules = {
   Clutter: { ActorAlign: { CENTER: 2 } },
   St: {
+    BoxLayout: Actor,
     Icon: Actor,
     Label: Actor,
+    ScrollView: Actor,
     Widget: Actor,
     ThemeContext: { get_for_stage: () => ({ scaleFactor: 1 }) },
   },
@@ -168,6 +187,15 @@ shell.modules = {
     Source: { remove: (id) => assert.ok(shell.sources.delete(id), "a source was removed twice") },
   },
   Gio: {
+    Settings: class {
+      constructor({ schema_id }) {
+        assert.equal(schema_id, "org.gnome.desktop.interface");
+      }
+      get_double(key) {
+        assert.equal(key, "text-scaling-factor");
+        return shell.textScale;
+      }
+    },
     Cancellable: class {
       cancel() {
         this.cancelled = true;
@@ -199,7 +227,7 @@ shell.modules = {
   },
   main: {
     sessionMode,
-    layoutManager: { uiGroup: new Actor(), primaryMonitor: { x: 0, y: 0, width: 1000 } },
+    layoutManager: { uiGroup: new Actor(), primaryMonitor: { x: 0, y: 0, width: 1000, height: 500 } },
     panel: { addToStatusArea: (id, button) => shell.added.push([id, button]) },
   },
   panelMenu: { Button },
@@ -226,7 +254,7 @@ const extension = { path: "/extension", uuid: "vigil", openPreferences: () => (s
 
 function start(t, missing = false) {
   shell.sources.clear();
-  Object.assign(shell, { processes: [], added: [], config: null, missing });
+  Object.assign(shell, { processes: [], added: [], config: null, missing, textScale: 1 });
   Object.assign(sessionMode, { isLocked: false, handlers: {} });
   const screenTime = new ScreenTime(extension);
   t.after(() => {
@@ -343,7 +371,8 @@ test("the numbers are there while the pointer is on the ring, and stay on the sc
 test("a click shows a new chart each time, or that it is unknown", (t) => {
   start(t);
   const { menu } = button();
-  const chart = () => menu.items[0].children[0];
+  const scroll = () => menu.items[0].children[0];
+  const chart = () => scroll().children[0].children[0];
   const inChart = () => chart().children[0];
   menu.toggle();
   assert.equal(inChart().text, "Loading…");
@@ -352,6 +381,7 @@ test("a click shows a new chart each time, or that it is unknown", (t) => {
   assert.equal(inChart().gicon, squared(svg).svg);
   assert.deepEqual(chart().size, [560, 380]);
   assert.deepEqual([inChart().icon_size, inChart().at], [560, [0, -90]], "the middle of the square is shown");
+  assert.equal(scroll().style, "max-width: 800px; max-height: 400px;", "a larger one scrolls");
   assert.equal(inChart().accessible_name, "Measured today: 5 min");
   menu.toggle();
   menu.toggle();
@@ -386,4 +416,23 @@ test("the lock screen shows nothing", (t) => {
   sessionMode.isLocked = false;
   sessionMode.emit("updated");
   assert.equal(shell.added.length, 2);
+});
+
+test("the pictures are for a light bar and large text if GNOME says so", (t) => {
+  start(t);
+  const follow = (shade) => {
+    button().foreground = { red: shade, green: shade, blue: shade };
+    button().emit("style-changed");
+  };
+  assert.equal(running("ring").length, 1);
+  follow(255);
+  assert.equal(shell.processes.length, 1, "nothing that matters changed");
+  follow(20);
+  assert.equal(icon(), "/extension/unknown-light.svg");
+  assert.ok(shell.processes[0].killed, "the old colors are not waited for");
+  assert.deepEqual(running("ring")[0].argv.slice(3), ["ring", "--light"]);
+  shell.textScale = 2;
+  // The menu can have other colors than the bar.
+  button().menu.toggle();
+  assert.deepEqual(running("chart")[0].argv.slice(3), ["chart", "--text-scale", "2.00"]);
 });

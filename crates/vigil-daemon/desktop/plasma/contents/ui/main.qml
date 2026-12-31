@@ -4,6 +4,7 @@
 // It has nothing to do with kwin-foreground.js, which reports the foreground, so that goes on without this widget.
 
 import QtQuick
+import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents
@@ -21,12 +22,22 @@ PlasmoidItem {
     property var chart: null
     property var watch: null
 
+    /** Plasma tells its widgets the color and the font of text. A line of it is 18 high when text has the ordinary size. */
+    readonly property bool isLight: Kirigami.Theme.textColor.hslLightness < 0.5
+    readonly property real textScale: Math.round(ordinary.height) / 18
+
+    FontMetrics {
+        id: ordinary
+
+        font: Kirigami.Theme.defaultFont
+    }
+
     function now() {
         return Date.now() / 1000;
     }
 
     function pictureOf(svg) {
-        return svg === null ? Qt.resolvedUrl("unknown.svg") : "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+        return svg === null ? Qt.resolvedUrl(isLight ? "unknown-light.svg" : "unknown.svg") : "data:image/svg+xml;utf8," + encodeURIComponent(svg);
     }
 
     // Plasma's own one ends after eight lines, and would leave out whether the firewall rules are in force.
@@ -43,6 +54,8 @@ PlasmoidItem {
             textFormat: Text.PlainText
         }
     }
+
+    onIsLightChanged: watch?.askForRing(now())
 
     preferredRepresentation: compactRepresentation
 
@@ -62,7 +75,8 @@ PlasmoidItem {
                     ring = read;
                 else if (expanded)
                     chart = read;
-            });
+            },
+            () => ({isLight, textScale}));
         watch.look(now(), false);
     }
 
@@ -103,21 +117,36 @@ PlasmoidItem {
     fullRepresentation: Item {
         readonly property var size: root.chart?.svg ? Picture.squared(root.chart.svg) : null
 
-        Layout.minimumWidth: size?.width ?? Kirigami.Units.gridUnit * 20
-        Layout.minimumHeight: size?.height ?? Kirigami.Units.gridUnit * 5
+        // A chart that is larger than most of the screen scrolls.
+        Layout.minimumWidth: size ? Math.min(size.width, Screen.width * 0.8) : Kirigami.Units.gridUnit * 20
+        Layout.minimumHeight: size ? Math.min(size.height, Screen.height * 0.8) : Kirigami.Units.gridUnit * 5
         Layout.preferredWidth: Layout.minimumWidth
         Layout.preferredHeight: Layout.minimumHeight
         Layout.maximumWidth: Layout.minimumWidth
         Layout.maximumHeight: Layout.minimumHeight
 
-        Image {
-            Accessible.name: root.chart?.text ?? ""
-            Accessible.role: Accessible.Graphic
+        PlasmaComponents.ScrollView {
+            readonly property var size: parent.size
+            readonly property int bars: size && (size.width > width || size.height > height) ? Controls.ScrollBar.AsNeeded : Controls.ScrollBar.AlwaysOff
+
+            // They take room, so once shown they would keep themselves necessary.
+            Controls.ScrollBar.horizontal.policy: bars
+            Controls.ScrollBar.vertical.policy: bars
             anchors.fill: parent
-            fillMode: Image.PreserveAspectFit
-            source: parent.size ? root.pictureOf(root.chart.svg) : ""
-            sourceSize: Qt.size(width, height)
-            visible: parent.size !== null
+            contentHeight: size?.height ?? 0
+            contentWidth: size?.width ?? 0
+            visible: size !== null
+
+            Image {
+                readonly property var size: root.chart?.svg ? Picture.squared(root.chart.svg) : null
+
+                Accessible.name: root.chart?.text ?? ""
+                Accessible.role: Accessible.Graphic
+                height: size?.height ?? 0
+                source: size ? root.pictureOf(root.chart.svg) : ""
+                sourceSize: Qt.size(width, height)
+                width: size?.width ?? 0
+            }
         }
 
         PlasmaComponents.Label {

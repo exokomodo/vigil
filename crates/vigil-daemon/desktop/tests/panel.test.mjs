@@ -15,13 +15,19 @@ const picture = (text, side = 32) =>
   `<svg xmlns="x" width="${side}" height="${side}" viewBox="0 0 32 32">\n<title>t</title>\n<desc>${text}</desc>\n</svg>\n`;
 
 /** Runs the script. `status` and `printed` are what the command for the daemon ends with and prints. */
-function run(t, { status = 0, printed = "", chart = false, runtime } = {}) {
+function run(t, { status = 0, printed = "", chart = false, runtime, settings = {} } = {}) {
   const bin = mkdtempSync(join(tmpdir(), "vigil-panel-"));
   const pictures = mkdtempSync(join(tmpdir(), "vigil-panel-"));
   t.after(() => [bin, pictures].forEach((directory) => rmSync(directory, { recursive: true })));
   writeFileSync(join(bin, "printed"), printed);
   const program = (name, body) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  program("timeout", `echo "$*" >'${bin}/asked'\ncat '${bin}/printed'\nexit ${status}`);
+  // Both `xfconf-query` and the command for the daemon run in it.
+  const answers = Object.entries(settings).map(([property, value]) => `*" ${property}") echo '${value}' ;;`);
+  program(
+    "timeout",
+    `case "$*" in *xfconf-query*) case "$*" in ${answers.join(" ")} *) exit 1 ;; esac; exit 0 ;; esac
+echo "$*" >'${bin}/asked'\ncat '${bin}/printed'\nexit ${status}`
+  );
   program("xdg-open", `echo "$1" >'${bin}/opened'`);
   const env = { PATH: `${bin}:${process.env.PATH}`, XDG_RUNTIME_DIR: runtime ?? pictures };
   const { stdout } = spawnSync(SCRIPT, chart ? ["chart"] : [], { env, encoding: "utf8" });
@@ -71,10 +77,28 @@ test("without a directory for the picture the ring is unknown too", (t) => {
 
 test("a click opens the chart, or the question mark if there is none", (t) => {
   const chart = run(t, { chart: true, printed: picture("5 min", 560) });
-  assert.match(chart.read("asked"), /--svg chart$/);
+  assert.match(chart.read("asked"), /--svg chart --text-scale 1.00$/);
   assert.equal(chart.read("opened"), `${chart.pictures}/vigil-chart.svg`);
   assert.equal(readFileSync(chart.read("opened"), "utf8"), picture("5 min", 560));
   assert.equal(chart.stdout, "");
   const failed = run(t, { chart: true, status: 1 });
   assert.match(readFileSync(failed.read("opened"), "utf8"), />\?<\/text>/);
+});
+
+test("the pictures are for a light panel and large text if Xfce says so", (t) => {
+  const asked = (settings, chart = false) =>
+    /--svg (.*)$/.exec(run(t, { printed: picture("5 min"), chart, settings }).read("asked"))[1];
+  const theme = (name, dark) => ({ "/Net/ThemeName": name, "/panels/dark-mode": dark });
+  assert.equal(asked(theme("Greybird", "false")), "ring --light");
+  assert.equal(asked(theme("Greybird", "true")), "ring", "the panel is dark");
+  assert.equal(asked(theme("Greybird-dark", "false")), "ring");
+  assert.equal(asked(theme("Greybird", "true"), true), "chart --light --text-scale 1.00");
+  const text = (dpi, font) => asked({ "/Xft/DPI": dpi, "/Gtk/FontName": font }, true);
+  assert.equal(text("192", "Sans 10"), "chart --text-scale 2.00");
+  assert.equal(text("-1", "Noto Sans Bold 15"), "chart --text-scale 1.50");
+  assert.equal(text("96", "Sans"), "chart --text-scale 1.00");
+  assert.equal(text("9600", "Sans 10"), "chart --text-scale 4.00");
+  assert.equal(asked({ "/Gtk/FontName": "Sans 20" }, true), "chart --text-scale 2.00");
+  const unknown = run(t, { status: 1, settings: theme("Greybird", "false") });
+  assert.match(readFileSync(unknown.image, "utf8"), /fill="#191919">\?</);
 });

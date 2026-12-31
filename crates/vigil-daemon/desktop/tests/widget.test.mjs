@@ -87,6 +87,32 @@ test("after sleep, or with a clock that went back, the old picture is gone at on
   }
 });
 
+test("the pictures suit the desktop as it looks when they are asked for", () => {
+  const look = { isLight: true, textScale: 1.5 };
+  const started = [];
+  const shown = [];
+  const stopped = [];
+  const watch = new Watch(
+    (command) => started.push(command),
+    (command) => stopped.push(command),
+    (kind, read) => shown.push([kind, read.text]),
+    () => look
+  );
+  watch.look(T0, true);
+  assert.deepEqual(started, [`${RING} --light`, `${CHART} --light --text-scale 1.50`]);
+  // It is still the answer to what was asked.
+  Object.assign(look, { isLight: false, textScale: 1 });
+  watch.ended(started[0], 0, picture("5 min"));
+  assert.deepEqual(shown.at(-1), ["ring", "5 min"]);
+  watch.askForRing(T0 + 5);
+  assert.equal(started.at(-1), RING);
+  watch.askForRing(T0 + 6);
+  assert.deepEqual([started.length, stopped], [3, []]);
+  look.isLight = true;
+  watch.askForRing(T0 + 7);
+  assert.deepEqual([started.at(-1), stopped], [`${RING} --light`, [RING]], "the old colors are not waited for");
+});
+
 test("sleep while a command runs starts a new one", () => {
   const seen = widget();
   seen.watch.look(T0 + 8 * 3600, false);
@@ -116,7 +142,7 @@ test("the widget only uses files that it has, and none that reports the foregrou
   assert.deepEqual([KPlugin.Id, KPackageStructure], ["com.exokomodo.vigil.screentime", "Plasma/Applet"]);
   const source = readFileSync(file("contents/ui/main.qml"), "utf8");
   const names = [...source.matchAll(/"([\w.-]+\.(?:mjs|js|svg|qml))"/g)].map((match) => match[1]);
-  assert.deepEqual(names, ["picture.mjs", "watch.mjs", "unknown.svg"]);
+  assert.deepEqual(names, ["picture.mjs", "watch.mjs", "unknown-light.svg", "unknown.svg"]);
   for (const name of names) assert.ok(existsSync(file(`contents/ui/${name}`)), name);
   assert.doesNotMatch(source, /callDBus|Foreground"/);
 });

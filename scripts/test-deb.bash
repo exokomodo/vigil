@@ -399,21 +399,21 @@ inside() {
   verify_files
   ok "systemd accepts the unit, and the files are as packaged"
   local gnome=/usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com
-  all_filled "${gnome}"/{metadata.json,extension.js,front.js,icon.js,picture.js,switch.js,prefs.js,unknown.svg} ||
+  all_filled "${gnome}"/{metadata.json,extension.js,front.js,icon.js,picture.js,switch.js,prefs.js,unknown.svg,unknown-light.svg} ||
     fail "the GNOME extension is incomplete"
   ok "the GNOME extension is there, with the icon of the screen time"
   local plasma=/usr/share/plasma/plasmoids/com.exokomodo.vigil.screentime
-  all_filled "${plasma}"/{metadata.json,contents/ui/{main.qml,watch.mjs,picture.mjs,unknown.svg}} ||
+  all_filled "${plasma}"/{metadata.json,contents/ui/{main.qml,watch.mjs,picture.mjs,unknown.svg,unknown-light.svg}} ||
     fail "the Plasma widget is incomplete"
   [[ -z $(find "${plasma}" -type l) ]] || fail "the Plasma widget has links in it"
   ok "the Plasma widget is there"
   local cinnamon=/usr/share/cinnamon/applets/vigil-screen-time@exokomodo.com
-  all_filled "${cinnamon}"/{metadata.json,applet.js,watch.mjs,picture.mjs,unknown.svg} ||
+  all_filled "${cinnamon}"/{metadata.json,applet.js,watch.mjs,picture.mjs,unknown.svg,unknown-light.svg} ||
     fail "the Cinnamon applet is incomplete"
   [[ -z $(find "${cinnamon}" -type l) ]] || fail "the Cinnamon applet has links in it"
   ok "the Cinnamon applet is there"
   local xfce=/usr/share/vigil-daemon/xfce
-  [[ -x ${xfce}/screen-time.sh && -f ${xfce}/unknown.svg && ! -L ${xfce}/unknown.svg ]] || fail "the command for the Xfce panel is incomplete"
+  [[ -x ${xfce}/screen-time.sh && -f ${xfce}/unknown.svg && ! -L ${xfce}/unknown.svg && -f ${xfce}/unknown-light.svg && ! -L ${xfce}/unknown-light.svg ]] || fail "the command for the Xfce panel is incomplete"
   # Nobody may read the numbers here, so it has to say that they are unknown.
   [[ $(XDG_RUNTIME_DIR='' "${xfce}/screen-time.sh" 2>/dev/null) == "<img>${xfce}/unknown.svg</img>"*"Screen time today: unknown"*"</tool>" ]] ||
     fail "the command for the Xfce panel printed no question mark"
