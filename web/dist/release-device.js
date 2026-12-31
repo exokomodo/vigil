@@ -10,9 +10,9 @@ import { canModeratorAct, deviceLabels, isSetupClosed, localTime } from "./reada
 import { askProblem, checkCosigned, askerOf, checkNewRelease, COSIGN_COMMAND, holderNames, releasesToShow, releaseState, SAVED_NAME, signableUntil, signatureCount, signedBy, signReleaseCommand, } from "./release-text.js";
 import { readRelease, releasePage } from "./sign-release.js";
 const PROBLEMS = {
-    empty: "Choose the file with the signed release first, or paste what vigilctl printed.",
+    empty: "Choose the file with the signed release first, or paste the signed text.",
     private_key: "That looks like a private key, not a signed release. It was not sent, and it was removed from this page. Your key does not belong here.",
-    not_a_release: "That is not a signed release, so nothing was sent. Choose the file that you saved after signing, or copy everything that vigilctl printed, from { to }.",
+    not_a_release: "That is not a signed release, so nothing was sent. Choose the file that you saved after signing, or copy the whole signed text again, from { to }.",
     other_device: "That release is for another device, so nothing was sent. Sign one for the device that is chosen here.",
     other_release: "That is not the release that waits here, so nothing was sent. Save the message again and sign that one.",
     holders_changed: "That release names other key holders than the device has now, so the device would not accept it. Nothing was sent. Sign a new one from here.",
@@ -20,6 +20,7 @@ const PROBLEMS = {
     not_signed_by_you: "Your signature is not in it, so nothing was sent. Take what you got after signing, not the file that you saved before, and sign with the key that belongs to your account here.",
     expired: "That release has already expired, so nothing was sent. A new one has to be signed.",
 };
+const REFUSED = { unreadable: PROBLEMS.not_a_release, private_key: PROBLEMS.private_key };
 const FINAL = "This is final. The device then stops filtering and reporting, and nobody can take it back.";
 const FINAL_MANAGED = "Only a management profile protects this device, so it checks no signature itself. With enough of them, an ally can have the profile removed, which ends the protection. Nobody can take a signature back.";
 const SENT = {
@@ -51,7 +52,7 @@ const SIGN_WORDS = {
     saveAs: SAVED_NAME,
     command: COSIGN_COMMAND,
     noun: "release",
-    unreadable: PROBLEMS.not_a_release,
+    refused: REFUSED,
 };
 function find(id) {
     const el = document.getElementById(id);
@@ -76,7 +77,7 @@ export function setupReleaseDevice(page) {
     const signed = find("release-signed");
     const signLink = find("release-sign-link");
     const signNote = find("release-sign-note");
-    const taken = takeFile(find("release-file"), signed, () => page.setStatus(PROBLEMS.not_a_release, true));
+    const taken = takeFile(find("release-file"), signed, REFUSED, page);
     const work = keepWork(list);
     let moderatorId = null;
     let people = [];
@@ -185,7 +186,7 @@ export function setupReleaseDevice(page) {
         signNote.textContent =
             address === null
                 ? NO_PAGE
-                : `It opens in a new tab and asks for the reason and your signing key. It cannot send your key anywhere. It calls this device ${device.id} and the person ${device.user_id}. Save the file there, and then come back to this tab.`;
+                : `It opens in a new tab and asks for the reason and your signing key. It cannot send your key anywhere. It calls this device ${device.id} and the person ${device.user_id}. Save or copy what you signed there, and then come back to this tab.`;
     }
     function showProblem(text) {
         problem.textContent = text ?? "";

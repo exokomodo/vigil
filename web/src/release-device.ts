@@ -3,7 +3,7 @@
 // before they confirm it.
 
 import type { AnswerConsole } from "./answer-request.js";
-import { commandBox, KEY_STAYS, takeFile } from "./approve-panel.js";
+import { commandBox, KEY_STAYS, type RefusedWords, takeFile } from "./approve-panel.js";
 import { textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { type SentNotices, sendCosigned, signPanel } from "./cosign-panel.js";
@@ -49,11 +49,11 @@ export interface LoadedRequests {
 }
 
 const PROBLEMS: Record<ReleaseProblem, string> = {
-  empty: "Choose the file with the signed release first, or paste what vigilctl printed.",
+  empty: "Choose the file with the signed release first, or paste the signed text.",
   private_key:
     "That looks like a private key, not a signed release. It was not sent, and it was removed from this page. Your key does not belong here.",
   not_a_release:
-    "That is not a signed release, so nothing was sent. Choose the file that you saved after signing, or copy everything that vigilctl printed, from { to }.",
+    "That is not a signed release, so nothing was sent. Choose the file that you saved after signing, or copy the whole signed text again, from { to }.",
   other_device:
     "That release is for another device, so nothing was sent. Sign one for the device that is chosen here.",
   other_release:
@@ -66,6 +66,7 @@ const PROBLEMS: Record<ReleaseProblem, string> = {
     "Your signature is not in it, so nothing was sent. Take what you got after signing, not the file that you saved before, and sign with the key that belongs to your account here.",
   expired: "That release has already expired, so nothing was sent. A new one has to be signed.",
 };
+const REFUSED: RefusedWords = { unreadable: PROBLEMS.not_a_release, private_key: PROBLEMS.private_key };
 
 const FINAL =
   "This is final. The device then stops filtering and reporting, and nobody can take it back.";
@@ -110,7 +111,7 @@ const SIGN_WORDS = {
   saveAs: SAVED_NAME,
   command: COSIGN_COMMAND,
   noun: "release" as const,
-  unreadable: PROBLEMS.not_a_release,
+  refused: REFUSED,
 };
 
 function find<T extends HTMLElement>(id: string): T {
@@ -138,7 +139,7 @@ export function setupReleaseDevice(page: AnswerConsole) {
   const signed = find<HTMLTextAreaElement>("release-signed");
   const signLink = find<HTMLAnchorElement>("release-sign-link");
   const signNote = find<HTMLParagraphElement>("release-sign-note");
-  const taken = takeFile(find<HTMLInputElement>("release-file"), signed, () => page.setStatus(PROBLEMS.not_a_release, true));
+  const taken = takeFile(find<HTMLInputElement>("release-file"), signed, REFUSED, page);
 
   const work = keepWork(list);
   let moderatorId: string | null = null;
@@ -279,7 +280,7 @@ export function setupReleaseDevice(page: AnswerConsole) {
     signNote.textContent =
       address === null
         ? NO_PAGE
-        : `It opens in a new tab and asks for the reason and your signing key. It cannot send your key anywhere. It calls this device ${device.id} and the person ${device.user_id}. Save the file there, and then come back to this tab.`;
+        : `It opens in a new tab and asks for the reason and your signing key. It cannot send your key anywhere. It calls this device ${device.id} and the person ${device.user_id}. Save or copy what you signed there, and then come back to this tab.`;
   }
 
   function showProblem(text: string | null): void {

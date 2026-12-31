@@ -3,7 +3,7 @@
 // they confirm it.
 
 import { type AnswerConsole, PAUSE_PROBLEMS } from "./answer-request.js";
-import { commandBox, KEY_STAYS } from "./approve-panel.js";
+import { commandBox, KEY_STAYS, PAUSE_REFUSED, takeFile } from "./approve-panel.js";
 import { textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { type GrantProblem, type RequestedAccess, checkGrant, signGrantCommand, textForCommand } from "./grant-text.js";
@@ -30,9 +30,6 @@ const PROBLEMS: Record<GrantProblem, string> = {
   other_scope: "That is signed, but it is not a pause, so nothing was sent. Sign a pause for the device that is chosen here.",
   expired: "That pause is over already, so nothing was sent. Sign a new one and give it right away.",
 };
-
-// Much more than a signed pause has.
-const LARGEST_PAUSE = 64 * 1024;
 
 // How long a device may take until it hears of a pause.
 const USUAL_CONTACT_MIN = 15;
@@ -112,15 +109,13 @@ export function setupPauseDevice(page: AnswerConsole) {
   const length = find<HTMLSelectElement>("pause-length");
   const signLink = find<HTMLAnchorElement>("pause-sign-link");
   const signNote = find<HTMLParagraphElement>("pause-sign-note");
-  const file = find<HTMLInputElement>("pause-file");
   const reason = find<HTMLInputElement>("pause-reason");
   const command = find<HTMLDivElement>("pause-command");
   const signed = find<HTMLTextAreaElement>("pause-signed");
+  const taken = takeFile(find<HTMLInputElement>("pause-file"), signed, PAUSE_REFUSED, page);
 
   let moderatorId: string | null = null;
   let keyId: string | null = null;
-  let reading: Promise<void> = Promise.resolve();
-  let latestRead = 0;
   let people: Person[] = [];
   let devices: Device[] = [];
 
@@ -139,7 +134,7 @@ export function setupPauseDevice(page: AnswerConsole) {
     else signLink.removeAttribute("href");
     signNote.textContent =
       asked && page
-        ? `It opens in a new tab and asks for the reason and your signing key. It cannot send your key anywhere. It calls this device ${asked.deviceId}, and the pause lasts ${PAUSE_LENGTHS[asked.seconds]}. Save the file there, and then come back to this tab.`
+        ? `It opens in a new tab and asks for the reason and your signing key. It cannot send your key anywhere. It calls this device ${asked.deviceId}, and the pause lasts ${PAUSE_LENGTHS[asked.seconds]}. Save or copy what you signed there, and then come back to this tab.`
         : "The page for signing cannot be opened, because your key could not be looked up. Press Refresh Dashboard, or sign with vigilctl.";
   }
 
@@ -170,33 +165,6 @@ export function setupPauseDevice(page: AnswerConsole) {
     showCommand();
   }
 
-  function dropSigned(): void {
-    latestRead++;
-    file.value = "";
-    signed.value = "";
-  }
-
-  /** Puts the chosen file in the field for the signed pause, where it is checked like a pasted one. */
-  async function readFile(): Promise<void> {
-    const read = ++latestRead;
-    signed.value = "";
-    const chosenFile = file.files?.[0];
-    if (!chosenFile) return;
-    let text = "";
-    try {
-      if (chosenFile.size <= LARGEST_PAUSE) text = await chosenFile.text();
-    } catch {
-      // It is refused below like any other file without a pause.
-    }
-    if (read !== latestRead) return;
-    if (text.trim() === "") {
-      dropSigned();
-      page.setStatus(PROBLEMS.not_a_grant, true);
-      return;
-    }
-    signed.value = text;
-  }
-
   /** Takes the ID of the signed-in moderator's key. A load that a later one overtook says nothing. */
   function setKeyId(ownKeyId: string | null | undefined): void {
     if (ownKeyId === undefined) return;
@@ -205,8 +173,8 @@ export function setupPauseDevice(page: AnswerConsole) {
   }
 
   function clear(): void {
-    latestRead++;
     form.reset();
+    taken.drop();
     showChosen();
   }
 
@@ -229,7 +197,7 @@ export function setupPauseDevice(page: AnswerConsole) {
       ...devices.map((d) => new Option(`${labels(d.id)} of ${personName(d.user_id)}`, d.id))
     );
     deviceSelect.value = devices.some((d) => d.id === before) ? before : "";
-    if (deviceSelect.value !== before) dropSigned();
+    if (deviceSelect.value !== before) taken.drop();
     deviceSelect.disabled = devices.length === 0;
     showChosen();
   }
@@ -242,7 +210,7 @@ export function setupPauseDevice(page: AnswerConsole) {
   }
 
   async function submit(): Promise<void> {
-    await reading;
+    await taken.ready();
     const device = chosen();
     if (!device) {
       page.setStatus("Choose a device first.", true);
@@ -250,18 +218,15 @@ export function setupPauseDevice(page: AnswerConsole) {
     }
     const label = deviceLabels(devices)(device.id);
     const result = await sendPause(device.id, label, personName(device.user_id), signed.value, page);
-    if (result === "private_key") dropSigned();
+    if (result === "private_key") taken.drop();
     if (result === "sent") clear();
   }
 
   deviceSelect.addEventListener("change", () => {
-    dropSigned();
+    taken.drop();
     showChosen();
   });
   length.addEventListener("change", showChosen);
-  file.addEventListener("change", () => {
-    reading = readFile();
-  });
   reason.addEventListener("input", showCommand);
   return { form, show, showUnavailable, setKeyId, clear, submit };
 }

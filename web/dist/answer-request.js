@@ -36,8 +36,9 @@ export const GRANT_PROBLEMS = {
 /** The same for a pause, which can come as a file from the page for signing. */
 export const PAUSE_PROBLEMS = {
     ...GRANT_PROBLEMS,
-    empty: "Choose the file with the signed pause first, or paste what vigilctl printed.",
-    not_a_grant: "That is not a signed pause, so nothing was sent. Choose the file that you saved after signing, or copy everything that vigilctl printed, from { to }.",
+    empty: "Choose the file with the signed pause first, or paste the signed text.",
+    private_key: "That looks like a private key, not a signed pause. It was not sent, and it was removed from this page. Never paste your key here.",
+    not_a_grant: "That is not a signed pause, so nothing was sent. Choose the file that you saved after signing, or copy the whole signed text again, from { to }.",
 };
 /** What to know about a pasted grant before it is sent, or "" if there is nothing to add. */
 export function pastedGrantNote(asked, pasted, nowSecs) {
