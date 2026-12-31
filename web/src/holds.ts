@@ -43,7 +43,7 @@ const KINDS: Record<string, string> = { precaution: "As a precaution", case: "Fo
 const NONE_LISTED = "No hold is listed. That is not a promise that there is none.";
 const SELECT_FIRST = "Select a protected user to see the holds on their record.";
 const UNKNOWN = "Not loaded, so it is unknown which holds there are.";
-const SIGN_IN_FIRST = "Sign in above first.";
+const SIGN_IN_FIRST = "Sign in first.";
 const CODE_MISSING = "Write the code of the hold first.";
 
 function setter(hold: Hold): string {

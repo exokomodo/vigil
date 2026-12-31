@@ -173,7 +173,7 @@ export function settingsHtml(settings: DeviceSettings): string {
         <li>On that computer, open the file. A window asks for the password of an administrator. If no such window opens, go to the folder with the file in a terminal, and run <code>sudo vigil-daemon set-up ${SETTINGS_FILE}</code>. Leave out <code>sudo</code> if you signed in as <code>root</code>.</li>
         <li><strong>Compare every key that it shows</strong> with the copies that you and the others saved yourselves, and type yes only if they are the same. The computer will trust these keys, and this page comes from the server.</li>
         <li>Do what it says at the end. It empties the file that it read, so delete every other copy.</li>
-        <li>Press Refresh Dashboard. The computer is in the table of devices once it has joined.</li>
+        <li>Press Refresh Dashboard. The computer is under Enrolled Devices once it has joined.</li>
       </ol>
       <details class="details-box">
         <summary>If the command is not there, or you want to do it by hand</summary>

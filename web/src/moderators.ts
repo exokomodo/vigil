@@ -102,7 +102,7 @@ export function waitingAlliesHtml(users: WaitingFor[]): string {
       const who = others === 1 ? "somebody who waits" : `${others} people who wait`;
       const next =
         role === "primary"
-          ? "Talk to them first. Then choose a role below, under Give Someone a Role."
+          ? "Talk to them first. Then choose a role under Give Someone a Role."
           : "Only a primary ally can approve them.";
       return [`<strong>${name} invited ${who} for approval.</strong> They already see the record. ${next}`];
     })
