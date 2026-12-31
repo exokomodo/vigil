@@ -4,13 +4,13 @@
 import { type AnswerConsole, denyRequest } from "./answer-request.js";
 import { approvePanel, pauseToSign } from "./approve-panel.js";
 import { button, textEl } from "./elements.js";
-import { HttpError, reportFailure } from "./failure-messages.js";
+import { HttpError, LateAnswerError, reportFailure } from "./failure-messages.js";
 import { readScope } from "./grant-text.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { isoTime, localTime, timeTitle } from "./readable.js";
 import { type OpenedRequest, answerLines, askedFor, durationWords, requestIdFromPath } from "./request-details.js";
 import { serverRequest } from "./server-request.js";
-import { syncModeratorSession } from "./session-forms.js";
+import { onSessionGone, syncModeratorSession } from "./session-forms.js";
 import { showStatus } from "./status.js";
 
 // The console uses the same entry, so a moderator who is signed in there does not sign in again.
@@ -59,12 +59,15 @@ function endSession(token: string | null): void {
 // Every request with a session goes through here, so that nothing of it stays on the page once it has ended.
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = sessionToken;
+  let answer: T;
   try {
-    return await serverRequest<T>(path, init, token);
+    answer = await serverRequest<T>(path, init, token);
   } catch (err) {
     if (err instanceof HttpError && err.status === 401) endSession(token);
     throw err;
   }
+  if (sessionToken !== token) throw new LateAnswerError();
+  return answer;
 }
 
 // `<bdi>` keeps text that runs from right to left from changing the order of what is around it.
@@ -258,6 +261,11 @@ byId<HTMLDivElement>("request-session-actions").append(
   button("Sign Out", signOut)
 );
 showSession();
+onSessionGone(TOKEN_KEY, () => {
+  if (sessionToken === null) return;
+  endSession(sessionToken);
+  setStatus("Your session has ended. Sign in to see this request", true);
+});
 if (sessionToken === null) {
   setStatus("Sign in to see this request");
 } else {

@@ -162,7 +162,7 @@
       <div class="grid-2">
         <div class="card">
           <h2>Daily Ally Check-In &amp; Encouragement</h2>
-          <form id="mod-checkin-form" method="post" class="form-stack">
+          <form id="mod-checkin-form" method="post" data-outlives-session class="form-stack">
             <label>Protected User
               <select id="mod-checkin-user" name="user" required>
                 <option value="">Sign in to load users…</option>
@@ -793,7 +793,7 @@
           </div>
         </div>
         <div id="mod-review-time-use-notes"></div>
-        <form id="mod-review-form" method="post" class="form-stack" hidden>
+        <form id="mod-review-form" method="post" data-outlives-session class="form-stack" hidden>
           <label>Private note, if you want one
             <textarea id="mod-review-note" name="review_note" rows="3" maxlength="500" autocomplete="off" aria-describedby="mod-review-note-help"></textarea>
           </label>

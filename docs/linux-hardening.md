@@ -561,6 +561,8 @@ The daemon refuses other accounts except root. On a shared computer the numbers 
 
 What is wrong comes first, in the chart, in the text and in the numbers beside the pointer: filter rules that were missing or changed at the last check, and reports that the server has not confirmed for an hour. If that is not known, it says so. Below it is a running pause, with its end. "Reporting goes on" stands there only while the server confirms reports.
 
+The pictures are made for a dark bar. For a light one add `--light` after `ring` or `chart`. `--text-scale 1.5` draws the chart with text that is half as large again. The desktops below do both by themselves.
+
 For Waybar, save this as `~/.config/waybar/vigil.sh` and make it executable with `chmod +x`:
 
 ```sh

@@ -300,6 +300,7 @@
     "winlogon",
     "xcconfig",
     "xcodeproj",
+    "xfconf",
     "xhost",
     "xpinstall",
     "xprop"

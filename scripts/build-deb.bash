@@ -81,13 +81,13 @@ install -D -m 0644 -t "${share}" "${templates}/firefox-policies.json" "${package
 # The user names the script in the settings of the Xfce panel. It is no program for the path.
 xfce=crates/vigil-daemon/desktop/xfce
 install -D -m 0755 -t "${share}/xfce" "${xfce}/screen-time.sh"
-install -m 0644 -t "${share}/xfce" "${xfce}/unknown.svg"
+install -m 0644 -t "${share}/xfce" "${xfce}/"unknown{,-light}.svg
 # GNOME Shell finds it there. Each user turns it on.
 gnome=crates/vigil-daemon/desktop/gnome
 uuid=$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "${gnome}/metadata.json")
 [[ -n ${uuid} ]] || fail "the GNOME extension has no ID."
 install -D -m 0644 -t "${root}/usr/share/gnome-shell/extensions/${uuid}" \
-  "${gnome}/metadata.json" "${gnome}/unknown.svg" "${gnome}/"*.js
+  "${gnome}/metadata.json" "${gnome}/"unknown{,-light}.svg "${gnome}/"*.js
 # Plasma finds it there. Each user adds it to a panel. Two of its files are links to those of the GNOME extension, and
 # install copies what they lead to.
 plasma=crates/vigil-daemon/desktop/plasma

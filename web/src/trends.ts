@@ -297,10 +297,10 @@ export function setupTrends(page: TrendsPage) {
     ...APP_CATEGORIES.filter((name) => name !== "uncategorized").map((name) => {
       const option = textEl("option", name);
       option.value = name;
+      option.defaultSelected = name === "social";
       return option;
     })
   );
-  category.value = "social";
 
   function say(time: string, goals: string): void {
     trends = undefined;

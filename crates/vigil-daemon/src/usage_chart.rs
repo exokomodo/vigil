@@ -12,10 +12,68 @@ use crate::usage_today::{
     BudgetToday, UsageToday, duration, more_lines, render_usage_lines, running_pause, troubles,
 };
 
-const GREY: &str = "#8a8a8a";
-const SURFACE: &str = "#191919";
-const TEXT: &str = "#efefef";
-const QUIET_TEXT: &str = "#9c9c9c";
+/// The colors of a picture. All of them reach 3:1 on an ordinary bar of its kind, and text reaches 4.5:1.
+#[derive(Debug, PartialEq, Eq)]
+struct Colors {
+    surface: &'static str,
+    text: &'static str,
+    quiet_text: &'static str,
+    /// Unknown time, and the ring without slices.
+    grey: &'static str,
+    /// What is not used of a limit.
+    track: &'static str,
+    /// In the order of [`Group::ALL`].
+    groups: [&'static str; 6],
+}
+
+const DARK: Colors = Colors {
+    surface: "#191919",
+    text: "#efefef",
+    quiet_text: "#9c9c9c",
+    grey: "#8a8a8a",
+    track: "#3a3a3a",
+    groups: [
+        "#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23",
+    ],
+};
+
+const LIGHT: Colors = Colors {
+    surface: "#fafafa",
+    text: "#191919",
+    quiet_text: "#5f5f5f",
+    grey: "#6b6b6b",
+    track: "#dcdcdc",
+    groups: [
+        "#1f6fc9", "#c04a0c", "#007a63", "#946200", "#c02a6a", "#077a19",
+    ],
+};
+
+/// How the desktop looks for which a picture is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PictureLook {
+    /// Its colors are for a light background.
+    pub light: bool,
+    /// How large its text is, where 1 is ordinary. The ring has no text to read, and stays as it is.
+    pub text_scale: f64,
+}
+
+impl Default for PictureLook {
+    fn default() -> Self {
+        Self {
+            light: false,
+            text_scale: 1.0,
+        }
+    }
+}
+
+impl PictureLook {
+    /// A text size outside these would make a picture that nobody can use.
+    const SCALES: (f64, f64) = (0.5, 4.0);
+
+    const fn colors(self) -> &'static Colors {
+        if self.light { &LIGHT } else { &DARK }
+    }
+}
 
 /// Radius of the middle of the ring, in a square of 32.
 const RADIUS: f64 = 11.5;
@@ -78,15 +136,8 @@ impl Group {
         }
     }
 
-    const fn color(self) -> &'static str {
-        match self {
-            Self::Browsers => "#338ced",
-            Self::Social => "#e76624",
-            Self::Media => "#00a888",
-            Self::Games => "#d28e05",
-            Self::Work => "#e24d8b",
-            Self::Other => "#0aac23",
-        }
+    const fn color(self, colors: &Colors) -> &'static str {
+        colors.groups[self as usize]
     }
 }
 
@@ -143,23 +194,25 @@ fn wrapped(text: &str, room: f64) -> Vec<String> {
 }
 
 /// The start of a picture, with what it says in words and the pattern for unknown time.
-fn open(width: u32, height: u32, description: &str) -> String {
+fn open(width: u32, height: u32, description: &str, colors: &Colors) -> String {
+    let grey = colors.grey;
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" \
          viewBox=\"0 0 {width} {height}\" role=\"img\">\n\
          <title>Screen time today</title>\n<desc>{}</desc>\n\
          <defs><pattern id=\"unknown\" width=\"3\" height=\"3\" patternUnits=\"userSpaceOnUse\" \
-         patternTransform=\"rotate(45)\"><rect width=\"3\" height=\"3\" fill=\"{GREY}\" fill-opacity=\"0.6\"/><rect width=\"1.5\" height=\"3\" fill=\"{GREY}\"/></pattern></defs>\n",
+         patternTransform=\"rotate(45)\"><rect width=\"3\" height=\"3\" fill=\"{grey}\" fill-opacity=\"0.6\"/><rect width=\"1.5\" height=\"3\" fill=\"{grey}\"/></pattern></defs>\n",
         escaped(description)
     )
 }
 
 /// A character in the middle of the ring.
-fn mark(svg: &mut String, character: char) {
+fn mark(svg: &mut String, character: char, colors: &Colors) {
+    let color = colors.text;
     let _ = writeln!(
         svg,
-        "<text x=\"16\" y=\"21.5\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"15\" \
-         font-weight=\"bold\" fill=\"{GREY}\">{character}</text>"
+        "<text x=\"16\" y=\"22.4\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"18\" \
+         font-weight=\"bold\" fill=\"{color}\">{character}</text>"
     );
 }
 
@@ -167,7 +220,13 @@ fn mark(svg: &mut String, character: char) {
 /// middle says that protection is not confirmed at `now`.
 #[must_use]
 #[allow(clippy::cast_precision_loss)] // A day has 86,400 seconds.
-pub fn render_ring(today: &UsageToday, now: u64, utc_offset_min: Option<i32>) -> String {
+pub fn render_ring(
+    today: &UsageToday,
+    now: u64,
+    utc_offset_min: Option<i32>,
+    look: PictureLook,
+) -> String {
+    let colors = look.colors();
     let mut slices: Vec<(&str, u64)> = Group::ALL
         .iter()
         .map(|group| {
@@ -175,7 +234,7 @@ pub fn render_ring(today: &UsageToday, now: u64, utc_offset_min: Option<i32>) ->
                 .categories
                 .iter()
                 .filter(|time| Group::of(time.category) == *group);
-            (group.color(), of_group.map(|time| time.seconds).sum())
+            (group.color(colors), of_group.map(|time| time.seconds).sum())
         })
         .collect();
     slices.push(("url(#unknown)", today.unknown_secs));
@@ -183,11 +242,12 @@ pub fn render_ring(today: &UsageToday, now: u64, utc_offset_min: Option<i32>) ->
     let whole: u64 = slices.iter().map(|(_, seconds)| seconds).sum();
 
     let words = render_usage_lines(today, now, utc_offset_min).join("\n");
-    let mut svg = open(32, 32, &words);
+    let mut svg = open(32, 32, &words, colors);
     if slices.is_empty() {
         let _ = writeln!(
             svg,
-            "<circle cx=\"16\" cy=\"16\" r=\"{RADIUS}\" fill=\"none\" stroke=\"{GREY}\" stroke-width=\"1.5\"/>"
+            "<circle cx=\"16\" cy=\"16\" r=\"{RADIUS}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.5\"/>",
+            colors.grey
         );
     }
     let gap = if slices.len() > 1 { GAP } else { 0.0 };
@@ -205,7 +265,7 @@ pub fn render_ring(today: &UsageToday, now: u64, utc_offset_min: Option<i32>) ->
         from += share;
     }
     if !troubles(today, now).is_empty() {
-        mark(&mut svg, '!');
+        mark(&mut svg, '!', colors);
     }
     svg.push_str("</svg>\n");
     svg
@@ -213,14 +273,16 @@ pub fn render_ring(today: &UsageToday, now: u64, utc_offset_min: Option<i32>) ->
 
 /// A dashed ring with a question mark, for when there are no numbers because of `reason`.
 #[must_use]
-pub fn render_ring_without_numbers(reason: &str) -> String {
-    let mut svg = open(32, 32, reason);
+pub fn render_ring_without_numbers(reason: &str, look: PictureLook) -> String {
+    let colors = look.colors();
+    let mut svg = open(32, 32, reason, colors);
     let _ = writeln!(
         svg,
-        "<circle cx=\"16\" cy=\"16\" r=\"{RADIUS}\" fill=\"none\" stroke=\"{GREY}\" stroke-width=\"1.5\" \
-         stroke-dasharray=\"3 2\"/>"
+        "<circle cx=\"16\" cy=\"16\" r=\"{RADIUS}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.5\" \
+         stroke-dasharray=\"3 2\"/>",
+        colors.grey
     );
-    mark(&mut svg, '?');
+    mark(&mut svg, '?', colors);
     svg.push_str("</svg>\n");
     svg
 }
@@ -229,11 +291,12 @@ pub fn render_ring_without_numbers(reason: &str) -> String {
 struct Rows {
     svg: String,
     y: u32,
+    colors: &'static Colors,
 }
 
 impl Rows {
-    fn text(&mut self, x: u32, size: u32, color: &str, text: &str) {
-        self.styled(x, size, color, "", text);
+    fn text(&mut self, x: u32, size: u32, text: &str) {
+        self.styled(x, size, self.colors.text, "", text);
     }
 
     fn styled(&mut self, x: u32, size: u32, color: &str, style: &str, text: &str) {
@@ -250,7 +313,7 @@ impl Rows {
         // Bold letters are wider.
         let size = if style.is_empty() { 14.0 } else { 15.5 };
         for line in wrapped(text, f64::from(CHART_WIDTH - MARGIN - x) / size) {
-            self.styled(x, 14, TEXT, style, &line);
+            self.styled(x, 14, self.colors.text, style, &line);
             self.next(LINE);
         }
     }
@@ -269,17 +332,17 @@ impl Rows {
 
     fn heading(&mut self, text: &str) {
         self.next(12);
-        self.text(MARGIN, 13, QUIET_TEXT, text);
+        self.styled(MARGIN, 13, self.colors.quiet_text, "", text);
         self.next(ROW);
     }
 
     /// The time in one category, or the unknown time.
     fn time(&mut self, name: &str, color: &str, seconds: u64, longest: u64) {
-        self.text(MARGIN, 14, TEXT, name);
+        self.text(MARGIN, 14, name);
         let width = bar_width(seconds, longest, BARS_WIDTH);
         self.bar(f64::from(BARS_AT), color, width);
         let beside = BARS_AT + BARS_WIDTH + 12;
-        self.text(beside, 14, TEXT, &duration(seconds));
+        self.text(beside, 14, &duration(seconds));
         self.next(ROW);
     }
 
@@ -287,7 +350,7 @@ impl Rows {
     fn limit(&mut self, budget: &BudgetToday) {
         self.paragraph(MARGIN, "", &budget.id);
         let (start, whole) = (f64::from(MARGIN), f64::from(LIMIT_BAR_WIDTH));
-        self.bar(start, "#3a3a3a", whole);
+        self.bar(start, self.colors.track, whole);
         let part = |secs| bar_width(secs, budget.budget_secs, LIMIT_BAR_WIDTH);
         let used = match budget.used_at_least_secs.or(budget.used_secs) {
             Some(0) | None => 0.0,
@@ -302,7 +365,7 @@ impl Rows {
             self.bar(start + used, "url(#unknown)", unsure.min(whole - used));
         }
         if used > 0.0 {
-            self.bar(start, QUIET_TEXT, used);
+            self.bar(start, self.colors.quiet_text, used);
         }
         for sentence in limit_in_words(budget) {
             self.paragraph(BESIDE_LIMIT_BAR, "", &sentence);
@@ -351,14 +414,22 @@ fn limit_in_words(budget: &BudgetToday) -> Vec<String> {
 /// What is wrong, then bars with the time of each category and what is used of each limit, and below them what the ring
 /// leaves out.
 #[must_use]
-pub fn render_chart(today: &UsageToday, now: u64, utc_offset_min: Option<i32>) -> String {
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // The size of a picture, and above zero.
+pub fn render_chart(
+    today: &UsageToday,
+    now: u64,
+    utc_offset_min: Option<i32>,
+    look: PictureLook,
+) -> String {
+    let colors = look.colors();
     let mut rows = Rows {
         svg: String::new(),
         y: 20,
+        colors,
     };
     for trouble in troubles(today, now) {
         let bold = " font-weight=\"bold\"";
-        rows.styled(MARGIN, 14, TEXT, bold, "!");
+        rows.styled(MARGIN, 14, colors.text, bold, "!");
         rows.paragraph(MARGIN + 16, bold, &trouble);
         rows.next(8);
     }
@@ -370,13 +441,13 @@ pub fn render_chart(today: &UsageToday, now: u64, utc_offset_min: Option<i32>) -
         rows.next(12);
     }
     let title = format!("Measured today: {}", duration(today.total_secs));
-    rows.text(MARGIN, 20, TEXT, &title);
+    rows.text(MARGIN, 20, &title);
     rows.next(ROW + 12);
 
     let longest = today.categories.iter().map(|time| time.seconds);
     let longest = longest.chain([today.unknown_secs]).max().unwrap_or(0);
     for time in &today.categories {
-        let color = Group::of(time.category).color();
+        let color = Group::of(time.category).color(colors);
         rows.time(time.category.as_str(), color, time.seconds, longest);
     }
     if today.unknown_secs > 0 {
@@ -392,16 +463,23 @@ pub fn render_chart(today: &UsageToday, now: u64, utc_offset_min: Option<i32>) -
 
     rows.heading("More about today");
     for line in more_lines(today, now) {
-        rows.text(MARGIN, 14, TEXT, &line);
+        rows.text(MARGIN, 14, &line);
         rows.next(ROW - 4);
     }
 
     let height = rows.y + 16;
     let words = render_usage_lines(today, now, utc_offset_min).join("\n");
-    let mut svg = open(CHART_WIDTH, height, &words);
+    let scale = look
+        .text_scale
+        .clamp(PictureLook::SCALES.0, PictureLook::SCALES.1);
+    let scaled = |length: u32| (f64::from(length) * scale).round() as u32;
+    let (width, height) = (scaled(CHART_WIDTH), scaled(height));
+    let mut svg = open(width, height, &words, colors);
     let _ = writeln!(
         svg,
-        "<rect width=\"{CHART_WIDTH}\" height=\"{height}\" fill=\"{SURFACE}\"/>\n<g font-family=\"sans-serif\">"
+        "<rect width=\"{width}\" height=\"{height}\" fill=\"{}\"/>\n\
+         <g font-family=\"sans-serif\" transform=\"scale({scale})\">",
+        colors.surface
     );
     svg.push_str(&rows.svg);
     svg.push_str("</g>\n</svg>\n");
@@ -450,7 +528,7 @@ mod tests {
         };
         let mut unsure = today();
         unsure.budgets = vec![budget(Some(3_600), 1_800)];
-        let svg = render_chart(&unsure, NOW, Some(0));
+        let svg = render_chart(&unsure, NOW, Some(0), PictureLook::default());
         assert!(svg.contains(">At least 1 h 00 min of 2 h 00 min used,<"));
         assert!(svg.contains(">at most 1 h 00 min left<"));
         assert!(svg.contains(">(30 min not measured)<"));
@@ -460,9 +538,12 @@ mod tests {
 
         // It does not go past the end of the budget.
         unsure.budgets = vec![budget(Some(3_600), 80_000)];
-        assert!(striped(&render_chart(&unsure, NOW, Some(0))).contains("width=\"85.0\""));
+        assert!(
+            striped(&render_chart(&unsure, NOW, Some(0), PictureLook::default()))
+                .contains("width=\"85.0\"")
+        );
         unsure.budgets = vec![budget(None, 1_800)];
-        let svg = render_chart(&unsure, NOW, Some(0));
+        let svg = render_chart(&unsure, NOW, Some(0), PictureLook::default());
         assert!(svg.contains(">Unknown how much of 2 h 00 min is left<"));
         assert!(striped(&svg).contains("width=\"170.0\""), "{svg}");
     }
@@ -491,11 +572,11 @@ mod tests {
 
     #[test]
     fn the_ring_has_a_slice_for_each_group_and_for_unknown_time() {
-        let svg = render_ring(&today(), NOW, Some(0));
+        let svg = render_ring(&today(), NOW, Some(0), PictureLook::default());
         let slices = slices(&svg);
         let expected = [
-            (Group::Social.color(), 1.0 / 3.0),
-            (Group::Games.color(), 0.5),
+            (Group::Social.color(&DARK), 1.0 / 3.0),
+            (Group::Games.color(&DARK), 0.5),
             ("url(#unknown)", 1.0 / 6.0),
         ];
         assert_eq!(slices.len(), expected.len());
@@ -513,19 +594,24 @@ mod tests {
             total_secs: 0,
             ..today()
         };
-        let found = slices(&render_ring(&unknown, NOW, Some(0)));
+        let found = slices(&render_ring(&unknown, NOW, Some(0), PictureLook::default()));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, "url(#unknown)");
         let nothing = UsageToday {
             unknown_secs: 0,
             ..unknown
         };
-        assert_eq!(slices(&render_ring(&nothing, NOW, Some(0))), []);
+        assert_eq!(
+            slices(&render_ring(&nothing, NOW, Some(0), PictureLook::default())),
+            []
+        );
     }
 
     #[test]
     fn protection_that_is_not_confirmed_is_marked() {
-        let marked = |today: &UsageToday| render_ring(today, NOW, Some(0)).contains(">!</text>");
+        let marked = |today: &UsageToday| {
+            render_ring(today, NOW, Some(0), PictureLook::default()).contains(">!</text>")
+        };
         assert!(!marked(&today()));
         for firewall_enforced in [Some(false), None] {
             assert!(marked(&UsageToday {
@@ -539,23 +625,96 @@ mod tests {
                 ..today()
             }));
         }
-        let unanswered = render_ring_without_numbers("no answer from <the daemon>");
+        let unanswered =
+            render_ring_without_numbers("no answer from <the daemon>", PictureLook::default());
         assert!(unanswered.contains(">?</text>"));
         assert!(unanswered.contains("<desc>no answer from &lt;the daemon&gt;</desc>"));
         assert_eq!(slices(&unanswered), []);
     }
 
     #[test]
-    fn the_gnome_extension_brings_the_same_ring_for_when_the_command_does_not_run() {
+    fn the_gnome_extension_brings_the_same_rings_for_when_the_command_does_not_run() {
+        for (light, file) in [
+            (false, include_str!("../desktop/gnome/unknown.svg")),
+            (true, include_str!("../desktop/gnome/unknown-light.svg")),
+        ] {
+            let look = PictureLook {
+                light,
+                ..PictureLook::default()
+            };
+            assert_eq!(file, render_ring_without_numbers("unknown", look));
+        }
+    }
+
+    /// The contrast of two colors as WCAG 2 defines it.
+    fn contrast(one: &str, other: &str) -> f64 {
+        let luminance = |color: &str| {
+            let part = |at: usize| {
+                let part = u8::from_str_radix(&color[at..at + 2], 16).expect("a color");
+                let part = f64::from(part) / 255.0;
+                if part <= 0.040_45 {
+                    part / 12.92
+                } else {
+                    ((part + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * part(1) + 0.7152 * part(3) + 0.0722 * part(5) + 0.05
+        };
+        let (one, other) = (luminance(one), luminance(other));
+        one.max(other) / one.min(other)
+    }
+
+    #[test]
+    fn everything_can_be_seen_on_light_and_dark_bars() {
+        for (colors, bars) in [
+            (&DARK, ["#000000", "#2e3436"]),
+            (&LIGHT, ["#ffffff", "#dedede"]),
+        ] {
+            for background in bars.into_iter().chain([colors.surface]) {
+                for color in colors.groups.into_iter().chain([colors.grey]) {
+                    assert!(
+                        contrast(color, background) >= 3.0,
+                        "{color} on {background}"
+                    );
+                }
+                assert!(contrast(colors.text, background) >= 4.5);
+            }
+            assert!(contrast(colors.quiet_text, colors.surface) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn the_look_changes_the_colors_and_the_size_and_nothing_else() {
+        let look = |light, text_scale| PictureLook { light, text_scale };
+        let wrong = UsageToday {
+            firewall_enforced: None,
+            ..today()
+        };
+        let light = render_chart(&wrong, NOW, Some(0), look(true, 1.0));
+        // The dark background is the color of light text.
+        let background = light.lines().find(|line| line.starts_with("<rect width="));
+        assert!(background.is_some_and(|line| line.contains(LIGHT.surface)));
+        for color in [DARK.text, DARK.track, DARK.quiet_text, DARK.grey] {
+            assert!(!light.contains(color), "{color}");
+        }
+        let words = |svg: &str| svg.matches("<text").count();
         assert_eq!(
-            include_str!("../desktop/gnome/unknown.svg"),
-            render_ring_without_numbers("unknown")
+            words(&light),
+            words(&render_chart(&wrong, NOW, Some(0), PictureLook::default()))
         );
+        let ring = render_ring(&wrong, NOW, Some(0), look(true, 3.0));
+        assert!(ring.contains("fill=\"#191919\">!</text>"));
+        assert!(ring.contains("width=\"32\""));
+
+        for (scale, width) in [(2.0, 1_120), (1.25, 700), (100.0, 2_240), (0.0, 280)] {
+            let svg = render_chart(&wrong, NOW, Some(0), look(false, scale));
+            assert!(svg.contains(&format!("width=\"{width}\"")), "{scale}");
+        }
     }
 
     #[test]
     fn the_chart_has_every_number_and_escapes_what_the_ally_wrote() {
-        let svg = render_chart(&today(), NOW, Some(0));
+        let svg = render_chart(&today(), NOW, Some(0), PictureLook::default());
         for text in [
             ">Measured today: 2 h 30 min<",
             ">games<",
@@ -620,7 +779,7 @@ mod tests {
             }
             let mut long = today();
             long.budgets[0].id = name.to_owned();
-            let svg = render_chart(&long, NOW, Some(0));
+            let svg = render_chart(&long, NOW, Some(0), PictureLook::default());
             assert!(lines.iter().all(|line| svg.contains(&format!(">{line}<"))));
         }
         assert_eq!(wrapped("one two", 2.5), ["one", "two"]);
@@ -630,7 +789,7 @@ mod tests {
     #[test]
     fn the_chart_begins_with_what_is_wrong_and_a_pause() {
         let position = |svg: &str, text: &str| svg.split_once("<g ").expect("rows").1.find(text);
-        let fine = render_chart(&today(), NOW, Some(0));
+        let fine = render_chart(&today(), NOW, Some(0), PictureLook::default());
         assert_eq!(position(&fine, ">!</text>"), None);
         let svg = render_chart(
             &UsageToday {
@@ -641,6 +800,7 @@ mod tests {
             },
             NOW,
             Some(0),
+            PictureLook::default(),
         );
         let places = [
             " font-weight=\"bold\">Not protected. ",

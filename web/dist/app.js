@@ -10,7 +10,7 @@ import { blockChoicesHtml, inPlainWords, rememberChoices } from "./block-choices
 import { closeSetup, closeSetupButtonHtml } from "./close-setup.js";
 import { renameDevice, renameFormHtml, sharedNameHtml, withDistinctNames } from "./device-names.js";
 import { setupOwnSuggestions, setupSuggestionAnswers } from "./block-suggestions.js";
-import { HttpError, reportFailure } from "./failure-messages.js";
+import { HttpError, LateAnswerError, reportFailure } from "./failure-messages.js";
 import { evidenceLines, findingText, unavailableText } from "./findings.js";
 import { runningApprovalsHtml } from "./grant-pickup.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
@@ -50,7 +50,7 @@ import { healthyDevices, lowestLabel, lowestOf } from "./top-numbers.js";
 import { serverRequest } from "./server-request.js";
 import { setupSoloExits } from "./solo-exits.js";
 import { keepResultsInView, showStatus } from "./status.js";
-import { syncModeratorSession, syncUserSession } from "./session-forms.js";
+import { emptyView, onSessionGone, syncModeratorSession, syncUserSession } from "./session-forms.js";
 import { markSetUpAgain, setUpAgainFormHtml, setUpAgainHtml, } from "./set-up-again.js";
 import { describeSignInChange } from "./sign-in-changes.js";
 import { setupTableScroll } from "./table-scroll.js";
@@ -64,6 +64,8 @@ let userToken = localStorage.getItem("vigil_user_token");
 let signedInUserId = null;
 // Whose notes are on the page. It outlives the session, so that the same moderator finds them again.
 let notesOf = null;
+// Whom the note in the form is for, once a session has ended.
+let noteAbout = "";
 let latestUserLoad = 0;
 let moderatorUsers = [];
 let moderatorDevices = [];
@@ -75,6 +77,8 @@ const SIGNED_OUT_NOTICES = {
     user: "vigil_user_signed_out_notice",
 };
 const UNKNOWN = "Unknown";
+const SESSION_ENDED = "Your session has ended. Sign in again.";
+const USER_SESSION_ENDED = "Your session has ended. Sign in with a new code from your ally";
 function byId(id) {
     const el = document.getElementById(id);
     if (!el) {
@@ -112,15 +116,21 @@ function triageBadgeClass(severity) {
     return "badge badge-info";
 }
 async function apiFetch(path, init = {}, token = sessionToken) {
+    let answer;
     try {
-        return await serverRequest(path, init, token);
+        answer = await serverRequest(path, init, token);
     }
     catch (err) {
         if (err instanceof HttpError && err.status === 401 && token !== null && token === sessionToken) {
             forgetModeratorSession(token);
+            // Some sections say nothing about a session that is over. The one that failed can add what it did not do.
+            setStatus(SESSION_ENDED, true);
         }
         throw err;
     }
+    if (token !== null && token !== sessionToken && token !== userToken)
+        throw new LateAnswerError();
+    return answer;
 }
 // Every request of the user view goes through here, so that nothing of a session stays once it has ended.
 async function userFetch(path, init = {}) {
@@ -135,15 +145,19 @@ async function userFetch(path, init = {}) {
         throw err;
     }
 }
+// Every end of a session goes through here: a 401, signing out, and another tab that signs out.
 function forgetUserSession(token) {
     userToken = null;
     signedInUserId = null;
     if (localStorage.getItem("vigil_user_token") === token) {
         localStorage.removeItem("vigil_user_token");
     }
-    byId("user-portal-id").value = "";
+    emptyView(byId("panel-user"));
     byId("user-checkin-saved").hidden = true;
     renderUserUnavailable();
+    askAccess.clear();
+    askAppTime.clear();
+    ownSuggestions.clear();
     showSessionControls();
 }
 // The user's view does the same. What was pasted or typed for the session goes with it.
@@ -152,7 +166,13 @@ function forgetModeratorSession(token) {
     if (localStorage.getItem("vigil_mod_token") === token) {
         localStorage.removeItem("vigil_mod_token");
     }
+    const notedUser = byId("mod-checkin-user");
+    noteAbout = notedUser.value || noteAbout;
+    notedUser.innerHTML = `<option value="">Sign in to load users…</option>`;
+    emptyView(byId("panel-mod"));
     renderModeratorUnavailable();
+    byId("allies-awaiting").replaceChildren();
+    byId("mod-log-checkpoint").textContent = "Sign in to get a checkpoint.";
     publishRules.clear();
     limitsEditor.clear();
     promptsEditor.clear();
@@ -166,13 +186,23 @@ function forgetModeratorSession(token) {
     allyInvitations.clear();
     alertChannels.clear();
     keyChecks.clear();
+    heldPasscodes.clear();
     soloExits.clear();
     suggestionAnswers.clear();
     requestWork.clear();
     deviceWork.clear();
     showSessionControls();
-    // Some sections say nothing about a session that is over. The one that failed can add what it did not do.
-    setStatus("Your session has ended. Sign in again.", true);
+}
+/** Another tab signed out, or found out that the session is over. */
+function endedInAnotherTab(view) {
+    if (view === "mod" && sessionToken !== null) {
+        forgetModeratorSession(sessionToken);
+        setStatus(SESSION_ENDED, true);
+    }
+    else if (view === "user" && userToken !== null) {
+        forgetUserSession(userToken);
+        setUserStatus(USER_SESSION_ENDED, true);
+    }
 }
 const keepInView = keepResultsInView(VIEWS.map((view) => byId(`${view}-status`)));
 function setViewStatus(view, msg, isError = false, isResult = true) {
@@ -496,7 +526,7 @@ const SELECT_FOR_REPORTS = "Select a protected user to see whether this is on.";
 const SELECT_FOR_RULES = "Select a protected user to see what changed in their rules.";
 function populateModeratorUsers(users, digests) {
     const select = byId("mod-checkin-user");
-    const previous = select.value;
+    const previous = select.value || noteAbout;
     if (!users) {
         select.innerHTML = `<option value="">Could not load protected users</option>`;
         syncSelectedUserRole(undefined);
@@ -1259,9 +1289,12 @@ async function handleLogout(view, everywhere) {
             ? "This session had already ended, so other sessions were not ended. Sign in again to end them"
             : "This session had already ended";
     }
+    // Without the token, so that a session that another tab started in the meantime does not open here either.
     localStorage.removeItem(view === "mod" ? "vigil_mod_token" : "vigil_user_token");
     if (view === "user")
         forgetDeletion();
+    if (token !== null)
+        (view === "mod" ? forgetModeratorSession : forgetUserSession)(token);
     sessionStorage.setItem(SIGNED_OUT_NOTICES[view], notice);
     window.location.replace(`/?tab=${view}`);
 }
@@ -1290,6 +1323,7 @@ async function handleOfflineCalc() {
     const deviceId = byId("offline-device-id").value.trim();
     const challenge = byId("offline-challenge").value.trim();
     const action = byId("offline-action").value;
+    const token = sessionToken;
     try {
         const res = await apiFetch(`/api/v1/mod/devices/${encodeURIComponent(deviceId)}/offline-code`, {
             method: "POST",
@@ -1299,7 +1333,9 @@ async function handleOfflineCalc() {
         setStatus("Computed single-use offline response code");
     }
     catch (err) {
-        setStatus(reportFailure("offline_code", err), true);
+        const failure = reportFailure("offline_code", err);
+        if (sessionToken === token || sessionToken === null)
+            setStatus(failure, true);
     }
 }
 async function fetchUserSummary(userId, notice) {
@@ -1362,7 +1398,7 @@ async function restoreUserView(requestedUser) {
     }
     catch (err) {
         if (userToken === null) {
-            setUserStatus("Your session has ended. Sign in with a new code from your ally", true);
+            setUserStatus(USER_SESSION_ENDED, true);
         }
         else if (userToken === token) {
             renderUserUnavailable();
@@ -1385,13 +1421,6 @@ async function handleUserLogin() {
         userToken = res.token;
         localStorage.setItem("vigil_user_token", userToken);
         showSessionControls();
-        if (signedInUserId !== null && signedInUserId !== res.user_id) {
-            byId("user-checkin-note").value = "";
-            byId("user-checkin-saved").hidden = true;
-            askAccess.clear();
-            askAppTime.clear();
-            ownSuggestions.clear();
-        }
         signedInUserId = res.user_id;
         codeEl.value = "";
         byId("user-portal-id").value = res.user_id;
@@ -1409,13 +1438,16 @@ async function handleCreateLoginCode() {
         setStatus("Select a protected user before creating a sign-in code", true);
         return;
     }
+    const token = sessionToken;
     try {
         const res = await apiFetch(`/api/v1/mod/users/${encodeURIComponent(userId)}/login-code`, { method: "POST" });
         byId("mod-login-code").textContent = res.login_code;
         setStatus(`Sign-in code for ${user} expires ${localTime(res.expires_at)}`);
     }
     catch (err) {
-        setStatus(reportFailure("create_sign_in_code", err), true);
+        const failure = reportFailure("create_sign_in_code", err);
+        if (sessionToken === token || sessionToken === null)
+            setStatus(failure, true);
     }
 }
 async function handleUserSummary() {
@@ -1589,6 +1621,8 @@ window.addEventListener("DOMContentLoaded", () => {
         byId(`${view}-logout-all-btn`).addEventListener("click", () => void handleLogout(view, true));
     }
     showSessionControls();
+    onSessionGone("vigil_mod_token", () => endedInAnotherTab("mod"));
+    onSessionGone("vigil_user_token", () => endedInAnotherTab("user"));
     for (const view of VIEWS) {
         const notice = sessionStorage.getItem(SIGNED_OUT_NOTICES[view]);
         sessionStorage.removeItem(SIGNED_OUT_NOTICES[view]);
