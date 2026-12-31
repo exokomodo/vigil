@@ -128,6 +128,8 @@ export function setupHeldPasscodes({ request, setStatus }) {
     let answers = new Map();
     let latestLoad = 0;
     let flow = null;
+    // Changes with the session, so that an answer to the last one says nothing to whoever signs in next.
+    let session = 0;
     const passcodePath = (deviceId, kind) => `/api/v1/mod/devices/${encodeURIComponent(deviceId)}/held-passcodes/${encodeURIComponent(kind)}`;
     const userName = (userId) => users.find((user) => user.id === userId)?.display_name ?? userId;
     const heldFor = (device) => answers.get(device.user_id)?.passcodes.find((held) => held.device_id === device.id);
@@ -158,6 +160,12 @@ export function setupHeldPasscodes({ request, setStatus }) {
         devices = [];
         list.replaceChildren(textEl("p", "Could not load who holds passcodes.", "muted"));
         renderDevices();
+    }
+    function clear() {
+        session++;
+        moderatorId = "";
+        users = [];
+        endFlow();
     }
     function renderDevices() {
         const previous = deviceSelect.value;
@@ -263,14 +271,18 @@ export function setupHeldPasscodes({ request, setStatus }) {
         return [select, handOver];
     }
     async function change(path, init, done) {
+        const startedIn = session;
         try {
             await request(path, init);
             setStatus(done);
         }
         catch (err) {
-            setStatus(reportFailure("change_held_passcode", err), true);
+            const failure = reportFailure("change_held_passcode", err);
+            if (startedIn === session || moderatorId === "")
+                setStatus(failure, true);
         }
-        await reload();
+        if (startedIn === session)
+            await reload();
     }
     function start() {
         const device = devices.find((item) => item.id === deviceSelect.value);
@@ -394,11 +406,14 @@ export function setupHeldPasscodes({ request, setStatus }) {
             points.push("The old passcode no longer works, so its entry can be deleted.");
         }
         const save = button("Record That I Hold It", async () => {
+            const startedIn = session;
             try {
                 await request(passcodePath(device.id, guide.kind), { method: "POST" });
             }
             catch (err) {
-                setStatus(reportFailure("record_held_passcode", err), true);
+                const failure = reportFailure("record_held_passcode", err);
+                if (startedIn === session || moderatorId === "")
+                    setStatus(failure, true);
                 return;
             }
             if (flow === current) {
@@ -447,7 +462,7 @@ export function setupHeldPasscodes({ request, setStatus }) {
         start();
     });
     window.addEventListener("pagehide", () => endFlow(false));
-    return { load, showUnavailable };
+    return { load, showUnavailable, clear };
 }
 function find(id) {
     const el = document.getElementById(id);

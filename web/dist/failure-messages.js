@@ -16,6 +16,13 @@ export class NoAnswerError extends Error {
         this.name = "NoAnswerError";
     }
 }
+/** The answer came after the session that asked for it, so nobody may see it. */
+export class LateAnswerError extends Error {
+    constructor() {
+        super("the session ended before the answer came");
+        this.name = "LateAnswerError";
+    }
+}
 const TOO_LONG_OR_FILE = "Write something, keep it under 2000 characters, and do not paste a picture or a file.";
 const WORDINGS = {
     load_profiles: { failed: "Could not load the starter profiles." },
@@ -791,6 +798,10 @@ export function failureMessage(action, err) {
     if (err instanceof HttpError) {
         return (wording.byStatus?.[err.status] ??
             `${wording.failed} ${reason(err.status, wording.view ?? "mod")}`);
+    }
+    if (err instanceof LateAnswerError) {
+        const ended = SESSION_ENDED[wording.view ?? "mod"];
+        return wording.unsure ? `${ended} It is not known whether ${wording.unsure}.` : `${wording.failed} ${ended}`;
     }
     if (err instanceof NoAnswerError) {
         if (wording.noAnswer)

@@ -875,15 +875,16 @@ always the caller's own. The page drops it at sign-out. The field for a signatur
 text of that shape. Anything else is cleared and not sent, because it could be the signing key. The user's sign-in code is marked
 as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
 takes a signing key (`/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign`, `/release-sign` and `/holders-sign` do), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
-with a random topic that the page makes, shows once and drops at sign-out, or when a request shows that the session has ended. The settings for a Linux computer
+with a random topic that the page makes, shows once and drops when the session ends. The settings for a Linux computer
 hold an enrollment token. The link that saves them as a file is made in the page, so the server gets no request for it.
-They are hidden at sign-out, when a request shows that the session has ended, and when the
+They are hidden when the session ends and when the
 token expires. Every form is `method="post"`, so if the script
 does not run, what was typed goes into the request body and not into the address, and the server answers 405.
 The moderator sign-in form is removed from the page while a session is active, not only hidden, because Firefox offers
 to save the password when the form is removed; the detached password field is cleared immediately afterwards, and an
-empty form returns in the same place as soon as any request of the session is answered with 401. What was
-typed for the session then leaves the page as well, except the notes to a person. Those stay for the same moderator, and another one does not get to see them. On the user view, the one-time sign-in code form and manual user-ID
+empty form returns in the same place as soon as any request of the session is answered with 401 or another tab signs
+out. Every end of a session, signing out included, empties its forms and takes away the codes, links and passcodes that were made in it, on the user
+view too. An answer that comes after the session ended is not shown. Only the notes to a person stay, for the same moderator, and another one does not get to see them. On the user view, the one-time sign-in code form and manual user-ID
 lookup are hidden and cleared while a user session is active, and return when the session ends.
 
 #### What the console shows
