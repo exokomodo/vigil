@@ -1,7 +1,7 @@
 // The page on which an ally signs a pause that the console opened it for. It takes the signing key, so it may send
 // nothing: see signing-page.ts.
 
-import { saveLink, textEl } from "./elements.js";
+import { textEl } from "./elements.js";
 import {
   PAUSE_LENGTHS,
   type PauseToSign,
@@ -12,7 +12,7 @@ import {
   signPause,
 } from "./sign-pause.js";
 import { NOT_THE_KEY, keyAtFault, randomText, signingProblem } from "./signing.js";
-import { byId, startSigningPage } from "./signing-page.js";
+import { byId, offerSigned, startSigningPage } from "./signing-page.js";
 import { showProblem, showStatus } from "./status.js";
 
 /** How often the times on the page follow the clock. */
@@ -25,7 +25,7 @@ const reason = byId<HTMLInputElement>("pause-sign-reason");
 const exactPause = byId<HTMLPreElement>("pause-sign-exact");
 const key = byId<HTMLInputElement>("pause-sign-key");
 const result = byId<HTMLElement>("pause-sign-result");
-const saveFile = byId<HTMLParagraphElement>("pause-sign-save");
+const handOver = byId<HTMLDivElement>("pause-sign-save");
 
 let asked: PauseToSign | null = null;
 
@@ -53,7 +53,7 @@ function showExact(payload: string): void {
 /** Shows what would be signed now. What was signed before is no longer offered. */
 function show(): void {
   result.hidden = true;
-  saveFile.replaceChildren();
+  handOver.replaceChildren();
   steps.hidden = asked === null;
   if (!asked) return;
   const now = nowSecs();
@@ -108,12 +108,12 @@ async function sign(): Promise<void> {
     // Something on the page changed while this was signed.
     if (asked !== toSign || reason.value !== why) return;
     showExact(signed.payload_jcs);
-    saveFile.replaceChildren(saveLink("Save the Signed Pause", "vigil-pause.signed.json", signed));
+    offerSigned(handOver, "Save the Signed Pause", "vigil-pause.signed.json", signed);
     byId("pause-sign-until").textContent = time(now + toSign.seconds);
     byId("pause-sign-key-id").textContent = signed.moderator_key_id;
     key.value = "";
     result.hidden = false;
-    say("The pause is signed, and your key is no longer on this page. Now save it");
+    say("The pause is signed, and your key is no longer on this page. Now save or copy it");
     result.querySelector("h2")?.focus();
   } catch (err) {
     refuse(signingProblem(err, "vigilctl sign-grant"), keyAtFault(err, key));

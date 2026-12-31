@@ -11,9 +11,9 @@ import { canModeratorAct, deviceLabels, isSetupClosed, localTime } from "./reada
 import { askerOf, releasesToShow, signableUntil, signedBy, } from "./release-text.js";
 import { changeEffects, changePage, compareSets, LEAST_SIGNATURES, readChange, } from "./sign-holders.js";
 const PROBLEMS = {
-    empty: "Choose the file with the signed change first, or paste what vigilctl printed.",
+    empty: "Choose the file with the signed change first, or paste the signed text.",
     private_key: "That looks like a private key, not a signed change. It was not sent, and it was removed from this page. Your key does not belong here.",
-    not_a_change: "That is not a signed change of the key holders, so nothing was sent. Choose the file that you saved after signing, or copy everything that vigilctl printed, from { to }.",
+    not_a_change: "That is not a signed change of the key holders, so nothing was sent. Choose the file that you saved after signing, or copy the whole signed text again, from { to }.",
     other_device: "That change is for another device, so nothing was sent. Sign one for the device that is chosen here.",
     other_change: "That is not the change that waits here, so nothing was sent. Save the message again and sign that one.",
     other_set: "That change names other keys, or another number of signatures, than are chosen here, so nothing was sent. Sign the one that is chosen here.",
@@ -21,6 +21,7 @@ const PROBLEMS = {
     not_signed_by_you: "Your signature is not in it, so nothing was sent. Take what you got after signing, not the file that you saved before, and sign with the key that belongs to your account here.",
     expired: "That change has already expired, so nothing was sent. A new one has to be signed.",
 };
+const REFUSED = { unreadable: PROBLEMS.not_a_change, private_key: PROBLEMS.private_key };
 const SENT = {
     complete: "Signed. That was the last signature needed. The old key holders count until the device reports the new ones",
     asked: "Asked for the change. Nothing changes on the device until everybody who has to has signed",
@@ -82,7 +83,7 @@ export function setupChangeHolders(page) {
     const reason = find("holders-reason");
     const command = find("holders-command");
     const signed = find("holders-signed");
-    const taken = takeFile(find("holders-file"), signed, () => page.setStatus(PROBLEMS.not_a_change, true));
+    const taken = takeFile(find("holders-file"), signed, REFUSED, page);
     const work = keepWork(list);
     let moderatorId = null;
     let people = [];
@@ -155,7 +156,7 @@ export function setupChangeHolders(page) {
             command: COSIGN_CHANGE_COMMAND,
             noun: "change",
             region: `Sign the change of who can release ${label}`,
-            unreadable: PROBLEMS.not_a_change,
+            refused: REFUSED,
         }, (pasted) => sendChange(checkCosignedChange(pasted, toSign.envelope, { ...facts, now: nowSecs() }), `/api/v1/mod/quorum/${encodeURIComponent(request.id)}/approve`, changeQuestion(false, label, person, toSign.message, now, facts), "sign_holders", page), page));
         return row;
     }
@@ -179,7 +180,7 @@ export function setupChangeHolders(page) {
         signNote.textContent =
             address === null
                 ? NO_PAGE
-                : `It opens in a new tab and asks for the reason and your signing key. It cannot send your key anywhere. It calls this device ${toSign.deviceId} and the person ${toSign.userId}. Save the file there, and then come back to this tab.`;
+                : `It opens in a new tab and asks for the reason and your signing key. It cannot send your key anywhere. It calls this device ${toSign.deviceId} and the person ${toSign.userId}. Save or copy what you signed there, and then come back to this tab.`;
     }
     function showProblem(text) {
         problem.textContent = text ?? "";

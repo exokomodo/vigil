@@ -642,9 +642,6 @@
             </label>
             <div class="actions"><a id="pause-sign-link" class="btn" target="_blank" rel="noopener" hidden>Sign This Pause</a></div>
             <p id="pause-sign-note" class="muted field-note"></p>
-            <label>Signed pause that you saved
-              <input id="pause-file" name="signed_pause_file" type="file" accept=".json,application/json" autocomplete="off" />
-            </label>
             <details class="details-box">
               <summary>Or sign with vigilctl on your own computer</summary>
               <p>Whoever runs this server controls the page for signing, and could change it to keep your key. If you do not trust them, use this command instead.</p>
@@ -653,10 +650,14 @@
               </label>
               <p class="muted field-note">It is signed with the pause and goes to the device. Write nothing private.</p>
               <div id="pause-command"></div>
-              <label>Signed pause
-                <textarea id="pause-signed" name="signed_pause" rows="6" autocomplete="off" spellcheck="false"></textarea>
-              </label>
             </details>
+            <label>Signed pause that you saved
+              <input id="pause-file" name="signed_pause_file" type="file" accept=".json,application/json" autocomplete="off" />
+            </label>
+            <label>Or paste the signed pause
+              <textarea id="pause-signed" name="signed_pause" aria-describedby="pause-counts" rows="6" autocomplete="off" spellcheck="false"></textarea>
+            </label>
+            <p id="pause-counts" class="muted field-note">What is in this box counts. A file that you choose replaces it, and is shown here.</p>
             <div class="actions"><button type="submit" class="btn btn-primary">Give This Pause</button></div>
           </div>
         </form>
@@ -678,9 +679,6 @@
             <p class="muted field-note">You sign with a reason. The person's other allies read it before they sign. The person sees that you asked and when, but not the reason, so tell them yourself. Write nothing private.</p>
             <div class="actions"><a id="release-sign-link" class="btn" target="_blank" rel="noopener" hidden>Open the Page for Signing</a></div>
             <p id="release-sign-note" class="muted field-note"></p>
-            <label>Signed release that you saved
-              <input id="release-file" name="signed_release_file" type="file" accept=".json,application/json" autocomplete="off" />
-            </label>
             <details class="details-box">
               <summary>Or sign with vigilctl on your own computer</summary>
               <p>Whoever runs this server controls the page for signing, and could change it to keep your key. If you do not trust them, use this command instead.</p>
@@ -688,10 +686,14 @@
                 <input id="release-reason" name="release_reason" type="text" autocomplete="off" maxlength="200" />
               </label>
               <div id="release-command"></div>
-              <label>Signed release
-                <textarea id="release-signed" name="signed_release" rows="6" autocomplete="off" spellcheck="false"></textarea>
-              </label>
             </details>
+            <label>Signed release that you saved
+              <input id="release-file" name="signed_release_file" type="file" accept=".json,application/json" autocomplete="off" />
+            </label>
+            <label>Or paste the signed release
+              <textarea id="release-signed" name="signed_release" aria-describedby="release-counts" rows="6" autocomplete="off" spellcheck="false"></textarea>
+            </label>
+            <p id="release-counts" class="muted field-note">What is in this box counts. A file that you choose replaces it, and is shown here.</p>
             <div class="actions"><button type="submit" class="btn btn-primary">Ask for This Release</button></div>
           </div>
         </form>
@@ -725,9 +727,6 @@
               <p class="muted field-note">You sign with a reason. The person's other allies read it before they sign. The person sees that you asked and when, but not the reason, so tell them yourself. Write nothing private.</p>
               <div class="actions"><a id="holders-sign-link" class="btn" target="_blank" rel="noopener" hidden>Open the Page for Signing</a></div>
               <p id="holders-sign-note" class="muted field-note"></p>
-              <label>Signed change that you saved
-                <input id="holders-file" name="signed_change_file" type="file" accept=".json,application/json" autocomplete="off" />
-              </label>
               <details class="details-box">
                 <summary>Or sign with vigilctl on your own computer</summary>
                 <p>Whoever runs this server controls the page for signing, and could change it to keep your key. If you do not trust them, use this command instead.</p>
@@ -735,10 +734,14 @@
                   <input id="holders-reason" name="change_reason" type="text" autocomplete="off" maxlength="200" />
                 </label>
                 <div id="holders-command"></div>
-                <label>Signed change
-                  <textarea id="holders-signed" name="signed_change" rows="6" autocomplete="off" spellcheck="false"></textarea>
-                </label>
               </details>
+              <label>Signed change that you saved
+                <input id="holders-file" name="signed_change_file" type="file" accept=".json,application/json" autocomplete="off" />
+              </label>
+              <label>Or paste the signed change
+                <textarea id="holders-signed" name="signed_change" aria-describedby="holders-counts" rows="6" autocomplete="off" spellcheck="false"></textarea>
+              </label>
+              <p id="holders-counts" class="muted field-note">What is in this box counts. A file that you choose replaces it, and is shown here.</p>
               <div class="actions"><button type="submit" class="btn btn-primary">Ask for This Change</button></div>
             </div>
           </div>

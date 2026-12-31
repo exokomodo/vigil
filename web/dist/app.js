@@ -871,7 +871,7 @@ function renderRequests(requests, devices, users, owners, moderatorId, keyId) {
             panel.hidden = !panel.hidden;
             btn.setAttribute("aria-expanded", String(!panel.hidden));
             if (!panel.hidden) {
-                (panel.querySelector(":scope > label textarea") ?? panel).focus();
+                (panel.querySelector(":scope:not(:has(input)) > label textarea") ?? panel).focus();
             }
         });
     });

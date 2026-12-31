@@ -2,7 +2,7 @@
 // a private key, and nothing is sent before the moderator confirms it.
 
 import type { AnswerConsole } from "./answer-request.js";
-import { commandBox, CONTROLS_PAGE, KEY_STAYS, takeFile } from "./approve-panel.js";
+import { commandBox, CONTROLS_PAGE, countsNote, KEY_STAYS, type RefusedWords, takeFile } from "./approve-panel.js";
 import { button, textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import type { CosignedEnvelope } from "./sign-release.js";
@@ -53,12 +53,12 @@ export interface MessageToSign {
   /** What is signed, in one word. */
   noun: "release" | "change";
   region: string;
-  unreadable: string;
+  refused: RefusedWords;
 }
 
 /** The steps in which somebody adds their signature to a message that waits. `submit` returns what became of it. */
 export function signPanel(
-  { requestId, envelope, address, noPage, compare, saveAs, command, noun, region, unreadable }: MessageToSign,
+  { requestId, envelope, address, noPage, compare, saveAs, command, noun, region, refused }: MessageToSign,
   submit: (text: string) => Promise<string>,
   page: AnswerConsole
 ): HTMLElement {
@@ -80,7 +80,7 @@ export function signPanel(
   const look = textEl("li", "");
   look.append(...compare);
   const steps = textEl("ol", "");
-  steps.append(save, open, look, textEl("li", `Save the signed ${noun} there, and choose that file here.`));
+  steps.append(save, open, look, textEl("li", `Save or copy the signed ${noun} there, and choose the file or paste the text below.`));
 
   const file = textEl("input", "");
   file.type = "file";
@@ -95,7 +95,7 @@ export function signPanel(
   signed.rows = 6;
   signed.autocomplete = "off";
   signed.spellcheck = false;
-  const field = textEl("label", `Signed ${noun}`);
+  const field = textEl("label", `Or paste the signed ${noun}`);
   field.append(signed);
   const own = textEl("details", "", "details-box");
   own.append(
@@ -103,11 +103,10 @@ export function signPanel(
     textEl("p", CONTROLS_PAGE),
     textEl("p", `${KEY_STAYS} Run it in the folder of the saved file.`),
     commandBox(command, page),
-    textEl("p", `Compare what it shows in the same way. Then paste everything it printed below. It is a signed ${noun}, not your key.`),
-    field
+    textEl("p", `Compare what it shows in the same way. Then paste everything it printed below. It is a signed ${noun}, not your key.`)
   );
 
-  const taken = takeFile(file, signed, () => page.setStatus(unreadable, true));
+  const taken = takeFile(file, signed, refused, page);
   const actions = textEl("div", "", "actions");
   actions.append(
     button(
@@ -123,6 +122,6 @@ export function signPanel(
   panel.dataset.work = requestId;
   panel.setAttribute("role", "region");
   panel.setAttribute("aria-label", region);
-  panel.append(steps, fileField, own, actions);
+  panel.append(steps, own, fileField, field, countsNote(signed, requestId), actions);
   return panel;
 }

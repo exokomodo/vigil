@@ -27,7 +27,8 @@ const PAGES: [&str; 5] = [
     "/release-sign",
     "/holders-sign",
 ];
-const SCRIPTS: [&str; 18] = [
+const COPY_TEXT: &str = include_str!("../../../web/dist/copy-text.js");
+const SCRIPTS: [&str; 19] = [
     include_str!("../../../web/dist/holders-sign.js"),
     include_str!("../../../web/dist/sign-holders.js"),
     include_str!("../../../web/dist/cosign-page.js"),
@@ -46,6 +47,7 @@ const SCRIPTS: [&str; 18] = [
     include_str!("../../../web/dist/key-text.js"),
     include_str!("../../../web/dist/elements.js"),
     include_str!("../../../web/dist/status.js"),
+    COPY_TEXT,
 ];
 const T0: u64 = 1_797_600_000;
 
@@ -336,9 +338,25 @@ fn the_scripts_use_nothing_that_sends_or_stores() {
             "console.",
             "innerHTML",
         ] {
-            assert!(!script.contains(name), "a script uses {name}");
+            let is_copying = name == "clipboard" && script == COPY_TEXT;
+            assert!(is_copying || !script.contains(name), "a script uses {name}");
         }
     }
+}
+
+/// One function writes to the clipboard and none reads it, and only the part that offers what was signed calls it.
+#[test]
+fn only_what_was_signed_can_be_copied() {
+    assert_eq!(COPY_TEXT.matches("clipboard").count(), 1);
+    assert!(COPY_TEXT.contains("navigator.clipboard.writeText(source.textContent"));
+    let signing_page = include_str!("../../../web/dist/signing-page.js");
+    for script in SCRIPTS.into_iter().filter(|script| *script != COPY_TEXT) {
+        assert!(!script.contains("execCommand"));
+        assert_eq!(script.contains("copyText"), script == signing_page);
+    }
+    assert_eq!(signing_page.matches("copyText(").count(), 1);
+    assert!(signing_page.contains("copyText(text,"));
+    assert!(signing_page.contains("textEl(\"pre\", JSON.stringify(signed)"));
 }
 
 #[tokio::test]
@@ -414,7 +432,7 @@ async fn the_pages_name_the_file_that_their_script_saves() {
         ("holders-sign", "vigil-key-holders.signed.json"),
     ] {
         let (_, _, html) = send("GET", &format!("/{page}")).await;
-        assert!(html.contains(&format!("This saves it as <code>{file}</code>")));
+        assert!(html.contains(&format!("The file is called <code>{file}</code>")));
         let (_, _, js) = send("GET", &format!("/assets/{page}.js")).await;
         assert!(js.contains(&format!("\"{file}\"")), "{page}");
     }

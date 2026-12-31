@@ -1,10 +1,30 @@
 // What every page that takes the signing key does with its form. Such a page may send nothing: what was signed leaves it
-// as a file that the ally saves, and that the console takes.
+// as a file that the ally saves or a text that they copy, and the console takes either.
+import { copyText } from "./copy-text.js";
+import { button, saveLink, textEl } from "./elements.js";
 export function byId(id) {
     const el = document.getElementById(id);
     if (!el)
         throw new Error(`Missing element #${id}`);
     return el;
+}
+/** Offers what was signed, to save or to copy. Only the signed text goes to the clipboard, never the key. */
+export function offerSigned(box, label, fileName, signed) {
+    const text = textEl("pre", JSON.stringify(signed), "key-text");
+    const shown = textEl("details", "", "details-box");
+    shown.append(textEl("summary", "The signed text"), text);
+    const said = textEl("p", "", "field-note");
+    said.setAttribute("role", "status");
+    const actions = textEl("div", "", "actions");
+    actions.append(saveLink(label, fileName, signed), button("Copy the Signed Text", async () => {
+        said.textContent = "";
+        const isCopied = await copyText(text, "Copied. Paste it in the tab that you came from.", (message) => {
+            said.textContent = message;
+        });
+        if (!isCopied)
+            shown.open = true;
+    }));
+    box.replaceChildren(actions, said, shown);
 }
 /** Starts the page. Over an unencrypted connection it shows no field for the key. */
 export function startSigningPage({ form, key, say, sign, start }) {
