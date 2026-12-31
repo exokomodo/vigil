@@ -661,12 +661,7 @@ impl DaemonAgent {
                 self.report_refused_policy(&envelope, &err, wall_now_unix_ts);
                 // Any policy is better than none until the right one arrives. The guard does not
                 // count this one, so that its version does not keep the right one out.
-                let verify = if ENFORCES_UNLISTED_SITES {
-                    verify_policy_with_unlisted_sites
-                } else {
-                    verify_policy
-                };
-                verify(&envelope, &self.pinned_moderator_pk)?
+                verify_saved_policy(&envelope, &self.pinned_moderator_pk)?
             }
             result => result?,
         };
@@ -3444,6 +3439,19 @@ fn first_permitted(
         .active_app_grants(app.as_str(), at.clock)
         .find(|grant| ledger.permits(grant, at.clock.trusted_now()))
         .map(|grant| grant.grant_id.clone())
+}
+
+/// Check a policy that was saved, whoever it is for and whenever its validity ended.
+pub(crate) fn verify_saved_policy(
+    envelope: &SignedEnvelope,
+    moderator: &ModeratorPublicKey,
+) -> Result<VerifiedPolicy, CryptoError> {
+    let verify = if ENFORCES_UNLISTED_SITES {
+        verify_policy_with_unlisted_sites
+    } else {
+        verify_policy
+    };
+    verify(envelope, moderator)
 }
 
 fn warn_about_single_holder() {

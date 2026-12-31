@@ -1,8 +1,11 @@
 [Unit]
 Description=Vigil Linux Enforcement Daemon & Watchdog
 Documentation=https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md
-After=network-online.target nftables.service vigil-closer.socket vigil-rights-check.socket
+After=network-online.target nftables.service vigil-rules.service vigil-closer.socket vigil-rights-check.socket
 Wants=network-online.target
+# Loads the rules of the saved policy before the network, for which this waits. A restart of the daemon alone does not run
+# it again
+Wants=vigil-rules.service
 # The helper that ends programs, and the one that checks who can become root. Not `Requires=`:
 # the daemon has to run without them too
 Wants=vigil-closer.socket

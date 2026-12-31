@@ -41,7 +41,7 @@ the crate named in the section heading.
 | F-021 | Filtering DNS proxy | Implemented | `src/dns_proxy.rs` |
 | F-022 | SafeSearch rewriting | Implemented | `src/dns_proxy.rs` |
 | F-023 | CNAME checks and ECH stripping | Implemented | `src/dns_proxy.rs` |
-| F-024 | `nftables` anti-bypass rules | Implemented | `src/firewall.rs`. `src/connection_watch.rs` counts [connections that no lookup explains](platforms.md#connections-that-no-lookup-explains) and blocks none of them. The ally gets the number once a day |
+| F-024 | `nftables` anti-bypass rules | Implemented | `src/firewall.rs`. In force [before the network is set up](platforms.md#rules-before-the-network) when the computer starts (`src/saved_rules.rs`, `templates/vigil-rules.service`). `src/connection_watch.rs` counts [connections that no lookup explains](platforms.md#connections-that-no-lookup-explains) and blocks none of them. The ally gets the number once a day |
 | F-025 | Firewall tamper detection and repair | Implemented | `src/firewall.rs`. Checked at each heartbeat. Covers the `inet vigil` table and the one that counts connections |
 | F-026 | Signed heartbeats | Implemented | `src/agent.rs`. As often as the policy asks (`heartbeat_interval`) |
 | F-027 | Measured health flags | Implemented | `src/agent.rs` (`measure_health`), `src/health.rs`. What cannot be measured is reported as not healthy, or left out. The [protection tier](platforms.md#protection-tiers) follows from what was measured, needs [a helper](platforms.md#the-helper-that-checks-administrator-rights) (`src/bin/vigil-rights-check/`) where `sudo` is installed, and the server [tells the ally when it falls](server.md#a-lower-protection-tier) |

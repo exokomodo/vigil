@@ -17,11 +17,11 @@ fail() {
 
 # --- On this machine: build the system, start it, and wait for its verdict ---
 
-# Takes the helpers with a socket out of the files of a package.
+# Takes the helpers with a socket and the unit that loads the saved rules out of the files of a package.
 remove_helper() {
   local units="$1/usr/lib/systemd/system"
-  rm "$1"/usr/libexec/vigil-{closer,rights-check} "${units}"/vigil-{closer,rights-check}{.socket,@.service}
-  sed -i '/vigil-closer/d; /vigil-rights-check/d; /^Wants=network-online.target$/i After=network-online.target' "${units}/vigil-daemon.service"
+  rm "$1"/usr/libexec/vigil-{closer,rights-check} "${units}"/vigil-{closer,rights-check}{.socket,@.service} "${units}/vigil-rules.service"
+  sed -i '/vigil-closer/d; /vigil-rights-check/d; /vigil-rules/d; /^Wants=network-online.target$/i After=network-online.target' "${units}/vigil-daemon.service"
 }
 
 outside() {
@@ -101,6 +101,8 @@ EOF
     fail "the system did not start the test (status ${status})"
   fi
   cat "${root}/test/log"
+  # What systemd says before there is a journal.
+  ! grep -i 'ordering cycle' "${work}/console.log" >&2 || fail "units wait for each other in a circle"
   ((status == 0)) || fail "the test ended with status ${status}"
   grep -qx 'All package checks passed.' "${root}/test/log" || fail "the test did not finish"
 }
@@ -108,6 +110,7 @@ EOF
 # --- In the container. test-arch.bash and test-rpm.bash replace what is only true of a .deb ---
 
 unit=vigil-daemon.service
+rules_unit=vigil-rules.service
 state=/var/lib/vigil/state.json
 exit_proof=/var/lib/vigil/solo-exit.json
 release_proof=/var/lib/vigil/release.json
@@ -155,6 +158,15 @@ enabled_link=/etc/systemd/system/multi-user.target.wants/${unit}
 enabled() { systemctl --quiet is-enabled "${unit}" 2>/dev/null; }
 runs_packaged_binary() { [[ $(readlink "/proc/$(property MainPID)/exe") == /usr/bin/vigil-daemon ]]; }
 rules() { nft list table inet vigil >/dev/null 2>&1; }
+rules_unit_ran() { systemctl --quiet is-active "${rules_unit}"; }
+# systemd leaves a unit out of the start of the system when units wait for each other in a circle, and says so.
+no_ordering_cycle() {
+  local said
+  said=$(systemd-analyze verify default.target "${unit}" "${rules_unit}" 2>&1 || true)
+  said+=$(journalctl --no-pager --boot)
+  ! grep -i 'ordering cycle' <<<"${said}" || fail "units wait for each other in a circle"
+  ok "no units wait for each other in a circle"
+}
 mode() { stat --format '%a %U:%G' "$1"; }
 
 all_policies=("${firefox}" "${chromium[@]}" "${flatpak_firefox}" "${firefox_based[@]}")
@@ -382,7 +394,7 @@ inside() {
   ! enabled || fail "the unit is enabled before the device is configured"
   [[ $(property ActiveState) == inactive && $(property NRestarts) == 0 ]] || fail "the daemon was started"
   ok "the daemon is neither enabled nor started"
-  systemd-analyze verify "${unit}" vigil-{closer,rights-check}.socket /usr/lib/systemd/system/vigil-{closer,rights-check}@.service
+  systemd-analyze verify "${unit}" "${rules_unit}" vigil-{closer,rights-check}.socket /usr/lib/systemd/system/vigil-{closer,rights-check}@.service
   sockets_are_gone || fail "the socket of a helper is there without the daemon"
   verify_files
   ok "systemd accepts the unit, and the files are as packaged"
@@ -774,7 +786,7 @@ END
     [[ ${refusal} == *"Access denied"* ]] || fail "the Polkit rule is not in force for ${verb}: ${refusal}"
   done
   local helper
-  for helper in vigil-closer.socket vigil-rights-check.socket; do
+  for helper in vigil-closer.socket vigil-rights-check.socket "${rules_unit}"; do
     for verb in stop disable mask; do
       refusal=$(runuser -u nobody -- systemctl --no-ask-password "${verb}" "${helper}" 2>&1) && fail "an ordinary user could ${verb} ${helper}"
       [[ ${refusal} == *"Access denied"* ]] || fail "the Polkit rule does not cover ${helper} for ${verb}: ${refusal}"
@@ -812,16 +824,43 @@ END
   grep -qi "watchdog timeout" <(journalctl --no-pager --unit "${unit}") || fail "something else ended it"
   ok "the watchdog ended it"
 
+  step "Load the saved rules without holding anything up"
+  no_ordering_cycle
+  [[ " $(systemctl show --property After --value network-pre.target) " == *" ${rules_unit} "* ]] || fail "the network does not wait for the rules"
+  [[ " $(systemctl show --property After --value "${rules_unit}") " == *" nftables.service "* ]] || fail "nftables.service could remove the rules"
+  ok "the network waits for the rules, and they wait for nftables.service"
+  # In place of the command, one that never ends.
+  mkdir -p "/run/systemd/system/${rules_unit}.d"
+  printf '[Service]\nExecStart=\nExecStart=/bin/sleep infinity\n' >"/run/systemd/system/${rules_unit}.d/test.conf"
+  systemctl daemon-reload
+  before=${SECONDS}
+  ! systemctl restart "${rules_unit}" || fail "a command that never ends was a success"
+  ((SECONDS - before <= 16)) || fail "systemd waited $((SECONDS - before)) s for a command that is stuck"
+  ok "systemd gave up on a command that is stuck after $((SECONDS - before)) s"
+  running && rules || fail "the daemon or its rules are gone"
+  rm -r "/run/systemd/system/${rules_unit}.d"
+  systemctl daemon-reload
+  systemctl stop "${unit}"
+  nft delete table inet vigil
+  systemctl restart "${rules_unit}"
+  rules || fail "the command did not load the rules"
+  ok "the command loads the rules without the daemon"
+  systemctl start "${unit}"
+  running && rules || fail "the daemon or its rules are gone"
+
   step "Upgrade from a version without the helpers"
   # Before its file is gone, because systemd then forgets that the sockets have to be deleted.
-  systemctl stop vigil-closer.socket vigil-rights-check.socket
+  systemctl stop vigil-closer.socket vigil-rights-check.socket "${rules_unit}"
   packages install --allow-downgrades /test/before.deb
   wait_for "the earlier version runs" 30 running
   none_exists /usr/libexec/vigil-{closer,rights-check} && sockets_are_gone || fail "the earlier version has a helper"
+  none_exists "/usr/lib/systemd/system/${rules_unit}" || fail "the earlier version has the unit that loads the rules"
   # The files of the first version again, which are those of this one.
   packages install /test/first.deb
   wait_for "the helper is there without being enabled" 10 helper_works
   wait_for "the check of rights is too" 10 rights_known
+  wait_for "the unit that loads the saved rules is in effect" 10 rules_unit_ran
+  no_ordering_cycle
 
   step "Upgrade"
   echo '# a line of the administrator' >>"${settings}"
@@ -912,6 +951,7 @@ END
   said "removing the package does not release it"
   [[ ! -e /usr/bin/vigil-daemon && -z $(pidof vigil-daemon) ]] || fail "the daemon is still there"
   sockets_are_gone || fail "the socket of a helper is still there"
+  ! rules_unit_ran || fail "the unit that loads the saved rules is still there"
   [[ -s ${state} && -s ${settings} && -s ${firefox} ]] && all_filled "${chromium[@]}" "${flatpak_firefox}" "${firefox_based[@]}" || fail "files were deleted"
   ok "the device, the settings and the browser policies stay"
   [[ -L ${enabled_link} ]] || fail "the service was disabled without a release"
@@ -967,7 +1007,10 @@ release_and_purge() {
   systemctl start multi-user.target
   sleep 3
   [[ $(property ActiveState) == inactive && $(property NRestarts) == 0 ]] || fail "it would start at the next boot"
-  ok "nothing starts at the next boot"
+  # It ran when the computer started, before the release.
+  systemctl restart "${rules_unit}"
+  ! rules && ! rules_unit_ran || fail "rules were loaded after a release"
+  ok "nothing starts at the next boot, and no rules are loaded"
   ln -s /dev/null "/etc/systemd/system/${unit}"
   packages install --reinstall /test/next2.deb
   said "not enrolled"
@@ -990,7 +1033,7 @@ release_and_purge() {
   packages purge vigil-daemon
   [[ ! -e /var/lib/vigil && ! -e /etc/vigil && ! -e ${firefox} && ! -e /var/lib/flatpak ]] && none_exists "${chromium[@]}" /etc/{librewolf,zen,waterfox,floorp} || fail "files were left"
   ! enabled || fail "the unit is still enabled"
-  sockets_are_gone && none_exists /usr/libexec/vigil-{closer,rights-check} /usr/lib/systemd/system/vigil-{closer,rights-check}* || fail "a helper was left"
+  sockets_are_gone && none_exists /usr/libexec/vigil-{closer,rights-check} /usr/lib/systemd/system/vigil-* || fail "a helper was left"
   [[ $(wc -l <"${releases}") == 1 ]] || fail "the record of the release is gone, or was written twice"
   ok "nothing but the account and the record of the release is left"
 
@@ -1030,6 +1073,42 @@ END
   printf '[Unit]\nSuccessAction=reboot\n' >/run/systemd/system/vigil-deb-test.service.d/test.conf
   systemctl daemon-reload
   running || fail "the daemon does not run before the restart"
+  # Something that sets up a network, but without what waits until there is one, and something that removes all rules.
+  systemctl add-wants multi-user.target systemd-networkd.service
+  systemctl enable nftables.service
+  # Notes which rules there are just before the network.
+  cat >/etc/systemd/system/vigil-test-rules.service <<'END'
+[Unit]
+DefaultDependencies=no
+After=network-pre.target
+Before=systemd-networkd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'nft list table inet vigil >/test/rules-before-network'
+END
+  rm -f /test/rules-before-network
+  systemctl daemon-reload
+  systemctl add-wants multi-user.target vigil-test-rules.service
+}
+
+# When a unit reached a state in this start of the system, in microseconds. 0 means never.
+moment() { systemctl show --property "$2TimestampMonotonic" --value "$1"; }
+
+rules_came_before_the_network() {
+  local loaded reached network flushed
+  [[ $(systemctl show --property Result --value "${rules_unit}") == success ]] && rules_unit_ran || fail "the saved rules were not loaded"
+  loaded=$(moment "${rules_unit}" ActiveEnter)
+  reached=$(moment network-pre.target ActiveEnter)
+  network=$(moment systemd-networkd.service InactiveExit)
+  flushed=$(moment nftables.service ActiveEnter)
+  ((loaded > 0 && reached > 0 && network > 0 && flushed > 0)) || fail "a unit did not start: ${loaded} ${reached} ${network} ${flushed}"
+  ((flushed <= loaded)) || fail "nftables.service removed the rules again"
+  grep -q vigil-block-direct-dns /test/rules-before-network || fail "the rules were not there when the network began"
+  ((loaded <= reached && reached <= network)) || fail "the rules were loaded at ${loaded}, and the network began at ${network}"
+  ok "the saved rules were in force $(((network - loaded) / 1000)) ms before anything set up a network"
+  no_ordering_cycle
 }
 
 # Checks the restart, and that protection goes on. Nothing has touched the daemon since, and there is no server yet.
@@ -1047,6 +1126,7 @@ is_protected_after_restart() {
   ok "the daemon saved its state and ended by itself after ${millis} ms, and systemd would have waited ${limit} s"
 
   wait_for "the daemon runs without being told to" 30 running
+  rules_came_before_the_network
   wait_for "the firewall rules are in place" 30 rules
   wait_for "a listed site is blocked, and only that" 30 blocks_listed_site
   enabled && all_browsers_are_filtered && grep -q 127.0.0.1 /etc/resolv.conf || fail "it is not protected as before"
