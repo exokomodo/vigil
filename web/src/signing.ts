@@ -46,6 +46,15 @@ export function signingProblem(err: unknown, command: string): string {
     : `This browser cannot work with signing keys. Update it, or use ${command}.`;
 }
 
+/** The field for the key if the key is what was wrong, or null if the browser was. */
+export function keyAtFault(err: unknown, field: HTMLInputElement): HTMLInputElement | null {
+  return err instanceof KeyTextError ? field : null;
+}
+
+/** What to say about a key that is not the one of the ally whose console opened the page. */
+export const NOT_THE_KEY =
+  "This is not the key of the ally who opened this page from their console, so nothing was signed. Choose the key of your own account. If you are signed in as somebody else there, sign in as yourself and open this page again.";
+
 /** The random part of an ID. */
 export function randomText(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(8));

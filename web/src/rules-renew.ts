@@ -4,10 +4,10 @@
 import type { BlockChoice } from "./block-choices.js";
 import { saveRulesLink, textEl } from "./elements.js";
 import { type OldRules, type OlderLists, type Renewal, ageOf, isSignedByKey, readOldRules, renew } from "./renew-rules.js";
-import { randomText, signingProblem } from "./signing.js";
+import { keyAtFault, randomText, signingProblem } from "./signing.js";
 import { byId, startSigningPage } from "./signing-page.js";
 import { type SiteList, signRules } from "./starter-rules.js";
-import { showStatus } from "./status.js";
+import { showProblem, showStatus } from "./status.js";
 
 const LARGEST_RULES = 2 * 1024 * 1024;
 
@@ -31,6 +31,11 @@ let latestRead = 0;
 
 function say(message: string, isError = false): void {
   showStatus(byId<HTMLDivElement>("renew-status"), message, isError);
+}
+
+/** Says why nothing was signed, beside the field at fault. */
+function refuse(message: string, field: HTMLElement | null = null): void {
+  showProblem(byId<HTMLDivElement>("renew-status"), form, message, field);
 }
 
 function day(unixSecs: number): string {
@@ -104,7 +109,7 @@ async function readChosen(): Promise<void> {
   }
   if (read !== latestRead) return;
   if ("problem" in rules) {
-    say(rules.problem, true);
+    refuse(rules.problem, oldFile);
     return;
   }
   show(rules);
@@ -114,17 +119,19 @@ async function readChosen(): Promise<void> {
 async function sign(): Promise<void> {
   const toSign = shown;
   if (!toSign) {
-    say("Choose the file with your last signed rules first.", true);
+    refuse("Choose the file with your last signed rules first.", oldFile);
     return;
   }
   if (toSign.renewal.losses.length > 0 && !agree.checked) {
-    say("The new list can block less. Read what is lost, and tick the box if that is right. Nothing was signed.", true);
-    agree.focus();
+    refuse("The new list can block less. Read what is lost, and tick the box if that is right. Nothing was signed.", agree);
     return;
   }
   try {
     if (!(await isSignedByKey(toSign.old, key.value))) {
-      say("This key did not sign the rules in that file, or the file was changed. Nothing was signed.", true);
+      refuse(
+        "This key did not sign the rules in that file, or the file was changed. Nothing was signed. Use the key that you signed them with, or choose the file again. The console has a copy under What Changed in the Rules.",
+        key
+      );
       return;
     }
     const signed = await signRules(toSign.renewal.payload, key.value);
@@ -137,7 +144,7 @@ async function sign(): Promise<void> {
     say("The rules are signed, and your key is no longer on this page. Now save them");
     result.querySelector("h2")?.focus();
   } catch (err) {
-    say(signingProblem(err, "vigilctl sign-policy"), true);
+    refuse(signingProblem(err, "vigilctl sign-policy"), keyAtFault(err, key));
   }
 }
 

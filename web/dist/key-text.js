@@ -13,10 +13,10 @@ export const KEY_PROBLEMS = {
     empty: "Paste or fill in your key first.",
     not_a_vigil_key: `This is not a Vigil signing key. The key starts with ${SIGNING_KEY_PREFIX}`,
     wrong_kind: `This is another kind of Vigil key. A signing key starts with ${SIGNING_KEY_PREFIX}`,
-    unsupported_version: "This key has a format that this page does not know.",
-    truncated: "The key is cut short. Some characters at the end are missing.",
+    unsupported_version: "This key has a format that this page does not know. Reload the page, or ask whoever runs the server to update it.",
+    truncated: "The key is cut short. Some characters at the end are missing. Copy it again from where you saved it, to the last character.",
     too_long: "The key is too long. Check that it was pasted once and nothing else was.",
-    mistyped: "One or more characters in the key are wrong.",
+    mistyped: `One or more characters in the key are wrong. Copy it again, or compare it with your sheet. After ${SIGNING_KEY_PREFIX} it never has the letters I, L, O or U.`,
 };
 export class KeyTextError extends Error {
     problem;

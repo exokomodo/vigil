@@ -218,6 +218,7 @@ a { color: inherit; }
 .form-stack .choice-group .check { font-weight: 600; }
 .form-problem { margin: 0; font-weight: 600; }
 .form-problem:empty { display: none; }
+.details-box label + .form-problem { margin-block: 0.6rem; }
 .form-stack[hidden] { display: none; }
 .field-label { margin: 0 0 0.3rem; font-size: 0.9375rem; font-weight: 600; }
 .key-text { display: block; margin-block-end: 0.75rem; padding: 0.6rem 0.7rem; font-size: 1rem; overflow-wrap: anywhere; user-select: all; }

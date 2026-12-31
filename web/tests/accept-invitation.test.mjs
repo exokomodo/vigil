@@ -17,7 +17,7 @@ function page(failure) {
       if (failure) throw failure;
       return { moderator_id: "mod_kim", has_role: true };
     },
-    setStatus: (message, isError = false) => seen.said.push([message, isError]),
+    setStatus: (message, isError = false, field) => seen.said.push([message, isError, field]),
     failed: (err) => seen.failures.push(err),
   });
 }
@@ -61,21 +61,23 @@ test("a signing key is never sent, whichever field it is in", async () => {
     assert.equal(await acceptInvitation(SECRET, { ...NEW, [field]: `vigil_mod_v1_${"A".repeat(56)}` }, p), null);
     assert.deepEqual(p.calls, [], field);
     assert.match(p.said[0][0], /signing key/);
+    assert.equal(p.said[0][2], field);
   }
 });
 
 test("what the server would refuse is not sent", async () => {
-  for (const change of [
-    { name: " " },
-    { publicKey: "modkey_1234" },
-    { password: "a".repeat(14), repeated: "a".repeat(14) },
-    { password: "KIM@example.org", repeated: "KIM@example.org" },
-    { repeated: "another long password" },
+  for (const [change, field] of [
+    [{ name: " " }, "name"],
+    [{ publicKey: "modkey_1234" }, "publicKey"],
+    [{ password: "a".repeat(14), repeated: "a".repeat(14) }, "password"],
+    [{ password: "KIM@example.org", repeated: "KIM@example.org" }, "password"],
+    [{ repeated: "another long password" }, "password"],
   ]) {
     const p = page();
     assert.equal(await acceptInvitation(SECRET, { ...NEW, ...change }, p), null);
     assert.deepEqual(p.calls, [], Object.keys(change).join());
     assert.ok(p.said[0][1]);
+    assert.equal(p.said[0][2], field);
   }
 });
 

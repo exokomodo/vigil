@@ -1,9 +1,9 @@
 // The page on which an ally chooses and signs the first rules for somebody. It takes the signing key, so it may send
 // nothing: the signed rules leave it as a file that the ally saves, and publishes on the main page.
 import { saveRulesLink, textEl } from "./elements.js";
-import { randomText, signingProblem } from "./signing.js";
+import { keyAtFault, randomText, signingProblem } from "./signing.js";
 import { byId, startSigningPage } from "./signing-page.js";
-import { showStatus } from "./status.js";
+import { showProblem, showStatus } from "./status.js";
 import { closesDeniedApps, firstRules, hasHours, isInProfile, isUserId, listText, signRules, userInAddress, withChoices, withList, } from "./starter-rules.js";
 const form = byId("sign-form");
 const person = byId("sign-person");
@@ -32,6 +32,10 @@ const boxes = new Map();
 let payload = null;
 function say(message, isError = false) {
     showStatus(byId("sign-status"), message, isError);
+}
+/** Says why nothing was signed, beside the field at fault. */
+function refuse(message, field = null) {
+    showProblem(byId("sign-status"), form, message, field);
 }
 /** Where a choice works, because no choice works everywhere. */
 function whereItWorks(choice) {
@@ -98,7 +102,7 @@ function show() {
 }
 async function sign() {
     if (payload === null) {
-        say("Enter the ID of the person. It starts with usr_, and the console fills it in when you come from there.", true);
+        refuse("Enter the ID of the person. It starts with usr_, and the console fills it in when you come from there.", person);
         return;
     }
     const toSign = payload;
@@ -115,7 +119,7 @@ async function sign() {
         result.querySelector("h2")?.focus();
     }
     catch (err) {
-        say(signingProblem(err, "vigilctl sign-policy"), true);
+        refuse(signingProblem(err, "vigilctl sign-policy"), keyAtFault(err, key));
     }
 }
 profile.addEventListener("change", () => {

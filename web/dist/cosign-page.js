@@ -3,9 +3,9 @@
 import { saveLink, textEl } from "./elements.js";
 import { REASON_PROBLEMS, reasonProblem } from "./sign-pause.js";
 import { addSignature, messageEnd } from "./sign-release.js";
-import { randomText, signingProblem } from "./signing.js";
+import { NOT_THE_KEY, keyAtFault, randomText, signingProblem } from "./signing.js";
 import { byId, startSigningPage } from "./signing-page.js";
-import { showStatus } from "./status.js";
+import { showProblem, showStatus } from "./status.js";
 /** How often the times of a new message follow the clock. */
 const REFRESH_MS = 10_000;
 /** Much more than a message with all its signatures has. */
@@ -37,6 +37,10 @@ export function startCosignPage(kind) {
     function say(message, isError = false) {
         showStatus(byId(`${prefix}-status`), message, isError);
     }
+    /** Says why nothing was signed, beside the field at fault. */
+    function refuse(message, field = null) {
+        showProblem(byId(`${prefix}-status`), form, message, field);
+    }
     function showExact(payload) {
         exact.textContent = JSON.stringify(JSON.parse(payload), null, 2);
     }
@@ -53,7 +57,7 @@ export function startCosignPage(kind) {
     function readReason() {
         if (reasonProblem(reason.value) === "holds_key") {
             reason.value = "";
-            say(REASON_PROBLEMS.holds_key, true);
+            refuse(REASON_PROBLEMS.holds_key, reason);
         }
         dropResult();
         showNew();
@@ -83,7 +87,7 @@ export function startCosignPage(kind) {
         if (read !== latestRead)
             return;
         if ("problem" in checked) {
-            say(checked.problem, true);
+            refuse(checked.problem, file);
             return;
         }
         waiting = text;
@@ -131,19 +135,17 @@ export function startCosignPage(kind) {
             if (problem === null) {
                 return { payload_jcs: kind.payload(toSign, reason.value, nowSecs(), randomText()), signatures: [] };
             }
-            say(REASON_PROBLEMS[problem], true);
-            reason.focus();
+            refuse(REASON_PROBLEMS[problem], reason);
             return null;
         }
         if (waiting === null) {
-            say(words.chooseFirst, true);
-            file.focus();
+            refuse(words.chooseFirst, file);
             return null;
         }
         const checked = await kind.check(waiting, toSign, nowSecs());
         if (!("problem" in checked))
             return checked.envelope;
-        say(checked.problem, true);
+        refuse(checked.problem, file);
         return null;
     }
     async function sign() {
@@ -157,7 +159,7 @@ export function startCosignPage(kind) {
                 return;
             const signed = await addSignature(message, toSign, key.value, kind.domain);
             if (!signed) {
-                say("This is not the key of the ally who opened this page from their console, so nothing was signed.", true);
+                refuse(NOT_THE_KEY, key);
                 return;
             }
             // Something on the page changed while this was signed.
@@ -175,7 +177,7 @@ export function startCosignPage(kind) {
             result.querySelector("h2")?.focus();
         }
         catch (err) {
-            say(signingProblem(err, kind.isNew(toSign) ? words.newCommand : "vigilctl cosign"), true);
+            refuse(signingProblem(err, kind.isNew(toSign) ? words.newCommand : "vigilctl cosign"), keyAtFault(err, key));
         }
     }
     reason.addEventListener("input", readReason);

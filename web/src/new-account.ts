@@ -27,14 +27,18 @@ export function trimmed(entered: NewAccount): NewAccount {
   return { name: name.trim(), email: email.trim(), publicKey: publicKey.trim(), password, repeated };
 }
 
-export function problemWith({ name, email, publicKey, password, repeated }: NewAccount): string | null {
-  if ([name, email, publicKey, password, repeated].some(looksLikeVigilKey)) return SIGNING_KEY;
-  if (name === "") return "Enter your name.";
-  if (!/^[A-Za-z0-9_-]{43}$/.test(publicKey)) return NOT_A_PUBLIC_KEY;
-  if ([...password].length < SHORTEST_PASSWORD || password.trim().toLowerCase() === email.toLowerCase()) {
-    return BAD_PASSWORD;
+/** What is wrong with the account, and the field to correct first. */
+export function problemWith(account: NewAccount): { message: string; field: keyof NewAccount } | null {
+  const { name, email, publicKey, password, repeated } = account;
+  for (const field of ["name", "publicKey", "email", "password", "repeated"] as const) {
+    if (looksLikeVigilKey(account[field])) return { message: SIGNING_KEY, field };
   }
-  return password === repeated ? null : OTHER_PASSWORD;
+  if (name === "") return { message: "Enter your name.", field: "name" };
+  if (!/^[A-Za-z0-9_-]{43}$/.test(publicKey)) return { message: NOT_A_PUBLIC_KEY, field: "publicKey" };
+  if ([...password].length < SHORTEST_PASSWORD || password.trim().toLowerCase() === email.toLowerCase()) {
+    return { message: BAD_PASSWORD, field: "password" };
+  }
+  return password === repeated ? null : { message: OTHER_PASSWORD, field: "password" };
 }
 
 /** The account as the server takes it. */

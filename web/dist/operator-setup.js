@@ -8,17 +8,20 @@ const NOT_A_TOKEN = "The setup token has at least 32 letters, digits or signs, w
 // MAX_NAME_LEN in crates/vigil-server/src/operators.rs.
 const BAD_NAME = "The name has 1 to 64 letters, digits, dots, hyphens or underscores, without spaces.";
 const BAD_PASSWORD = `The password needs at least ${SHORTEST_PASSWORD} characters, and it cannot be the name.`;
-function problemWith({ token, name, password, repeated }) {
-    if ([token, name, password, repeated].some(looksLikeVigilKey))
-        return SIGNING_KEY;
-    if (!/^[\x21-\x7e]{32,}$/.test(token))
-        return NOT_A_TOKEN;
-    if (!/^[A-Za-z0-9._-]{1,64}$/.test(name))
-        return BAD_NAME;
-    if ([...password].length < SHORTEST_PASSWORD || password.trim().toLowerCase() === name.toLowerCase()) {
-        return BAD_PASSWORD;
+function problemWith(entered) {
+    const { token, name, password, repeated } = entered;
+    for (const field of ["token", "name", "password", "repeated"]) {
+        if (looksLikeVigilKey(entered[field]))
+            return { message: SIGNING_KEY, field };
     }
-    return password === repeated ? null : OTHER_PASSWORD;
+    if (!/^[\x21-\x7e]{32,}$/.test(token))
+        return { message: NOT_A_TOKEN, field: "token" };
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(name))
+        return { message: BAD_NAME, field: "name" };
+    if ([...password].length < SHORTEST_PASSWORD || password.trim().toLowerCase() === name.toLowerCase()) {
+        return { message: BAD_PASSWORD, field: "password" };
+    }
+    return password === repeated ? null : { message: OTHER_PASSWORD, field: "password" };
 }
 /** Creates the account. Returns the name that signs in to it, or null if there is no account. */
 export async function createOperator(entered, page) {
@@ -26,7 +29,7 @@ export async function createOperator(entered, page) {
     const name = entered.name.trim();
     const problem = problemWith({ ...entered, token, name });
     if (problem !== null) {
-        page.setStatus(problem, true);
+        page.setStatus(problem.message, true, problem.field);
         return null;
     }
     try {
