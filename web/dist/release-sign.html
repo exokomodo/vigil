@@ -27,7 +27,7 @@
     <section class="card">
       <h2>1. Check and sign</h2>
       <p>Do this on your own device, not on one that Vigil protects. Sign only if you opened this page from the console yourself, and nobody presses you to.</p>
-      <p>The release is signed in this browser, and this page cannot send your key anywhere. If you do not trust the people who run this server, use <code>vigilctl</code> on your own computer instead, because they control this page.</p>
+      <p>Your key stays in this browser: this page cannot send it. But whoever runs this server controls the page. If you do not trust them, use <code>vigilctl</code> on your own computer instead.</p>
       <form id="release-sign-form" method="post" hidden>
         <div id="release-sign-steps" class="form-stack" hidden>
           <div id="release-sign-summary"></div>
@@ -49,7 +49,7 @@
             <p>For a new release, the times and the ID are set when you press the button. After that, this is what you signed.</p>
             <pre id="release-sign-exact" class="json-box"></pre>
           </details>
-          <label>Name of the key, for your password manager
+          <label>Name of the key (you can leave this empty). It helps your password manager find the key
             <input id="release-sign-key-name" name="username" type="text" autocomplete="username" />
           </label>
           <label>Your signing key
@@ -63,6 +63,7 @@
     <section id="release-sign-result" class="card" hidden>
       <h2 tabindex="-1">2. Save and hand in</h2>
       <p id="release-sign-save"></p>
+      <p>This saves it as <code>vigil-release.signed.json</code>, usually in your downloads.</p>
       <p>Now go back to the tab with the console. <span id="release-sign-next"></span> Your signature counts only after that.</p>
       <p>The signed release is good until <strong id="release-sign-until"></strong>. The console can stop waiting for the others sooner, and says when.</p>
       <p class="muted">Signed with the key <code id="release-sign-key-id" class="key-text"></code></p>

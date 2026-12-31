@@ -9,6 +9,9 @@ import {
   changePage,
   changePayload,
   checkWaitingChange,
+  effectsAtOnce,
+  lockWarning,
+  missingText,
   oneLostKeyLocks,
   setProblem,
 } from "../dist/sign-holders.js";
@@ -193,6 +196,17 @@ test("a set that no device takes is named", () => {
   for (const threshold of [0, 1, 5, 2.5, Number.NaN]) assert.equal(setProblem({ threshold, keys }), "bad_threshold");
 });
 
+test("what is missing in a file is said without the part of which nothing is", () => {
+  assert.equal(missingText({ present: 0, added: [] }), "Without yours, no signature is missing.");
+  assert.equal(missingText({ present: 1, added: [] }), "Without yours, 1 signature is missing, of a present key holder.");
+  assert.equal(missingText({ present: 0, added: ["k1"] }), "Without yours, 1 signature is missing, of an added key holder: k1.");
+  assert.equal(missingText({ present: 0, added: ["k1", "k2"] }), "Without yours, 2 signatures are missing, 2 of added key holders: k1, k2.");
+  assert.equal(
+    missingText({ present: 2, added: ["k1"] }),
+    "Without yours, 3 signatures are missing, 2 of present key holders, and 1 of added key holders: k1."
+  );
+});
+
 test("the effects are said before signing", () => {
   const effects = (signed) => {
     const { present, next } = askedOf(signed, a.key_id);
@@ -201,6 +215,9 @@ test("the effects are said before signing", () => {
   for (const signed of known.signed) {
     const text = effects(signed);
     assert.match(text, /no release that was signed before counts/);
+    // The page has the warning beside the keys, and the rest further down.
+    const { present, next } = askedOf(signed, a.key_id);
+    assert.equal([...(lockWarning(next) ?? []), ...effectsAtOnce(present, next)].join(" "), text);
     assert.match(text, /The key that signs the rules stays the same/);
     assert.equal(/nobody can ever release the device/.test(text), oneLostKeyLocks(signed.holders.length, signed.threshold));
     // vigil-core says whether the device waits.

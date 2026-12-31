@@ -72,7 +72,7 @@ test("rules name a list only if it has sites for something that they block", () 
 test("each choice says what the list has for it, and does not hide what it lacks", () => {
   const text = (id) =>
     listText(choices.find((choice) => choice.id === id), known.site_list, { locale: "en-GB", timeZone: "UTC" });
-  assert.match(text("adult"), /^On the list: 504,507 sites from aa\.test\/<lists>, last changed 17 Dec 2026\. Only Linux/);
+  assert.match(text("adult"), /^On the list: 504,507 sites from aa\.test\/<lists>, last changed 17 Dec 2026\.$/);
   assert.match(text("gambling"), /73,956 sites from bb\.test\/<lists>, fetched 18 Dec 2026\./);
   const partly = { ...known.site_list, categories: { adult: 504_507 } };
   assert.match(listText(choices[0], partly), /no sites for a part of this yet/);

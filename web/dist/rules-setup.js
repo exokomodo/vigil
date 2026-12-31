@@ -27,7 +27,7 @@ const CLOSING = [
     "These rules close those browsers with every tab in them, each time that they are opened and even if they are already running. An app that you deny by name later closes too. Work that is not saved can be lost, so tell the person before you sign.",
     "So far, only Linux computers close apps. A browser that Vigil does not know, or that runs under another name, stays open.",
 ];
-/** The box to tick for each choice, and the question to settle before it is signed. */
+/** What the page has for each choice: the box to tick, and the question to settle before it is signed. */
 const boxes = new Map();
 let payload = null;
 function say(message, isError = false) {
@@ -37,7 +37,7 @@ function say(message, isError = false) {
 function refuse(message, field = null) {
     showProblem(byId("sign-status"), form, message, field);
 }
-/** Where a choice works, because no choice works everywhere. */
+/** Where a choice works, because no choice works everywhere. Null if what the page says above all boxes is all there is. */
 function whereItWorks(choice) {
     if (choice.switch)
         return "Only browsers with Vigil's extension block this.";
@@ -45,34 +45,38 @@ function whereItWorks(choice) {
         return "Only Android phones that Vigil manages block this.";
     if (siteList)
         return listText(choice, siteList);
-    return choice.has_list
-        ? "Needs a list of sites, which these first rules do not have yet."
-        : "Nothing blocks this until somebody makes a list for it.";
+    return choice.has_list ? null : "Nothing blocks this until somebody makes a list for it.";
 }
-function choiceItem(choice) {
+function addChoice(choice) {
     const box = document.createElement("input");
     box.type = "checkbox";
     box.addEventListener("change", show);
     const label = textEl("label", "", "check");
     label.append(box, ` ${choice.name}`);
     const question = textEl("p", choice.ask_first ? `Ask first: ${choice.ask_first}` : "");
-    boxes.set(choice.id, { box, question });
     const more = textEl("details", "");
-    more.append(textEl("summary", "What this blocks and what stays open"), textEl("p", choice.covers), textEl("p", `Stays open: ${choice.leaves_open}`));
+    const heading = textEl("summary", "What this blocks and what stays open");
+    heading.setAttribute("aria-label", `What this blocks and what stays open: ${choice.name}`);
+    more.append(heading, textEl("p", choice.covers), textEl("p", `Stays open: ${choice.leaves_open}`));
     const item = document.createElement("div");
-    item.append(label, textEl("p", whereItWorks(choice), "muted field-note"), question, more);
-    return item;
+    const where = whereItWorks(choice);
+    item.append(label, ...(where === null ? [] : [textEl("p", where, "muted field-note")]), question, more);
+    boxes.set(choice.id, { item, box, question });
 }
-/** Ticks what the chosen profile blocks. */
+/** Ticks what the chosen profile blocks, and puts that first. */
 function tickProfile() {
     const chosen = profiles[Number(profile.value)];
     if (!chosen)
         return;
+    const [first, more] = [[], []];
     for (const choice of choices) {
-        const box = boxes.get(choice.id)?.box;
-        if (box)
-            box.checked = TICKED_AT_START.includes(choice.id) || isInProfile(chosen, choice);
+        const shown = boxes.get(choice.id);
+        if (!shown)
+            continue;
+        shown.box.checked = TICKED_AT_START.includes(choice.id) || isInProfile(chosen, choice);
+        (shown.box.checked ? first : more).push(shown.item);
     }
+    choiceList.replaceChildren(textEl("h3", "What these rules start with"), ...first, textEl("h3", "More that you can block"), ...more);
 }
 /** Shows what would be signed. Any change makes new rules, so what is on the page is what the key signs. */
 function show() {
@@ -135,8 +139,9 @@ startSigningPage({
     start: () => {
         person.value = userInAddress(document.URL) ?? "";
         profile.replaceChildren(...profiles.map(({ name }, index) => new Option(name, String(index))));
-        byId(siteList ? "sign-with-list" : "sign-without-list").hidden = false;
-        choiceList.replaceChildren(...choices.map(choiceItem));
+        for (const id of siteList ? ["sign-with-list", "sign-list-devices"] : ["sign-without-list"])
+            byId(id).hidden = false;
+        choices.forEach(addChoice);
         tickProfile();
         show();
     },

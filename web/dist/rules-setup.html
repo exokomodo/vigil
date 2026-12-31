@@ -27,11 +27,12 @@
     <section class="card">
       <h2>1. Choose and sign</h2>
       <p>Decide together with the person what to choose. Do this on your own device, not on one that Vigil protects.</p>
-      <p>The rules are signed in this browser, and this page cannot send your key anywhere. If you do not trust the people who run this server, use <code>vigilctl</code> on your own computer instead, because they control this page.</p>
+      <p>Your key stays in this browser: this page cannot send it. But whoever runs this server controls the page. If you do not trust them, use <code>vigilctl</code> on your own computer instead.</p>
       <form id="sign-form" method="post" class="form-stack" hidden>
         <label>ID of the person
           <input id="sign-person" name="person_id" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="usr_..." />
         </label>
+        <p class="muted field-note">The console fills this in when you open the page from there. You find it beside the person's name.</p>
         <label>Rules to start with
           <select id="sign-profile" name="profile"></select>
         </label>
@@ -39,9 +40,10 @@
         <fieldset class="check-group choice-group">
           <legend>What to block</legend>
           <p>These boxes decide, also where the rules above say something else about what they block. They can block more or less than that.</p>
+          <p id="sign-without-list" hidden><strong>No website of a kind, such as adult sites, is blocked yet.</strong> That happens only once the rules also name a list of sites. These first rules name none, because this server has not fetched one. A new server does that in its first minutes, unless whoever runs it turned that off. So wait a little and open this page again, or add a list later with <code>vigilctl fetch-lists</code>. This is so for every box below that says nothing else.</p>
+          <p id="sign-list-devices" hidden>Only Linux computers and Android phones with Vigil block the websites on the list. A box that is not about websites says where it works.</p>
           <div id="sign-choices"></div>
         </fieldset>
-        <p id="sign-without-list" class="muted field-note" hidden>Websites of a kind, such as adult sites, are blocked only once the rules also name a list of sites. These first rules name none, because this server has not fetched one. A new server does that in its first minutes, unless whoever runs it turned that off. So wait a little and open this page again, or add a list later with <code>vigilctl fetch-lists</code>.</p>
         <div id="sign-with-list" class="details-box" hidden>
           <p>For websites, the rules name the list that this server has now. Devices use that exact list and no other, so nobody can change it after you sign. New sites are not added to it. Sign rules with a newer list every month or so.</p>
           <p><strong>What you cannot check here:</strong> that every site on the list belongs there, and that the numbers and dates above are true. They come from this server. After you publish the rules, try on the device whether a site that you know is blocked. <a href="/lists" target="_blank" rel="noopener">See where the list comes from</a>.</p>
@@ -51,7 +53,7 @@
           <summary>Exactly what you sign</summary>
           <pre id="sign-exact" class="json-box"></pre>
         </details>
-        <label>Name of the key, for your password manager
+        <label>Name of the key (you can leave this empty). It helps your password manager find the key
           <input id="sign-key-name" name="username" type="text" autocomplete="username" />
         </label>
         <label>Your signing key

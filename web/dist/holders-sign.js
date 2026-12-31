@@ -3,7 +3,7 @@
 import { startCosignPage, time } from "./cosign-page.js";
 import { textEl } from "./elements.js";
 import { keyIdOf } from "./key-text.js";
-import { WAITING_CHANGE_PROBLEMS, changeEffects, changeInAddress, changePayload, checkWaitingChange, compareSets, presentSet, } from "./sign-holders.js";
+import { WAITING_CHANGE_PROBLEMS, changeInAddress, changePayload, checkWaitingChange, compareSets, effectsAtOnce, lockWarning, missingText, presentSet, } from "./sign-holders.js";
 import { KEY_HOLDERS_PREFIX } from "./signing.js";
 async function keyList(keys, ownKeyId, what) {
     const list = textEl("ul", "");
@@ -17,18 +17,25 @@ async function keyList(keys, ownKeyId, what) {
 }
 async function describe({ deviceId, userId, keyId, present, next }) {
     const { added, removed } = compareSets(present.keys, next.keys);
+    const warning = textEl("p", "");
+    const lock = lockWarning(next);
+    if (lock)
+        warning.append(textEl("strong", lock[0]), ` ${lock[1]}`);
     const which = textEl("p", "");
     which.append(textEl("strong", `After the change, a release needs ${next.threshold} signatures of these ${next.keys.length} keys:`));
     return [
         textEl("p", `You sign who can release the device ${deviceId}, which belongs to the person ${userId}.`),
+        textEl("h3", "Who can release it afterwards"),
         which,
         await keyList(next.keys, keyId, (key) => (added.includes(key) ? "Added" : "Stays")),
+        ...(lock ? [warning] : []),
         ...(added.length === 0 ? [textEl("p", "Nobody is added.")] : []),
         ...(removed.length === 0
             ? [textEl("p", "Nobody is removed.")]
             : [textEl("p", "These keys are removed, and can no longer help to release it:"), await keyList(removed, keyId, () => "Removed")]),
         textEl("p", `${presentSet(present)} That is what the server says.`),
-        ...changeEffects(present, next).map((line) => textEl("p", line)),
+        textEl("h3", "What changes at once"),
+        ...effectsAtOnce(present, next).map((line) => textEl("p", line)),
     ];
 }
 startCosignPage({
@@ -52,7 +59,7 @@ startCosignPage({
                 signers.length === 0
                     ? "No signature is in the file."
                     : `These keys signed it already, and their signatures are genuine: ${signers.join(", ")}.`,
-                `Without yours, these signatures are missing: ${missing.present} of present key holders, and ${missing.added.length} of added ones${missing.added.length === 0 ? "" : ` (${missing.added.join(", ")})`}.`,
+                missingText(missing),
             ],
         };
     },
