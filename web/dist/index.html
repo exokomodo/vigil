@@ -55,97 +55,94 @@
         <div id="solo-exits-list"></div>
       </div>
 
-      <div class="grid-2">
-        <div class="card">
-          <h2>Moderator Sign-In</h2>
-          <form id="login-form" method="post" class="form-stack">
-            <label>Email <input id="login-email" name="username" type="email" autocomplete="username" required placeholder="mod@example.org" /></label>
-            <label>Password <input id="login-password" name="password" type="password" autocomplete="current-password" required /></label>
-            <button type="submit" class="btn btn-primary">Sign In</button>
+      <div class="card">
+        <h2>Moderator Sign-In</h2>
+        <form id="login-form" method="post" class="form-stack">
+          <label>Email <input id="login-email" name="username" type="email" autocomplete="username" required placeholder="mod@example.org" /></label>
+          <label>Password <input id="login-password" name="password" type="password" autocomplete="current-password" required /></label>
+          <button type="submit" class="btn btn-primary">Sign In</button>
+        </form>
+        <p id="no-account" class="muted">No account yet? You need an invitation. It is a link that somebody sends you: whoever runs this server, an ally of the person, or the person themselves. <a href="/operator">Set up a new server</a> if you run it.</p>
+        <details id="recover-box" class="details-box user-id-box">
+          <summary>Forgot your password?</summary>
+          <p class="muted">Prove with your signing key that the account is yours. If you have lost the key as well, ask whoever runs the server for a recovery code. The people you support and their other moderators are told either way.</p>
+          <form id="recover-start-form" method="post" class="form-stack">
+            <label>Email of your account <input id="recover-email" name="username" type="email" autocomplete="username" required placeholder="mod@example.org" /></label>
+            <button type="submit" class="btn">Get a Challenge to Sign</button>
           </form>
-          <p id="no-account" class="muted">No account yet? You need an invitation. It is a link that somebody sends you: whoever runs this server, an ally of the person, or the person themselves. <a href="/operator">Set up a new server</a> if you run it.</p>
-          <details id="recover-box" class="details-box user-id-box">
-            <summary>Forgot your password?</summary>
-            <p class="muted">Prove with your signing key that the account is yours. If you have lost the key as well, ask whoever runs the server for a recovery code. The people you support and their other moderators are told either way.</p>
-            <form id="recover-start-form" method="post" class="form-stack">
-              <label>Email of your account <input id="recover-email" name="username" type="email" autocomplete="username" required placeholder="mod@example.org" /></label>
-              <button type="submit" class="btn">Get a Challenge to Sign</button>
-            </form>
-            <div id="recover-command"></div>
-            <form id="recover-form" method="post" class="form-stack form-next">
-              <label>Your account, from the email address above <input id="recover-account" name="username" type="email" autocomplete="username" readonly /></label>
-              <label>Signature, or recovery code <input id="recover-proof" name="recovery_proof" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required /></label>
-              <label>New password, at least 15 characters <input id="recover-new" name="new_password" type="password" autocomplete="new-password" required /></label>
-              <label>New password again <input id="recover-repeat" name="new_password_again" type="password" autocomplete="new-password" required /></label>
-              <button type="submit" class="btn btn-primary">Set New Password</button>
-            </form>
-          </details>
-          <div id="mod-session" hidden>
-            <div id="mod-organization" hidden>
-              <p id="mod-organization-text"></p>
-              <p id="mod-organization-note" class="muted"></p>
-              <details id="mod-organization-change" class="details-box">
-                <summary>Change the name of the organization</summary>
-                <form id="organization-form" method="post" class="form-stack">
-                  <label>New name
-                    <input id="organization-name" name="organization_name" type="text" autocomplete="off" maxlength="100" required>
-                  </label>
-                  <p class="muted field-note">Every moderator of your organization sees it.</p>
-                  <button type="submit" class="btn">Change Name</button>
-                </form>
-              </details>
-            </div>
-            <p class="muted">You are signed in on this browser. Signing out everywhere also ends your sessions on other devices.</p>
-            <p class="muted">The people you support can see on which days you opened their record, but not at what time.</p>
-            <div class="actions">
-              <button id="refresh-btn" type="button" class="btn">Refresh Dashboard</button>
-              <button id="mod-logout-btn" type="button" class="btn">Sign Out</button>
-              <button id="mod-logout-all-btn" type="button" class="btn">Sign Out Everywhere</button>
-            </div>
-            <details id="password-box" class="details-box user-id-box">
-              <summary>Change your password</summary>
-              <p class="muted">This signs you out everywhere else. The people you support and their other moderators can see that you changed it. Your signing key stays the same.</p>
-              <form id="password-form" method="post" class="form-stack">
-                <label>Your account <input id="password-account" name="username" type="email" autocomplete="username" readonly /></label>
-                <label>Current password <input id="password-current" name="password" type="password" autocomplete="current-password" required /></label>
-                <label>New password, at least 15 characters <input id="password-new" name="new_password" type="password" autocomplete="new-password" required /></label>
-                <label>New password again <input id="password-repeat" name="new_password_again" type="password" autocomplete="new-password" required /></label>
-                <button type="submit" class="btn btn-primary">Change Password</button>
-              </form>
-            </details>
-            <details id="account-deletion-box" class="details-box user-id-box">
-              <summary>Delete your account</summary>
-              <p class="muted">Your name, email address, password, alert channels and private notes are deleted after 14 days in which the server runs. The people you help and their other allies hear of it at the start and at the end. What you did for them stays in their records, without your name, and so does your public key.</p>
-              <p><strong>If there is a court case or an investigation about somebody you helped, or you expect one, delete nothing and ask a lawyer.</strong></p>
-              <div id="account-deletion"><p class="muted">Not loaded, so it is unknown whether a deletion waits.</p></div>
-              <form id="account-delete-form" method="post" class="form-stack" hidden>
-                <label>Your account <input id="account-delete-account" name="username" type="email" autocomplete="username" readonly /></label>
-                <label>There is no court case and no investigation, and I expect none <input id="account-delete-no-case" name="no_court_case" type="checkbox" required /></label>
-                <label>Current password <input id="account-delete-password" name="password" type="password" autocomplete="current-password" required /></label>
-                <button type="submit" class="btn btn-primary">Ask for the Deletion</button>
+          <div id="recover-command"></div>
+          <form id="recover-form" method="post" class="form-stack form-next">
+            <label>Your account, from the email address above <input id="recover-account" name="username" type="email" autocomplete="username" readonly /></label>
+            <label>Signature, or recovery code <input id="recover-proof" name="recovery_proof" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required /></label>
+            <label>New password, at least 15 characters <input id="recover-new" name="new_password" type="password" autocomplete="new-password" required /></label>
+            <label>New password again <input id="recover-repeat" name="new_password_again" type="password" autocomplete="new-password" required /></label>
+            <button type="submit" class="btn btn-primary">Set New Password</button>
+          </form>
+        </details>
+        <div id="mod-session" hidden>
+          <div id="mod-organization" hidden>
+            <p id="mod-organization-text"></p>
+            <p id="mod-organization-note" class="muted"></p>
+            <details id="mod-organization-change" class="details-box">
+              <summary>Change the name of the organization</summary>
+              <form id="organization-form" method="post" class="form-stack">
+                <label>New name
+                  <input id="organization-name" name="organization_name" type="text" autocomplete="off" maxlength="100" required>
+                </label>
+                <p class="muted field-note">Every moderator of your organization sees it.</p>
+                <button type="submit" class="btn">Change Name</button>
               </form>
             </details>
           </div>
+          <p class="muted">You are signed in on this browser. Signing out everywhere also ends your sessions on other devices.</p>
+          <p class="muted">The people you support can see on which days you opened their record, but not at what time.</p>
+          <div class="actions">
+            <button id="refresh-btn" type="button" class="btn">Refresh Dashboard</button>
+            <button id="mod-logout-btn" type="button" class="btn">Sign Out</button>
+            <button id="mod-logout-all-btn" type="button" class="btn">Sign Out Everywhere</button>
+          </div>
+          <details id="password-box" class="details-box user-id-box">
+            <summary>Change your password</summary>
+            <p class="muted">This signs you out everywhere else. The people you support and their other moderators can see that you changed it. Your signing key stays the same.</p>
+            <form id="password-form" method="post" class="form-stack">
+              <label>Your account <input id="password-account" name="username" type="email" autocomplete="username" readonly /></label>
+              <label>Current password <input id="password-current" name="password" type="password" autocomplete="current-password" required /></label>
+              <label>New password, at least 15 characters <input id="password-new" name="new_password" type="password" autocomplete="new-password" required /></label>
+              <label>New password again <input id="password-repeat" name="new_password_again" type="password" autocomplete="new-password" required /></label>
+              <button type="submit" class="btn btn-primary">Change Password</button>
+            </form>
+          </details>
+          <details id="account-deletion-box" class="details-box user-id-box">
+            <summary>Delete your account</summary>
+            <p class="muted">Your name, email address, password, alert channels and private notes are deleted after 14 days in which the server runs. The people you help and their other allies hear of it at the start and at the end. What you did for them stays in their records, without your name, and so does your public key.</p>
+            <p><strong>If there is a court case or an investigation about somebody you helped, or you expect one, delete nothing and ask a lawyer.</strong></p>
+            <div id="account-deletion"><p class="muted">Not loaded, so it is unknown whether a deletion waits.</p></div>
+            <form id="account-delete-form" method="post" class="form-stack" hidden>
+              <label>Your account <input id="account-delete-account" name="username" type="email" autocomplete="username" readonly /></label>
+              <label>There is no court case and no investigation, and I expect none <input id="account-delete-no-case" name="no_court_case" type="checkbox" required /></label>
+              <label>Current password <input id="account-delete-password" name="password" type="password" autocomplete="current-password" required /></label>
+              <button type="submit" class="btn btn-primary">Ask for the Deletion</button>
+            </form>
+          </details>
         </div>
+      </div>
 
-        <div class="card">
-          <h2>Offline Break-Glass Code</h2>
-          <p id="offline-role-note" class="muted" hidden>Your account has read-only viewer access, so offline break-glass codes cannot be generated here.</p>
-          <form id="offline-form" method="post" class="form-stack">
-            <label>Device ID <input id="offline-device-id" name="device_id" type="text" autocomplete="off" required placeholder="dev_..." /></label>
-            <label>Challenge <input id="offline-challenge" name="challenge" type="text" autocomplete="off" required placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" /></label>
-            <label>Action
-              <select id="offline-action" name="action">
-                <option value="captive_15m">Pause filtering for 15 minutes (Wi-Fi sign-in)</option>
-                <option value="pause_1h">Pause filtering for 1 hour</option>
-                <option value="pause_24h">Pause filtering for 24 hours</option>
-                <option value="allow_temp_network">Pause filtering for 1 hour (temporary network)</option>
-              </select>
-            </label>
-            <button id="offline-submit-btn" type="submit" class="btn btn-primary">Compute Response Code</button>
-          </form>
-          <p class="code-result">Response: <code id="offline-result">—</code></p>
-        </div>
+      <div class="card">
+        <h2>Pending Temporary Access Requests</h2>
+        <div id="requests-list"><p class="muted">Sign in to view pending requests.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Suggestions to Block Something</h2>
+        <p class="muted">The people you support can ask you to block more for them. Nothing changes until you add it to their rules and sign them. Each suggestion says how.</p>
+        <div id="suggestions-list"><p class="muted">Sign in to see suggestions.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Is Protection Working?</h2>
+        <p class="muted">Look here after a device joined. It is ready when all four checks say yes. They repeat what the device itself reported, and do not say which sites it blocks. That is under Enrolled Devices.</p>
+        <div id="readiness-list" aria-live="polite"><p class="muted">Sign in to see whether protection works.</p></div>
+        <p id="readiness-note" class="muted"></p>
       </div>
 
       <div class="card">
@@ -157,38 +154,6 @@
         <h3>Backup of the Server</h3>
         <p id="last-backup">Sign in to see when the last backup was made.</p>
         <p class="muted">If the server breaks, the record can only come back from a backup. A new copy does not show that this works. <a href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#6-practise-a-restore">Whoever runs the server should practise a restore</a>.</p>
-      </div>
-
-      <div class="grid-2">
-        <div class="card">
-          <h2>Daily Ally Check-In &amp; Encouragement</h2>
-          <form id="mod-checkin-form" method="post" data-outlives-session class="form-stack">
-            <label>Protected User
-              <select id="mod-checkin-user" name="user" required>
-                <option value="">Sign in to load users…</option>
-              </select>
-            </label>
-            <p id="mod-user-role" class="muted" hidden></p>
-            <label>Tag
-              <select id="mod-checkin-mood" name="mood">
-                <option value="note">Encouragement / Note</option>
-                <option value="strong">Celebrate Win (Strong)</option>
-              </select>
-            </label>
-            <label>Note
-              <textarea id="mod-checkin-note" name="note" rows="3" required placeholder="Checking in — how is your week going?"></textarea>
-            </label>
-            <button id="mod-checkin-submit-btn" type="submit" class="btn btn-primary">Send Ally Note</button>
-          </form>
-          <p class="muted">Portal access: create a single-use sign-in code for the selected user. It expires after 15 minutes.</p>
-          <button id="mod-login-code-btn" type="button" class="btn">Create Sign-In Code</button>
-          <p class="code-result">Code: <code id="mod-login-code">—</code></p>
-        </div>
-
-        <div class="card">
-          <h2>Recent Check-In Thread</h2>
-          <div id="mod-checkins-list"><p class="muted">Select a protected user to read recent check-ins.</p></div>
-        </div>
       </div>
 
       <div class="card">
@@ -234,22 +199,76 @@
         </form>
       </div>
 
+      <div class="grid-2">
+        <div class="card">
+          <h2>Daily Ally Check-In &amp; Encouragement</h2>
+          <form id="mod-checkin-form" method="post" data-outlives-session class="form-stack">
+            <label>Protected User
+              <select id="mod-checkin-user" name="user" required>
+                <option value="">Sign in to load users…</option>
+              </select>
+            </label>
+            <p id="mod-user-role" class="muted" hidden></p>
+            <label>Tag
+              <select id="mod-checkin-mood" name="mood">
+                <option value="note">Encouragement / Note</option>
+                <option value="strong">Celebrate Win (Strong)</option>
+              </select>
+            </label>
+            <label>Note
+              <textarea id="mod-checkin-note" name="note" rows="3" required placeholder="Checking in — how is your week going?"></textarea>
+            </label>
+            <button id="mod-checkin-submit-btn" type="submit" class="btn btn-primary">Send Ally Note</button>
+          </form>
+          <p class="muted">Portal access: create a single-use sign-in code for the selected user. It expires after 15 minutes.</p>
+          <button id="mod-login-code-btn" type="button" class="btn">Create Sign-In Code</button>
+          <p class="code-result">Code: <code id="mod-login-code">—</code></p>
+        </div>
+
+        <div class="card">
+          <h2>Recent Check-In Thread</h2>
+          <div id="mod-checkins-list"><p class="muted">Select a protected user to read recent check-ins.</p></div>
+        </div>
+      </div>
+
       <div class="card">
-        <h2>Signing Key</h2>
-        <p class="muted">Each moderator needs a signing key of their own, created on their own device. The server never receives the private half.</p>
-        <p><a href="/key-setup">Create a signing key</a></p>
-        <h3>Your Key Check-Up</h3>
-        <p class="muted">A key that was saved once and never used may be gone when it is needed. Prove every 90 days that you still have yours. This approves nothing. The people who depend on your key see when you last did it.</p>
-        <p id="key-check-own">Sign in to see when you last proved your key.</p>
-        <button id="key-check-start-btn" type="button" class="btn" disabled>Start a Check-Up</button>
-        <form id="key-check-form" method="post" class="form-stack" hidden>
-          <p>On the computer that has your signing key, run this command. Put the path of your key file in it first, or replace --key with --key-cmd if a password manager holds the key.</p>
-          <div class="held-secret"><code id="key-check-command"></code></div>
-          <label>Signature that it prints
-            <input id="key-check-signature" name="key_signature" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+        <h2>Weekly Review</h2>
+        <p class="muted">Look at the last full week, Monday to Sunday, of the user selected under Daily Ally Check-In, and then say that you did. They see that you reviewed it and on which day, or that you missed it. Opening this page is not a review. Every ally reviews for themselves.</p>
+        <p class="muted"><strong>The person may learn that you wrote a private note.</strong> A copy of their record says how many private notes each ally wrote. It never says what is in them.</p>
+        <p id="mod-review-ask" tabindex="-1">Select a protected user to review their week.</p>
+        <div class="table-box">
+          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
+          <div class="table-scroll" role="region" aria-label="Time use in the last full week of the selected user by day">
+            <table id="mod-review-time-use-table" class="data-table"></table>
+          </div>
+        </div>
+        <div id="mod-review-time-use-notes"></div>
+        <form id="mod-review-form" method="post" data-outlives-session class="form-stack" hidden>
+          <label>Private note, if you want one
+            <textarea id="mod-review-note" name="review_note" rows="3" maxlength="500" autocomplete="off" aria-describedby="mod-review-note-help"></textarea>
           </label>
-          <button type="submit" class="btn btn-primary">Prove My Key</button>
+          <p id="mod-review-note-help" class="muted">Vigil shows the text to nobody but you. The person can see in a copy of their record how many private notes you wrote. The text is not encrypted yet, so whoever runs this server could read it. It cannot be changed later. Never write a key or a password here.</p>
+          <button id="mod-review-submit" type="submit" class="btn btn-primary" disabled>I Reviewed This Week</button>
         </form>
+        <div id="mod-review-list"></div>
+      </div>
+
+      <div class="card">
+        <h2>Week of Time Use</h2>
+        <p class="muted">Time by category over the last seven days, for the user selected under Daily Ally Check-In. Each week's summary is also sent to your alert channels set to Info.</p>
+        <div class="table-box">
+          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
+          <div class="table-scroll" role="region" aria-label="Time use of the selected user by day">
+            <table id="mod-time-use-table" class="data-table"></table>
+          </div>
+        </div>
+        <div id="mod-time-use-notes"><p class="muted">Select a protected user to see their week of time use.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Silent Periods</h2>
+        <p class="muted">Every time a device was not heard from when a heartbeat was due. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
+        <div id="mod-gaps-list"><p class="muted">Sign in to view silent periods.</p></div>
       </div>
 
       <div class="card">
@@ -287,75 +306,162 @@
       </div>
 
       <div class="card">
-        <h2>Other Moderators</h2>
-        <h3>Invite Someone</h3>
-        <p class="muted">Releasing a device takes two people, and a third means that one lost key locks nobody out.</p>
-        <p>For somebody who has no account on this server. You make a link, and they open it and choose their own password and signing key, so nobody else ever knows them. They then help the person you choose, and nobody else. Ask that person first. They see on their page whom you invited.</p>
-        <form id="invite-ally-form" method="post" class="form-stack">
-          <label>To help whom
-            <select id="invite-ally-person" name="invite_person" required>
-              <option value="">Sign in to load users…</option>
-            </select>
-          </label>
-          <label>Name of the one you invite
-            <input id="invite-ally-name" name="invited_name" type="text" autocomplete="off" maxlength="100" required>
-          </label>
-          <label>Role
-            <select id="invite-ally-role" name="invite_role">
-              <option value="backup">Backup ally: can do everything that you can, except change a primary ally</option>
-              <option value="quorum_cosigner">Release co-signer: the same, and meant for signing releases</option>
-              <option value="viewer">Read-only viewer: sees the record and changes nothing</option>
-              <option value="primary">Primary ally: can also change other primary allies and invite others</option>
-            </select>
-          </label>
-          <button id="invite-ally-submit-btn" type="submit" class="btn btn-primary" disabled>Make an Invitation</button>
-        </form>
-        <div id="invited-ally" hidden>
-          <p>This link is for <span id="invited-ally-names"></span>. Send it in a message that nobody else can read, because whoever opens it first can use it. It works once, until <span id="invited-ally-until"></span>, and is not shown again.</p>
-          <div class="held-secret"><code id="invited-ally-link"></code></div>
+        <h2>Enrolled Devices</h2>
+        <div class="table-box">
+          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
+          <div class="table-scroll" role="region" aria-label="Enrolled devices">
+            <table class="data-table device-table" role="table">
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th role="columnheader" scope="col">Device</th>
+                  <th role="columnheader" scope="col">Dead-Man State</th>
+                  <th role="columnheader" scope="col">Last Heartbeat</th>
+                  <th role="columnheader" scope="col">Platform</th>
+                  <th role="columnheader" scope="col">Protection Tier</th>
+                  <th role="columnheader" scope="col">Release</th>
+                  <th role="columnheader" scope="col">Policy</th>
+                </tr>
+              </thead>
+              <tbody id="devices-tbody" role="rowgroup">
+                <tr><td colspan="7" class="muted">Sign in to view devices.</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
-        <div id="ally-invitations"><p class="muted">Sign in to see the open invitations.</p></div>
-        <details class="details-box">
-          <summary>You are not the primary ally, or it is not about one person</summary>
-          <p>Ask whoever runs this server for an invitation. They make a link on <a href="/operator">their page</a>. The new moderator sees nobody until somebody gives them a role under Give Someone a Role.</p>
-          <p>If nobody has an account for that page yet, whoever can sign in to the computer that the server runs on makes one there, with <code>vigil-server create-operator</code>. That may be you. <a href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#add-a-second-moderator">How to do it</a></p>
-        </details>
-        <h3>Give Someone a Role</h3>
-        <p class="muted">For somebody who has an account already. A moderator sees nobody's record until they have a role for that person. Ask the person before you give anyone access.</p>
-        <form id="role-form" method="post" class="form-stack">
-          <label>For whom
-            <select id="role-person" name="role_person" required>
-              <option value="">Sign in to load users…</option>
-            </select>
+      </div>
+
+      <div class="card">
+        <h2>Running Approvals</h2>
+        <p class="muted">Requests that were approved and have not ended, and whether the device has the approval.</p>
+        <div id="approvals-list"><p class="muted">Sign in to view running approvals.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Pause a Device</h2>
+        <p><strong>Blocking stops, and reporting goes on.</strong> During a pause the device opens blocked websites and apps, and limits on time do not apply. Only a few ways around Vigil stay closed. Its reports, alerts and the record go on, and the pause is in the record. Then the device blocks again by itself. Nobody can end a pause sooner.</p>
+        <p class="muted">The time runs from the moment you sign, not from when the device hears of it. That is at its next check-in, usually within 15 minutes, so a short pause can be over before it begins. So far only Linux computers and Android phones with Vigil take a pause.</p>
+        <form id="pause-form" method="post" class="form-stack">
+          <label>Device
+            <select id="pause-device" name="device" required><option value="">Sign in to load devices…</option></select>
           </label>
-          <div id="role-list"><p class="muted">Sign in to see who is there for each person.</p></div>
-          <label>ID of the moderator
-            <input id="role-moderator" name="role_moderator" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="mod_...">
-          </label>
-          <p class="muted field-note">Ask them for it. A moderator sees their own ID at the top of this page when they sign in.</p>
-          <label>Role
-            <select id="role-choice" name="role">
-              <option value="backup">Backup ally: can do everything that you can, except change a primary ally</option>
-              <option value="quorum_cosigner">Release co-signer: the same, and meant for signing releases</option>
-              <option value="viewer">Read-only viewer: sees the record and changes nothing</option>
-              <option value="primary">Primary ally: can also change other primary allies and invite others</option>
-            </select>
-          </label>
-          <button id="role-submit-btn" type="submit" class="btn btn-primary" disabled>Give This Role</button>
+          <div id="pause-steps" class="form-stack" hidden>
+            <p id="pause-seen" class="muted field-note"></p>
+            <label>How long
+              <select id="pause-length" name="length">
+                <option value="900">15 minutes</option>
+                <option value="1800" selected>30 minutes</option>
+                <option value="3600">1 hour</option>
+              </select>
+            </label>
+            <div class="actions"><a id="pause-sign-link" class="btn" target="_blank" rel="noopener" hidden>Sign This Pause</a></div>
+            <p id="pause-sign-note" class="muted field-note"></p>
+            <details class="details-box">
+              <summary>Or sign with vigilctl on your own computer</summary>
+              <p>Whoever runs this server controls the page for signing, and could change it to keep your key. If you do not trust them, use this command instead.</p>
+              <label>Reason
+                <input id="pause-reason" name="pause_reason" type="text" autocomplete="off" maxlength="200" />
+              </label>
+              <p class="muted field-note">It is signed with the pause and goes to the device. Write nothing private.</p>
+              <div id="pause-command"></div>
+            </details>
+            <label>Signed pause that you saved
+              <input id="pause-file" name="signed_pause_file" type="file" accept=".json,application/json" autocomplete="off" />
+            </label>
+            <label>Or paste the signed pause
+              <textarea id="pause-signed" name="signed_pause" aria-describedby="pause-counts" rows="6" autocomplete="off" spellcheck="false"></textarea>
+            </label>
+            <p id="pause-counts" class="muted field-note">What is in this box counts. A file that you choose replaces it, and is shown here.</p>
+            <div class="actions"><button type="submit" class="btn btn-primary">Give This Pause</button></div>
+          </div>
         </form>
       </div>
 
       <div class="card">
-        <h2>Is Protection Working?</h2>
-        <p class="muted">Look here after a device joined. It is ready when all four checks say yes. They repeat what the device itself reported, and do not say which sites it blocks. That is under Enrolled Devices.</p>
-        <div id="readiness-list" aria-live="polite"><p class="muted">Sign in to see whether protection works.</p></div>
-        <p id="readiness-note" class="muted"></p>
+        <h2>Offline Break-Glass Code</h2>
+        <p id="offline-role-note" class="muted" hidden>Your account has read-only viewer access, so offline break-glass codes cannot be generated here.</p>
+        <form id="offline-form" method="post" class="form-stack">
+          <label>Device ID <input id="offline-device-id" name="device_id" type="text" autocomplete="off" required placeholder="dev_..." /></label>
+          <label>Challenge <input id="offline-challenge" name="challenge" type="text" autocomplete="off" required placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" /></label>
+          <label>Action
+            <select id="offline-action" name="action">
+              <option value="captive_15m">Pause filtering for 15 minutes (Wi-Fi sign-in)</option>
+              <option value="pause_1h">Pause filtering for 1 hour</option>
+              <option value="pause_24h">Pause filtering for 24 hours</option>
+              <option value="allow_temp_network">Pause filtering for 1 hour (temporary network)</option>
+            </select>
+          </label>
+          <button id="offline-submit-btn" type="submit" class="btn btn-primary">Compute Response Code</button>
+        </form>
+        <p class="code-result">Response: <code id="offline-result">—</code></p>
       </div>
 
       <div class="card">
-        <h2>Suggestions to Block Something</h2>
-        <p class="muted">The people you support can ask you to block more for them. Nothing changes until you add it to their rules and sign them. Each suggestion says how.</p>
-        <div id="suggestions-list"><p class="muted">Sign in to see suggestions.</p></div>
+        <h2>Passcodes You Hold for Someone</h2>
+        <p class="muted">Some protection depends on a secret that the user must not know: the Screen Time passcode of an iPhone or iPad, or the administrator password of a computer. This page creates one and guides you through setting it. Vigil records only that you hold it, and since when.</p>
+        <div id="held-list"><p class="muted">Sign in to see who holds passcodes.</p></div>
+        <form id="held-form" method="post" class="form-stack held-start">
+          <label>Device
+            <select id="held-device" name="device" required>
+              <option value="">Sign in to load devices…</option>
+            </select>
+          </label>
+          <button id="held-start-btn" type="submit" class="btn btn-primary" disabled>Set a New Passcode</button>
+        </form>
+        <div id="held-flow" class="held-flow" hidden></div>
+      </div>
+
+      <div class="card">
+        <h2>Recent Telemetry &amp; Tamper Events</h2>
+        <div class="table-box">
+          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
+          <div class="table-scroll" role="region" aria-label="Recent telemetry and tamper events">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Received</th>
+                  <th scope="col">Severity</th>
+                  <th scope="col">Kind</th>
+                  <th scope="col">Device</th>
+                  <th scope="col">Details</th>
+                </tr>
+              </thead>
+              <tbody id="events-tbody">
+                <tr><td colspan="5" class="muted">Sign in to view events.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div id="events-deleted"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Publish Signed Rules</h2>
+        <h3>Sign the First Rules</h3>
+        <p class="muted">Somebody new has no rules, and a device without rules blocks nothing. Choose a starter profile and sign it on a page that cannot send your key. It gives you a file to publish under Publish Rules.</p>
+        <div class="form-stack">
+          <label>Whose rules
+            <select id="rules-person" name="rules_person">
+              <option value="">Sign in to load users…</option>
+            </select>
+          </label>
+          <a id="rules-sign-link" href="/rules-setup">Choose and sign the first rules</a>
+          <a href="/rules-renew">Renew rules that you signed</a>
+        </div>
+        <h3>Publish Rules</h3>
+        <p class="muted">To change rules, sign them on your own computer with <code>vigilctl sign-policy</code>. All of them are published here. If they deny categories such as gambling, choose the list of sites that belongs to them too. You see what they loosen and tighten before you publish them.</p>
+        <form id="rules-form" method="post" class="form-stack">
+          <label>Signed rules
+            <input id="rules-file" name="rules" type="file" accept=".json,application/json" autocomplete="off" required>
+          </label>
+          <div id="rules-summary" aria-live="polite"></div>
+          <label>List of sites, if this server does not have the one that the rules name
+            <input id="rules-list-file" name="list" type="file" accept=".blk" autocomplete="off">
+          </label>
+          <label>List of known sites, if the rules name one
+            <input id="rules-known-sites-file" name="known-sites" type="file" accept=".blk" autocomplete="off">
+          </label>
+          <button id="rules-submit-btn" type="submit" class="btn btn-primary" disabled>Publish Rules</button>
+        </form>
       </div>
 
       <div class="card">
@@ -507,57 +613,6 @@
       </div>
 
       <div class="card">
-        <h2>Publish Signed Rules</h2>
-        <h3>Sign the First Rules</h3>
-        <p class="muted">Somebody new has no rules, and a device without rules blocks nothing. Choose a starter profile and sign it on a page that cannot send your key. It gives you a file to publish under Publish Rules.</p>
-        <div class="form-stack">
-          <label>Whose rules
-            <select id="rules-person" name="rules_person">
-              <option value="">Sign in to load users…</option>
-            </select>
-          </label>
-          <a id="rules-sign-link" href="/rules-setup">Choose and sign the first rules</a>
-          <a href="/rules-renew">Renew rules that you signed</a>
-        </div>
-        <h3>Publish Rules</h3>
-        <p class="muted">To change rules, sign them on your own computer with <code>vigilctl sign-policy</code>. All of them are published here. If they deny categories such as gambling, choose the list of sites that belongs to them too. You see what they loosen and tighten before you publish them.</p>
-        <form id="rules-form" method="post" class="form-stack">
-          <label>Signed rules
-            <input id="rules-file" name="rules" type="file" accept=".json,application/json" autocomplete="off" required>
-          </label>
-          <div id="rules-summary" aria-live="polite"></div>
-          <label>List of sites, if this server does not have the one that the rules name
-            <input id="rules-list-file" name="list" type="file" accept=".blk" autocomplete="off">
-          </label>
-          <label>List of known sites, if the rules name one
-            <input id="rules-known-sites-file" name="known-sites" type="file" accept=".blk" autocomplete="off">
-          </label>
-          <button id="rules-submit-btn" type="submit" class="btn btn-primary" disabled>Publish Rules</button>
-        </form>
-      </div>
-
-      <div class="card">
-        <h2>Holds: Stop Deleting a Record</h2>
-        <p><strong>If there is a court case or an investigation, or you expect one, delete nothing and ask a lawyer.</strong></p>
-        <p class="muted">Vigil deletes some old records on schedule, such as time in apps. While a hold is on, nothing of this person is deleted, and nothing for 30 days after the last hold ends. Your hold lasts 90 days. All allies of a person together have three periods of 90 days, and each new hold or renewal takes one. If you need longer because of a case, ask whoever runs the server.</p>
-        <p class="muted">A law can stop a deletion, and we may not be allowed to tell you. So this list is never a promise that there is no other hold. Whoever runs the server can see every hold, also one that is hidden from allies. That person can be one of the allies.</p>
-        <h3>Holds You May Know Of</h3>
-        <p class="muted">For the user selected under Daily Ally Check-In. They and all their allies see the same list, and all allies get an alert about each hold and each renewal.</p>
-        <div id="mod-holds"><p class="muted">Select a protected user to see the holds on their record.</p></div>
-        <div class="actions"><button id="mod-hold-set" type="button" class="btn btn-primary" disabled>Set a Hold for 90 Days</button></div>
-      </div>
-
-      <div class="card">
-        <h2>Deletion of a Record</h2>
-        <p class="muted">A person can have everything about them deleted once all their devices are released, and so can whoever runs the server with a command. One year after the last device was released, the server starts it by itself. It takes 14 days. At the start it is shown here, and allies who have alerts switched on get a message. If you know of a court case or an investigation, set one under Holds: Stop Deleting a Record.</p>
-        <p class="muted">If a deletion is called off, Vigil never says whether somebody cancelled it or something stood in its way.</p>
-        <h3>The Selected User</h3>
-        <div id="mod-deletion"><p class="muted">Select a protected user to see whether a deletion waits.</p></div>
-        <h3>Records That Are Gone</h3>
-        <div id="mod-deleted-records"><p class="muted">Sign in to see them.</p></div>
-      </div>
-
-      <div class="card">
         <h2>Reports About Searches and Pages</h2>
         <p>If the rules say so (<code>enabled</code> under <code>local_ai</code>), allies hear when somebody searches for adult content or opens a page that labels itself as adult. They hear of what kind it was and when, and never the words or the website.</p>
         <p class="muted">For the user selected under Daily Ally Check-In. The user sees the same.</p>
@@ -580,6 +635,12 @@
       </div>
 
       <div class="card">
+        <h2>What Changed in the Rules</h2>
+        <p class="muted">Every version of the rules that an ally published for the user selected under Daily Ally Check-In, newest first, with what it loosened and tightened. The user sees the same list. Alerts tell you when new rules loosen something, or when that is unknown. The server made this comparison. Not every device enforces every setting.</p>
+        <div id="mod-rule-changes"><p class="muted">Select a protected user to see what changed in their rules.</p></div>
+      </div>
+
+      <div class="card">
         <h2>What Can Be Blocked</h2>
         <p class="muted">You decide together what to block. <code>vigilctl init-policy --block gambling</code> adds a choice to new rules, and <code>vigilctl block gambling-apps --policy policy.toml --out policy-next.toml</code> to rules that you have. To block one app, add <code>--app</code> with its package name. You sign the rules with your own key. Websites and apps are separate choices. What each device really blocks is under Enrolled Devices. If this server fetches the lists of sites itself, <a href="/lists">this page</a> says where they come from.</p>
         <div id="mod-block-choices" class="profiles-grid"><p class="muted">Loading what can be blocked…</p></div>
@@ -592,28 +653,21 @@
       </div>
 
       <div class="card">
-        <h2>Enrolled Devices</h2>
-        <div class="table-box">
-          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
-          <div class="table-scroll" role="region" aria-label="Enrolled devices">
-            <table class="data-table device-table" role="table">
-              <thead role="rowgroup">
-                <tr role="row">
-                  <th role="columnheader" scope="col">Device</th>
-                  <th role="columnheader" scope="col">Dead-Man State</th>
-                  <th role="columnheader" scope="col">Last Heartbeat</th>
-                  <th role="columnheader" scope="col">Platform</th>
-                  <th role="columnheader" scope="col">Protection Tier</th>
-                  <th role="columnheader" scope="col">Release</th>
-                  <th role="columnheader" scope="col">Policy</th>
-                </tr>
-              </thead>
-              <tbody id="devices-tbody" role="rowgroup">
-                <tr><td colspan="7" class="muted">Sign in to view devices.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <h2>Signing Key</h2>
+        <p class="muted">Each moderator needs a signing key of their own, created on their own device. The server never receives the private half.</p>
+        <p><a href="/key-setup">Create a signing key</a></p>
+        <h3>Your Key Check-Up</h3>
+        <p class="muted">A key that was saved once and never used may be gone when it is needed. Prove every 90 days that you still have yours. This approves nothing. The people who depend on your key see when you last did it.</p>
+        <p id="key-check-own">Sign in to see when you last proved your key.</p>
+        <button id="key-check-start-btn" type="button" class="btn" disabled>Start a Check-Up</button>
+        <form id="key-check-form" method="post" class="form-stack" hidden>
+          <p>On the computer that has your signing key, run this command. Put the path of your key file in it first, or replace --key with --key-cmd if a password manager holds the key.</p>
+          <div class="held-secret"><code id="key-check-command"></code></div>
+          <label>Signature that it prints
+            <input id="key-check-signature" name="key_signature" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+          </label>
+          <button type="submit" class="btn btn-primary">Prove My Key</button>
+        </form>
       </div>
 
       <div class="card">
@@ -621,46 +675,6 @@
         <p class="muted">The keys that sign rules for the user selected under Daily Ally Check-In, or help to release their devices. Without enough of them, a device can never be released. If a check-up is missing, ask that person to do one.</p>
         <p class="muted">Changing the people who can release a device does not change the key that signs its rules. The device keeps trusting that key, even if its owner can no longer help to release it. To stop trusting it, release the device and enroll it again.</p>
         <div id="mod-key-holders"><p class="muted">Select a protected user to see who still has their key.</p></div>
-      </div>
-
-      <div class="card">
-        <h2>Pause a Device</h2>
-        <p><strong>Blocking stops, and reporting goes on.</strong> During a pause the device opens blocked websites and apps, and limits on time do not apply. Only a few ways around Vigil stay closed. Its reports, alerts and the record go on, and the pause is in the record. Then the device blocks again by itself. Nobody can end a pause sooner.</p>
-        <p class="muted">The time runs from the moment you sign, not from when the device hears of it. That is at its next check-in, usually within 15 minutes, so a short pause can be over before it begins. So far only Linux computers and Android phones with Vigil take a pause.</p>
-        <form id="pause-form" method="post" class="form-stack">
-          <label>Device
-            <select id="pause-device" name="device" required><option value="">Sign in to load devices…</option></select>
-          </label>
-          <div id="pause-steps" class="form-stack" hidden>
-            <p id="pause-seen" class="muted field-note"></p>
-            <label>How long
-              <select id="pause-length" name="length">
-                <option value="900">15 minutes</option>
-                <option value="1800" selected>30 minutes</option>
-                <option value="3600">1 hour</option>
-              </select>
-            </label>
-            <div class="actions"><a id="pause-sign-link" class="btn" target="_blank" rel="noopener" hidden>Sign This Pause</a></div>
-            <p id="pause-sign-note" class="muted field-note"></p>
-            <details class="details-box">
-              <summary>Or sign with vigilctl on your own computer</summary>
-              <p>Whoever runs this server controls the page for signing, and could change it to keep your key. If you do not trust them, use this command instead.</p>
-              <label>Reason
-                <input id="pause-reason" name="pause_reason" type="text" autocomplete="off" maxlength="200" />
-              </label>
-              <p class="muted field-note">It is signed with the pause and goes to the device. Write nothing private.</p>
-              <div id="pause-command"></div>
-            </details>
-            <label>Signed pause that you saved
-              <input id="pause-file" name="signed_pause_file" type="file" accept=".json,application/json" autocomplete="off" />
-            </label>
-            <label>Or paste the signed pause
-              <textarea id="pause-signed" name="signed_pause" aria-describedby="pause-counts" rows="6" autocomplete="off" spellcheck="false"></textarea>
-            </label>
-            <p id="pause-counts" class="muted field-note">What is in this box counts. A file that you choose replaces it, and is shown here.</p>
-            <div class="actions"><button type="submit" class="btn btn-primary">Give This Pause</button></div>
-          </div>
-        </form>
       </div>
 
       <div class="card">
@@ -749,105 +763,62 @@
       </div>
 
       <div class="card">
-        <h2>What Changed in the Rules</h2>
-        <p class="muted">Every version of the rules that an ally published for the user selected under Daily Ally Check-In, newest first, with what it loosened and tightened. The user sees the same list. Alerts tell you when new rules loosen something, or when that is unknown. The server made this comparison. Not every device enforces every setting.</p>
-        <div id="mod-rule-changes"><p class="muted">Select a protected user to see what changed in their rules.</p></div>
-      </div>
-
-      <div class="card">
-        <h2>Passcodes You Hold for Someone</h2>
-        <p class="muted">Some protection depends on a secret that the user must not know: the Screen Time passcode of an iPhone or iPad, or the administrator password of a computer. This page creates one and guides you through setting it. Vigil records only that you hold it, and since when.</p>
-        <div id="held-list"><p class="muted">Sign in to see who holds passcodes.</p></div>
-        <form id="held-form" method="post" class="form-stack held-start">
-          <label>Device
-            <select id="held-device" name="device" required>
-              <option value="">Sign in to load devices…</option>
+        <h2>Other Moderators</h2>
+        <h3>Invite Someone</h3>
+        <p class="muted">Releasing a device takes two people, and a third means that one lost key locks nobody out.</p>
+        <p>For somebody who has no account on this server. You make a link, and they open it and choose their own password and signing key, so nobody else ever knows them. They then help the person you choose, and nobody else. Ask that person first. They see on their page whom you invited.</p>
+        <form id="invite-ally-form" method="post" class="form-stack">
+          <label>To help whom
+            <select id="invite-ally-person" name="invite_person" required>
+              <option value="">Sign in to load users…</option>
             </select>
           </label>
-          <button id="held-start-btn" type="submit" class="btn btn-primary" disabled>Set a New Passcode</button>
-        </form>
-        <div id="held-flow" class="held-flow" hidden></div>
-      </div>
-
-      <div class="card">
-        <h2>Week of Time Use</h2>
-        <p class="muted">Time by category over the last seven days, for the user selected under Daily Ally Check-In. Each week's summary is also sent to your alert channels set to Info.</p>
-        <div class="table-box">
-          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
-          <div class="table-scroll" role="region" aria-label="Time use of the selected user by day">
-            <table id="mod-time-use-table" class="data-table"></table>
-          </div>
-        </div>
-        <div id="mod-time-use-notes"><p class="muted">Select a protected user to see their week of time use.</p></div>
-      </div>
-
-      <div class="card">
-        <h2>Weekly Review</h2>
-        <p class="muted">Look at the last full week, Monday to Sunday, of the user selected under Daily Ally Check-In, and then say that you did. They see that you reviewed it and on which day, or that you missed it. Opening this page is not a review. Every ally reviews for themselves.</p>
-        <p class="muted"><strong>The person may learn that you wrote a private note.</strong> A copy of their record says how many private notes each ally wrote. It never says what is in them.</p>
-        <p id="mod-review-ask" tabindex="-1">Select a protected user to review their week.</p>
-        <div class="table-box">
-          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
-          <div class="table-scroll" role="region" aria-label="Time use in the last full week of the selected user by day">
-            <table id="mod-review-time-use-table" class="data-table"></table>
-          </div>
-        </div>
-        <div id="mod-review-time-use-notes"></div>
-        <form id="mod-review-form" method="post" data-outlives-session class="form-stack" hidden>
-          <label>Private note, if you want one
-            <textarea id="mod-review-note" name="review_note" rows="3" maxlength="500" autocomplete="off" aria-describedby="mod-review-note-help"></textarea>
+          <label>Name of the one you invite
+            <input id="invite-ally-name" name="invited_name" type="text" autocomplete="off" maxlength="100" required>
           </label>
-          <p id="mod-review-note-help" class="muted">Vigil shows the text to nobody but you. The person can see in a copy of their record how many private notes you wrote. The text is not encrypted yet, so whoever runs this server could read it. It cannot be changed later. Never write a key or a password here.</p>
-          <button id="mod-review-submit" type="submit" class="btn btn-primary" disabled>I Reviewed This Week</button>
+          <label>Role
+            <select id="invite-ally-role" name="invite_role">
+              <option value="backup">Backup ally: can do everything that you can, except change a primary ally</option>
+              <option value="quorum_cosigner">Release co-signer: the same, and meant for signing releases</option>
+              <option value="viewer">Read-only viewer: sees the record and changes nothing</option>
+              <option value="primary">Primary ally: can also change other primary allies and invite others</option>
+            </select>
+          </label>
+          <button id="invite-ally-submit-btn" type="submit" class="btn btn-primary" disabled>Make an Invitation</button>
         </form>
-        <div id="mod-review-list"></div>
-      </div>
-
-      <div class="card">
-        <h2>Silent Periods</h2>
-        <p class="muted">Every time a device was not heard from when a heartbeat was due. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
-        <div id="mod-gaps-list"><p class="muted">Sign in to view silent periods.</p></div>
-      </div>
-
-      <div class="card">
-        <h2>Pending Temporary Access Requests</h2>
-        <div id="requests-list"><p class="muted">Sign in to view pending requests.</p></div>
-      </div>
-
-      <div class="card">
-        <h2>Running Approvals</h2>
-        <p class="muted">Requests that were approved and have not ended, and whether the device has the approval.</p>
-        <div id="approvals-list"><p class="muted">Sign in to view running approvals.</p></div>
-      </div>
-
-      <div class="card">
-        <h2>Recent Telemetry &amp; Tamper Events</h2>
-        <div class="table-box">
-          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
-          <div class="table-scroll" role="region" aria-label="Recent telemetry and tamper events">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">Received</th>
-                  <th scope="col">Severity</th>
-                  <th scope="col">Kind</th>
-                  <th scope="col">Device</th>
-                  <th scope="col">Details</th>
-                </tr>
-              </thead>
-              <tbody id="events-tbody">
-                <tr><td colspan="5" class="muted">Sign in to view events.</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <div id="events-deleted"></div>
+        <div id="invited-ally" hidden>
+          <p>This link is for <span id="invited-ally-names"></span>. Send it in a message that nobody else can read, because whoever opens it first can use it. It works once, until <span id="invited-ally-until"></span>, and is not shown again.</p>
+          <div class="held-secret"><code id="invited-ally-link"></code></div>
         </div>
-      </div>
-
-      <div class="card">
-        <h2>How Long Data Is Kept</h2>
-        <p class="muted">The same for everybody on this server. Whoever runs it can change it. A shorter time applies after 14 days at the earliest, and everybody is told.</p>
-        <div id="mod-kept-times"><p class="muted">Sign in to see how long data is kept.</p></div>
+        <div id="ally-invitations"><p class="muted">Sign in to see the open invitations.</p></div>
+        <details class="details-box">
+          <summary>You are not the primary ally, or it is not about one person</summary>
+          <p>Ask whoever runs this server for an invitation. They make a link on <a href="/operator">their page</a>. The new moderator sees nobody until somebody gives them a role under Give Someone a Role.</p>
+          <p>If nobody has an account for that page yet, whoever can sign in to the computer that the server runs on makes one there, with <code>vigil-server create-operator</code>. That may be you. <a href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#add-a-second-moderator">How to do it</a></p>
+        </details>
+        <h3>Give Someone a Role</h3>
+        <p class="muted">For somebody who has an account already. A moderator sees nobody's record until they have a role for that person. Ask the person before you give anyone access.</p>
+        <form id="role-form" method="post" class="form-stack">
+          <label>For whom
+            <select id="role-person" name="role_person" required>
+              <option value="">Sign in to load users…</option>
+            </select>
+          </label>
+          <div id="role-list"><p class="muted">Sign in to see who is there for each person.</p></div>
+          <label>ID of the moderator
+            <input id="role-moderator" name="role_moderator" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="mod_...">
+          </label>
+          <p class="muted field-note">Ask them for it. A moderator sees their own ID at the top of this page when they sign in.</p>
+          <label>Role
+            <select id="role-choice" name="role">
+              <option value="backup">Backup ally: can do everything that you can, except change a primary ally</option>
+              <option value="quorum_cosigner">Release co-signer: the same, and meant for signing releases</option>
+              <option value="viewer">Read-only viewer: sees the record and changes nothing</option>
+              <option value="primary">Primary ally: can also change other primary allies and invite others</option>
+            </select>
+          </label>
+          <button id="role-submit-btn" type="submit" class="btn btn-primary" disabled>Give This Role</button>
+        </form>
       </div>
 
       <div class="card">
@@ -860,6 +831,33 @@
         <h2>Allies Who Leave</h2>
         <p class="muted">Moderators you share a user with, whose account is to be deleted or was. An account can only go when no device, person or passcode needs it.</p>
         <div id="mod-leaving-allies"><p class="muted">Sign in to see them.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Holds: Stop Deleting a Record</h2>
+        <p><strong>If there is a court case or an investigation, or you expect one, delete nothing and ask a lawyer.</strong></p>
+        <p class="muted">Vigil deletes some old records on schedule, such as time in apps. While a hold is on, nothing of this person is deleted, and nothing for 30 days after the last hold ends. Your hold lasts 90 days. All allies of a person together have three periods of 90 days, and each new hold or renewal takes one. If you need longer because of a case, ask whoever runs the server.</p>
+        <p class="muted">A law can stop a deletion, and we may not be allowed to tell you. So this list is never a promise that there is no other hold. Whoever runs the server can see every hold, also one that is hidden from allies. That person can be one of the allies.</p>
+        <h3>Holds You May Know Of</h3>
+        <p class="muted">For the user selected under Daily Ally Check-In. They and all their allies see the same list, and all allies get an alert about each hold and each renewal.</p>
+        <div id="mod-holds"><p class="muted">Select a protected user to see the holds on their record.</p></div>
+        <div class="actions"><button id="mod-hold-set" type="button" class="btn btn-primary" disabled>Set a Hold for 90 Days</button></div>
+      </div>
+
+      <div class="card">
+        <h2>Deletion of a Record</h2>
+        <p class="muted">A person can have everything about them deleted once all their devices are released, and so can whoever runs the server with a command. One year after the last device was released, the server starts it by itself. It takes 14 days. At the start it is shown here, and allies who have alerts switched on get a message. If you know of a court case or an investigation, set one under Holds: Stop Deleting a Record.</p>
+        <p class="muted">If a deletion is called off, Vigil never says whether somebody cancelled it or something stood in its way.</p>
+        <h3>The Selected User</h3>
+        <div id="mod-deletion"><p class="muted">Select a protected user to see whether a deletion waits.</p></div>
+        <h3>Records That Are Gone</h3>
+        <div id="mod-deleted-records"><p class="muted">Sign in to see them.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>How Long Data Is Kept</h2>
+        <p class="muted">The same for everybody on this server. Whoever runs it can change it. A shorter time applies after 14 days at the earliest, and everybody is told.</p>
+        <div id="mod-kept-times"><p class="muted">Sign in to see how long data is kept.</p></div>
       </div>
 
       <div class="card">
@@ -921,7 +919,19 @@
           <strong id="user-policy-version" class="kpi-value">—</strong>
         </div>
       </div>
+
       <p id="user-kpi-note" class="muted kpi-note">The streak starts again at 0 after a serious event, such as possible tampering or a device that goes silent. The score is lower while a device is silent, has a problem or an unknown state, or is below the Hardened tier, and after serious events in the last 7 days. A device can be silent just because it is switched off or offline, so a low number alone does not mean that anybody did something wrong.</p>
+
+      <div class="card">
+        <h2>Your Requests</h2>
+        <p class="muted">The latest 25 requests from you and your devices. Your ally sees the same ones until they are answered.</p>
+        <div id="user-requests-list"><p class="muted">Sign in to see your requests.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Mutual Check-Ins &amp; Ally Notes</h2>
+        <div id="user-checkins-list"><p class="muted">No check-ins loaded yet.</p></div>
+      </div>
 
       <div class="grid-2">
         <div class="card">
@@ -948,6 +958,24 @@
           <div id="user-triage-list"><p class="muted">Sign in to see plain-English device posture.</p></div>
           <div id="user-devices-list"></div>
         </div>
+      </div>
+
+      <div class="card">
+        <h2>Week of Time Use</h2>
+        <p class="muted">Time by category over the last seven days, from all your devices. Your ally sees the same week.</p>
+        <div class="table-box">
+          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
+          <div class="table-scroll" role="region" aria-label="Your time use by day">
+            <table id="user-time-use-table" class="data-table"></table>
+          </div>
+        </div>
+        <div id="user-time-use-notes"><p class="muted">Sign in to see your week of time use.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Silent Periods</h2>
+        <p class="muted">Every time a device was not heard from when a heartbeat was due. Your ally sees the same list. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
+        <div id="user-gaps-list"><p class="muted">Sign in to see silent periods.</p></div>
       </div>
 
       <div class="grid-2">
@@ -1015,28 +1043,28 @@
         </div>
       </div>
 
-      <div class="card">
-        <h2>Apps That Vigil Closes</h2>
-        <p class="muted">The apps that your rules block by name, on each of your Linux computers. A strict time limit or blocked hours can close other apps too. If you need one of these apps, ask for time in it under Ask for Time in an App. It stays open once your ally's approval is on the computer, until the approval ends.</p>
-        <div id="user-closed-apps"><p class="muted">Sign in to see which apps close.</p></div>
-      </div>
-
-      <div class="card">
-        <h2>Your Requests</h2>
-        <p class="muted">The latest 25 requests from you and your devices. Your ally sees the same ones until they are answered.</p>
-        <div id="user-requests-list"><p class="muted">Sign in to see your requests.</p></div>
-      </div>
-
-      <div class="card">
-        <h2>Week of Time Use</h2>
-        <p class="muted">Time by category over the last seven days, from all your devices. Your ally sees the same week.</p>
-        <div class="table-box">
-          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
-          <div class="table-scroll" role="region" aria-label="Your time use by day">
-            <table id="user-time-use-table" class="data-table"></table>
-          </div>
+      <div class="grid-2">
+        <div class="card">
+          <h2>Suggest Something to Block</h2>
+          <p class="muted">Ask your ally to block more for you. Nothing changes until they add it to your rules. To have something opened, use Ask for Access.</p>
+          <form id="user-suggest-form" method="post" class="form-stack">
+            <label>Please block this for me
+              <select id="user-suggest-choice" name="choice" required><option value="">Sign in first</option></select>
+            </label>
+            <label>A note to your ally, if you want
+              <textarea id="user-suggest-note" name="note" rows="2" maxlength="500"></textarea>
+            </label>
+            <button id="user-suggest-btn" type="submit" class="btn btn-primary" disabled>Send Suggestion</button>
+          </form>
+          <div id="user-suggest-ask-first" aria-live="polite"></div>
+          <p id="user-suggest-result" class="saved-note" hidden></p>
         </div>
-        <div id="user-time-use-notes"><p class="muted">Sign in to see your week of time use.</p></div>
+
+        <div class="card">
+          <h2>Your Suggestions</h2>
+          <p class="muted">The latest 25, and those without an answer first. Your allies see the same list. Under Device Health you see what each device really blocks.</p>
+          <div id="user-suggestions-list"><p class="muted">Sign in to see your suggestions.</p></div>
+        </div>
       </div>
 
       <div class="card">
@@ -1069,22 +1097,21 @@
       </div>
 
       <div class="card">
-        <h2>Silent Periods</h2>
-        <p class="muted">Every time a device was not heard from when a heartbeat was due. Your ally sees the same list. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
-        <div id="user-gaps-list"><p class="muted">Sign in to see silent periods.</p></div>
-      </div>
-
-      <div class="card">
-        <h2>Who Still Has Their Key</h2>
-        <p class="muted">The keys that sign your rules or help to release your devices. Without enough of them, a device can never be released. Your allies prove every 90 days that they still have theirs. If a check-up is missing, ask them about it.</p>
-        <p class="muted">Changing the people who can release a device does not change the key that signs its rules. The device keeps trusting that key until it is released and enrolled again.</p>
-        <div id="user-key-holders"><p class="muted">Sign in to see who still has their key.</p></div>
+        <h2>Apps That Vigil Closes</h2>
+        <p class="muted">The apps that your rules block by name, on each of your Linux computers. A strict time limit or blocked hours can close other apps too. If you need one of these apps, ask for time in it under Ask for Time in an App. It stays open once your ally's approval is on the computer, until the approval ends.</p>
+        <div id="user-closed-apps"><p class="muted">Sign in to see which apps close.</p></div>
       </div>
 
       <div class="card">
         <h2>What Changed in Your Rules</h2>
         <p class="muted">Every version of the rules that an ally published for you, newest first, with what it loosened and tightened. If something was loosened and you do not know why, ask them. The server made this comparison. Not every device enforces every setting.</p>
         <div id="user-rule-changes"><p class="muted">Sign in to see what changed in your rules.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>What Can Be Blocked</h2>
+        <p class="muted">Your ally sees the same list. If you want one of these blocked, suggest it under Suggest Something to Block. They sign the rules, and you see under Device Health what each device really blocks.</p>
+        <div id="user-block-choices" class="profiles-grid"><p class="muted">Loading what can be blocked…</p></div>
       </div>
 
       <div class="card">
@@ -1095,36 +1122,6 @@
         <p><strong>No Vigil client reads the text or looks at the pictures of pages yet.</strong> Today the list has two uses. Nothing is reported from a site that is in it. And on a search engine that is in it, the browser extension does not check a search before it is sent. Searches that are sent are still checked, as on every other site. This applies only where the extension is connected to Vigil on Linux.</p>
         <p class="muted">Your allies can add sites to it in your rules, and see the same list. Once a client reads pages, it will not look at any page of these sites. Blocked sites stay blocked. Vigil always leaves out banking, health, password managers, messages and places to get help, as far as it knows them, and your allies cannot take those away.</p>
         <div id="user-excluded-sites"><p class="muted">Sign in to see which sites your allies added.</p></div>
-      </div>
-
-      <div class="card">
-        <h2>Holds: Stop Deleting Your Record</h2>
-        <p><strong>If there is a court case or an investigation, or you expect one, delete nothing and ask a lawyer.</strong></p>
-        <p class="muted">Vigil deletes some old records on schedule, such as time in apps. While a hold is on, nothing of yours is deleted, and nothing for 30 days after the last hold ends.</p>
-        <p class="muted">A law can stop a deletion, and we may not be allowed to tell you. So this list is never a promise that there is no other hold.</p>
-        <h3>Holds That Your Allies See Too</h3>
-        <div id="user-holds"><p class="muted">Sign in to see the holds on your record.</p></div>
-        <h3>A Hold of Your Own</h3>
-        <p>Your allies are not told of it, and it is not in the list above. You get a code, and only that opens it again. Your allies make your sign-in codes, so one of them could open this page as you. Keep the code where no ally finds it.</p>
-        <p class="muted">A precaution lasts 90 days, and you can renew it twice. A hold for a court case or an investigation has no end date.</p>
-        <p><strong>Whoever runs the server can see every hold, also one that is hidden from allies. That person can be one of the allies.</strong></p>
-        <form id="user-hold-form" method="post" class="form-stack">
-          <label>What it is for
-            <select id="user-hold-kind" name="hold_kind">
-              <option value="precaution">A precaution</option>
-              <option value="case">Court case or investigation</option>
-            </select>
-          </label>
-          <button type="submit" class="btn btn-primary">Set a Hold</button>
-        </form>
-        <form id="user-hold-open-form" method="post" class="form-stack">
-          <label>Code of a hold that you set
-            <input id="user-hold-code" name="hold_code" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="hold_...">
-          </label>
-          <button type="submit" class="btn">Open the Hold</button>
-        </form>
-        <p class="muted">If you lost the code, whoever runs the server can end the hold for you.</p>
-        <div id="user-hold-result" class="held-flow" aria-live="polite"></div>
       </div>
 
       <div class="card">
@@ -1159,33 +1156,10 @@
       </div>
 
       <div class="card">
-        <h2>What Can Be Blocked</h2>
-        <p class="muted">Your ally sees the same list. If you want one of these blocked, suggest it under Suggest Something to Block. They sign the rules, and you see under Device Health what each device really blocks.</p>
-        <div id="user-block-choices" class="profiles-grid"><p class="muted">Loading what can be blocked…</p></div>
-      </div>
-
-      <div class="grid-2">
-        <div class="card">
-          <h2>Suggest Something to Block</h2>
-          <p class="muted">Ask your ally to block more for you. Nothing changes until they add it to your rules. To have something opened, use Ask for Access.</p>
-          <form id="user-suggest-form" method="post" class="form-stack">
-            <label>Please block this for me
-              <select id="user-suggest-choice" name="choice" required><option value="">Sign in first</option></select>
-            </label>
-            <label>A note to your ally, if you want
-              <textarea id="user-suggest-note" name="note" rows="2" maxlength="500"></textarea>
-            </label>
-            <button id="user-suggest-btn" type="submit" class="btn btn-primary" disabled>Send Suggestion</button>
-          </form>
-          <div id="user-suggest-ask-first" aria-live="polite"></div>
-          <p id="user-suggest-result" class="saved-note" hidden></p>
-        </div>
-
-        <div class="card">
-          <h2>Your Suggestions</h2>
-          <p class="muted">The latest 25, and those without an answer first. Your allies see the same list. Under Device Health you see what each device really blocks.</p>
-          <div id="user-suggestions-list"><p class="muted">Sign in to see your suggestions.</p></div>
-        </div>
+        <h2>Who Still Has Their Key</h2>
+        <p class="muted">The keys that sign your rules or help to release your devices. Without enough of them, a device can never be released. Your allies prove every 90 days that they still have theirs. If a check-up is missing, ask them about it.</p>
+        <p class="muted">Changing the people who can release a device does not change the key that signs its rules. The device keeps trusting that key until it is released and enrolled again.</p>
+        <div id="user-key-holders"><p class="muted">Sign in to see who still has their key.</p></div>
       </div>
 
       <div class="card">
@@ -1201,8 +1175,33 @@
       </div>
 
       <div class="card">
-        <h2>Mutual Check-Ins &amp; Ally Notes</h2>
-        <div id="user-checkins-list"><p class="muted">No check-ins loaded yet.</p></div>
+        <h2>Holds: Stop Deleting Your Record</h2>
+        <p><strong>If there is a court case or an investigation, or you expect one, delete nothing and ask a lawyer.</strong></p>
+        <p class="muted">Vigil deletes some old records on schedule, such as time in apps. While a hold is on, nothing of yours is deleted, and nothing for 30 days after the last hold ends.</p>
+        <p class="muted">A law can stop a deletion, and we may not be allowed to tell you. So this list is never a promise that there is no other hold.</p>
+        <h3>Holds That Your Allies See Too</h3>
+        <div id="user-holds"><p class="muted">Sign in to see the holds on your record.</p></div>
+        <h3>A Hold of Your Own</h3>
+        <p>Your allies are not told of it, and it is not in the list above. You get a code, and only that opens it again. Your allies make your sign-in codes, so one of them could open this page as you. Keep the code where no ally finds it.</p>
+        <p class="muted">A precaution lasts 90 days, and you can renew it twice. A hold for a court case or an investigation has no end date.</p>
+        <p><strong>Whoever runs the server can see every hold, also one that is hidden from allies. That person can be one of the allies.</strong></p>
+        <form id="user-hold-form" method="post" class="form-stack">
+          <label>What it is for
+            <select id="user-hold-kind" name="hold_kind">
+              <option value="precaution">A precaution</option>
+              <option value="case">Court case or investigation</option>
+            </select>
+          </label>
+          <button type="submit" class="btn btn-primary">Set a Hold</button>
+        </form>
+        <form id="user-hold-open-form" method="post" class="form-stack">
+          <label>Code of a hold that you set
+            <input id="user-hold-code" name="hold_code" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="hold_...">
+          </label>
+          <button type="submit" class="btn">Open the Hold</button>
+        </form>
+        <p class="muted">If you lost the code, whoever runs the server can end the hold for you.</p>
+        <div id="user-hold-result" class="held-flow" aria-live="polite"></div>
       </div>
 
       <div class="card">
