@@ -1763,10 +1763,15 @@ decided in `crates/vigil-core/src/app_blocks.rs`:
   not on it is not covered, unless the policy names it.
 - **When.** Before each heartbeat, after a new policy or a grant arrived, when [blocked hours](#blocked-hours-on-android) begin or end, and as soon as an app is installed or updated. A phone
   that is offline goes by the policy that it has.
-- **Never blocked, also if the policy names it:** Vigil, every app that came with the phone, the apps in use for calls, messages, the home screen
-  and settings, each keyboard and accessibility service that is switched on, and apps for passwords, banking, health and the lock
-  screen that Vigil knows. Without them the user could lose the phone, or help that they need. If the policy blocks one of them anyway,
-  the phone reports it as not blocked, so the ally sees that the rule has no effect.
+- **Never blocked, also if the policy names it:** Vigil, essential Android OS components (the core framework, SystemUI,
+  telephony and emergency services, package installer, permission controller, and persistent system processes carrying
+  `FLAG_PERSISTENT`), the apps in use for calls, messages, the home screen and settings, each keyboard and accessibility
+  service that is switched on, and apps for passwords, core banking, health and the lock screen that Vigil knows. Without
+  them the user could lose the phone, or help that they need. Preinstalled consumer apps that carry `FLAG_SYSTEM`
+  (such as Chrome, Samsung Internet, YouTube, Google Play Store and OEM-preinstalled social apps) and brokerage or crypto
+  trading apps (such as Coinbase and Robinhood) are not exempt and are suspended when the policy blocks or limits them;
+  trading apps remain excluded from AI screen capture and named usage reporting. If the policy blocks a protected app
+  anyway, the phone reports it as not blocked, so the ally sees that the rule has no effect.
   A user can therefore keep an app open by making it the home screen or a keyboard, if the app offers that. That is reported too.
 - **If Android does not say which apps those are**, nothing new is suspended, and what was suspended stays so. On a phone that does not say which
   app is its settings, for example, no app gets blocked, and the ally reads "Not blocked" for each kind of rule that applies then.

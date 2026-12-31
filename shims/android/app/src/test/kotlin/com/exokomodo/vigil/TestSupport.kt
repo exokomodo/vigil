@@ -439,6 +439,12 @@ internal class TestPhoneApps : VigilPhoneApps {
     /** Android refuses these. */
     val refused = mutableSetOf<String>()
 
+    /** Apps flagged `FLAG_SYSTEM` in addition to `com.android.*`. */
+    val system = mutableSetOf<String>()
+
+    /** Apps flagged `FLAG_SYSTEM | FLAG_PERSISTENT`. */
+    val persistent = mutableSetOf<String>()
+
     /** Android gives no answer about these. */
     val silent = mutableSetOf<String>()
     var givesSuspended = true
@@ -456,7 +462,9 @@ internal class TestPhoneApps : VigilPhoneApps {
         return if (by.isEmpty()) VigilAppState.OPEN else VigilAppState.SUSPENDED
     }
 
-    override fun isSystem(name: String): Boolean = name.startsWith("com.android.")
+    override fun isSystem(name: String): Boolean = name in system || name.startsWith("com.android.")
+
+    override fun isPersistent(name: String): Boolean = name in persistent
 
     override fun suspended(): List<String> {
         if (!givesSuspended) throw SecurityException("no")

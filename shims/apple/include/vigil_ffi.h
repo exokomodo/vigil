@@ -362,7 +362,7 @@ char *vigil_ffi_list_apps_to_check(const char *request_json);
 
 /**
  * Say which apps an Android phone has to suspend and which to open again, and what to report.
- * apps has an entry { name, state, system? } for each listed name. state is "absent", "open", "suspended" or "unknown".
+ * apps has an entry { name, state, system?, persistent? } for each listed name. state is "absent", "open", "suspended" or "unknown".
  * Without a saved state, leave out state and add an entry for each suspended app.
  * roles is { phone?, messages?, launcher?, keyboards?, settings?, accessibility? }, each a list of names. Leave out what
  * Android does not say, because nothing new is suspended then.

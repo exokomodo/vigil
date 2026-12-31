@@ -55,6 +55,22 @@ pub const BASELINE_BANKING_APPS: &[&str] = &[
     "com.google.android.apps.walletnfcrel",
 ];
 
+/// Brokerage and crypto trading apps that are in [`BASELINE_BANKING_APPS`] so screen capture and
+/// usage reporting never inspect or name them, but that Vigil may still suspend on Android when a
+/// signed policy blocks or limits them.
+pub const BASELINE_TRADING_APPS: &[&str] = &["com.robinhood.", "com.coinbase."];
+
+/// Whether a lowercase app ID is a core banking or payment app that Vigil never suspends on
+/// Android.
+///
+/// Covers [`BASELINE_BANKING_APPS`] except brokerage and crypto trading apps in
+/// [`BASELINE_TRADING_APPS`].
+#[must_use]
+pub fn is_protected_banking_app(app_norm: &str) -> bool {
+    matches_any_pattern(app_norm, BASELINE_BANKING_APPS)
+        && !matches_any_pattern(app_norm, BASELINE_TRADING_APPS)
+}
+
 /// Hardcoded non-overridable baseline healthcare & medical identifiers.
 pub const BASELINE_HEALTHCARE_APPS: &[&str] = &[
     "epic.mychart",
@@ -115,4 +131,44 @@ pub fn app_matches_pattern(app_norm: &str, pattern: &str) -> bool {
         return true;
     }
     !pattern.contains('.') && app_norm.contains(pattern)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trading_apps_remain_in_screen_capture_baseline_but_are_not_protected_from_suspension() {
+        for pattern in BASELINE_TRADING_APPS {
+            assert!(
+                BASELINE_BANKING_APPS.contains(pattern),
+                "{pattern} must remain in BASELINE_BANKING_APPS for screen-capture privacy"
+            );
+        }
+        for trading in [
+            "com.coinbase.android",
+            "com.coinbase.pro",
+            "com.coinbase.wallet",
+            "com.robinhood.android",
+        ] {
+            assert!(
+                matches_any_pattern(trading, BASELINE_BANKING_APPS),
+                "{trading} must stay excluded from screen capture"
+            );
+            assert!(
+                !is_protected_banking_app(trading),
+                "{trading} must be allowed to be suspended by policy"
+            );
+        }
+        for banking in [
+            "com.chase.sig.android",
+            "com.infonow.bofa",
+            "com.wf.wellsfargomobile",
+            "com.paypal.android.p2pmobile",
+            "com.google.android.apps.walletnfcrel",
+        ] {
+            assert!(matches_any_pattern(banking, BASELINE_BANKING_APPS));
+            assert!(is_protected_banking_app(banking), "{banking}");
+        }
+    }
 }

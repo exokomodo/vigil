@@ -426,6 +426,30 @@ class VigilAppBlocksTest {
     }
 
     @Test
+    fun `preinstalled consumer and trading apps are suspended while critical os apps stay open`() {
+        val chrome = "com.android.chrome"
+        val youtube = "com.google.android.youtube"
+        val playStore = "com.android.vending"
+        val coinbase = "com.coinbase.android"
+        val robinhood = "com.robinhood.android"
+        val systemUi = "com.android.systemui"
+        val oemPersistent = "com.example.oem.telephony"
+        phone.install(chrome, youtube, playStore, coinbase, robinhood, systemUi, oemPersistent)
+        phone.system += listOf(chrome, youtube, playStore, systemUi, oemPersistent)
+        phone.persistent += listOf(systemUi, oemPersistent)
+        val deny = listOf(chrome, youtube, playStore, coinbase, robinhood, systemUi, oemPersistent)
+            .joinToString(",") { "\"$it\"" }
+        server.initialPolicy = ally.policy(1, apps = "{\"deny\":[$deny]}")
+        server.policy = server.initialPolicy
+        assertEquals(listOf("APP_NOT_BLOCKED [named] [named]"), run())
+        for (blocked in listOf(chrome, youtube, playStore, coinbase, robinhood)) {
+            assertFalse(blocked, phone.isOpen(blocked))
+        }
+        assertTrue(systemUi, phone.isOpen(systemUi))
+        assertTrue(oemPersistent, phone.isOpen(oemPersistent))
+    }
+
+    @Test
     fun `without an answer about a role nothing is suspended`() {
         val all = phone.roles.toMap()
         val reports = all.keys.flatMap { role ->

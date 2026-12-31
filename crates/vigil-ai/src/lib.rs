@@ -318,6 +318,24 @@ mod tests {
             ),
             (
                 AppSurfaceContext {
+                    app_id: "com.coinbase.android".to_owned(),
+                    app_category: Some("browsers".to_owned()),
+                    is_secure_surface: false,
+                    domain_if_known: None,
+                },
+                ExclusionReason::BankingOrFinance,
+            ),
+            (
+                AppSurfaceContext {
+                    app_id: "com.robinhood.android".to_owned(),
+                    app_category: Some("browsers".to_owned()),
+                    is_secure_surface: false,
+                    domain_if_known: None,
+                },
+                ExclusionReason::BankingOrFinance,
+            ),
+            (
+                AppSurfaceContext {
                     app_id: "com.example.mycreditunion".to_owned(),
                     app_category: Some("banking".to_owned()),
                     is_secure_surface: false,

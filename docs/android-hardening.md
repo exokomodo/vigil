@@ -177,8 +177,11 @@ blocked [only in those hours](./architecture/platforms.md#blocked-hours-on-andro
 - The app stays on the phone, in grey, and cannot be opened. Money and open bets in the account
   stay as they are, but cannot be reached while the app is blocked. Take the money out first, or agree on how to reach it.
 - If the app is installed later, Vigil blocks it at once.
-- Vigil never blocks an app that the phone needs, one that came with it, or one for banking, health or passwords, also if
-  you name it. The console then says "Not blocked". [Platforms](./architecture/platforms.md#blocked-apps-on-android) lists them.
+- Vigil never blocks an app that the phone needs (essential Android components, calls, messages, home screen, settings,
+  keyboards and accessibility services), or one for core banking, health or passwords, also if you name it. Preinstalled
+  browsers, video, store and social apps, as well as trading and crypto apps, can be blocked when named in the policy.
+  The console then says "Not blocked" for protected apps. [Platforms](./architecture/platforms.md#blocked-apps-on-android)
+  lists them.
 - An hour's grant for the app opens it, and Vigil blocks it again afterwards. While the phone sleeps, that can be about 9 minutes late.
 - "None now" in the console means that no app on the list and none that you named is installed, that a grant opens it, or that it is
   outside its blocked hours, or that no limit on its use is reached. It does not mean that there is no

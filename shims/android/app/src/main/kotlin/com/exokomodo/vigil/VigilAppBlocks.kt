@@ -23,6 +23,9 @@ internal interface VigilPhoneApps {
     /** Whether the app came with the phone, or `null` if Android does not show us the app. */
     fun isSystem(name: String): Boolean?
 
+    /** Whether Android runs the app as a persistent system process, or `null` if Android does not show us the app. */
+    fun isPersistent(name: String): Boolean?
+
     /** Every suspended app that Android shows us. */
     fun suspended(): List<String>
 
@@ -199,7 +202,10 @@ internal class VigilAppBlocks(
     private fun look(name: String): JSONObject {
         val state = attempt("an app") { phone.state(name) }
         val app = JSONObject().put("name", name).put("state", state?.name?.lowercase() ?: "unknown")
-        if (state != VigilAppState.ABSENT) app.putOpt("system", attempt("the kind of an app") { phone.isSystem(name) })
+        if (state != VigilAppState.ABSENT) {
+            app.putOpt("system", attempt("the kind of an app") { phone.isSystem(name) })
+            app.putOpt("persistent", attempt("whether an app is persistent") { phone.isPersistent(name) })
+        }
         return app
     }
 

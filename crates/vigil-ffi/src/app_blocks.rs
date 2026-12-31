@@ -367,4 +367,29 @@ mod tests {
             assert_eq!(check(&change)["ok"], false, "{change}");
         }
     }
+
+    #[test]
+    fn preinstalled_and_trading_apps_suspend_while_critical_os_apps_stay_open() {
+        let mut pol = policy();
+        pol.apps.deny = vec![
+            "com.android.chrome".to_owned(),
+            "com.coinbase.android".to_owned(),
+            "com.android.systemui".to_owned(),
+            GAME.to_owned(),
+        ];
+        let answer = check(&json!({
+            "policy": pol,
+            "apps": [
+                { "name": "com.android.chrome", "state": "open", "system": true, "persistent": false },
+                { "name": "com.coinbase.android", "state": "open", "system": false, "persistent": false },
+                { "name": "com.android.systemui", "state": "open", "system": true, "persistent": true },
+                { "name": GAME, "state": "open", "system": true, "persistent": true },
+            ],
+        }))["data"]
+            .take();
+        assert_eq!(
+            answer["suspend"],
+            json!(["com.android.chrome", "com.coinbase.android"])
+        );
+    }
 }
