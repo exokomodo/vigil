@@ -288,10 +288,28 @@ impl UsageAnswer {
     pub fn current(self, now: u64) -> Result<UsageToday, &'static str> {
         match self {
             Self::Today(today) if today.as_of_unix_ts.abs_diff(now) <= MAX_AGE_SECS => Ok(today),
-            Self::Today(_) => Err("the daemon has not measured anything for a while"),
-            Self::NotKnown => Err("the daemon has no numbers for today yet"),
-            Self::Refused => Err("the daemon shows them to another account only"),
+            Self::Today(_) => {
+                Err("Vigil has not measured anything for a while. If this stays, tell your ally.")
+            }
+            Self::NotKnown => {
+                Err("Vigil has no numbers for today yet. If this stays, tell your ally.")
+            }
+            Self::Refused => {
+                Err("Only the account that an administrator chose can see these numbers.")
+            }
         }
+    }
+}
+
+/// Why there is no [`UsageAnswer`], for the user of a picture. The socket is there only while the daemon runs, and only
+/// if somebody named the account for it.
+#[must_use]
+pub const fn no_answer_in_words(kind: std::io::ErrorKind) -> &'static str {
+    match kind {
+        std::io::ErrorKind::NotFound => {
+            "Vigil does not run, or no account was chosen to see these numbers. If this stays, tell your ally."
+        }
+        _ => "Vigil did not answer. If this stays, tell your ally.",
     }
 }
 

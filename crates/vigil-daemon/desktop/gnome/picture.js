@@ -19,7 +19,8 @@ export function reading(answer) {
     const text = words(answer?.svg);
     if (answer?.ok === true && text !== null)
         return {svg: answer.svg, text};
-    const reason = text ?? (answer === null ? 'vigil-daemon did not answer' : 'vigil-daemon gave no numbers');
+    const failure = answer === null ? 'Vigil did not answer' : 'Vigil gave no numbers';
+    const reason = text ?? `${failure}. If this stays, tell your ally.`;
     return {svg: null, text: `Screen time today: unknown\n${reason}`};
 }
 

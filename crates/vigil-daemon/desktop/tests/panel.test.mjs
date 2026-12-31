@@ -1,5 +1,5 @@
-// Runs the command for the panel of Xfce with stand-ins for `vigil-daemon`, `timeout` and `xdg-open`. It does not show
-// what the panel makes of the output.
+// Runs the command for the panel of Xfce, and the one for Waybar that the guide has, with stand-ins for `vigil-daemon`, `timeout` and `xdg-open`. It does not show
+// what the panels make of the output.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -50,21 +50,72 @@ test("the panel gets the ring at the size of a panel, its numbers and what a cli
 
 test("without numbers the ring is the question mark, and the text says unknown and why", (t) => {
   const answers = [
-    [124, "", "vigil-daemon did not answer"],
-    [127, "", "vigil-daemon did not answer"],
-    [137, picture("5 min"), "vigil-daemon did not answer"],
+    [124, "", "Vigil did not answer. If this stays, tell your ally."],
+    [127, "", "Vigil did not answer. If this stays, tell your ally."],
+    [137, picture("5 min"), "Vigil did not answer. If this stays, tell your ally."],
     [1, picture("another account only"), "another account only"],
-    [1, "", "vigil-daemon gave no numbers"],
-    [0, "", "vigil-daemon gave no numbers"],
-    [0, "5 min\n", "vigil-daemon gave no numbers"],
-    [0, picture(" "), "vigil-daemon gave no numbers"],
-    [0, picture("5 min").slice(0, -10), "vigil-daemon gave no numbers"],
+    [1, "", "Vigil gave no numbers. If this stays, tell your ally."],
+    [0, "", "Vigil gave no numbers. If this stays, tell your ally."],
+    [0, "5 min\n", "Vigil gave no numbers. If this stays, tell your ally."],
+    [0, picture(" "), "Vigil gave no numbers. If this stays, tell your ally."],
+    [0, picture("5 min").slice(0, -10), "Vigil gave no numbers. If this stays, tell your ally."],
   ];
   for (const [status, printed, reason] of answers) {
     const { image, tool, stdout } = run(t, { status, printed });
     assert.equal(tool, `Screen time today: unknown\n${reason}`, stdout);
     assert.match(readFileSync(image, "utf8"), /width="20".*[^]*>\?<\/text>/);
   }
+});
+
+const GUIDE = new URL("../../../../docs/linux-hardening.md", import.meta.url);
+
+/** Runs the script for Waybar, with the picture from before still there. */
+function runWaybar(t, { status = 0, printed = "", chart = false, isLight = false } = {}) {
+  const [, script] = /save this as `~\/\.config\/waybar\/vigil\.sh`[^]*?```sh\n([^]*?)```/.exec(readFileSync(GUIDE, "utf8"));
+  const directory = mkdtempSync(join(tmpdir(), "vigil-waybar-"));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const file = (name, text) => writeFileSync(join(directory, name), text, { mode: 0o755 });
+  file("vigil.sh", isLight ? script.replace("\nlight=\n", "\nlight=--light\n") : script);
+  file("printed", printed);
+  file("timeout", `#!/bin/sh\necho "$*" >'${directory}/asked'\ncat '${directory}/printed'\nexit ${status}\n`);
+  file("xdg-open", `#!/bin/sh\necho "$1" >'${directory}/opened'\n`);
+  file(`vigil-${chart ? "chart" : "ring"}.svg`, picture("the old one"));
+  const env = { PATH: `${directory}:${process.env.PATH}`, XDG_RUNTIME_DIR: directory };
+  const { stdout } = spawnSync(join(directory, "vigil.sh"), chart ? ["chart"] : [], { env, encoding: "utf8" });
+  const read = (name) => readFileSync(join(directory, name), "utf8");
+  return { stdout, directory, read };
+}
+
+test("Waybar gets the ring and its numbers in one line of markup", (t) => {
+  const words = "Measured today: 5 min\nLimit &lt;a&gt; \\n &amp;: at most 5 min left";
+  const { stdout, directory, read } = runWaybar(t, { printed: picture(words) });
+  assert.equal(stdout, `${directory}/vigil-ring.svg\n${words.replaceAll("\n", "&#10;")}&#10;`);
+  assert.equal(read("vigil-ring.svg"), picture(words));
+  assert.equal(read("asked").trim(), "--kill-after=2 10 vigil-daemon usage-today --svg ring");
+  const light = runWaybar(t, { printed: picture(words), isLight: true });
+  assert.match(light.read("asked"), /--svg ring --light$/m);
+});
+
+test("in Waybar a command that is ended or fails takes the old ring away and says unknown", (t) => {
+  const isAnswered = (reason) => `Vigil ${reason}. If this stays, tell your ally.`;
+  const answers = [
+    [124, "", isAnswered("did not answer")],
+    [127, "", isAnswered("did not answer")],
+    [137, picture("5 min"), isAnswered("did not answer")],
+    [1, picture("another account only"), "another account only"],
+    [1, "", isAnswered("gave no numbers")],
+    [0, "", isAnswered("gave no numbers")],
+    [0, picture("5 min").slice(0, -10), isAnswered("gave no numbers")],
+  ];
+  for (const [status, printed, reason] of answers) {
+    for (const isLight of [false, true]) {
+      const { stdout, directory, read } = runWaybar(t, { status, printed, isLight });
+      assert.equal(stdout, `${directory}/vigil-ring.svg\nScreen time today: unknown&#10;${reason}&#10;`);
+      assert.match(read("vigil-ring.svg"), isLight ? /fill="#191919">\?</ : /fill="#efefef">\?</);
+    }
+  }
+  const chart = runWaybar(t, { status: 124, chart: true });
+  assert.match(chart.read(chart.read("opened").trim().split("/").at(-1)), />\?<\/text>/);
 });
 
 test("without a directory for the picture the ring is unknown too", (t) => {

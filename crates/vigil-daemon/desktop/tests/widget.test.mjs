@@ -44,13 +44,13 @@ test("the ring starts unknown, shows the numbers, and is renewed once a minute",
 
 test("a command that is missing, fails or prints no picture takes the old picture away", () => {
   const answers = [
-    [127, "", "did not answer"],
-    [124, "", "did not answer"],
-    [137, picture("5 min"), "did not answer"],
-    [1, picture("the daemon shows them to another account only"), "to another account only"],
-    [1, "", "gave no numbers"],
-    [0, "", "gave no numbers"],
-    [0, "0", "gave no numbers"],
+    [127, "", "Vigil did not answer. If this stays, tell your ally."],
+    [124, "", "Vigil did not answer. If this stays, tell your ally."],
+    [137, picture("5 min"), "Vigil did not answer. If this stays, tell your ally."],
+    [1, picture("Only the account that an administrator chose can see them"), "Only the account that an administrator chose"],
+    [1, "", "Vigil gave no numbers. If this stays, tell your ally."],
+    [0, "", "Vigil gave no numbers. If this stays, tell your ally."],
+    [0, "0", "Vigil gave no numbers. If this stays, tell your ally."],
     [undefined, picture("5 min"), "5 min"],
   ];
   for (const [exitCode, output, reason] of answers) {
@@ -70,9 +70,9 @@ test("a command that never ends is forgotten, and no second one runs beside it",
   assert.deepEqual([seen.started.length, seen.stopped.length, seen.ring.text], [2, 0, "5 min"]);
   seen.watch.look(T0 + 80, false);
   assert.deepEqual(seen.stopped, [RING]);
-  isUnknown(seen.ring, "did not answer");
+  isUnknown(seen.ring, "Vigil did not answer. If this stays, tell your ally.");
   seen.watch.ended(RING, 0, picture("9 min"));
-  isUnknown(seen.ring, "did not answer");
+  isUnknown(seen.ring, "Vigil did not answer. If this stays, tell your ally.");
   seen.watch.look(T0 + 120, false);
   assert.equal(seen.started.length, 3);
 });

@@ -258,6 +258,11 @@ jobs:
       - name: Check spelling
         run: make check/spelling
 
+      # The guide has the script for Waybar, which they run.
+      - name: Run tests of the desktop helpers
+        if: ${{ !cancelled() }}
+        run: make test/unit/desktop
+
       - name: Lint Markdown
         if: ${{ !cancelled() }}
         run: make check/markdown

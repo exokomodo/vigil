@@ -65,7 +65,9 @@ use vigil_daemon::usage_chart::PictureLook;
 use vigil_daemon::usage_chart::{render_chart, render_ring, render_ring_without_numbers};
 use vigil_daemon::usage_today::{DEFAULT_USAGE_SOCKET, UsageToday};
 #[cfg(unix)]
-use vigil_daemon::usage_today::{ask_usage, known_account, offer_usage, render_usage_lines};
+use vigil_daemon::usage_today::{
+    ask_usage, known_account, no_answer_in_words, offer_usage, render_usage_lines,
+};
 use vigil_daemon::{
     DaemonAgent, DaemonError, EnrollOptions, FirewallBackend, HeartbeatTickReport,
     MACOS_LAUNCHDAEMON_LABEL, MacosStatusReport, MacosWatchdogBackend, NftablesConfig, StateStore,
@@ -1789,17 +1791,23 @@ async fn print_usage_today(
     socket: &Path,
 ) -> Result<(), String> {
     let now = unix_now();
-    let answer = ask_usage(socket)
-        .await
-        .map_err(|e| format!("no answer from the daemon at {}: {e}", socket.display()));
-    let today = match answer.and_then(|answer| answer.current(now).map_err(str::to_owned)) {
+    let today = match ask_usage(socket).await {
+        Ok(answer) => answer
+            .current(now)
+            .map_err(|reason| (reason, reason.to_owned())),
+        Err(e) => Err((
+            no_answer_in_words(e.kind()),
+            format!("no answer from the daemon at {}: {e}", socket.display()),
+        )),
+    };
+    let today = match today {
         Ok(today) => today,
-        Err(reason) => {
+        Err((reason, error)) => {
             // Whoever shows the picture may not look at the exit code.
             if picture.is_some() {
-                print!("{}", render_ring_without_numbers(&reason, look));
+                print!("{}", render_ring_without_numbers(reason, look));
             }
-            return Err(reason);
+            return Err(error);
         }
     };
     let offset = local_utc_offset();

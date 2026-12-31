@@ -53,10 +53,10 @@ fit() { sed '1s/ width="32" height="32"/ width="20" height="20"/' "$1" >"${pictu
 
 if [ "${status}" -ne 0 ] || [ -z "${words}" ] || ! fit "${answer}"; then
   case ${status} in
-    124 | 125 | 126 | 127 | 137) words='vigil-daemon did not answer' ;;
+    124 | 125 | 126 | 127 | 137) words='Vigil did not answer. If this stays, tell your ally.' ;;
   esac
   words="Screen time today: unknown
-${words:-vigil-daemon gave no numbers}"
+${words:-Vigil gave no numbers. If this stays, tell your ally.}"
   # Cut off at the edges it still says the same.
   fit "${unknown}" 2>/dev/null || picture="${unknown}"
 fi
