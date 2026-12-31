@@ -34,6 +34,7 @@ const KEY_CHECKS_JS: &str = include_str!("../../../web/dist/key-checks.js");
 const LAST_BACKUP_JS: &str = include_str!("../../../web/dist/last-backup.js");
 const PASSCODE_JS: &str = include_str!("../../../web/dist/passcode.js");
 const STATUS_JS: &str = include_str!("../../../web/dist/status.js");
+const PARTS_JS: &str = include_str!("../../../web/dist/parts.js");
 const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
 const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.js");
 const DELETE_ACCOUNT_JS: &str = include_str!("../../../web/dist/delete-account.js");
@@ -287,6 +288,11 @@ pub async fn status_js() -> Response {
 /// Serve the module that copies what a page shows.
 pub async fn copy_text_js() -> Response {
     script(COPY_TEXT_JS)
+}
+
+/// Serve the module that repeats the warnings of a closed part.
+pub async fn parts_js() -> Response {
+    script(PARTS_JS)
 }
 
 /// Serve the module that maps keys to tabs.
