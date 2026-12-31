@@ -96,7 +96,8 @@ connect_extension() {
   chmod -R a+rX "${work}/settings"
 }
 connect_extension "$2"
-grep -rqF "$(cat moderator.pub)" "${work}/settings" || fail "the browser does not read the files from there"
+# A key can begin with a dash.
+grep -rqF -- "$(cat moderator.pub)" "${work}/settings" || fail "the browser does not read the files from there"
 ok "the files are where this browser reads them"
 
 stop_daemon() {
@@ -149,7 +150,7 @@ use_browser another-account 65533
 
 step "Use it with the key of somebody else"
 vigilctl keygen --out other.key --pub-out other.pub >/dev/null
-grep -rlF "$(cat moderator.pub)" "${work}/settings" | while read -r file; do
+grep -rlF -- "$(cat moderator.pub)" "${work}/settings" | while read -r file; do
   sed -i "s/$(cat moderator.pub)/$(cat other.pub)/" "${file}"
 done
 chmod -R a+rX "${work}/settings"
