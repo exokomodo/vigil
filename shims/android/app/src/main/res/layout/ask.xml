@@ -71,6 +71,10 @@
                     android:labelFor="@+id/address"
                     android:text="@string/ask_address" />
 
+                <TextView
+                    android:id="@+id/address_error"
+                    style="@style/AskError" />
+
                 <EditText
                     android:id="@id/address"
                     android:layout_width="match_parent"
@@ -131,6 +135,10 @@
                 android:labelFor="@+id/reason"
                 android:text="@string/ask_reason" />
 
+            <TextView
+                android:id="@+id/reason_error"
+                style="@style/AskError" />
+
             <EditText
                 android:id="@id/reason"
                 android:layout_width="match_parent"
@@ -155,11 +163,7 @@
 
         <TextView
             android:id="@+id/said"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:accessibilityLiveRegion="polite"
-            android:textStyle="bold" />
+            style="@style/AskError" />
 
         <LinearLayout
             android:id="@+id/waiting"

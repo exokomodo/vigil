@@ -76,7 +76,6 @@ class VigilAskActivity : Activity() {
             clearErrors()
             showParts()
         }
-        findViewById<CheckBox>(R.id.whole_site).setOnCheckedChangeListener { _, _ -> address().error = null }
         findViewById<Button>(R.id.send).setOnClickListener { ask() }
         findViewById<Button>(R.id.again).setOnClickListener { send(byItself = false) }
         findViewById<Button>(R.id.drop).setOnClickListener { askToDrop() }
@@ -242,28 +241,33 @@ class VigilAskActivity : Activity() {
         showRequests()
     }
 
-    /** At the field that has to change, or below the button if there is none. Either way it is scrolled to. */
+    /**
+     * Above the field that has to change, or below the button if there is none. Either way it is scrolled to.
+     *
+     * Not with `setError`: its bubble covers what is below the field, and with large text it does not show at all.
+     */
     private fun sayError(text: Int) {
-        val field = when (text) {
-            R.string.ask_error_no_reason, R.string.ask_error_reason_too_long, R.string.ask_error_key_in_reason -> reason()
-            R.string.ask_error_not_a_website, R.string.ask_error_shared_domain -> address()
-            else -> null
+        val (place, field) = when (text) {
+            R.string.ask_error_no_reason, R.string.ask_error_reason_too_long, R.string.ask_error_key_in_reason ->
+                R.id.reason_error to reason()
+            R.string.ask_error_not_a_website, R.string.ask_error_shared_domain -> R.id.address_error to address()
+            else -> R.id.said to null
         }
-        if (field != null) {
-            field.error = getString(text)
-            field.requestFocus()
-            return
-        }
-        val said = findViewById<TextView>(R.id.said)
-        setNewText(said, getString(text))
+        show(place, true)
+        setNewText(place, getString(text))
+        field?.requestFocus()
+        val said = findViewById<TextView>(place)
         // Once it has its new height.
-        said.post { said.requestRectangleOnScreen(Rect(0, 0, said.width, said.height), true) }
+        said.post {
+            said.requestRectangleOnScreen(Rect(0, 0, said.width, said.height + (field?.height ?: 0)), true)
+        }
     }
 
     private fun clearErrors() {
-        address().error = null
-        reason().error = null
-        setNewText(R.id.said, "")
+        for (place in listOf(R.id.address_error, R.id.reason_error, R.id.said)) {
+            setNewText(place, "")
+            show(place, false)
+        }
     }
 
     private fun showRequests() {
