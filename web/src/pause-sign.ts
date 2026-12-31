@@ -83,7 +83,7 @@ function open(): void {
   show();
   if (!asked) {
     say(
-      "This page does not know which pause to sign. In the console, choose the device and the length under Pause a Device, and open this page from there.",
+      "This page does not know which pause to sign. In the console, choose the device and the length under Pause a Device, and open this page from there. If somebody asked for the pause, open their request again.",
       true
     );
   }

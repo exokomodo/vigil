@@ -3,7 +3,7 @@
 
 import { type GrantedAccess, oneUseText, pickup, scopeCode } from "./grant-pickup.js";
 import { type RequestedAccess, readScope, wholeSiteName } from "./grant-text.js";
-import { localTime, scopeText } from "./readable.js";
+import { inSentence, localTime, scopeText } from "./readable.js";
 
 export interface OpenedRequest {
   request: RequestedAccess & {
@@ -52,6 +52,33 @@ export function askedFor(requested: string): AskedFor {
     return { name, reach: "Only this app.", label: "One app", tone: "badge-info" };
   }
   return { name, reach: "This is about the whole device, not one site.", label: "Whole device", tone: "badge-bad" };
+}
+
+/** What was asked for, inside a sentence. It keeps how far the request reaches. */
+export function askedName(requested: string): string {
+  const scope = readScope(requested);
+  const { name } = askedFor(requested);
+  if (scope === null || scope.type === "allow_app") return scope === null ? name : `the app ${name}`;
+  if (wholeSiteName(scope) !== null) return `${name} and everything under it`;
+  return scope.type === "allow_domain" ? name : inSentence(name);
+}
+
+/** A length of time in whole words, of which the first two count. */
+export function durationWords(totalSecs: number): string {
+  const seconds = Math.floor(totalSecs);
+  const units: [string, number][] = [
+    ["day", Math.floor(seconds / 86400)],
+    ["hour", Math.floor(seconds / 3600) % 24],
+    ["minute", Math.floor(seconds / 60) % 60],
+    ["second", seconds % 60],
+  ];
+  const first = units.findIndex(([, count]) => count > 0);
+  if (first < 0) return "0 seconds";
+  return units
+    .slice(first, first + 2)
+    .filter(([, count]) => count > 0)
+    .map(([unit, count]) => `${count} ${unit}${count === 1 ? "" : "s"}`)
+    .join(" ");
 }
 
 function grantedText(granted: GrantedAccess): string {

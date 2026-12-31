@@ -2,8 +2,8 @@
 // a page that cannot send their key, or with vigilctl. Nothing here takes a private key, and nothing is sent before they
 // confirm it.
 import { readKeys } from "./add-device.js";
-import { commandBox, KEY_STAYS } from "./approve-panel.js";
-import { sendCosigned, signPanel, takeFile } from "./cosign-panel.js";
+import { commandBox, KEY_STAYS, takeFile } from "./approve-panel.js";
+import { sendCosigned, signPanel } from "./cosign-panel.js";
 import { textEl } from "./elements.js";
 import { askChangeProblem, CHANGE, changeLines, changeQuestion, changeState, checkCosignedChange, checkNewChange, COSIGN_CHANGE_COMMAND, handInNote, keyIds, newSetProblem, personWith, SAVED_CHANGE_NAME, signHoldersCommand, } from "./holders-text.js";
 import { keepWork } from "./kept-work.js";

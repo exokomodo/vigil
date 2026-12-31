@@ -4,8 +4,8 @@
 
 import { readKeys } from "./add-device.js";
 import type { AnswerConsole } from "./answer-request.js";
-import { commandBox, KEY_STAYS } from "./approve-panel.js";
-import { type SentNotices, sendCosigned, signPanel, takeFile } from "./cosign-panel.js";
+import { commandBox, KEY_STAYS, takeFile } from "./approve-panel.js";
+import { type SentNotices, sendCosigned, signPanel } from "./cosign-panel.js";
 import { textEl } from "./elements.js";
 import {
   askChangeProblem,

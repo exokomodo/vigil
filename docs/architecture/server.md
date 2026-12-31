@@ -430,23 +430,23 @@ enter the key. The page has the same content security policy as the one for the 
 
 ### Page for signing a pause
 
-`/pause-sign` signs a [pause](#giving-a-pause) that a moderator chose in the console. It shows what the pause does and exactly
-what is signed, takes the reason and the key, and gives back a file. The moderator chooses that file in the console, which
-checks it and asks for a confirmation as for a pasted grant.
+`/pause-sign` signs a [pause](#giving-a-pause) that a moderator chose in the console, or one that [somebody asked for](#answering-an-access-request). It shows what the pause does and exactly
+what is signed, takes the reason and the key, and gives back a file. The moderator chooses that file in the console or at the
+request, which check it like a pasted grant.
 
 - **The key stays in the browser.** The page has the content security policy of the [key setup page](#key-setup-page), sends and
   stores nothing, and needs HTTPS. A reason that looks like it has a key in it is removed and never signed, because
   the reason is saved in the file.
 - **Whoever runs the server controls the page** and could change it to keep keys or to sign something else. That matters more
-  here, because a pause is signed more often than rules. The console therefore offers the `vigilctl` command as well.
-- **The address has IDs only.** The console opens the page with the ID of the device, the length, the ID of the moderator and
+  here, because a pause is signed more often than rules. The console and the page for a request therefore offer the `vigilctl` command as well.
+- **The address has IDs only.** The page is opened with the ID of the device, the length, the ID of the moderator and
   the ID of their key after `#`, which a browser does not send. It does remember the address, so the name of the
   device, the name of the person and the reason are not in it. The moderator writes the reason on the page, and the console
   names the device and the person before it sends the pause.
 - **It signs a pause and nothing else**, for one device and for 15 minutes, 30 minutes or an hour. An address with
   anything else in it opens no form. The time runs from the signing.
-- **It takes only the key of the moderator who is signed in to the console.** The console gives the ID of that key to the page.
-- **It opens in a new tab that has no link to the console's tab** (`rel="noopener"`), so that no script of the console can
+- **It takes only the key of the moderator who is signed in.** The console or the page for a request gives the ID of that key to the page.
+- **It opens in a new tab that has no link to the tab that opened it** (`rel="noopener"`), so that no script there can
   reach into the page.
 
 `web/src/sign-pause.ts` makes and signs the pause, and is tested against `sign_grant` in `vigil-core` with
@@ -770,6 +770,10 @@ characters out of the reason that a shell or a terminal could act on, and shows 
 it sends a pasted grant it checks that it fits the device and scope of the request and has not expired. It refuses
 text that looks like a private key without sending or repeating it. It does not approve a request to unenroll.
 
+For a pause of 15 minutes, 30 minutes or an hour it first offers [the page that signs a pause](#page-for-signing-a-pause) and a
+field for the file that it saves. The command is folded below, for whoever has their key elsewhere or does not trust the
+page. A file is handled like a pasted grant (`web/src/approve-panel.ts`).
+
 Every action loads the dashboard again. A grant that was pasted and not sent yet stays while its request waits, and so do a
 pasted signature for a release or a change of who can release, the reason for declining a suggestion and a new name for a device
 (`web/src/kept-work.ts`). They are only in the memory of the page and go when the session ends. Text that looks like a private key is not kept.
@@ -798,7 +802,9 @@ set `--public-address`.
   name. After an answer it shows what the grant allowed and until when, which can be less than was asked,
   and [whether the device has it](#whether-the-device-has-the-grant).
 - **Answering is the same as in the console**, with the same route. Deny needs a confirmation. Approve needs a grant that
-  was signed with `vigilctl` on a computer and pasted into the page. No key is used or stored on the phone (#270).
+  was signed with `vigilctl` on a computer and pasted into the page, or for a pause a file from
+  [the page that signs one](#page-for-signing-a-pause). The page for the request takes and stores no key, and asks
+  `GET /api/v1/mod/key-checks` only for the ID of the moderator's own. A phone cannot approve a site yet (#270).
 - A `viewer` can read the request and gets no buttons.
 
 #### Whether the device has the grant
