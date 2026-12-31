@@ -596,19 +596,19 @@
         <div class="table-box">
           <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
           <div class="table-scroll" role="region" aria-label="Enrolled devices">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">Device</th>
-                  <th scope="col">Platform</th>
-                  <th scope="col">Protection Tier</th>
-                  <th scope="col">Dead-Man State</th>
-                  <th scope="col">Release</th>
-                  <th scope="col">Policy</th>
-                  <th scope="col">Last Heartbeat</th>
+            <table class="data-table device-table" role="table">
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th role="columnheader" scope="col">Device</th>
+                  <th role="columnheader" scope="col">Dead-Man State</th>
+                  <th role="columnheader" scope="col">Last Heartbeat</th>
+                  <th role="columnheader" scope="col">Platform</th>
+                  <th role="columnheader" scope="col">Protection Tier</th>
+                  <th role="columnheader" scope="col">Release</th>
+                  <th role="columnheader" scope="col">Policy</th>
                 </tr>
               </thead>
-              <tbody id="devices-tbody">
+              <tbody id="devices-tbody" role="rowgroup">
                 <tr><td colspan="7" class="muted">Sign in to view devices.</td></tr>
               </tbody>
             </table>
