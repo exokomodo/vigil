@@ -89,7 +89,7 @@ function runWaybar(t, { status = 0, printed = "", chart = false, isLight = false
 test("Waybar gets the ring and its numbers in one line of markup", (t) => {
   const words = "Measured today: 5 min\nLimit &lt;a&gt; \\n &amp;: at most 5 min left";
   const { stdout, directory, read } = runWaybar(t, { printed: picture(words) });
-  assert.equal(stdout, `${directory}/vigil-ring.svg\n${words.replace("\n", "&#10;")}&#10;`);
+  assert.equal(stdout, `${directory}/vigil-ring.svg\n${words.replaceAll("\n", "&#10;")}&#10;`);
   assert.equal(read("vigil-ring.svg"), picture(words));
   assert.equal(read("asked").trim(), "--kill-after=2 10 vigil-daemon usage-today --svg ring");
   const light = runWaybar(t, { printed: picture(words), isLight: true });
