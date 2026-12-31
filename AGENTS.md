@@ -22,7 +22,7 @@ crates/vigil-relay/    carries allowed TCP connections and UDP from a VPN tunnel
 crates/vigil-ai/       on-device classifier library; no client uses it yet
 web/                   the web console: TypeScript source, and the dist/ files the server embeds
 browser-ext/           Manifest V3 extension that filters URL paths and search terms
-shims/apple/           Swift package: network extension shims and the macOS menu bar app
+shims/apple/           Swift package: network extension shims and the macOS menu bar app; ios/ has the iPhone app
 shims/android/         Kotlin app module: enrollment, heartbeats, and Device Owner, VPN and accessibility shims
 site/                  the static homepage, deployed as it stands
 data/                  SafeSearch map, search-term lists and starter profiles (CC0), compiled into vigil-core
@@ -113,13 +113,14 @@ these matter day to day.
 | `make serve/site` | The homepage on loopback (`SITE_PORT=8000`) |
 | `make test/unit/shims/apple` | The Swift shim tests. Needs a Mac with Xcode |
 | `make check/browser-ext/package` | Whether Firefox and Chrome accept the extension as shipped |
-| `make build/shims/apple/ios` | The Apple shim library, built for iOS. Needs a Mac with Xcode |
+| `make build/shims/apple/ios` | The iPhone app with its extensions, for the simulator and for phones, without signing it. Needs a Mac with an Apple chip, Xcode 16 and the Rust targets for iOS |
+| `make test/e2e/ios` | The iPhone app in a simulator: its first screen. Needs the same. Not part of `make test` |
 | `make build/shims/android` | The Android debug app, with `vigil-ffi` for three ABIs. Needs JDK 17, an Android SDK with its NDK, and the Rust targets for Android |
 | `make test/unit/shims/android` | The Android unit tests, which call the `vigil-ffi` of your computer. Needs JDK 17 and an Android SDK |
 | `make check/vuln` | Known vulnerabilities in crates and npm packages |
 | `make check/licenses` | Crate licences, banned crates and sources, from `deny.toml` |
 
-`make check` leaves out the last six because they need more than it can assume: Chrome, Xcode, an Android SDK, or
+`make check` leaves out the last seven because they need more than it can assume: Chrome, Xcode, an Android SDK, or
 network access and `make setup/cargo-deny`.
 
 GNU make 3.82 or later is needed. The `make` that ships with macOS is too old for this Makefile, so use `gmake`
@@ -149,7 +150,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | Browser With Daemon And Server | `test/e2e/browser-daemon` |
 | TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `test/unit/web` and `check/browser-ext/package` |
 | Spelling & Markdown | `check/spelling` and `check/markdown` |
-| Swift Package Build | `build/shims/apple`, `build/shims/apple/ios` and `test/unit/shims/apple`, on macOS |
+| Swift Package Build | `build/shims/apple`, `build/shims/apple/ios`, `test/e2e/ios` and `test/unit/shims/apple`, on macOS |
 | macOS Service | `test/e2e/macos` |
 | Android Shim Build | Checks the Gradle wrapper jar against Gradle's published checksums, then `build/shims/android` and `test/unit/shims/android` |
 | Android Emulator | `test/e2e/android` |
@@ -165,7 +166,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 - **Only CI covers** the Windows build and tests, CodeQL, the check that generated files are committed, and, unless
   you are on a Mac, anything Swift. `make check` prints a skip message for the Swift package off macOS. That is not
   a pass. It never compiles the Kotlin, for which you need `make build/shims/android` or CI.
-- **Nothing runs** the Apple shims. CI proves that they build, and tests a few Swift helpers. It runs the Android app in an emulator, but not on a phone.
+- **Nothing runs** the Apple network and Screen Time extensions. CI proves that they build, tests a few Swift helpers, and reads the first screen of the iPhone app in a simulator. It runs the Android app in an emulator, but not on a phone.
   [`platforms.md`](docs/architecture/platforms.md#what-ci-covers) lists the gaps for each platform.
 - **Jobs are filtered by path.** `.github/path-filters.yml` lists what each job in `ci.yml` reads. When a job
   starts reading a new path, for example through `include_str!`, add the path there. Otherwise a pull request that

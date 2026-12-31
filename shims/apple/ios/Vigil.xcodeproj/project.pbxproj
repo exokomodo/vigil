@@ -1,0 +1,833 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		5649474C0004000000000000 /* VigilAppleShims in Frameworks */ = {isa = PBXBuildFile; productRef = 5649474C0005000000000000 /* VigilAppleShims */; };
+		5649474C0004000000000001 /* VigilAppleShims in Frameworks */ = {isa = PBXBuildFile; productRef = 5649474C0005000000000001 /* VigilAppleShims */; };
+		5649474C0004000000000002 /* VigilAppleShims in Frameworks */ = {isa = PBXBuildFile; productRef = 5649474C0005000000000002 /* VigilAppleShims */; };
+		5649474C0006000000000001 /* VigilPacketTunnel.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5649474C0001000000000001 /* VigilPacketTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		5649474C0006000000000002 /* VigilContentFilter.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5649474C0001000000000002 /* VigilContentFilter.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		5649474C0006000000000003 /* VigilActivityMonitor.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5649474C0001000000000003 /* VigilActivityMonitor.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		5649474C0006000000000004 /* VigilShield.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5649474C0001000000000004 /* VigilShield.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		5649474C0007000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5649474C0000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5649474C0010000000000001;
+			remoteInfo = VigilPacketTunnel;
+		};
+		5649474C0007000000000002 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5649474C0000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5649474C0010000000000002;
+			remoteInfo = VigilContentFilter;
+		};
+		5649474C0007000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5649474C0000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5649474C0010000000000003;
+			remoteInfo = VigilActivityMonitor;
+		};
+		5649474C0007000000000004 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5649474C0000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5649474C0010000000000004;
+			remoteInfo = VigilShield;
+		};
+		5649474C0007000000000010 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5649474C0000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5649474C0010000000000000;
+			remoteInfo = Vigil;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		5649474C0000000000000006 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				5649474C0006000000000001 /* VigilPacketTunnel.appex in Embed Foundation Extensions */,
+				5649474C0006000000000002 /* VigilContentFilter.appex in Embed Foundation Extensions */,
+				5649474C0006000000000003 /* VigilActivityMonitor.appex in Embed Foundation Extensions */,
+				5649474C0006000000000004 /* VigilShield.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		5649474C0000000000000005 /* Vigil.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Vigil.xcconfig; sourceTree = "<group>"; };
+		5649474C0001000000000000 /* Vigil.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Vigil.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5649474C0001000000000001 /* VigilPacketTunnel.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VigilPacketTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5649474C0001000000000002 /* VigilContentFilter.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VigilContentFilter.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5649474C0001000000000003 /* VigilActivityMonitor.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VigilActivityMonitor.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5649474C0001000000000004 /* VigilShield.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VigilShield.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5649474C0001000000000005 /* VigilUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VigilUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		5649474C0003000000000000 /* Exceptions for "App" folder in "Vigil" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 5649474C0010000000000000 /* Vigil */;
+		};
+		5649474C0003000000000001 /* Exceptions for "PacketTunnel" folder in "VigilPacketTunnel" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 5649474C0010000000000001 /* VigilPacketTunnel */;
+		};
+		5649474C0003000000000002 /* Exceptions for "ContentFilter" folder in "VigilContentFilter" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 5649474C0010000000000002 /* VigilContentFilter */;
+		};
+		5649474C0003000000000003 /* Exceptions for "ActivityMonitor" folder in "VigilActivityMonitor" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 5649474C0010000000000003 /* VigilActivityMonitor */;
+		};
+		5649474C0003000000000004 /* Exceptions for "Shield" folder in "VigilShield" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 5649474C0010000000000004 /* VigilShield */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		5649474C0002000000000000 /* App */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				5649474C0003000000000000 /* Exceptions for "App" folder in "Vigil" target */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		5649474C0002000000000001 /* PacketTunnel */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				5649474C0003000000000001 /* Exceptions for "PacketTunnel" folder in "VigilPacketTunnel" target */,
+			);
+			path = PacketTunnel;
+			sourceTree = "<group>";
+		};
+		5649474C0002000000000002 /* ContentFilter */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				5649474C0003000000000002 /* Exceptions for "ContentFilter" folder in "VigilContentFilter" target */,
+			);
+			path = ContentFilter;
+			sourceTree = "<group>";
+		};
+		5649474C0002000000000003 /* ActivityMonitor */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				5649474C0003000000000003 /* Exceptions for "ActivityMonitor" folder in "VigilActivityMonitor" target */,
+			);
+			path = ActivityMonitor;
+			sourceTree = "<group>";
+		};
+		5649474C0002000000000004 /* Shield */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				5649474C0003000000000004 /* Exceptions for "Shield" folder in "VigilShield" target */,
+			);
+			path = Shield;
+			sourceTree = "<group>";
+		};
+		5649474C0002000000000005 /* UITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = UITests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		5649474C0021000000000000 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5649474C0004000000000000 /* VigilAppleShims in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0021000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5649474C0004000000000001 /* VigilAppleShims in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0021000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5649474C0004000000000002 /* VigilAppleShims in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0021000000000003 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0021000000000004 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0021000000000005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		5649474C0000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				5649474C0000000000000005 /* Vigil.xcconfig */,
+				5649474C0002000000000000 /* App */,
+				5649474C0002000000000001 /* PacketTunnel */,
+				5649474C0002000000000002 /* ContentFilter */,
+				5649474C0002000000000003 /* ActivityMonitor */,
+				5649474C0002000000000004 /* Shield */,
+				5649474C0002000000000005 /* UITests */,
+				5649474C0000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		5649474C0000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				5649474C0001000000000000 /* Vigil.app */,
+				5649474C0001000000000001 /* VigilPacketTunnel.appex */,
+				5649474C0001000000000002 /* VigilContentFilter.appex */,
+				5649474C0001000000000003 /* VigilActivityMonitor.appex */,
+				5649474C0001000000000004 /* VigilShield.appex */,
+				5649474C0001000000000005 /* VigilUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5649474C0010000000000000 /* Vigil */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5649474C0030000000000000 /* Build configuration list for PBXNativeTarget "Vigil" */;
+			buildPhases = (
+				5649474C0020000000000000 /* Sources */,
+				5649474C0021000000000000 /* Frameworks */,
+				5649474C0022000000000000 /* Resources */,
+				5649474C0000000000000006 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5649474C0008000000000001 /* PBXTargetDependency */,
+				5649474C0008000000000002 /* PBXTargetDependency */,
+				5649474C0008000000000003 /* PBXTargetDependency */,
+				5649474C0008000000000004 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				5649474C0002000000000000 /* App */,
+			);
+			name = Vigil;
+			packageProductDependencies = (
+				5649474C0005000000000000 /* VigilAppleShims */,
+			);
+			productName = Vigil;
+			productReference = 5649474C0001000000000000 /* Vigil.app */;
+			productType = "com.apple.product-type.application";
+		};
+		5649474C0010000000000001 /* VigilPacketTunnel */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5649474C0030000000000001 /* Build configuration list for PBXNativeTarget "VigilPacketTunnel" */;
+			buildPhases = (
+				5649474C0020000000000001 /* Sources */,
+				5649474C0021000000000001 /* Frameworks */,
+				5649474C0022000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				5649474C0002000000000001 /* PacketTunnel */,
+			);
+			name = VigilPacketTunnel;
+			packageProductDependencies = (
+				5649474C0005000000000001 /* VigilAppleShims */,
+			);
+			productName = VigilPacketTunnel;
+			productReference = 5649474C0001000000000001 /* VigilPacketTunnel.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		5649474C0010000000000002 /* VigilContentFilter */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5649474C0030000000000002 /* Build configuration list for PBXNativeTarget "VigilContentFilter" */;
+			buildPhases = (
+				5649474C0020000000000002 /* Sources */,
+				5649474C0021000000000002 /* Frameworks */,
+				5649474C0022000000000002 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				5649474C0002000000000002 /* ContentFilter */,
+			);
+			name = VigilContentFilter;
+			packageProductDependencies = (
+				5649474C0005000000000002 /* VigilAppleShims */,
+			);
+			productName = VigilContentFilter;
+			productReference = 5649474C0001000000000002 /* VigilContentFilter.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		5649474C0010000000000003 /* VigilActivityMonitor */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5649474C0030000000000003 /* Build configuration list for PBXNativeTarget "VigilActivityMonitor" */;
+			buildPhases = (
+				5649474C0020000000000003 /* Sources */,
+				5649474C0021000000000003 /* Frameworks */,
+				5649474C0022000000000003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				5649474C0002000000000003 /* ActivityMonitor */,
+			);
+			name = VigilActivityMonitor;
+			productName = VigilActivityMonitor;
+			productReference = 5649474C0001000000000003 /* VigilActivityMonitor.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		5649474C0010000000000004 /* VigilShield */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5649474C0030000000000004 /* Build configuration list for PBXNativeTarget "VigilShield" */;
+			buildPhases = (
+				5649474C0020000000000004 /* Sources */,
+				5649474C0021000000000004 /* Frameworks */,
+				5649474C0022000000000004 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				5649474C0002000000000004 /* Shield */,
+			);
+			name = VigilShield;
+			productName = VigilShield;
+			productReference = 5649474C0001000000000004 /* VigilShield.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		5649474C0010000000000005 /* VigilUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5649474C0030000000000005 /* Build configuration list for PBXNativeTarget "VigilUITests" */;
+			buildPhases = (
+				5649474C0020000000000005 /* Sources */,
+				5649474C0021000000000005 /* Frameworks */,
+				5649474C0022000000000005 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5649474C0008000000000010 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				5649474C0002000000000005 /* UITests */,
+			);
+			name = VigilUITests;
+			productName = VigilUITests;
+			productReference = 5649474C0001000000000005 /* VigilUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		5649474C0000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1640;
+				LastUpgradeCheck = 1640;
+				TargetAttributes = {
+					5649474C0010000000000005 = {
+						TestTargetID = 5649474C0010000000000000;
+					};
+				};
+			};
+			buildConfigurationList = 5649474C0000000000000007 /* Build configuration list for PBXProject "Vigil" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 5649474C0000000000000002;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				5649474C0000000000000004 /* XCLocalSwiftPackageReference ".." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 5649474C0000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				5649474C0010000000000000 /* Vigil */,
+				5649474C0010000000000001 /* VigilPacketTunnel */,
+				5649474C0010000000000002 /* VigilContentFilter */,
+				5649474C0010000000000003 /* VigilActivityMonitor */,
+				5649474C0010000000000004 /* VigilShield */,
+				5649474C0010000000000005 /* VigilUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		5649474C0022000000000000 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0022000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0022000000000002 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0022000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0022000000000004 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0022000000000005 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		5649474C0020000000000000 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0020000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0020000000000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0020000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0020000000000004 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5649474C0020000000000005 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		5649474C0008000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5649474C0010000000000001 /* VigilPacketTunnel */;
+			targetProxy = 5649474C0007000000000001 /* PBXContainerItemProxy */;
+		};
+		5649474C0008000000000002 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5649474C0010000000000002 /* VigilContentFilter */;
+			targetProxy = 5649474C0007000000000002 /* PBXContainerItemProxy */;
+		};
+		5649474C0008000000000003 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5649474C0010000000000003 /* VigilActivityMonitor */;
+			targetProxy = 5649474C0007000000000003 /* PBXContainerItemProxy */;
+		};
+		5649474C0008000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5649474C0010000000000004 /* VigilShield */;
+			targetProxy = 5649474C0007000000000004 /* PBXContainerItemProxy */;
+		};
+		5649474C0008000000000010 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5649474C0010000000000000 /* Vigil */;
+			targetProxy = 5649474C0007000000000010 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		5649474C0000000000000008 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5649474C0000000000000005 /* Vigil.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		5649474C0000000000000009 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5649474C0000000000000005 /* Vigil.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		5649474C0031000000000000 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = App/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Vigil;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VIGIL_BUNDLE_ID)";
+			};
+			name = Debug;
+		};
+		5649474C0031000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = PacketTunnel/PacketTunnel.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PacketTunnel/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Vigil;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VIGIL_BUNDLE_ID).tunnel";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		5649474C0031000000000002 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ContentFilter/ContentFilter.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ContentFilter/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Vigil;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VIGIL_BUNDLE_ID).netext";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		5649474C0031000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ActivityMonitor/ActivityMonitor.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ActivityMonitor/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Vigil;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VIGIL_BUNDLE_ID).monitor";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		5649474C0031000000000004 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Shield/Shield.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Shield/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Vigil;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VIGIL_BUNDLE_ID).shield";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		5649474C0031000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VIGIL_BUNDLE_ID).uitests";
+				TEST_TARGET_NAME = Vigil;
+			};
+			name = Debug;
+		};
+		5649474C0032000000000000 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = App/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Vigil;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VIGIL_BUNDLE_ID)";
+			};
+			name = Release;
+		};
+		5649474C0032000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = PacketTunnel/PacketTunnel.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PacketTunnel/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Vigil;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VIGIL_BUNDLE_ID).tunnel";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		5649474C0032000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ContentFilter/ContentFilter.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ContentFilter/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Vigil;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VIGIL_BUNDLE_ID).netext";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		5649474C0032000000000003 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ActivityMonitor/ActivityMonitor.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ActivityMonitor/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Vigil;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VIGIL_BUNDLE_ID).monitor";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		5649474C0032000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Shield/Shield.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Shield/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Vigil;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VIGIL_BUNDLE_ID).shield";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		5649474C0032000000000005 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VIGIL_BUNDLE_ID).uitests";
+				TEST_TARGET_NAME = Vigil;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5649474C0000000000000007 /* Build configuration list for PBXProject "Vigil" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5649474C0000000000000008 /* Debug */,
+				5649474C0000000000000009 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5649474C0030000000000000 /* Build configuration list for PBXNativeTarget "Vigil" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5649474C0031000000000000 /* Debug */,
+				5649474C0032000000000000 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5649474C0030000000000001 /* Build configuration list for PBXNativeTarget "VigilPacketTunnel" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5649474C0031000000000001 /* Debug */,
+				5649474C0032000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5649474C0030000000000002 /* Build configuration list for PBXNativeTarget "VigilContentFilter" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5649474C0031000000000002 /* Debug */,
+				5649474C0032000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5649474C0030000000000003 /* Build configuration list for PBXNativeTarget "VigilActivityMonitor" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5649474C0031000000000003 /* Debug */,
+				5649474C0032000000000003 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5649474C0030000000000004 /* Build configuration list for PBXNativeTarget "VigilShield" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5649474C0031000000000004 /* Debug */,
+				5649474C0032000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5649474C0030000000000005 /* Build configuration list for PBXNativeTarget "VigilUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5649474C0031000000000005 /* Debug */,
+				5649474C0032000000000005 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		5649474C0000000000000004 /* XCLocalSwiftPackageReference ".." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5649474C0005000000000000 /* VigilAppleShims */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5649474C0000000000000004 /* XCLocalSwiftPackageReference ".." */;
+			productName = VigilAppleShims;
+		};
+		5649474C0005000000000001 /* VigilAppleShims */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5649474C0000000000000004 /* XCLocalSwiftPackageReference ".." */;
+			productName = VigilAppleShims;
+		};
+		5649474C0005000000000002 /* VigilAppleShims */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5649474C0000000000000004 /* XCLocalSwiftPackageReference ".." */;
+			productName = VigilAppleShims;
+		};
+/* End XCSwiftPackageProductDependency section */
+
+	};
+	rootObject = 5649474C0000000000000001 /* Project object */;
+}

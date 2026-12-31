@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>VigilAppGroup</key>
+	<string>group.$(VIGIL_BUNDLE_ID)</string>
+	<key>VigilKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(VIGIL_BUNDLE_ID).shared</string>
+</dict>
+</plist>

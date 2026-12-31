@@ -88,16 +88,27 @@ Swift.
 ```sh
 cargo build --release -p vigil-ffi   # the package links libvigil_ffi from target/
 make build/shims/apple               # macOS only
-make build/shims/apple/ios           # the library for iOS; needs Xcode
+make build/shims/apple/ios           # the iPhone app and its extensions; needs Xcode 16
+make test/e2e/ios                    # the first screen of that app in a simulator
 make test/unit/shims/apple           # the tests; needs Xcode, and builds vigil-ffi itself
 ```
 
 `make check` compiles the package for macOS on a Mac and skips it elsewhere. It never builds for iOS. The "Swift
 Package Build" job builds for both on every pull request to `main` that touches `shims/apple/`, `crates/vigil-ffi/`,
-`crates/vigil-relay/` or `crates/vigil-core/`. That proves that it compiles, not that a network extension runs: the repository has no Xcode
-project, extension target or entitlements. The job also runs the tests in `shims/apple/Tests/`, which cover only code
+`crates/vigil-relay/` or `crates/vigil-core/`. That proves that it compiles, not that a network extension runs. The job also runs the tests in `shims/apple/Tests/`, which cover only code
 that needs no network extension. `vigil-menubar` shows what
 `vigil-daemon status` prints and must not work out a status of its own.
+
+`shims/apple/ios/` is the Xcode project of the iPhone app. [`platforms.md`](../docs/architecture/platforms.md#the-iphone-app)
+lists its parts.
+
+- **The provider classes stay in the Swift package.** An extension names its class in `Info.plist`, and
+  `scripts/check-ios-app.bash` checks that the class is in the program.
+- **Nothing may turn on the tunnel or the filter** until a verified policy reaches them and allowed traffic gets through
+  (#572). Without a policy they cut the phone off.
+- **The app claims no protection that it has not measured.** What it cannot read is shown as unknown.
+- **No team ID, signing identity or profile in the repository.** They go into `Local.xcconfig`, which git ignores.
+- A new file in one of the folders belongs to that target without a change to the project. Do not add a project generator.
 
 Put an API that exists on one platform only behind `#if os(...)`, and give the other platform a branch that still
 blocks what it should.
