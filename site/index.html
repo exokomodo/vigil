@@ -322,10 +322,10 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
     Vigil
   </a>
   <nav class="links" aria-label="Sections">
-    <a href="#ideas">How it works</a>
     <a href="#two-keys">Turning it off</a>
-    <a class="keep" href="#self-host">Self-host</a>
     <a class="keep" href="#status">Status</a>
+    <a class="keep" href="#self-host">Self-host</a>
+    <a href="#ideas">How it works</a>
     <a class="keep" href="https://github.com/exokomodo/vigil">GitHub</a>
   </nav>
 </header>
@@ -379,6 +379,144 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
       </figure>
     </div>
   </div>
+
+  <section id="two-keys">
+    <div class="wrap">
+      <div class="head">
+        <p class="label">Turning it off</p>
+        <h2>Letting go of a device is a decision you share.</h2>
+      </div>
+      <div class="cells two">
+        <div class="stack pad">
+          <p>The rules on your device are signed with a key that your ally keeps. Changing them or pausing them is your ally’s decision. Releasing the device takes two of the people it trusts:</p>
+          <ol class="steps">
+            <li>One ally asks to release a device and says why.</li>
+            <li>A second ally reviews the request and signs it too.</li>
+            <li>The device checks both signatures itself, and the server logs who gave them.</li>
+          </ol>
+          <p>A device that trusts only one person stays protected, but nobody can release it until a second person is added.</p>
+          <span class="tag">Works on Linux · tried on Android in an emulator only · not on iPhone yet</span>
+        </div>
+        <div class="keys stack pad" aria-hidden="true">
+          <div class="key">
+            <svg viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="3"><circle cx="22" cy="22" r="17"/></svg>
+            <b>First approval</b>
+            <small>Requests the release, with a reason</small>
+          </div>
+          <div class="join">+</div>
+          <div class="key">
+            <svg viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="3"><rect x="5" y="5" width="34" height="34"/></svg>
+            <b>Second approval</b>
+            <small>A different person</small>
+          </div>
+          <div class="join">↓</div>
+          <div class="release">One signed release · logged</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="platforms">
+    <div class="wrap">
+      <div class="head">
+        <p class="label">Honest protection levels</p>
+        <h2>Loud where it can’t be impossible.</h2>
+        <p class="intro">No software can make a device you fully control impossible to tamper with. Where Vigil can’t stop tampering, it aims to make it obvious. Only Linux has a complete client today. The protection level shown for a device is the one it reports about itself; the server does not verify it.</p>
+      </div>
+      <dl class="cells tiers">
+        <div><dt>Linux</dt><dd><b>Works today.</b> A DNS filter, firewall rules that are checked and repaired, and signed check-ins. It protects best when the person using the computer has no administrator rights.</dd></div>
+        <div><dt>Browser extension</dt><dd><b>Works today.</b> Blocks pages by address and search term in Chromium browsers and Firefox. An administrator has to install it by hand and set it up in each browser. On its own it reports to nobody. Connected to Vigil on Linux, it also follows some of your ally’s signed rules. If those rules ask for it, your ally hears that a search for adult content or for a way around the filter was blocked, or a page that labels itself as adult. That report never has the words or the website.</dd></div>
+        <div><dt>macOS</dt><dd><b>In development.</b> Filtering and measuring the time in apps work in tests on a Mac, and nobody has used them yet. The status check and the menu bar app work.</dd></div>
+        <div><dt>Windows</dt><dd><b>In development.</b> Vigil can work out the firewall rules but cannot apply them yet, so nothing is filtered.</dd></div>
+        <div><dt>Android</dt><dd><b>In development.</b> An app that filters and checks in works in an emulator. Nobody has tried it on a phone, and there is no download yet.</dd></div>
+        <div><dt>iPhone and iPad</dt><dd><b>In development.</b> Parts of a Screen Time and filtering client exist, but no app you can use yet. The server’s device management for supervised devices is incomplete.</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section id="status">
+    <div class="wrap">
+      <div class="head">
+        <p class="label">Where it stands</p>
+        <h2>What works today, and what doesn’t yet.</h2>
+        <p class="intro">Vigil is early software. A project about transparency should say plainly what is finished. These lists describe the current source code, which is newer than the v0.2.0 release. The <a href="https://github.com/exokomodo/vigil/blob/main/docs/architecture/features.md">feature inventory</a> has every feature and its limits.</p>
+      </div>
+      <div class="cells two status">
+        <div class="stack pad">
+          <h3><i aria-hidden="true"></i>Working today</h3>
+          <ul>
+            <li>Rules signed by your ally. A Linux device checks the signature itself and refuses older versions</li>
+            <li>DNS filtering on Linux: allowed and blocked sites, categories such as adult sites once the rules name a list, and enforced SafeSearch</li>
+            <li>Linux firewall rules against common ways around the filter, checked and repaired at each check-in</li>
+            <li>Alerts when a Linux device stops checking in, after 30 minutes to 4 hours in the ready-made profiles</li>
+            <li>A lasting record of every silent period, with its length and what the device’s reports say about the cause</li>
+            <li>A journal that a Linux device keeps while it cannot reach the server, and sends afterwards</li>
+            <li>Findings where signals from a Linux device disagree, with the evidence</li>
+            <li>Reports from Linux of firewall changes, clock changes, restarts, and lookups of known encrypted DNS services</li>
+            <li>Linux devices that let go only after two signatures</li>
+            <li>On Linux, in part: time by app and category, with a weekly summary in the console and, if your ally turns it on, in their alerts</li>
+            <li>On Linux, in part: app limits and curfews, for apps that the rules name and for well-known browsers, social and video apps. Strict limits and curfews can close an app</li>
+            <li>A summary in the web console, with streaks and check-ins between you and your ally</li>
+            <li>A browser extension that blocks pages by address and search term. On Linux, if your rules ask for it, your ally hears of blocked searches for adult content or for ways around the filter, and of pages that label themselves as adult, without the words or the website</li>
+          </ul>
+        </div>
+        <div class="stack pad next">
+          <h3><i aria-hidden="true"></i>In development</h3>
+          <ul>
+            <li>Complete clients for macOS, Windows, Android, iPhone and iPad</li>
+            <li>Blocking by category, time use, app limits, and curfews on platforms other than Linux</li>
+            <li>On-device understanding of screen content, with interruptions in the moment</li>
+            <li>More signals to compare, such as phone unlocks and battery</li>
+            <li>Categories for more apps</li>
+            <li>A journal on iPhone, iPad and Windows that catches up after a device has been offline</li>
+            <li>End-to-end encryption, so that whoever runs the server cannot read your data</li>
+            <li>A paid hosted option for groups that don’t want to run a server</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="self-host">
+    <div class="wrap">
+      <div class="head">
+        <p class="label">For churches and groups</p>
+        <h2>One binary. One database file. Your hardware.</h2>
+        <p class="intro">A church, a small group, or two friends can run Vigil on a machine they own. The record stays on your server, not ours.</p>
+      </div>
+      <div class="cells two">
+        <div class="stack pad">
+          <ul class="facts">
+            <li><span><b>No screenshots leave the device.</b> Vigil reports metadata, never images of your screen. <a href="https://github.com/exokomodo/vigil/blob/main/docs/no-image-data.md">How this is checked</a></span></li>
+            <li><span><b>One server to run.</b> The web console, database, and alerts ship in a single program. To reach it from other devices, put it behind a web server that provides HTTPS.</span></li>
+            <li><span><b>Alerts where you already are.</b> Email, ntfy, Matrix, Signal, or a webhook. An alert says that something happened, never what anyone typed.</span></li>
+            <li><span><b>Choose who runs it with care.</b> Whoever runs the server can read most of what it stores, including check-in notes. End-to-end encryption is planned.</span></li>
+            <li><span><b>Lookups go to a DNS provider.</b> The Linux client sends allowed lookups to Quad9 unless you name another resolver.</span></li>
+            <li><span><b>Public domain.</b> MIT-0 code and CC0 docs. Fork it, audit it, rebrand it for your congregation.</span></li>
+          </ul>
+        </div>
+        <div class="term stack pad">
+          <p class="hosted"><b>Setting this up for a group?</b> Follow the <a href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md">setup guide</a>. It covers installation, HTTPS, accounts and the first rules. You need a Linux computer that stays on, a domain name, and someone who can paste commands into a terminal. Then the <a href="https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md">Linux guide</a> shows how to protect each computer. The setup was tried on test systems. We know of no group that has used it yet.</p>
+          <p class="fine"><b>To look at the code on your own computer.</b> These commands start a server for you alone. They do not protect a device.</p>
+<pre tabindex="0" role="region" aria-label="Commands to look at the code"><span class="c"># build and start the server</span>
+<span class="p">$ </span>git clone https://github.com/exokomodo/vigil
+<span class="p">$ </span>cd vigil
+<span class="p">$ </span>cargo run -p vigil-server
+
+<span class="c"># in a second terminal: create the key that signs the rules</span>
+<span class="p">$ </span>cargo run -p vigil-cli -- keygen \
+    --out moderator.key.json --pub-out moderator.pub
+
+<span class="c"># write rules from a ready-made profile, for a made-up person</span>
+<span class="p">$ </span>cargo run -p vigil-cli -- init-policy \
+    --profile standard --user-id usr_123 \
+    --out policy.toml</pre>
+          <p class="fine">Needs a Rust toolchain. The key belongs on your ally’s computer, not on the device it protects. Guides are in the <a href="https://github.com/exokomodo/vigil/tree/main/docs">docs folder</a>.</p>
+          <p class="hosted"><b>Rather not run a server?</b> A hosted Vigil is planned. It will be a paid service. Running it yourself stays free, and the code stays in the public domain.</p>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <section id="ideas">
     <div class="wrap">
@@ -455,144 +593,6 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
           </ol>
           <p class="callout">Nothing blocked this week. <b>Tuesday: 7h 12m social.</b> Worth a conversation.</p>
         </figure>
-      </div>
-    </div>
-  </section>
-
-  <section id="two-keys">
-    <div class="wrap">
-      <div class="head">
-        <p class="label">Turning it off</p>
-        <h2>Letting go of a device is a decision you share.</h2>
-      </div>
-      <div class="cells two">
-        <div class="stack pad">
-          <p>The rules on your device are signed with a key that your ally keeps. Changing them or pausing them is your ally’s decision. Releasing the device takes two of the people it trusts:</p>
-          <ol class="steps">
-            <li>One ally asks to release a device and says why.</li>
-            <li>A second ally reviews the request and signs it too.</li>
-            <li>The device checks both signatures itself, and the server logs who gave them.</li>
-          </ol>
-          <p>A device that trusts only one person stays protected, but nobody can release it until a second person is added.</p>
-          <span class="tag">Works on Linux · tried on Android in an emulator only · not on iPhone yet</span>
-        </div>
-        <div class="keys stack pad" aria-hidden="true">
-          <div class="key">
-            <svg viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="3"><circle cx="22" cy="22" r="17"/></svg>
-            <b>First approval</b>
-            <small>Requests the release, with a reason</small>
-          </div>
-          <div class="join">+</div>
-          <div class="key">
-            <svg viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="3"><rect x="5" y="5" width="34" height="34"/></svg>
-            <b>Second approval</b>
-            <small>A different person</small>
-          </div>
-          <div class="join">↓</div>
-          <div class="release">One signed release · logged</div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="platforms">
-    <div class="wrap">
-      <div class="head">
-        <p class="label">Honest protection levels</p>
-        <h2>Loud where it can’t be impossible.</h2>
-        <p class="intro">No software can make a device you fully control impossible to tamper with. Where Vigil can’t stop tampering, it aims to make it obvious. Only Linux has a complete client today. The protection level shown for a device is the one it reports about itself; the server does not verify it.</p>
-      </div>
-      <dl class="cells tiers">
-        <div><dt>Linux</dt><dd><b>Works today.</b> A DNS filter, firewall rules that are checked and repaired, and signed check-ins. It protects best when the person using the computer has no administrator rights.</dd></div>
-        <div><dt>Browser extension</dt><dd><b>Works today.</b> Blocks pages by address and search term in Chromium browsers and Firefox. An administrator has to install it by hand and set it up in each browser. On its own it reports to nobody. Connected to Vigil on Linux, it also follows some of your ally’s signed rules. If those rules ask for it, your ally hears that a search for adult content or for a way around the filter was blocked, or a page that labels itself as adult. That report never has the words or the website.</dd></div>
-        <div><dt>macOS</dt><dd><b>In development.</b> Filtering and measuring the time in apps work in tests on a Mac, and nobody has used them yet. The status check and the menu bar app work.</dd></div>
-        <div><dt>Windows</dt><dd><b>In development.</b> Vigil can work out the firewall rules but cannot apply them yet, so nothing is filtered.</dd></div>
-        <div><dt>Android</dt><dd><b>In development.</b> An app that filters and checks in works in an emulator. Nobody has tried it on a phone, and there is no download yet.</dd></div>
-        <div><dt>iPhone and iPad</dt><dd><b>In development.</b> Parts of a Screen Time and filtering client exist, but no app you can use yet. The server’s device management for supervised devices is incomplete.</dd></div>
-      </dl>
-    </div>
-  </section>
-
-  <section id="self-host">
-    <div class="wrap">
-      <div class="head">
-        <p class="label">For churches and groups</p>
-        <h2>One binary. One database file. Your hardware.</h2>
-        <p class="intro">A church, a small group, or two friends can run Vigil on a machine they own. The record stays on your server, not ours.</p>
-      </div>
-      <div class="cells two">
-        <div class="stack pad">
-          <ul class="facts">
-            <li><span><b>No screenshots leave the device.</b> Vigil reports metadata, never images of your screen. <a href="https://github.com/exokomodo/vigil/blob/main/docs/no-image-data.md">How this is checked</a></span></li>
-            <li><span><b>One server to run.</b> The web console, database, and alerts ship in a single program. To reach it from other devices, put it behind a web server that provides HTTPS.</span></li>
-            <li><span><b>Alerts where you already are.</b> Email, ntfy, Matrix, Signal, or a webhook. An alert says that something happened, never what anyone typed.</span></li>
-            <li><span><b>Choose who runs it with care.</b> Whoever runs the server can read most of what it stores, including check-in notes. End-to-end encryption is planned.</span></li>
-            <li><span><b>Lookups go to a DNS provider.</b> The Linux client sends allowed lookups to Quad9 unless you name another resolver.</span></li>
-            <li><span><b>Public domain.</b> MIT-0 code and CC0 docs. Fork it, audit it, rebrand it for your congregation.</span></li>
-          </ul>
-        </div>
-        <div class="term stack pad">
-          <p class="hosted"><b>Setting this up for a group?</b> Follow the <a href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md">setup guide</a>. It covers installation, HTTPS, accounts and the first rules. You need a Linux computer that stays on, a domain name, and someone who can paste commands into a terminal. Then the <a href="https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md">Linux guide</a> shows how to protect each computer. The setup was tried on test systems. We know of no group that has used it yet.</p>
-          <p class="fine"><b>To look at the code on your own computer.</b> These commands start a server for you alone. They do not protect a device.</p>
-<pre tabindex="0" role="region" aria-label="Commands to look at the code"><span class="c"># build and start the server</span>
-<span class="p">$ </span>git clone https://github.com/exokomodo/vigil
-<span class="p">$ </span>cd vigil
-<span class="p">$ </span>cargo run -p vigil-server
-
-<span class="c"># in a second terminal: create the key that signs the rules</span>
-<span class="p">$ </span>cargo run -p vigil-cli -- keygen \
-    --out moderator.key.json --pub-out moderator.pub
-
-<span class="c"># write rules from a ready-made profile, for a made-up person</span>
-<span class="p">$ </span>cargo run -p vigil-cli -- init-policy \
-    --profile standard --user-id usr_123 \
-    --out policy.toml</pre>
-          <p class="fine">Needs a Rust toolchain. The key belongs on your ally’s computer, not on the device it protects. Guides are in the <a href="https://github.com/exokomodo/vigil/tree/main/docs">docs folder</a>.</p>
-          <p class="hosted"><b>Rather not run a server?</b> A hosted Vigil is planned. It will be a paid service. Running it yourself stays free, and the code stays in the public domain.</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="status">
-    <div class="wrap">
-      <div class="head">
-        <p class="label">Where it stands</p>
-        <h2>What works today, and what doesn’t yet.</h2>
-        <p class="intro">Vigil is early software. A project about transparency should say plainly what is finished. These lists describe the current source code, which is newer than the v0.2.0 release. The <a href="https://github.com/exokomodo/vigil/blob/main/docs/architecture/features.md">feature inventory</a> has every feature and its limits.</p>
-      </div>
-      <div class="cells two status">
-        <div class="stack pad">
-          <h3><i aria-hidden="true"></i>Working today</h3>
-          <ul>
-            <li>Rules signed by your ally. A Linux device checks the signature itself and refuses older versions</li>
-            <li>DNS filtering on Linux: allowed and blocked sites, categories such as adult sites once the rules name a list, and enforced SafeSearch</li>
-            <li>Linux firewall rules against common ways around the filter, checked and repaired at each check-in</li>
-            <li>Alerts when a Linux device stops checking in, after 30 minutes to 4 hours in the ready-made profiles</li>
-            <li>A lasting record of every silent period, with its length and what the device’s reports say about the cause</li>
-            <li>A journal that a Linux device keeps while it cannot reach the server, and sends afterwards</li>
-            <li>Findings where signals from a Linux device disagree, with the evidence</li>
-            <li>Reports from Linux of firewall changes, clock changes, restarts, and lookups of known encrypted DNS services</li>
-            <li>Linux devices that let go only after two signatures</li>
-            <li>On Linux, in part: time by app and category, with a weekly summary in the console and, if your ally turns it on, in their alerts</li>
-            <li>On Linux, in part: app limits and curfews, for apps that the rules name and for well-known browsers, social and video apps. Strict limits and curfews can close an app</li>
-            <li>A summary in the web console, with streaks and check-ins between you and your ally</li>
-            <li>A browser extension that blocks pages by address and search term. On Linux, if your rules ask for it, your ally hears of blocked searches for adult content or for ways around the filter, and of pages that label themselves as adult, without the words or the website</li>
-          </ul>
-        </div>
-        <div class="stack pad next">
-          <h3><i aria-hidden="true"></i>In development</h3>
-          <ul>
-            <li>Complete clients for macOS, Windows, Android, iPhone and iPad</li>
-            <li>Blocking by category, time use, app limits, and curfews on platforms other than Linux</li>
-            <li>On-device understanding of screen content, with interruptions in the moment</li>
-            <li>More signals to compare, such as phone unlocks and battery</li>
-            <li>Categories for more apps</li>
-            <li>A journal on iPhone, iPad and Windows that catches up after a device has been offline</li>
-            <li>End-to-end encryption, so that whoever runs the server cannot read your data</li>
-            <li>A paid hosted option for groups that don’t want to run a server</li>
-          </ul>
-        </div>
       </div>
     </div>
   </section>
