@@ -708,6 +708,8 @@ impl Changes {
         );
     }
 
+    /// Only the browser extension follows this section, and only where the Linux daemon hands it the policy. Its managed
+    /// settings block as well, whatever the policy says. Change the texts when another client starts to follow it.
     fn keywords(&mut self, old: &KeywordsConfig, new: &KeywordsConfig) {
         let KeywordsConfig {
             url_path_deny,
@@ -722,8 +724,10 @@ impl Changes {
             &paths(&new.url_path_deny),
             ChangeEffect::Tightens,
             [
-                "Blocks pages with this in the address after the site name:",
-                "No longer blocks pages with this in the address after the site name:",
+                "In browsers on Linux with Vigil's extension connected, blocks pages with this in the address after the \
+                 site name:",
+                "No longer blocks, unless the browser's own settings do, pages with this in the address after the site \
+                 name:",
             ],
         );
         let registry = KeywordListRegistry::bundled();
@@ -744,8 +748,8 @@ impl Changes {
             &new_lists,
             ChangeEffect::Tightens,
             [
-                "Blocks searches for the terms in",
-                "No longer blocks searches for the terms in",
+                "In browsers on Linux with Vigil's extension connected, blocks searches for the terms in",
+                "No longer blocks, unless the browser's own settings do, searches for the terms in",
             ],
         );
     }
@@ -1539,12 +1543,24 @@ mod tests {
             (
                 |p| p.keywords.url_path_deny.push("/x".to_owned()),
                 Tightens,
-                "Blocks pages with this in the address after the site name: \"/x\"",
+                "In browsers on Linux with Vigil's extension connected, blocks pages with this in the address after the \
+                 site name: \"/x\"",
             ),
             (
                 |p| p.keywords.search_query_deny_lists.clear(),
                 Loosens,
-                "No longer blocks searches for the terms in \"cc0-explicit-terms-v1\"",
+                "No longer blocks, unless the browser's own settings do, searches for the terms in \
+                 \"cc0-explicit-terms-v1\"",
+            ),
+            (
+                |p| {
+                    p.keywords
+                        .search_query_deny_lists
+                        .push("cc0-gambling-terms-v1".to_owned());
+                },
+                Tightens,
+                "In browsers on Linux with Vigil's extension connected, blocks searches for the terms in \
+                 \"cc0-gambling-terms-v1\"",
             ),
         ]);
     }

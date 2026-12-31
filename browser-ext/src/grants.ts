@@ -36,12 +36,20 @@ export interface VerifiedGrant extends UnlockGrant {
   single_use: boolean;
 }
 
+/** `KeywordsConfig` in crates/vigil-core/src/policy.rs. */
+export interface Keywords {
+  url_path_deny: readonly string[];
+  search_query_deny_lists: readonly string[];
+}
+
 /** What the extension applies of a policy that the ally signed. */
 export interface SignedRules {
   user_id: string;
   policy_version: number;
   block_image_search: boolean;
   block_video_search: boolean;
+  /** Blocked addresses and lists of search words. `null` if nobody knows them, as with `excluded_sites`. */
+  keywords: Keywords | null;
   /** Whether a page opens only if the daemon says that its host may. */
   block_unlisted_sites: boolean;
   /**
@@ -77,6 +85,13 @@ function isCount(value: unknown): value is number {
 
 export function isTextList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string");
+}
+
+/** The section `keywords` of a policy, or `null` for one that no device accepts. */
+export function readKeywords(section: unknown = {}): Keywords | null {
+  if (!isObject(section)) return null;
+  const { url_path_deny = [], search_query_deny_lists = [] } = section;
+  return isTextList(url_path_deny) && isTextList(search_query_deny_lists) ? { url_path_deny, search_query_deny_lists } : null;
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -231,7 +246,8 @@ function parsePolicy(policy: unknown, deviceId: string): SignedRules | null {
     return null;
   }
   const interrupts = readInterrupts(policy.interrupts);
-  if (!interrupts) {
+  const keywords = readKeywords(policy.keywords);
+  if (!interrupts || !keywords) {
     return null;
   }
   const { user_id, policy_version, safesearch = {}, local_ai = {} } = policy;
@@ -263,6 +279,7 @@ function parsePolicy(policy: unknown, deviceId: string): SignedRules | null {
     policy_version,
     block_image_search,
     block_video_search,
+    keywords,
     block_unlisted_sites,
     excluded_sites,
     report_findings,

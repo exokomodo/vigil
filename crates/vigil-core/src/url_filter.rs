@@ -1,7 +1,7 @@
 //! Layer 3 URL-path and search-query keyword evaluator (`unsafe_code = "forbid"`).
 //!
 //! Evaluates URLs against `PolicyBundle.keywords` (`url_path_deny`, `search_query_deny_lists`),
-//! normalizing percent-encoding (including repeated encoding), ASCII case, path slashes, and
+//! normalizing percent-encoding (including repeated encoding), case, path slashes, and
 //! searches in the parameters, the path and the fragment of any site's address, while honoring
 //! active Moderator-signed [`UnlockGrant`]s (`allow_domain`, `pause_filtering`,
 //! `captive_portal_bypass`) and fail-closed clock-tamper rules.
@@ -364,7 +364,7 @@ impl UrlFilterEvaluator {
             format!(
                 "{}?{}",
                 parsed.normalized_path,
-                percent_decode_repeated(&parsed.raw_query, false).to_ascii_lowercase()
+                percent_decode_repeated(&parsed.raw_query, false).to_lowercase()
             )
         };
 
@@ -488,7 +488,7 @@ const fn hex_val(b: u8) -> Option<u8> {
 }
 
 fn normalize_url_path(raw_path: &str) -> String {
-    let decoded = percent_decode_repeated(raw_path, false).to_ascii_lowercase();
+    let decoded = percent_decode_repeated(raw_path, false).to_lowercase();
     let mut collapsed = String::with_capacity(decoded.len().max(1));
     let mut prev_slash = false;
     for ch in decoded.chars() {
@@ -514,7 +514,7 @@ pub(crate) fn normalize_path_pattern(raw_pattern: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let decoded = percent_decode_repeated(trimmed, false).to_ascii_lowercase();
+    let decoded = percent_decode_repeated(trimmed, false).to_lowercase();
     let mut collapsed = String::with_capacity(decoded.len());
     let mut prev_slash = false;
     for ch in decoded.chars() {
@@ -553,7 +553,7 @@ fn path_matches_pattern(normalized_path: &str, normalized_pattern: &str) -> bool
         let after_ok = end == normalized_path.len()
             || matches!(
                 normalized_path.as_bytes()[end],
-                b'/' | b'?' | b'&' | b'#' | b'.' | b'-'
+                b'/' | b' ' | b'?' | b'&' | b'#' | b'.' | b'-'
             );
         if after_ok {
             return true;
@@ -882,6 +882,33 @@ mod tests {
         }
         for url in &cases.open {
             assert!(eval.evaluate_url(url, clock).is_allowed(), "blocked: {url}");
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct PathCases {
+        cases: Vec<PathCase>,
+    }
+
+    #[derive(Deserialize)]
+    struct PathCase {
+        rule: String,
+        url: String,
+        blocked: bool,
+    }
+
+    /// `browser-ext/tests/filter.test.mjs` reads the same cases.
+    #[test]
+    fn a_path_rule_blocks_the_same_addresses_as_in_the_browser_extension() {
+        let PathCases { cases } =
+            serde_json::from_str(include_str!("../testdata/url_paths.json")).expect("cases");
+        let clock = ClockHealth::Verified { trusted_now: 1_000 };
+        assert!(cases.len() > 20);
+        for PathCase { rule, url, blocked } in cases {
+            let mut policy = sample_policy();
+            policy.keywords.url_path_deny = vec![rule.clone()];
+            let decision = UrlFilterEvaluator::new(policy).evaluate_url(&url, clock);
+            assert_eq!(decision.is_denied(), blocked, "{rule} and {url}");
         }
     }
 

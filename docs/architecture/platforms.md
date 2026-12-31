@@ -378,10 +378,10 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
 | Policy section | Linux daemon | Apple and Android shims | Browser extension |
 | --- | --- | --- | --- |
 | `domains` | Yes | Yes | Yes |
-| `safesearch` | Yes, in DNS, without the switches for image and video search | Yes, in DNS, without those switches | Only [those switches](#browser-extension) and [hidden pictures on unknown sites](#hidden-pictures-on-unknown-sites), on Linux |
+| `safesearch` | Yes, in DNS, without the switches for image and video search | Yes, in DNS, without those switches | Only [those switches](#browser-extension) and [hidden pictures on unknown sites](#hidden-pictures-on-unknown-sites), where it is connected to the Linux daemon |
 | `anti_bypass` | Yes, in DNS and `nftables`, on a Mac [in `pf`](#blocking-on-macos) | Yes, in DNS and connections | No |
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
-| `keywords` | No | No | Yes |
+| `keywords` | No | No | [Yes](#search-words-and-addresses-from-the-signed-policy), where it is connected to the Linux daemon |
 | `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions. [Enforced in part](#closing-apps-on-linux). [Websites](#linux) are measured in every session, and so are browsers taken together | Android: [named apps and gambling apps](#blocked-apps-on-android), at every hour or during blocked hours, with Device Owner. Apple: no | No |
 | `unlisted_sites` | [In DNS](#unlisted-sites), on Linux only. The daemon on macOS and Windows [refuses a policy with it](./protocol.md#unlisted-sites). The server [does not store one](./server.md#rules-that-block-unlisted-sites) for such a device | No. Refused | [For pages](#unlisted-sites-in-the-browser), where it is connected to the Linux daemon |
 
@@ -395,8 +395,9 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   The list `apps.deny` closes apps there [only with `apps.close_denied`](#denied-apps-on-linux). [App limits on Linux](#linux) has the details. The Android app blocks
   [named apps and gambling apps](#blocked-apps-on-android), also only [during a curfew or blocked hours](#blocked-hours-on-android), and does nothing else of this section. The Apple shims do not evaluate it.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
-- The extension takes its settings from managed browser storage. Only the switches in `safesearch` and `unlisted_sites`
-  come from the signed policy.
+- The extension takes its settings from managed browser storage. On Linux, where it is connected to the daemon, it also
+  follows `keywords`, `unlisted_sites`, `interrupts`, `local_ai` and the switches in `safesearch` of the signed policy.
+  `domains` reaches it only through its own settings, and the daemon blocks those sites in DNS.
 
 ## Linux
 
@@ -1076,8 +1077,8 @@ Vigil does not stop these:
 - **Apps.** Denying `gambling` in `categories` is about websites. On an Android phone that Vigil manages as Device Owner, an ally can
   [block gambling apps as well](#blocked-apps-on-android), with a rule of its own. Linux (#262) and the iPhone (#334) block none.
   An app whose servers are on the list of websites may stop working, which nobody has measured.
-- **Searches**, unless the browser has the extension and `search_query_deny_lists` in its managed settings names
-  `cc0-gambling-terms-v1`. Naming the list in the signed policy does nothing in the browser yet (#275). The terms are
+- **Searches**, unless the browser has the extension and `search_query_deny_lists` names `cc0-gambling-terms-v1`, in its
+  managed settings or, [on Linux](#search-words-and-addresses-from-the-signed-policy), in the signed policy. The terms are
   phrases of somebody about to bet, in English, Spanish, Portuguese, French, German and Italian. Scores, fixtures and
   most searches for help stay open. A search for help that contains one of the phrases, such as "online casino
   addiction", is blocked, and the block page names places to get help.
@@ -1208,8 +1209,8 @@ licence that allows its use was found, in two searches in December 2026.
   Malt and K&L, are missing because no page could be read that confirms what they offer.
 - **An ally can add or open a site by name**, in `domains.deny` and `domains.allow`. `vigilctl sign-policy` and the console
   ask first whether the user works with alcohol or shops for groceries on one of these sites.
-- **Searches** stay open, unless the browser has the extension and `search_query_deny_lists` in its managed settings names
-  `cc0-alcohol-terms-v1`. Naming the list in the signed policy does nothing in the browser yet (#275). The terms are phrases
+- **Searches** stay open, unless the browser has the extension and `search_query_deny_lists` names `cc0-alcohol-terms-v1`, in
+  its managed settings or, [on Linux](#search-words-and-addresses-from-the-signed-policy), in the signed policy. The terms are phrases
   of somebody about to buy alcohol or go out for it, in English, Spanish, Portuguese, French, German and Italian. Searches
   about health, stopping, cleaning, chemistry and drinks without alcohol stay open, and so does "beer delivery", because
   people also look for beer without alcohol that way. The block page names places to get help.
@@ -2346,8 +2347,9 @@ guide](../ios-hardening.md#3-reproducible-personal-apple-developer-self-signing)
   starts `vigil-browser-helper` for that. `grants.ts` checks each signature, and the time that the server signed.
   `allow_domain` opens a site with its paths, searches and pictures, and `pause_filtering` opens everything. Grants
   are never stored, and none counts when the daemon is gone, when the last signed time is over an hour old, or when
-  the clock of the computer is more than 5 minutes off. Of the policy it applies the two switches for image and
-  video search and the prompts of the block page, and [blocks unlisted sites](#unlisted-sites-in-the-browser). It stores that with the
+  the clock of the computer is more than 5 minutes off. Of the policy it applies the [search words and
+  addresses](#search-words-and-addresses-from-the-signed-policy), the two switches for image and video search and the prompts
+  of the block page, and [blocks unlisted sites](#unlisted-sites-in-the-browser). It stores that with the
   version, so it stays when the daemon is gone and when the policy has expired. Only a higher version for the same user replaces them. That is the `user_id` of the
   managed settings, or without one the user of the first policy that arrived. The daemon leaves out a policy that
   takes more than 500,000 bytes in the message, and logs that. The extension then keeps the rules it had.
@@ -2366,9 +2368,9 @@ prompts of a policy like `crates/vigil-core/src/interrupts.rs`, so a change to o
 
 **Known limits today.**
 
-- Settings come from managed browser storage (`managed_schema.json`), and nobody signs those. Only the switches for image
-  and video search come from the signed policy too, and so does the rule about unlisted sites. The prompts of the block
-  page come only from there. The extension does not contact the server. The names of websites, and the time on each,
+- Settings come from managed browser storage (`managed_schema.json`), and nobody signs those. The switches for image and
+  video search, the search words and addresses and the rule about unlisted sites come from the signed policy too, on Linux.
+  The prompts of the block page come only from there. The extension does not contact the server. The names of websites, and the time on each,
   never leave the browser (#32) until usage is encrypted so that the operator cannot read it (#38). The Linux daemon
   learns only whether the user looks at the browser, and what the website is for by `data/site-categories.toml`, such as
   video. It counts time in the browser for that category, `browsers` if the website is not in the list. A limit
@@ -2424,6 +2426,28 @@ prompts of a policy like `crates/vigil-core/src/interrupts.rs`, so a change to o
   settings apply. Only when no setting is left does the extension block every page.
 - It does not read the text of pages or look at their pictures. That is planned in #55.
 
+### Search words and addresses from the signed policy
+
+An extension that is connected to the Linux daemon follows the section `keywords` of the policy. `url_path_deny` has parts of
+addresses, and `search_query_deny_lists` names lists of `data/explicit-terms.toml`. No other client follows it. Without the
+connection, only the managed settings count.
+
+- **Blocked if either blocks it.** The signed policy adds to `url_path_deny` and `search_query_deny_lists` of the managed settings and
+  takes nothing away, so connecting the daemon never opens a page. When an ally takes a rule out of the policy, it goes on
+  wherever the managed settings have it. The explicit list is on there unless somebody set other lists.
+- **The explicit list also blocks pages that label themselves as adult**, as in the managed settings. `domains_allow` of the managed
+  settings keeps the pages of a site open, wherever the list comes from.
+- **The extension checks the signature, the user, the device and the version** (`grants.ts`, `daemon-link.ts`). A policy that fails
+  one of these changes nothing. The last good one stays when the daemon is gone and after a restart of the browser.
+- **A list that the extension does not have** blocks nothing, as in the managed settings, and the other rules still count. The
+  extension writes that to its console, and does not say that it [reports everything](#findings-of-the-browser-extension). The list of
+  changes for the ally calls such a list unclear.
+- **Grants** open these pages as they open others: a site with its searches and addresses, or everything during a pause.
+- **Before the first policy** has arrived, a page waits up to 2 seconds for the daemon. A page that is open when a rule arrives stays
+  until it is loaded again or changes its address.
+- `withSigned` in `policy.ts` puts both together. `url_paths.json` and `search_addresses.json` in `crates/vigil-core/testdata/` hold
+  the extension and `url_filter.rs` to the same answers.
+
 ### Findings of the browser extension
 
 If the signed policy has `local_ai.enabled`, the ally hears of two things that the extension recognises. They go through the
@@ -2451,8 +2475,9 @@ Linux daemon as [content findings](./protocol.md#content-findings). Without that
   up to 30 days, and saves each finding in [its queue](./protocol.md#unacknowledged-events) until the server has it. If the extension
   could not hold or save one, it says that it does not report, and so does the daemon if it cannot read one. The ally then
   sees [`failed`](./protocol.md#health-flags). A finding that is on its way when the browser or the daemon is killed can be lost.
-- **A browser says that it reports** only if its managed settings have the explicit list on, because it recognises nothing without it,
-  and only if it knows which sites the policy leaves out.
+- **A browser says that it reports** only if its managed settings or the signed policy have the explicit list on, because it
+  recognises nothing without it, only if it has every list that the signed policy names, and only if it knows which sites the
+  policy leaves out.
 - **The person knows.** The block page says whether the ally hears of the block and what they see. The console shows both of
   them [whether the rules ask for this](./server.md#sites-left-out-of-content-analysis) and all that is sent.
 - **Old and new versions work together.** The daemon says `reads_findings`, and the extension sends nothing about findings to one
