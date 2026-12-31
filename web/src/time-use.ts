@@ -141,7 +141,7 @@ export function timeUseNotesHtml(
   parts.push(signedLimitsHtml(week.signed_limits, escape, label));
   const s = week.silence;
   parts.push(
-    `<p>Silent periods: ${s.gap_count} silent periods, ${format(s.silent_sec)} silent, ${format(s.server_down_sec)} while the server was down, ${s.sequence_gap_count} with skipped heartbeats.</p>`
+    `<p>Silent periods: ${s.gap_count} silent ${s.gap_count === 1 ? "period" : "periods"}, ${format(s.silent_sec)} silent, ${format(s.server_down_sec)} while the server was down, ${s.sequence_gap_count} with skipped heartbeats.</p>`
   );
   const p = week.pauses;
   const unreadable =

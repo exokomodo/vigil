@@ -88,7 +88,7 @@ for (const [name, { timeUseTableHtml, timeUseNotesHtml, signedLimitsHtml, limitT
     const html = timeUseNotesHtml(week(), seconds, escape, label);
     assert.match(html, /Not enough earlier usage to compare with yet: 3 days with usage/);
     assert.match(html, /Limits reached: unknown\. Overrides used: unknown\./);
-    assert.match(html, /1 silent periods, 90s silent, 0s while the server was down/);
+    assert.match(html, /: 1 silent period, 90s silent, 0s while the server was down/);
     assert.match(html, /60s under a pause of filtering, 0s in a travel window/);
   });
 

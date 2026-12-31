@@ -1693,6 +1693,9 @@ fall, although nothing changed on the computer.
 
 The triage list says what is missing for the higher tier. For a Linux computer that is one of two things: somebody has
 administrator rights, or may have them, or Vigil could not check. Clients from before the change said the same for both.
+From an Android phone at the lower tier, and from any device with only the DNS gateway, Vigil can be removed too easily,
+and the list says so. A Mac, a Windows computer and an iPhone have the lower tier because nothing works it out there, so
+the list says that it is not known.
 
 Any accepted heartbeat sets the state to `healthy`, `travel`, `degraded` or `unknown` again, unless an event in it sets
 `tamper_suspected` or `unenrolled`. After a window ends, `travel` remains until the next heartbeat, or until a

@@ -248,6 +248,43 @@ async fn the_ally_reads_what_is_missing_and_what_nobody_knows() {
 }
 
 #[tokio::test]
+async fn a_lower_tier_is_called_known_only_where_the_device_worked_it_out() {
+    const STANDARD: &str = "TIER_1_STANDARD";
+    let easily = "Vigil can be removed too easily from other";
+    let unknown = "It is not known how easily Vigil can be removed from other";
+    for (platform, tier, headline) in [
+        ("android", STANDARD, easily),
+        ("macos", STANDARD, unknown),
+        ("windows", STANDARD, unknown),
+        ("ios", STANDARD, unknown),
+        ("something new", STANDARD, unknown),
+        ("ios", "TIER_0_NETWORK_ONLY", easily),
+    ] {
+        let h = harness();
+        let secret = OfflineSecret::parse_encoded(&(random() + &random())).expect("secret");
+        h.state
+            .db
+            .create_device(&NewDevice {
+                id: "dev_other",
+                user_id: SAM,
+                name: "other",
+                platform,
+                device_pk_b64: &DeviceKeypair::generate().public_key().to_base64url(),
+                offline_secret: &secret,
+                protection_tier: tier,
+                heartbeat_grace_sec: 3_600,
+                enrolled_at: T0,
+            })
+            .expect("device");
+        assert_eq!(
+            h.missing_for_the_higher_tier().await,
+            [headline],
+            "{platform}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_device_that_names_no_tier_at_enrollment_is_not_hardened() {
     let h = harness();
     let token = random();
