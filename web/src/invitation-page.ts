@@ -4,7 +4,7 @@ import { acceptInvitation, secretIn } from "./accept-invitation.js";
 import { HttpError } from "./failure-messages.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { serverRequest } from "./server-request.js";
-import { showStatus } from "./status.js";
+import { showProblem, showStatus } from "./status.js";
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -57,7 +57,8 @@ async function submit(): Promise<void> {
     },
     {
       request: (path, init) => serverRequest(path, init, null),
-      setStatus,
+      setStatus: (message, isError, field) =>
+        isError ? showProblem(banner, form, message, field && fields[field]) : setStatus(message),
       failed: (err) => {
         if (!(err instanceof HttpError && err.status === 401)) return;
         secret = null;
@@ -78,6 +79,7 @@ async function submit(): Promise<void> {
   byId<HTMLElement>("invitation-has-role").hidden = !accepted.has_role || accepted.awaits_approval;
   byId<HTMLElement>("invitation-awaits-approval").hidden = !accepted.awaits_approval;
   done.hidden = false;
+  done.querySelector("h2")?.focus();
 }
 
 let sending = false;
