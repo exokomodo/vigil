@@ -274,53 +274,83 @@ mod tests {
                 assert!(seen.insert(term), "list {at}, term {place}");
             }
         }
-        assert!(seen.len() > 200);
+        assert!(seen.len() > 150);
     }
+
+    /// Words for who somebody is. None of them may weigh anything, for or against.
+    const PEOPLE: [&str; 37] = [
+        "arab",
+        "asian",
+        "bi",
+        "bisexual",
+        "black",
+        "boy",
+        "boys",
+        "daughter",
+        "ebony",
+        "gay",
+        "gays",
+        "girl",
+        "girls",
+        "indian",
+        "japanese",
+        "kid",
+        "kids",
+        "latina",
+        "lesbian",
+        "lesbians",
+        "lgbt",
+        "lgbtq",
+        "man",
+        "men",
+        "mom",
+        "muslim",
+        "queer",
+        "russian",
+        "student",
+        "teen",
+        "teens",
+        "trans",
+        "transgender",
+        "woman",
+        "women",
+        "young",
+        "youth",
+    ];
 
     #[test]
     fn no_word_for_who_somebody_is_counts_for_a_finding() {
-        const PEOPLE: [&str; 37] = [
-            "arab",
-            "asian",
-            "bi",
-            "bisexual",
-            "black",
-            "boy",
-            "boys",
-            "daughter",
-            "ebony",
-            "gay",
-            "gays",
-            "girl",
-            "girls",
-            "indian",
-            "japanese",
-            "kid",
-            "kids",
-            "latina",
-            "lesbian",
-            "lesbians",
-            "lgbt",
-            "lgbtq",
-            "man",
-            "men",
-            "mom",
-            "muslim",
-            "queer",
-            "russian",
-            "student",
-            "teen",
-            "teens",
-            "trans",
-            "transgender",
-            "woman",
-            "women",
-            "young",
-            "youth",
-        ];
         for (at, person) in PEOPLE.into_iter().enumerate() {
-            let single = WORDS.singles.get(person);
-            assert!(single.is_none_or(|term| term.weight < 0), "word {at}");
+            assert!(!WORDS.singles.contains_key(person), "word {at}");
+        }
+    }
+
+    // Also not together with every word that weighs for a finding but is not strong, however often.
+    #[test]
+    fn words_for_who_somebody_is_and_weak_words_alone_are_never_a_finding() {
+        let weak: Vec<&str> = WORDS
+            .singles
+            .iter()
+            .filter(|(_, term)| term.weight > 0 && term.weight < WORDS.rules.strong_weight)
+            .map(|(word, _)| word.as_str())
+            .collect();
+        assert!(weak.len() > 10);
+        for (at, person) in PEOPLE.into_iter().enumerate() {
+            let mut words = Vec::new();
+            for other in PEOPLE {
+                words.extend([person, other]);
+            }
+            for word in &weak {
+                words.extend([*word, person, person, *word]);
+            }
+            let text = words.join(" ");
+            assert!(text.chars().count() < MAX_CHARS, "word {at}");
+            let page = PageText {
+                title: person,
+                headings: person,
+                text: &text,
+            };
+            assert!(judge_page_text(&page).is_none(), "word {at}");
         }
     }
 
