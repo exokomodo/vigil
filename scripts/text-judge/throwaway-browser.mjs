@@ -17,6 +17,8 @@ import { MAX_CHARS } from "../../browser-ext/dist/text-judge.js";
 const ANSWER_MS = 20_000;
 /** The first start reads the whole browser from the disk. */
 const START_MS = 60_000;
+/** How long the processes of a killed browser may take to end. */
+const END_MS = 10_000;
 /** A page may build itself with scripts after it has loaded. */
 const SETTLE_MS = 2_000;
 /** A page that changes while the gate decides is not read, as in the extension, which looks again later. */
@@ -139,6 +141,7 @@ export class ThrowawayBrowser {
 
   /** Ends the browser and deletes its folder. Whether that worked. */
   async remove() {
+    let isEnded = true;
     if (this.process?.pid) {
       try {
         process.kill(-this.process.pid, "SIGKILL");
@@ -146,14 +149,29 @@ export class ThrowawayBrowser {
         // It has ended.
       }
       await this.exited;
+      isEnded = await this.#isGroupGone();
     }
-    if (!this.folder) return true;
+    if (!this.folder) return isEnded;
     try {
       fs.rmSync(this.folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     } catch {
       return false;
     }
-    return !fs.existsSync(this.folder);
+    return isEnded && !fs.existsSync(this.folder);
+  }
+
+  /** Whether everything that the browser started has ended too. A killed process needs a moment for that. */
+  async #isGroupGone() {
+    const deadline = Date.now() + END_MS;
+    while (Date.now() < deadline) {
+      try {
+        process.kill(-this.process.pid, 0);
+      } catch (error) {
+        return error.code === "ESRCH";
+      }
+      await sleep(20);
+    }
+    return false;
   }
 
   /** Fails if the page script does not work, which would otherwise look like pages that cannot be read. */
