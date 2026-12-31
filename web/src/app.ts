@@ -1966,7 +1966,7 @@ async function handleUserCheckIn(): Promise<void> {
   const noteEl = byId<HTMLTextAreaElement>("user-checkin-note");
   const note = noteEl.value.trim();
   if (!userId) {
-    setUserStatus("Sign in and load your summary above before posting a daily check-in", true);
+    setUserStatus("Sign in and load your summary before posting a daily check-in", true);
     return;
   }
   const saved = byId<HTMLParagraphElement>("user-checkin-saved");

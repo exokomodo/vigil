@@ -8,7 +8,7 @@ import { formatDuration, localDay } from "./readable.js";
 const ALL_WEEKS = "weeks";
 /** As many weeks as days, so that both fit on a phone. */
 const WEEKS_SIDE_BY_SIDE = 7;
-const SIGN_IN_FIRST = "Sign in above first.";
+const SIGN_IN_FIRST = "Sign in first.";
 const NOT_LOADED = "Not loaded, so your time is unknown.";
 const GOALS_NOT_LOADED = "Not loaded, so it is unknown which goals you have.";
 const utc = (date, options, locale) => new Date(`${date}T00:00:00Z`).toLocaleDateString(locale, { ...options, timeZone: "UTC" });

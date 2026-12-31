@@ -128,7 +128,7 @@ export function setupRulesFile(form, page, editor) {
         const lists = namesList ? " lists.blk is the list of sites that you published with these rules." : "";
         const sign = textEl("li", `Sign it there. Put the path of your key file in first, or replace --key with --key-cmd if a password manager holds the key.${lists} The command says again what gets looser and stricter, compared with your own file. Do not publish the result if it names a change that you did not make. If it says that it does not know a setting, get a newer vigilctl and sign again, because the setting would be lost.`);
         sign.append(codeBox(signCommand(version, fileName, namesList)));
-        const publish = `Publish ${signed}${namesList ? " together with lists.blk" : ""} below, under Publish Signed Rules. Keep it, because the next change starts from it.`;
+        const publish = `Publish ${signed}${namesList ? " together with lists.blk" : ""} under Publish Signed Rules. Keep it, because the next change starts from it.`;
         list.append(download, sign, textEl("li", publish));
         return list;
     }

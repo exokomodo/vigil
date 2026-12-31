@@ -305,7 +305,7 @@ export function setupReleaseDevice(page: AnswerConsole) {
       reasonNot === null &&
       entries?.some((e) => e.request.device_id === device.id && e.request.action === "unenroll" && releaseState(e, facts).isOpen)
     ) {
-      reasonNot = "A release of this device is under way already. It is in the list above.";
+      reasonNot = "A release of this device is under way already. It is under Releases.";
     }
     showProblem(reasonNot);
     if (reasonNot !== null) return;

@@ -274,7 +274,7 @@ export function setupChangeHolders(page) {
         if (choice !== latestChoice)
             return;
         if (states.some((s) => s?.state.isOpen)) {
-            showProblem("A change of who can release this device is under way already. It is in the list above.");
+            showProblem("A change of who can release this device is under way already. It is under Changes.");
             return;
         }
         showProblem(null);

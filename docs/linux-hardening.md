@@ -567,16 +567,38 @@ For Waybar, save this as `~/.config/waybar/vigil.sh` and make it executable with
 
 ```sh
 #!/bin/sh
-picture="${XDG_RUNTIME_DIR:?}/vigil-today.svg"
-if [ "$1" = chart ]; then
-  picture="${XDG_RUNTIME_DIR}/vigil-chart.svg"
-  vigil-daemon usage-today --svg chart >"${picture}"
-  exec xdg-open "${picture}"
+# For a light bar, write light=--light.
+light=
+kind=ring
+[ "$1" != chart ] || kind=chart
+picture="${XDG_RUNTIME_DIR:?}/vigil-${kind}.svg"
+# Of this run alone, because each screen can have a bar.
+answer="${picture}.$$"
+# If the command hangs, the ring from before must not stay.
+timeout --kill-after=2 10 vigil-daemon usage-today --svg "${kind}" ${light} >"${answer}" 2>/dev/null
+status=$?
+# The numbers in words, if this is a whole picture.
+words=$(sed -n ':a;N;$!ba;s/^<svg .*<desc>\([^<]*[^<[:space:]][^<]*\)<\/desc>.*<\/svg>$/\1/p' "${answer}")
+if [ "${status}" -ne 0 ] || [ -z "${words}" ]; then
+  case ${status} in
+    124 | 125 | 126 | 127 | 137) words='Vigil did not answer. If this stays, tell your ally.' ;;
+  esac
+  words="Screen time today: unknown
+${words:-Vigil gave no numbers. If this stays, tell your ally.}"
+  color='#efefef'
+  [ -z "${light}" ] || color='#191919'
+  cat >"${answer}" <<END
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<circle cx="16" cy="16" r="11.5" fill="none" stroke="${color}" stroke-width="1.5" stroke-dasharray="3 2"/>
+<text x="16" y="22.4" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="bold" fill="${color}">?</text>
+</svg>
+END
 fi
-vigil-daemon usage-today --svg ring >"${picture}" 2>/dev/null
+mv "${answer}" "${picture}"
+[ "${kind}" = ring ] || exec xdg-open "${picture}"
 echo "${picture}"
 # Waybar takes one line of markup for the tooltip.
-vigil-daemon usage-today 2>&1 | sed 's/&/\&amp;/g; s/</\&lt;/g; s/$/\&#10;/' | tr -d '\n'
+printf '%s\n' "${words}" | sed 's/$/\&#10;/' | tr -d '\n'
 ```
 
 Then add `"image#vigil"` to one of the lists of modules in `~/.config/waybar/config.jsonc`, and this beside them:
@@ -590,17 +612,17 @@ Then add `"image#vigil"` to one of the lists of modules in `~/.config/waybar/con
 }
 ```
 
-To have the total beside the ring, add a module `"custom/vigil"` with `"exec": "vigil-daemon usage-today 2>&1 | grep -E '^(Measured today|error)'"` and the same `interval`. It shows the total only, so keep the ring with its exclamation mark beside it.
+To have the total beside the ring, add a module `"custom/vigil"` with `"exec": "timeout --kill-after=2 10 vigil-daemon usage-today 2>&1 | grep -E '^(Measured today|error)' || echo 'Screen time: unknown'"` and the same `interval`. It shows the total only, so keep the ring with its exclamation mark beside it.
 
 Taking the ring out of the bar again changes nothing about filtering or reporting.
 
-**In GNOME 45 to 51** nothing has to be written. The extension that [reports which app is in front](#screen-time-in-a-wayland-session) also shows the ring in the top bar and renews it once a minute. The numbers appear when the pointer is on it, and the chart after a click. Without numbers it shows the question mark, and the text says "unknown" and why. That is also what an account sees that `VIGIL_USAGE_ACCOUNT` does not name.
+**In GNOME 45 to 51** nothing has to be written. The extension that [reports which app is in front](#screen-time-in-a-wayland-session) also shows the ring in the top bar and renews it once a minute. The numbers appear when the pointer is on it, and the chart after a click. With the keyboard, **Ctrl+Alt+Tab** leads to the top bar, **Tab** to the ring with its numbers, **Enter** to the chart, and **Page Down** further down in a long one. Without numbers it shows the question mark, and the text says "unknown" and why. That is also what an account sees that `VIGIL_USAGE_ACCOUNT` does not name.
 
 To hide the ring, click it, choose **Settings**, and turn off **Show today's screen time**. To bring it back, run `gnome-extensions prefs vigil-foreground@exokomodo.com` or open the settings of the extension in the Extensions app. This changes nothing about filtering or reporting. Turning off the whole extension does: the time is then unknown.
 
 Nobody has seen the ring on a real GNOME desktop yet. It was tried in GNOME Shell 48 in a container.
 
-**In KDE Plasma 6** the ring is a widget, which the packages bring. Right-click the panel, choose **Add Widgets…** or **Add or Manage Widgets…**, whichever it shows, and drag **Vigil Screen Time** to the panel. If it is not in the list, sign out and in. It behaves like the ring in GNOME: the numbers when the pointer is on it, the chart after a click, and the question mark with "unknown" and the reason if there are no numbers. Removing it from the panel changes nothing about filtering or reporting.
+**In KDE Plasma 6** the ring is a widget, which the packages bring. Right-click the panel, choose **Add Widgets…** or **Add or Manage Widgets…**, whichever it shows, and drag **Vigil Screen Time** to the panel. If it is not in the list, sign out and in. It behaves like the ring in GNOME: the numbers when the pointer is on it, the chart after a click, and the question mark with "unknown" and the reason if there are no numbers. With the keyboard, **Meta+Alt+P** leads to the panel, **Tab** to the ring, **Enter** or **Space** to the chart, and the arrow keys through a long one. Removing it from the panel changes nothing about filtering or reporting.
 
 Without the package, copy the widget from the source code. Two of its files are links, which `-L` follows:
 

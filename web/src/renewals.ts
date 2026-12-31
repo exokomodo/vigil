@@ -47,5 +47,5 @@ export function renewalsHtml(
     return `<li><strong>${escapeHtml(userName(rules.user_id))}</strong>, version ${rules.version}${devices}: ${why(rules, format)}</li>`;
   });
   return `<ul>${items.join("")}</ul>
-    <p><a href="/rules-renew">Renew rules that you signed</a>, and then publish them below. For rules that this page cannot renew, use <code>vigilctl</code>.</p>`;
+    <p><a href="/rules-renew">Renew rules that you signed</a>, and then publish them under Publish Signed Rules. For rules that this page cannot renew, use <code>vigilctl</code>.</p>`;
 }

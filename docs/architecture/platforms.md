@@ -489,8 +489,8 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   tried in GNOME Shell, Cinnamon and Plasma's widget viewer in a container, with made-up answers. A light chart was
   seen in Plasma only, and Xfce was tried with stand-ins only.
 - **The ring in the top bar of GNOME** is part of the same extension (`desktop/gnome/icon.js`). It runs
-  `usage-today --svg ring` once a minute, shows the numbers when the pointer is on it and the chart after a click. The
-  command runs beside the shell and is ended after 10 seconds. If it fails, hangs or prints no picture, and after sleep,
+  `usage-today --svg ring` once a minute, shows the numbers when the pointer or the keyboard is on it and the chart after a click or
+  Enter. The command runs beside the shell and is ended after 10 seconds. If it fails, hangs or prints no picture, and after sleep,
   the ring with the question mark takes the place of the old one, and the text says "unknown". The user can turn the ring
   off in the settings of the extension. The reports of the foreground go on then, and also if the ring cannot be loaded.
   It is not shown on the lock screen. It was seen in GNOME Shell 48 on Debian 13, in a virtual machine with
@@ -499,11 +499,12 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   the same times, ends them after 10 seconds with `timeout`, and shows "unknown" in the same cases. It runs them with the
   `executable` engine, which is part of `plasma-workspace`. The widget shares no code with the KWin script that reports
   the foreground, so removing or breaking it changes nothing there. It was seen in Plasma 6.3 on X11 in a container only,
-  with the same stand-in for `vigil-daemon`.
+  with the same stand-in for `vigil-daemon`. The keyboard reaches the ring, opens the chart and scrolls it.
 - **The ring for Cinnamon** is an applet that the user adds to a panel (`desktop/cinnamon`). It loads `watch.mjs` of the
   Plasma widget and `picture.js` of the GNOME extension, so it asks at the same times and calls the same answers
   "unknown". It reports nothing: on X11 the daemon itself reads which app is in front, and in Cinnamon's Wayland session
-  nothing tells it. It was seen in Cinnamon 6.4 and 6.8 on X11 in containers only, with the same stand-in.
+  nothing tells it. It was seen in Cinnamon 6.4 and 6.8 on X11 in containers only, with the same stand-in. Cinnamon gives
+  the keyboard no way into its panel, so the chart needs a pointer there.
 - **The ring for Xfce** needs the panel plugin Generic Monitor (`xfce4-genmon-plugin`), which runs a command and shows the
   picture and text that it prints. The command is `desktop/xfce/screen-time.sh`. It asks for the ring each time that the
   plugin runs it, ends `vigil-daemon` after 10 seconds, and answers "unknown" with the question mark in the same cases.

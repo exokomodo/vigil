@@ -88,7 +88,7 @@ these matter day to day.
 | `make test/unit/browser-ext` | The extension's filter tests |
 | `make test/unit/web` | The console's unit tests |
 | `make test/text-judge` | How often the [text judge](docs/text-judge.md) is wrong on innocent pages, and what it costs. Downloads the pages. Not part of `make test` |
-| `make test/unit/desktop` | The KWin script, the GNOME Shell extension, the Cinnamon applet, the command for the Xfce panel and the logic of the Plasma widget, against stand-ins for the desktops. Needs Node.js |
+| `make test/unit/desktop` | The KWin script, the GNOME Shell extension, the Cinnamon applet, the commands for the Xfce panel and for Waybar and the logic of the Plasma widget, against stand-ins for the desktops. Needs Node.js |
 | `make test/unit/licenses` | The script that collects licence texts. Needs Node.js |
 | `make test/e2e/linux` | The server, daemon and `vigilctl` with real `nftables` rules, in namespaces that leave your machine alone. Needs Linux with `nft`, `ip`, `jq` and Node.js. Not part of `make test` |
 | `make test/e2e/macos` | The daemon as the `LaunchDaemon` that it generates, under the real `launchd`, with the server and the menu bar app. **Installs Vigil on your Mac** and removes it at the end, and refuses to run where Vigil is installed. Needs a Mac with Swift, `jq` and Node.js, a person signed in at the screen, and `sudo`. Not part of `make test` |
@@ -149,7 +149,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | Browser WebExtension Tests | `test/unit/browser-ext`, `test/e2e/browser-ext` and `test/e2e/text-judge` |
 | Browser With Daemon And Server | `test/e2e/browser-daemon` |
 | TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `test/unit/web` and `check/browser-ext/package` |
-| Spelling & Markdown | `check/spelling` and `check/markdown` |
+| Spelling & Markdown | `check/spelling`, `check/markdown` and `test/unit/desktop` |
 | Swift Package Build | `build/shims/apple`, `build/shims/apple/ios`, `test/e2e/ios` and `test/unit/shims/apple`, on macOS |
 | macOS Service | `test/e2e/macos` |
 | Android Shim Build | Checks the Gradle wrapper jar against Gradle's published checksums, then `build/shims/android` and `test/unit/shims/android` |

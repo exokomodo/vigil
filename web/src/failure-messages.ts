@@ -231,7 +231,7 @@ const WORDINGS = {
     unsure: "your check-in was saved",
     byStatus: {
       400: `Your check-in was not saved. ${TOO_LONG_OR_FILE}`,
-      403: "Your check-in was not saved. The user ID above is not yours.",
+      403: "Your check-in was not saved. The user ID under Load a summary by user ID is not yours.",
       429: "Your check-in was not saved, because there were too many in the last hour. Try again later.",
     },
   },

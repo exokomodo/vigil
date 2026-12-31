@@ -1,5 +1,5 @@
-// Today's screen time as a ring in the top bar, with the numbers when the pointer is on it and the chart after a
-// click. All of it comes from `vigil-daemon usage-today`, and the daemon decides which account gets numbers.
+// Today's screen time as a ring in the top bar, with the numbers when the pointer or the keyboard is on it and the chart
+// after a click or Enter. All of it comes from `vigil-daemon usage-today`, and the daemon decides which account gets numbers.
 //
 // extension.js loads this file after it has started to report the foreground, and works without it.
 
@@ -94,11 +94,12 @@ class Ring {
         this._button.add_child(this._icon);
         this._hint = new St.Label({
             style_class: 'dash-label',
-            style: 'border-radius: 12px; text-align: left;',
             visible: false,
         });
+        this._hint.clutter_text.line_wrap = true;
         Main.layoutManager.uiGroup.add_child(this._hint);
-        this._button.connect('notify::hover', () => this._showHint());
+        for (const signal of ['notify::hover', 'key-focus-in', 'key-focus-out'])
+            this._button.connect(signal, () => this._showHint());
         this._button.connect('style-changed', () => this._followStyle());
 
         // Leaves what is in it at its own size and place.
@@ -107,6 +108,7 @@ class Ring {
         this._scroll = scrolling(this._chart);
         row.add_child(this._scroll);
         this._button.menu.addMenuItem(row);
+        this._button.menu.actor.connect('key-press-event', (_menu, event) => this._scrollBy(event.get_key_symbol()));
         this._button.menu.addAction('Settings', () => extension.openPreferences());
         this._button.menu.connect('open-state-changed', (_menu, isOpen) => {
             this._showHint();
@@ -190,7 +192,7 @@ class Ring {
     }
 
     _showHint() {
-        const isShown = this._button.hover && !this._button.menu.isOpen;
+        const isShown = (this._button.hover || this._button.has_key_focus()) && !this._button.menu.isOpen;
         this._hint.visible = isShown;
         if (!isShown)
             return;
@@ -198,6 +200,10 @@ class Ring {
         const [x, y] = this._button.get_transformed_position();
         const [width, height] = this._button.get_transformed_size();
         const monitor = Main.layoutManager.primaryMonitor;
+        // With large text a line can be longer than the screen is wide. The style is in units that Shell multiplies.
+        const {scaleFactor} = St.ThemeContext.get_for_stage(global.stage);
+        const most = Math.floor(monitor.width / scaleFactor);
+        this._hint.style = `border-radius: 12px; text-align: left; max-width: ${most}px;`;
         const middle = x + (width - this._hint.width) / 2;
         const rightmost = monitor.x + monitor.width - this._hint.width;
         this._hint.set_position(Math.round(Math.max(monitor.x, Math.min(middle, rightmost))), Math.round(y + height));
@@ -225,6 +231,17 @@ class Ring {
             const most = length => Math.floor(length * MAX_SHARE / scaleFactor);
             this._scroll.style = `max-width: ${most(across)}px; max-height: ${most(down)}px;`;
         });
+    }
+
+    /** Nothing in the chart takes the keyboard, so it would not scroll by itself. */
+    _scrollBy(key) {
+        const direction = {[Clutter.KEY_Page_Up]: -1, [Clutter.KEY_Page_Down]: 1}[key];
+        if (!direction)
+            return Clutter.EVENT_PROPAGATE;
+        // GNOME 45 has only the second one.
+        const adjustment = this._scroll.vadjustment ?? this._scroll.vscroll.adjustment;
+        adjustment.value += direction * adjustment.page_size * 0.9;
+        return Clutter.EVENT_STOP;
     }
 
     _sayInChart(text) {
