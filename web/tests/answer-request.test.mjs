@@ -36,7 +36,7 @@ test("a denial is sent only after the moderator confirms it", async () => {
   const cancelled = page({ answer: false });
   await denyRequest(ASKED, cancelled);
   assert.deepEqual(cancelled.calls.map(([name]) => name), ["confirm"]);
-  assert.match(cancelled.calls[0][1], /forum\.example\.com[^]*Need the parts list[^]*cannot undo/);
+  assert.match(cancelled.calls[0][1], /^Deny this request for forum\.example\.com\?[^]*Need the parts list[^]*cannot undo/);
 });
 
 test("the result of a denial goes through the reload, so the reload does not replace it", async () => {
@@ -48,7 +48,7 @@ test("the result of a denial goes through the reload, so the reload does not rep
       "/api/v1/mod/requests/req_1%2F..%2F2/resolve",
       { method: "POST", body: '{"approve":false}' },
     ],
-    ["reload", "Denied the request for allow_domain:forum.example.com"],
+    ["reload", "Denied the request for forum.example.com"],
   ]);
 });
 
@@ -87,7 +87,7 @@ test("a fitting grant is sent with the approval, and the result goes through the
   assert.equal(path, "/api/v1/mod/requests/req_1%2F..%2F2/resolve");
   assert.deepEqual(JSON.parse(init.body), { approve: true, grant_envelope: envelope });
   assert.equal(name, "reload");
-  assert.match(notice, /^Approved the request for allow_domain:forum\.example\.com until /);
+  assert.match(notice, /^Approved the request for forum\.example\.com until /);
 });
 
 test("the form says that a pasted grant is for one use, and so does the result", async () => {
@@ -99,7 +99,7 @@ test("the form says that a pasted grant is for one use, and so does the result",
   assert.equal(pastedGrantNote(ASKED, "", 0), "");
   const approved = page();
   await approveRequest(ASKED, JSON.stringify(once), approved);
-  assert.match(approved.calls.at(-1)[1], /^Approved the request for allow_domain:forum\.example\.com for one use, until /);
+  assert.match(approved.calls.at(-1)[1], /^Approved the request for forum\.example\.com for one use, until /);
 });
 
 test("a private key or a grant for another device is never sent or repeated", async () => {

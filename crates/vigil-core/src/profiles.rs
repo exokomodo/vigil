@@ -100,7 +100,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "standard".to_owned(),
             name: "Standard Accountability".to_owned(),
             tagline: "Balanced everyday protection with anti-bypass DNS/QUIC controls".to_owned(),
-            summary: "Blocks the adult, explicit-video and ai-companions categories, enforces Google/Bing/DuckDuckGo Strict SafeSearch and YouTube Moderate mode, disables iCloud Private Relay/third-party DoH, and checks heartbeats every 15 minutes (4h grace). Warns after 2 hours a day of social and video apps and websites.".to_owned(),
+            summary: "Blocks websites with adult content, explicit video, AI companions and ways around the filter, once the rules name a list of sites. Keeps strict safe search on in Google, Bing and DuckDuckGo, and YouTube in its moderate mode. Blocks iCloud Private Relay, and the common VPNs and DNS services that would go around the filter. The device reports every 15 minutes, and you are told when it is silent for more than 4 hours. Linux computers report when social and video apps and websites take more than 2 hours a day, and close nothing then.".to_owned(),
             safesearch_summary: "Strict Search · YouTube Moderate".to_owned(),
             heartbeat_interval_sec: 900,
             heartbeat_grace_sec: 14_400,
@@ -115,8 +115,8 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
         StarterProfileMetadata {
             id: "strict".to_owned(),
             name: "Strict Guardrail".to_owned(),
-            tagline: "Tight dead-man telemetry, strict SafeSearch everywhere, and URL keyword checks".to_owned(),
-            summary: format!("Denies adult, explicit-video, ai-companions, proxy-bypass and anonymizer categories, and search engines other than Google and DuckDuckGo. Enforces Strict YouTube Restricted Mode, turns off image and video search, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Limits social and video apps and websites to 1 hour a day, and the apps to 20 opens a day with a 15-minute cool-down. Closes the browsers that Vigil has no settings for: {}. Other apps that the rules deny by name close too. So far only Linux computers close apps.", names_of_closed_browsers()),
+            tagline: "Alerts after a short silence, strict SafeSearch everywhere, and more that is closed".to_owned(),
+            summary: format!("Blocks websites with adult content, explicit video, AI companions and ways around the filter, with VPN services and Tor, and search engines other than Google and DuckDuckGo, once the rules name a list of sites. Keeps strict safe search on, and YouTube in its strictest mode. Blocks iCloud Private Relay, and the common VPNs and DNS services that would go around the filter. Turns off image and video search in browsers on Linux that have Vigil's extension. The device reports every 5 minutes, and you are told when it is silent for more than 30 minutes. Limits social and video apps and websites to 1 hour a day, and the apps to 20 opens a day with a wait of 15 minutes after each use. Closes the browsers that Vigil has no settings for: {}. Other apps that the rules deny by name close too. So far only Linux computers close apps. Nothing closes websites when the time is up: Linux computers report it.", names_of_closed_browsers()),
             safesearch_summary: "Strict All Providers + No Image or Video Search".to_owned(),
             heartbeat_interval_sec: 300,
             heartbeat_grace_sec: 1_800,
@@ -134,7 +134,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "focus".to_owned(),
             name: "Focus & Rest Curfew".to_owned(),
             tagline: "Standard filtering plus a nightly 22:00–07:00 distraction curfew".to_owned(),
-            summary: "Combines Standard accountability rules with a local evening curfew blocking distracting browser/social categories between 22:00 and 07:00 while failing closed if system time is tampered. Limits social and video apps and websites to 90 minutes a day, and the apps to a 10-minute cool-down.".to_owned(),
+            summary: "Blocks the same websites as Standard Accountability, and has the same rules for safe search, YouTube, VPNs and DNS. Also closes social and video apps from 22:00 to 07:00, and at any hour while Vigil cannot trust the clock of the device. Social and video websites stay open in those hours. Limits social and video apps and websites to 90 minutes a day, and the apps to a wait of 10 minutes after each use. So far only Linux computers close these apps. Nothing closes websites when the time is up: Linux computers report it. The device reports every 10 minutes, and you are told when it is silent for more than 2 hours.".to_owned(),
             safesearch_summary: "Strict Search · YouTube Moderate + Nightly Curfew".to_owned(),
             heartbeat_interval_sec: 600,
             heartbeat_grace_sec: 7_200,
@@ -390,6 +390,103 @@ mod tests {
             let rendered = toml::to_string_pretty(&policy).expect("serialize toml");
             let reparsed: PolicyBundle = toml::from_str(&rendered).expect("reparse toml");
             assert_eq!(policy, reparsed);
+        }
+    }
+
+    /// People read the summary before they agree to the rules, so it has to say what those do.
+    #[test]
+    fn the_summary_of_a_profile_says_what_its_rules_do() {
+        let words = |category: &str| match category {
+            "adult" => "adult content",
+            "explicit-video" => "explicit video",
+            "ai-companions" => "AI companions",
+            "proxy-bypass" => "ways around the filter",
+            "anonymizer" => "VPN services and Tor",
+            "search-engines" => "search engines other than Google and DuckDuckGo",
+            other => panic!("add the words for {other} here and to the summaries"),
+        };
+        let time = |secs: u64| match (secs / 3_600, secs / 60) {
+            (0, minutes) => format!("{minutes} minutes"),
+            (1, _) => "1 hour".to_owned(),
+            (hours, _) => format!("{hours} hours"),
+        };
+        let catalog = starter_profile_catalog();
+        let standard = build_starter_policy(StarterProfileKind::Standard, "p", "u", None, 0, 90);
+        for (kind, entry) in StarterProfileKind::all().into_iter().zip(&catalog) {
+            let policy = build_starter_policy(kind, "p", "u", None, 0, 90);
+            let summary = &entry.summary;
+            let says = |text: &str| assert!(summary.contains(text), "{kind} does not say: {text}");
+
+            assert_eq!(entry.id, kind.as_str());
+            assert_eq!(entry.denied_categories, policy.categories.deny);
+            if summary.contains("the same websites as Standard Accountability") {
+                assert_eq!(policy.categories, standard.categories);
+                assert_eq!(policy.safesearch, standard.safesearch);
+                assert_eq!(policy.anti_bypass, standard.anti_bypass);
+                assert_eq!(catalog[0].name, "Standard Accountability");
+            } else {
+                for category in &policy.categories.deny {
+                    says(words(category));
+                }
+                assert_eq!(policy.categories.list_bundle_sha256, None);
+                says("once the rules name a list of sites");
+                says("strict safe search");
+                assert_eq!(policy.anti_bypass, AntiBypassConfig::default());
+                says("iCloud Private Relay, and the common VPNs and DNS services");
+                says(match policy.safesearch.youtube {
+                    SafeSearchLevel::Strict => "YouTube in its strictest mode",
+                    _ => "YouTube in its moderate mode",
+                });
+            }
+            assert_eq!(
+                policy.safesearch.block_image_search && policy.safesearch.block_video_search,
+                summary.contains("Turns off image and video search in browsers on Linux"),
+            );
+
+            let EnforcementConfig {
+                heartbeat_interval_sec: interval,
+                heartbeat_grace_sec: grace,
+                ..
+            } = policy.enforcement;
+            assert_eq!(entry.heartbeat_interval_sec, interval);
+            assert_eq!(entry.heartbeat_grace_sec, grace);
+            says(&format!("reports every {}", time(interval)));
+            says(&format!("silent for more than {}", time(grace)));
+
+            let [limit] = policy.apps.limits.as_slice() else {
+                panic!("{kind} has another number of limits");
+            };
+            let minutes = u64::from(limit.daily_budget_minutes.expect("a budget"));
+            // 90 minutes is no whole number of hours.
+            let budget = if minutes % 60 == 0 {
+                time(minutes * 60)
+            } else {
+                format!("{minutes} minutes")
+            };
+            says(&format!("{budget} a day"));
+            if let Some(opens) = limit.max_opens_per_day {
+                says(&format!("{opens} opens a day"));
+            }
+            if let Some(wait) = limit.cool_down_minutes {
+                says(&format!("a wait of {wait} minutes after each use"));
+            }
+            says(if limit.mode == LimitMode::Strict {
+                "So far only Linux computers close"
+            } else {
+                "close nothing then"
+            });
+
+            assert_eq!(entry.has_curfew, !policy.apps.schedules.is_empty());
+            for schedule in &policy.apps.schedules {
+                let (start, end) = (&schedule.block_start_local, &schedule.block_end_local);
+                says(&format!(
+                    "closes social and video apps from {start} to {end}"
+                ));
+                says("websites stay open in those hours");
+            }
+            if policy.apps.close_denied {
+                says(&names_of_closed_browsers());
+            }
         }
     }
 

@@ -69,7 +69,7 @@ export function withList(profile, list) {
 export function sitesIn(list, category) {
     return Object.hasOwn(list.categories, category) ? (list.categories[category] ?? 0) : 0;
 }
-/** What the list has for a choice, or that it has nothing. */
+/** What the list has for a choice, or that it has nothing. The page says once for all choices which devices use the list. */
 export function listText(choice, list, format = {}) {
     const lacking = choice.categories.filter((category) => sitesIn(list, category) === 0);
     if (lacking.length === choice.categories.length) {
@@ -86,7 +86,7 @@ export function listText(choice, list, format = {}) {
         return `${entries.toLocaleString(locale)} sites from ${homepage.replace(/^https:\/\//, "")}, ${age}`;
     });
     const gap = lacking.length > 0 ? " The list has no sites for a part of this yet." : "";
-    return `On the list: ${sources.join("; ")}.${gap} Only Linux computers and Android phones with Vigil block these.`;
+    return `On the list: ${sources.join("; ")}.${gap}`;
 }
 /** The first rules for all devices of a person, as they are signed. */
 export function firstRules(profile, userId, nowSecs, timeZone, random) {

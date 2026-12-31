@@ -65,7 +65,8 @@ function show(rules) {
     const age = ageOf(rules, now, day);
     shown = { old: rules, renewal };
     const whom = rules.deviceId === null ? `every device of ${rules.userId}` : `the device ${rules.deviceId}`;
-    summary.append(textEl("p", age.from), ...(age.warning === null ? [] : [textEl("p", age.warning, "banner banner-error")]), textEl("p", `For ${whom}. Version ${renewal.version} takes the place of version ${rules.version}.`), textEl("p", `In force from ${day(renewal.startsAt)} until ${day(renewal.expiresAt)}. The old rules end ${day(rules.expiresAt)}.`), textEl("p", renewal.about), ...(renewal.changes.length > 0 ? [listOf(renewal.changes)] : []), ...examples(renewal), textEl("p", "Everything else stays as you signed it."));
+    const where = rules.deviceId === null ? " The console shows this ID beside the name." : "";
+    summary.append(textEl("p", age.from), ...(age.warning === null ? [] : [textEl("p", age.warning, "banner banner-error")]), textEl("p", `For ${whom}.${where} Version ${renewal.version} takes the place of version ${rules.version}.`), textEl("p", `In force from ${day(renewal.startsAt)} until ${day(renewal.expiresAt)}. The old rules end ${day(rules.expiresAt)}.`), textEl("p", renewal.about), ...(renewal.changes.length > 0 ? [listOf(renewal.changes)] : []), ...examples(renewal), textEl("p", "Everything else stays as you signed it."));
     if (rules.namesKnownSites) {
         summary.append(textEl("p", "The rules also name a list of known sites. That one is not renewed here."));
     }

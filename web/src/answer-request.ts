@@ -1,9 +1,10 @@
 // Sends a moderator's answer to an access request.
 
 import { reportFailure } from "./failure-messages.js";
-import { type GrantProblem, type RequestedAccess, checkGrant } from "./grant-text.js";
+import { type GrantProblem, type RequestedAccess, checkGrant, readScope } from "./grant-text.js";
 import { ONE_USE } from "./grant-pickup.js";
 import { localTime } from "./readable.js";
+import { askedName } from "./request-details.js";
 
 export interface AnswerConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
@@ -20,7 +21,7 @@ function resolvePath(id: string): string {
 }
 
 export function denyQuestion(asked: RequestedAccess): string {
-  return `Deny this request for ${asked.requested_scope}?\n\n"${asked.user_reason}"\n\nYou cannot undo this. They would have to ask again.`;
+  return `Deny this request for ${askedName(asked.requested_scope)}?\n\n"${asked.user_reason}"\n\nYou cannot undo this. They would have to ask again.`;
 }
 
 export async function denyRequest(asked: RequestedAccess, page: AnswerConsole): Promise<void> {
@@ -34,7 +35,7 @@ export async function denyRequest(asked: RequestedAccess, page: AnswerConsole): 
     page.setStatus((page.explain ?? reportFailure)("deny_request", err), true);
     return;
   }
-  await page.reload(`Denied the request for ${asked.requested_scope}`);
+  await page.reload(`Denied the request for ${askedName(asked.requested_scope)}`);
 }
 
 export const GRANT_PROBLEMS: Record<GrantProblem, string> = {
@@ -48,6 +49,14 @@ export const GRANT_PROBLEMS: Record<GrantProblem, string> = {
   other_scope:
     "That grant allows something else than this request asks for, so nothing was sent. Sign one with the command shown for this request.",
   expired: "That grant has already expired, so nothing was sent. Sign a new one and paste it right away.",
+};
+
+/** The same for a pause, which can come as a file from the page for signing. */
+export const PAUSE_PROBLEMS: Record<GrantProblem, string> = {
+  ...GRANT_PROBLEMS,
+  empty: "Choose the file with the signed pause first, or paste what vigilctl printed.",
+  not_a_grant:
+    "That is not a signed pause, so nothing was sent. Choose the file that you saved after signing, or copy everything that vigilctl printed, from { to }.",
 };
 
 /** What to know about a pasted grant before it is sent, or "" if there is nothing to add. */
@@ -67,7 +76,8 @@ export async function approveRequest(
 ): Promise<ApprovalResult> {
   const checked = checkGrant(pasted, asked, Math.floor(Date.now() / 1000));
   if ("problem" in checked) {
-    page.setStatus(GRANT_PROBLEMS[checked.problem], true);
+    const isPause = readScope(asked.requested_scope)?.type === "pause_filtering";
+    page.setStatus((isPause ? PAUSE_PROBLEMS : GRANT_PROBLEMS)[checked.problem], true);
     return checked.problem;
   }
   try {
@@ -80,7 +90,7 @@ export async function approveRequest(
     return "failed";
   }
   await page.reload(
-    `${checked.onlyName === null ? `Approved the request for ${asked.requested_scope}` : `Approved only ${checked.onlyName}`}${checked.oneUse ? " for one use," : ""} until ${localTime(checked.expiresAt)}. The device gets it at its next check-in`
+    `${checked.onlyName === null ? `Approved the request for ${askedName(asked.requested_scope)}` : `Approved only ${checked.onlyName}`}${checked.oneUse ? " for one use," : ""} until ${localTime(checked.expiresAt)}. The device gets it at its next check-in`
   );
   return "approved";
 }
