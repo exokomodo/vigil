@@ -2144,14 +2144,17 @@ still checks each query and each answer, and the block for the apps stays. The l
     The service is optional, and no health flag has it.
   - After a release that has not ended Vigil yet, it says that instead, because no lock is set again then.
   - The last contact is the trusted time of the last answer to a heartbeat that counted, or of the enrollment.
-  - The name of the ally comes from the setup code, if it was made with `vigilctl android-qr --moderator-name`. Nobody can change it later. Below it is
-    the ID of the pinned key. The server cannot change either.
+  - The name of the ally comes from the setup code, if it was made with `vigilctl android-qr --moderator-name`. Nobody can change it later. The ID
+    of the pinned key stands under "Details". The server cannot change either. If the ID is not known, that stands below the name.
+  - **Only explanations are folded away**: what does not work yet, what Vigil counts and who sees it, and "Details". What is missing, not
+    known or off always stands on the page. The text about what Vigil counts is open while usage access is off.
   - The screen was looked at in an emulator on a phone without Device Owner, without rules and without the filter. Only unit tests have run
     the other missing parts and all unknown ones. Nobody has looked at it on a phone yet.
 - **The user is told when the filter is not running**, on the start screen and in a notification that stays until it runs. That is so when
   there is no tunnel, no policy, or the relay did not start. It appears after 5 seconds, so that a normal start shows nothing. After 3
   minutes it says to restart the phone, and then to tell the ally. If the filter runs and only has no rules, it says that instead, and to check
-  Wi-Fi and mobile data. The start screen has a button to try again, and lists what does not work with Vigil yet.
+  Wi-Fi and mobile data. The start screen has a button to try again, which says that it is trying and, after 5 seconds, that it did
+  not help. A row there opens a list of what does not work with Vigil yet.
   Vigil allows itself to show notifications as Device Owner, and the user cannot take that back. The notification can show on the lock screen, so it names no
   app or website. The ally's reports are the same as without it.
   - **While the app is not running, it cannot show a new notification.** A phone short of memory can be without internet for half a minute with no

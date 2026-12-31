@@ -4,6 +4,8 @@
     <!-- Android gives plain text its secondary colour, which is too faint to read easily -->
     <style name="Vigil" parent="@android:style/Theme.DeviceDefault.DayNight">
         <item name="android:textViewStyle">@style/VigilText</item>
+        <!-- Dark icons in the status bar where its background is light -->
+        <item name="android:windowLightStatusBar">@bool/is_light</item>
     </style>
     <style name="VigilText" parent="@android:style/Widget.DeviceDefault.TextView">
         <item name="android:textAppearance">?android:attr/textAppearanceMedium</item>
@@ -35,5 +37,21 @@
         <item name="android:layout_height">wrap_content</item>
         <item name="android:minHeight">48dp</item>
         <item name="android:textAppearance">?android:attr/textAppearanceMedium</item>
+    </style>
+    <!-- A heading that opens and closes the text below it -->
+    <style name="FoldRow" parent="@android:style/Widget.DeviceDefault.Button.Borderless">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">16dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingStart">0dp</item>
+        <item name="android:paddingEnd">0dp</item>
+        <item name="android:gravity">start|center_vertical</item>
+        <item name="android:drawableEnd">@drawable/fold</item>
+        <item name="android:drawablePadding">16dp</item>
+        <item name="android:drawableTint">?android:attr/textColorPrimary</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textAppearance">?android:attr/textAppearanceMedium</item>
+        <item name="android:textColor">?android:attr/textColorPrimary</item>
     </style>
 </resources>
