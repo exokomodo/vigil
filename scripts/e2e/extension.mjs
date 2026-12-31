@@ -772,6 +772,24 @@ const PICTURE_CHECKS = {
     }
   },
 
+  async "the notice leaves most of the window free, and Escape closes it only from inside"(browser) {
+    const tab = await openPainted(browser, "unlisted.test");
+    await until("the notice", () => tab.eval(HAS_NOTICE));
+    const height = "document.querySelector('vigil-notice').getBoundingClientRect().height / innerHeight";
+    assert.ok((await tab.eval(height)) < 0.5);
+    await tab.eval("void document.querySelector('[name=q]').focus()");
+    await tab.pressKey("Escape");
+    await sleep(500);
+    assert.equal(await tab.eval(HAS_NOTICE), true, "the key was for the page");
+    await until("the focus is in the notice", async () => {
+      await tab.pressKey("Tab");
+      return tab.eval("document.activeElement.localName === 'vigil-notice'");
+    });
+    await tab.pressKey("Escape");
+    await until("the notice is gone", () => tab.eval("document.querySelector('vigil-notice') === null"));
+    assert.equal(await tab.eval(SEEN), "false");
+  },
+
   async "nothing of the pictures is on the screen"(browser) {
     const known = await openPainted(browser, "known.test");
     await until("the pictures are drawn", async () => (await redPixels(known)) > 5 * 80 * 40);
