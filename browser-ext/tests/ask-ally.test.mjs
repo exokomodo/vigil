@@ -86,9 +86,9 @@ test("the page says before the press who sees what, and that nothing is sent wit
   const section = html.slice(html.indexOf('id="blocked-ask"'), html.indexOf('id="blocked-help"'));
   const before = section.slice(0, section.indexOf("<button"));
   for (const words of [
-    /They will see.*that you want to talk, when you asked/,
+    /Your ally will see.*that you want to talk, when you asked, and that it came from one of your devices/,
     /does not tell them.*what you searched for, which page it was, or that it came from a search/,
-    /everyone who is your ally in Vigil\. The request is not sent unless you press the button/,
+    /It goes to all your allies in Vigil, and only when you press the button/,
   ]) {
     assert.match(before, words);
   }

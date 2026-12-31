@@ -2289,19 +2289,25 @@ guide](../ios-hardening.md#3-reproducible-personal-apple-developer-self-signing)
   request, or one more look into the browser's cache for every page, which
   [misses some pages](https://github.com/exokomodo/vigil/issues/492). In a small sample, 1 of 20 adult front pages had
   the label only there.
+- `reason.ts` holds why a page is blocked, what to do about it and the rule in words. The block page says why first. It
+  names no exception where none can help: for a part or a step of another website, with damaged settings, and while the
+  daemon does not answer.
+- **In an embedded frame**, the block page says that Vigil blocked this part of the page, why, and which website it was. It has no "Go back" there, because
+  that would take the whole tab out of the page around the frame. For the searches of `kind-words.ts` it keeps the kind
+  words, the message to copy and the places to get help.
 - `kind-words.ts` holds the words of the block page for searches on those two lists. The rule that matched is under
   "Details", and the page offers a message to copy to the clipboard. The page has four prompts, one for each such search
   within 30 minutes: a pause, a wait of one minute, the message to somebody they trust, and plain words that the
   search stays closed. The fourth stays, and after 30 minutes without such a search the first is next. An ally can set the prompts, the
   30 minutes and the wait in the [signed policy](./protocol.md#prompts-on-a-blocked-page), which `interrupts.ts` reads. The
-  search stays blocked either way, also after the wait, and every prompt has "Go Back" and the places to get help. For that,
+  search stays blocked either way, also after the wait, and every prompt has the places to get help and, outside a frame, "Go back". For that,
   `moments.ts` keeps in local storage when the last such search was and how many there were, up to four, without the search or
   the website. It deletes that after those 30 minutes, or as long as the ally set, which is a day at most, or when the
   browser starts next. What is blocked within 10 seconds of the last one counts
   as the same search. If that cannot be read or saved, the page has the first prompt. What of that is
   reported, and when, is under [Findings of the browser extension](#findings-of-the-browser-extension).
   The page can also [ask the ally to get in touch](#asking-the-ally-from-the-block-page).
-- "Go Back" on the block page opens the page that the tab showed before, or a new tab if that was no web page. The history
+- "Go back" on the block page opens the page that the tab showed before, or a new tab if that was no web page. The history
   of the tab would often lead to the blocked page again. For that, `background.ts` keeps the addresses of the last two
   pages in each tab in the session storage of the extension, which is in memory only, until the tab is closed. An address
   that is blocked is not kept, also when that shows only after a redirect or in the label of the page. A page that comes
@@ -2442,7 +2448,7 @@ holds its words. Without such a daemon there is no button, and the message to co
   the daemon was asked and gave no answer in 20 seconds, or the connection ended, it says that nobody knows whether it
   worked. It then asks once more what became of it.
 - **Who can ask.** Only the block page itself, in a page that fills its tab, and only while the last thing in that tab was such
-  a blocked search. `background.ts` remembers that beside the addresses for "Go Back", in memory only. A website can open the
+  a blocked search. `background.ts` remembers that beside the addresses for "Go back", in memory only. A website can open the
   block page too, and gets one without the button. A press that a script made does not count.
 - **After a restart of the browser** a block page that it opens again has no button, because the browser forgot that.
 - **People who share an account** of the computer see each other's last request, with its time. The daemon knows accounts, not

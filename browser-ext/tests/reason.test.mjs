@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import * as distReason from "../dist/reason.js";
 import * as tsReason from "../src/reason.ts";
 
-for (const [label, { describeReason }] of [
+for (const [label, { describeReason, describeRule, whatToDo }] of [
   ["dist/reason.js", distReason],
   ["src/reason.ts", tsReason],
 ]) {
@@ -33,5 +33,36 @@ for (const [label, { describeReason }] of [
     for (const other of [null, "", "constructor", "default_allow"]) {
       assert.equal(describeReason(other), "Unknown");
     }
+  });
+
+  test(`[${label}] the page says what to do, and names no exception where none can help`, () => {
+    for (const reason of ["domain_deny", "search_query_keyword_deny", "not_listed", "list_missing", "made_up", null]) {
+      assert.match(whatToDo(reason), /ask your ally for an exception/);
+    }
+    // Loading the block page again would show only the block page.
+    assert.match(whatToDo("daemon_silent"), /^Open the website again in a minute\..* tell your ally/);
+    assert.doesNotMatch(whatToDo("daemon_silent"), /exception/);
+    for (const reason of ["page_part", "page_step", "policy_unreadable"]) assert.equal(whatToDo(reason), null);
+    assert.match(describeReason("policy_unreadable"), /Ask your ally, or whoever manages this device, to repair them/);
+  });
+
+  test(`[${label}] the rule is in words, or unknown if nobody can tell`, () => {
+    for (const [reason, detail, words] of [
+      ["search_query_keyword_deny", "cc0-bypass-terms-v1:q:free vpn", "Blocked word or phrase: free vpn"],
+      ["search_query_keyword_deny", "custom:form:a:b", "Blocked word or phrase: a:b"],
+      ["domain_deny", "*.casino.example", "Blocked website: *.casino.example"],
+      ["url_path_deny", "/adult/", "Blocked part of an address: /adult/"],
+      ["not_listed", "unlisted_sites", "Only approved websites open"],
+      ["search_query_keyword_deny", "made up", null],
+      ["search_query_keyword_deny", null, null],
+      ["domain_deny", null, null],
+      ["constructor", "unlisted_sites", null],
+      [null, null, null],
+    ]) {
+      assert.equal(describeRule(reason, detail), words);
+    }
+    // The ally's rules, and not the lack of an approval.
+    assert.doesNotMatch(describeRule("signed_policy_deny", "unlisted_sites"), /approved/);
+    assert.match(describeRule("policy_unreadable", "managed settings"), /wrong type/);
   });
 }

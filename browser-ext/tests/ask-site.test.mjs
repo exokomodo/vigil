@@ -89,11 +89,11 @@ test("the page says before the press who sees what, and that it opens nothing", 
   const section = html.slice(html.indexOf('id="blocked-site"'), html.indexOf('id="blocked-message"'));
   const before = section.slice(0, section.indexOf("<button"));
   for (const words of [
-    /They will see.*the name of the site, your reason, when you asked, and which device/,
+    /They will see.*the name of the site, your reason, the time and the device/,
     /Whoever runs your Vigil server can read this too/,
-    /does not tell them.*the full address of the page, or what you searched for/,
-    /Asking opens nothing\. The site stays blocked unless your ally approves it/,
-    /not sent unless you press the button/,
+    /does not tell them.*the full address or what you searched for/,
+    /The site stays blocked unless your ally approves it\. An approval ends after 30 days at the latest/,
+    /Nothing is sent until you press the button/,
   ]) {
     assert.match(before, words);
   }

@@ -6,6 +6,7 @@
   <title>Blocked by Vigil</title>
   <style>
     :root {
+      color-scheme: dark;
       --bg: #0f172a;
       --card: #1e293b;
       --border: #334155;
@@ -31,6 +32,7 @@
       border: 1px solid var(--border);
       border-radius: 12px;
       padding: 1.75rem;
+      overflow-wrap: anywhere;
     }
     h1 { margin: 0 0 0.5rem; font-size: 1.4rem; color: var(--accent); }
     p { margin: 0.5rem 0; color: var(--muted); line-height: 1.5; }
@@ -40,29 +42,37 @@
       background: #0b1220;
       border: 1px solid var(--border);
       border-radius: 8px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 0.875rem;
     }
     dt { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; margin-top: 0.5rem; }
     dt:first-child { margin-top: 0; }
-    dd { margin: 0.15rem 0 0; color: var(--text); word-break: break-all; }
+    dd { margin: 0.15rem 0 0; color: var(--text); line-height: 1.4; }
+    #blocked-host, #blocked-detail { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     h2 { margin: 1.25rem 0 0.5rem; font-size: 1.05rem; }
     ul { margin: 0.5rem 0; padding-left: 1.25rem; line-height: 1.6; }
     a { color: #7dd3fc; }
-    .actions { margin-top: 1.25rem; display: flex; gap: 0.75rem; }
+    .actions { margin: 1.25rem 0; }
     button {
-      background: #38bdf8;
-      color: #082f49;
-      border: 0;
+      background: none;
+      color: #7dd3fc;
+      border: 1px solid #38bdf8;
       border-radius: 6px;
-      padding: 0.55rem 1rem;
+      padding: 0.5rem 1rem;
+      font: inherit;
       font-weight: 600;
       cursor: pointer;
+    }
+    /* Only the first thing to do is filled: going back, or writing to somebody where the page asks for that first. */
+    :root:not(.message-first) #go-back,
+    .message-first #ask-ally,
+    .message-first #blocked-ask[hidden] + #blocked-message button {
+      background: #38bdf8;
+      color: #082f49;
     }
     :focus-visible { outline: 3px solid #fde68a; outline-offset: 3px; }
     summary { cursor: pointer; color: var(--muted); }
     /* The page for a search that people get help for. See src/kind-words.ts. */
-    .kind h1, .kind #kind-text p, #blocked-report { color: var(--text); }
+    .kind h1, #blocked-reason, .kind #kind-text p, #blocked-report { color: var(--text); }
     .kind h1 { font-size: 1.6rem; }
     .kind #kind-text p { font-size: 1.05rem; }
     .kind button { min-height: 2.75rem; }
@@ -72,7 +82,6 @@
     #ask-status:focus-visible, #site-status:focus-visible { outline-offset: 6px; }
     #ask-status p, #ask-offer p, #site-status p, #site-offer p { color: var(--text); }
     #ask-status p:empty { margin: 0; }
-    #site-name { overflow-wrap: anywhere; }
     button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
     label { display: block; margin-bottom: 0.4rem; }
     textarea {
@@ -87,6 +96,10 @@
       font: inherit;
       resize: vertical;
     }
+    /* A blocked part of a page that stays, which may be small. */
+    .frame body { display: block; padding: 0; }
+    .frame main { max-width: none; min-height: 100vh; border: 0; border-radius: 0; padding: 0.75rem; }
+    .frame body:not(.kind) h1 { font-size: 1rem; }
   </style>
   <!-- Before anything is shown, where the browser can wait for it. -->
   <script type="module" src="dist/blocked.js" blocking="render"></script>
@@ -95,24 +108,16 @@
   <main>
     <h1 id="blocked-title">Page Blocked by Vigil</h1>
     <div id="kind-text"></div>
-    <p id="blocked-report" hidden></p>
+    <p id="blocked-reason">—</p>
+    <p id="blocked-report" role="status" hidden></p>
     <!-- A screen reader reads the time that is left when asked, and the end of the wait by itself. -->
     <div id="blocked-wait" hidden>
       <p id="wait-left" role="timer"></p>
       <p id="wait-status" role="status"></p>
     </div>
-    <p id="blocked-intro">The Vigil extension in this browser did not open this page. It took no screenshot. It did not keep or send the address, or any words or pictures of the page.</p>
-    <details id="blocked-details" open>
-      <summary>Details</summary>
-      <dl>
-        <dt>Website</dt>
-        <dd id="blocked-host">—</dd>
-        <dt>Reason</dt>
-        <dd id="blocked-reason">—</dd>
-        <dt>Matched rule</dt>
-        <dd id="blocked-detail">—</dd>
-      </dl>
-    </details>
+    <div id="blocked-actions" class="actions">
+      <button id="go-back" type="button">Go back</button>
+    </div>
     <section id="blocked-site" aria-labelledby="blocked-site-title" hidden>
       <h2 id="blocked-site-title">Ask your ally for this site</h2>
       <div id="site-status" role="status" tabindex="-1">
@@ -122,10 +127,21 @@
         <p>This asks for <strong id="site-name">this site</strong>.</p>
         <label for="site-reason">Why do you need it?</label>
         <textarea id="site-reason" rows="2" autocomplete="off"></textarea>
-        <p><strong>They will see</strong> the name of the site, your reason, when you asked, and which device it came from. Whoever runs your Vigil server can read this too.</p>
-        <p><strong>This request does not tell them</strong> the full address of the page, or what you searched for.</p>
-        <p>Asking opens nothing. The site stays blocked unless your ally approves it, and an approval ends after 30 days at the latest. The request is not sent unless you press the button.</p>
+        <p><strong>They will see</strong> the name of the site, your reason, the time and the device. Whoever runs your Vigil server can read this too. <strong>This request does not tell them</strong> the full address or what you searched for.</p>
+        <p>The site stays blocked unless your ally approves it. An approval ends after 30 days at the latest. Nothing is sent until you press the button.</p>
         <button id="ask-site" type="button">Ask for this site</button>
+      </div>
+    </section>
+    <section id="blocked-ask" aria-labelledby="blocked-ask-title" hidden>
+      <h2 id="blocked-ask-title">Ask your ally to get in touch</h2>
+      <div id="ask-status" role="status" tabindex="-1">
+        <p><strong id="ask-lead"></strong> <span id="ask-text"></span></p>
+      </div>
+      <div id="ask-offer">
+        <p>Vigil can ask for you, so you don't have to find the words.</p>
+        <p><strong>Your ally will see</strong> that you want to talk, when you asked, and that it came from one of your devices. It is marked "tempted", like a check-in.</p>
+        <p><strong>This request does not tell them</strong> what you searched for, which page it was, or that it came from a search. It goes to all your allies in Vigil, and only when you press the button.</p>
+        <button id="ask-ally" type="button">Ask my ally to get in touch</button>
       </div>
     </section>
     <section id="blocked-message" aria-labelledby="blocked-message-title" hidden>
@@ -135,19 +151,6 @@
       <button id="copy-message" type="button">Copy a message</button>
       <p id="copy-status" role="status"></p>
       <p>Vigil does not send or keep the message, and does not see whom you write to.</p>
-    </section>
-    <section id="blocked-ask" aria-labelledby="blocked-ask-title" hidden>
-      <h2 id="blocked-ask-title">Ask your ally to get in touch</h2>
-      <div id="ask-status" role="status" tabindex="-1">
-        <p><strong id="ask-lead"></strong> <span id="ask-text"></span></p>
-      </div>
-      <div id="ask-offer">
-        <p>Vigil can ask for you, so you don't have to find the words.</p>
-        <p><strong>They will see</strong> that you want to talk, when you asked, and that it came from one of your devices. It is marked "tempted", like a check-in.</p>
-        <p><strong>This request does not tell them</strong> what you searched for, which page it was, or that it came from a search.</p>
-        <p>This goes to everyone who is your ally in Vigil. The request is not sent unless you press the button.</p>
-        <button id="ask-ally" type="button">Ask my ally to get in touch</button>
-      </div>
     </section>
     <section id="blocked-help" aria-labelledby="blocked-help-title" hidden>
       <h2 id="blocked-help-title">If you want to talk to somebody</h2>
@@ -159,11 +162,19 @@
       <p>The settings of this extension do not block these:</p>
       <ul id="blocked-engines-list"></ul>
     </section>
-    <p id="blocked-settings" hidden>The Vigil settings of this browser are missing or damaged. Ask your ally, or whoever manages this device, to check the managed settings of the Vigil extension. A setting of the wrong type, such as text in place of a list, counts as missing.</p>
-    <p id="blocked-exception">If this page should not be blocked, ask your ally for an exception in Vigil. It reaches this browser only if the extension is connected to Vigil on this computer. Otherwise the settings of the extension have to be changed.</p>
-    <div id="blocked-actions" class="actions">
-      <button id="go-back" type="button">Go Back</button>
-    </div>
+    <p id="blocked-exception" hidden></p>
+    <p id="blocked-intro">The Vigil extension in this browser did not open this page. It took no screenshot. It did not keep or send the address, or any words or pictures of the page.</p>
+    <details id="blocked-details" open>
+      <summary>Details</summary>
+      <dl>
+        <dt>Website</dt>
+        <dd id="blocked-host">—</dd>
+        <dt>Rule</dt>
+        <dd id="blocked-rule">—</dd>
+        <dt>As Vigil names it</dt>
+        <dd id="blocked-detail">—</dd>
+      </dl>
+    </details>
   </main>
 </body>
 </html>
