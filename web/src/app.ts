@@ -1717,10 +1717,9 @@ async function handleLogin(): Promise<void> {
     return;
   }
   try {
-    const res = await apiFetch<{ token: string }>("/api/v1/mod/login", {
-      method: "POST",
-      body: JSON.stringify({ email, password }),
-    });
+    // Without a token, because a wrong password is a 401 too and says nothing about a session.
+    const init = { method: "POST", body: JSON.stringify({ email, password }) };
+    const res = await apiFetch<{ token: string }>("/api/v1/mod/login", init, null);
     sessionToken = res.token;
     localStorage.setItem("vigil_mod_token", sessionToken);
     showSessionControls();

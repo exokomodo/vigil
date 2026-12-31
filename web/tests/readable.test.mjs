@@ -303,14 +303,20 @@ for (const [name, readable] of Object.entries({ dist, source })) {
   });
 
   test(`${name}: a request says who asks, for what, how long and where`, () => {
-    const text = (...asked) => askedHtml(...asked).replace(/<[^>]+>/g, "");
+    const strong = (name) => `<strong><bdi>${name}</bdi></strong>`;
     assert.equal(
-      text("Sam", "domain:*.example.com", 3600, "Work laptop"),
-      "Sam asks: allow example.com and everything under it, for 1h, on Work laptop"
+      askedHtml("Sam", "domain:*.example.com", 3600, "Work laptop"),
+      `${strong("Sam")} asks: <strong>allow example.com and everything under it</strong>, for 1h, on ${strong("Work laptop")}`
     );
-    assert.equal(text("Sam", "pause_filtering", 900, "Phone"), "Sam asks: pause filtering, for 15m, on Phone");
-    assert.match(text("Sam", "captive_portal_bypass", 900, "Phone"), /asks: Wi-Fi sign-in pause,/);
-    assert.equal(text(undefined, "new_kind", 60, undefined), "Somebody unknown asks: new_kind, for 1m, on an unknown device");
+    assert.equal(
+      askedHtml("Sam", "pause_filtering", 900, "Phone"),
+      `${strong("Sam")} asks: <strong>pause filtering</strong>, for 15m, on ${strong("Phone")}`
+    );
+    assert.match(askedHtml("Sam", "captive_portal_bypass", 900, "Phone"), /asks: <strong>Wi-Fi sign-in pause<\/strong>,/);
+    assert.equal(
+      askedHtml(undefined, "new_kind", 60, undefined),
+      "Somebody unknown asks: <code>new_kind</code>, for 1m, on an unknown device"
+    );
     const hostile = "<img src=x>";
     assert.doesNotMatch(askedHtml(hostile, hostile, 60, hostile), /<img/);
     assert.doesNotMatch(askedHtml("Sam", `domain:${hostile}`, 60, "Phone"), /<img/);
