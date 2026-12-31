@@ -9,6 +9,7 @@ import Foundation
 #if canImport(AppKit)
 import AppKit
 #endif
+import VigilMenuCommand
 import VigilMenuText
 
 struct LaunchOptions {
@@ -19,6 +20,8 @@ struct LaunchOptions {
     var foregroundSocket: String?
     /// For `scripts/e2e/macos.bash`: choose the menu item to quit right after the start, as a person does.
     var chooseQuit: Bool = false
+    /// For the same test: print what the menu bar shows, each time that it is set.
+    var printTitle: Bool = false
 }
 
 func parseArgs(_ args: [String]) -> LaunchOptions {
@@ -31,6 +34,8 @@ func parseArgs(_ args: [String]) -> LaunchOptions {
             opts.once = true
         case "--choose-quit":
             opts.chooseQuit = true
+        case "--print-title":
+            opts.printTitle = true
         case "--daemon-bin":
             if i + 1 < args.count {
                 opts.daemonBin = args[i + 1]
@@ -88,6 +93,9 @@ func resolveDaemonExecutable(explicit: String?) -> URL? {
     return nil
 }
 
+/// Seconds that the daemon has for an answer. Without one, the last state says nothing about now.
+let answerLimit: TimeInterval = 20
+
 func fetchDaemonStatus(options: LaunchOptions) -> Result<MacosStatusReportDTO, Error> {
     guard let exeURL = resolveDaemonExecutable(explicit: options.daemonBin) else {
         let detail = options.daemonBin ?? "PATH / /usr/local/bin/vigil-daemon"
@@ -100,8 +108,6 @@ func fetchDaemonStatus(options: LaunchOptions) -> Result<MacosStatusReportDTO, E
         )
     }
 
-    let process = Process()
-    process.executableURL = exeURL
     var args = ["status", "--json"]
     if let statusFile = options.statusFile {
         args.append(contentsOf: ["--status-file", statusFile])
@@ -109,29 +115,20 @@ func fetchDaemonStatus(options: LaunchOptions) -> Result<MacosStatusReportDTO, E
     if let portalUrl = options.portalUrl {
         args.append(contentsOf: ["--portal-url", portalUrl])
     }
-    process.arguments = args
-
-    let stdoutPipe = Pipe()
-    let stderrPipe = Pipe()
-    process.standardOutput = stdoutPipe
-    process.standardError = stderrPipe
 
     do {
-        try process.run()
-        process.waitUntilExit()
-        let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-        guard process.terminationStatus == 0 else {
-            let errText = String(data: errData, encoding: .utf8) ?? "exit code \(process.terminationStatus)"
+        let answer = try runCommand(exeURL, args, limit: answerLimit)
+        guard answer.exitCode == 0 else {
+            let errText = String(data: answer.errors, encoding: .utf8) ?? "exit code \(answer.exitCode)"
             return .failure(
                 NSError(
                     domain: "com.exokomodo.vigil.menubar",
-                    code: Int(process.terminationStatus),
+                    code: Int(answer.exitCode),
                     userInfo: [NSLocalizedDescriptionKey: errText.trimmingCharacters(in: .whitespacesAndNewlines)]
                 )
             )
         }
-        let report = try JSONDecoder().decode(MacosStatusReportDTO.self, from: outData)
+        let report = try JSONDecoder().decode(MacosStatusReportDTO.self, from: answer.output)
         return .success(report)
     } catch {
         return .failure(error)
@@ -147,6 +144,8 @@ final class MenuBarController: NSObject {
     private var statusWindow: NSWindow?
     private var statusTextView: NSTextView?
     private var refreshTimer: Timer?
+    /// Only the main thread touches it.
+    private var isAsking = false
 
     init(options: LaunchOptions) {
         self.options = options
@@ -164,11 +163,15 @@ final class MenuBarController: NSObject {
     }
 
     @objc func refreshStatus() {
+        // One question at a time. The one that runs ends in time.
+        guard !isAsking else { return }
+        isAsking = true
         let opts = options
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let result = fetchDaemonStatus(options: opts)
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.isAsking = false
                 switch result {
                 case .success(let report):
                     if let address = consoleAddress(opts.portalUrl ?? report.portal_url) {
@@ -252,6 +255,9 @@ final class MenuBarController: NSObject {
         text = MenuText(state)
         statusItem.button?.title = text.title
         statusItem.button?.setAccessibilityLabel(text.spokenTitle)
+        if options.printTitle {
+            fputs("Shows: \(statusItem.button?.title ?? "nothing")\n", stderr)
+        }
         fillStatusWindow()
 
         let menu = NSMenu()

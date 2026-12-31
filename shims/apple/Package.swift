@@ -39,8 +39,13 @@ let package = Package(
         ),
         .executableTarget(
             name: "VigilMenuBar",
-            dependencies: ["VigilMenuText"],
+            dependencies: ["VigilMenuCommand", "VigilMenuText"],
             path: "Sources/VigilMenuBar"
+        ),
+        // How the menu bar app asks the daemon, with a time limit.
+        .target(
+            name: "VigilMenuCommand",
+            path: "Sources/VigilMenuCommand"
         ),
         // The words of the menu bar app, which the tests read without starting it.
         .target(
@@ -51,6 +56,11 @@ let package = Package(
             name: "VigilAppleShimsTests",
             dependencies: ["VigilAppleShims"],
             path: "Tests/VigilAppleShimsTests"
+        ),
+        .testTarget(
+            name: "VigilMenuCommandTests",
+            dependencies: ["VigilMenuCommand"],
+            path: "Tests/VigilMenuCommandTests"
         ),
         .testTarget(
             name: "VigilMenuTextTests",

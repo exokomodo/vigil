@@ -1,5 +1,6 @@
 // The page of whoever runs the server. Its session is not a moderator's: it has its own accounts and routes, and
 // this page never reads or writes the entry in which the console keeps a moderator's session.
+import { copyText } from "./copy-text.js";
 import { button, textEl } from "./elements.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
@@ -33,15 +34,18 @@ const firstModerator = byId("first-moderator");
 const fields = byId("operator-fields");
 const moderators = byId("moderator-accounts");
 const invitations = byId("invitations");
+const invitationsResult = byId("invitations-result");
 const inviteForm = byId("invite-form");
 const inviteOrganization = byId("invite-organization");
 const invited = byId("invited");
 const invitedLink = byId("invited-link");
+const invitedCopied = byId("invited-copied");
 const invitedOpen = byId("invited-open");
 const organizationForm = byId("organization-form");
 const organizationName = byId("organization-name");
 const created = byId("organization-created");
 const organizationLink = byId("organization-link");
+const organizationCopied = byId("organization-copied");
 function setStatus(message, isError = false) {
     showStatus(banner, message, isError);
 }
@@ -54,10 +58,12 @@ function setStatusInView(message, isError = false) {
 function forgetOrganizationLink() {
     created.hidden = true;
     organizationLink.textContent = "";
+    organizationCopied.textContent = "";
 }
 function forgetLink() {
     invited.hidden = true;
     invitedLink.textContent = "";
+    invitedCopied.textContent = "";
     invitedOpen.removeAttribute("href");
 }
 function setSession(token) {
@@ -152,6 +158,25 @@ const invitationsPage = {
     reload: loadInvitations,
     failed: endedSession,
 };
+// The button goes away with its row, so the focus moves to what happened. The banner is far above and would say it twice.
+async function endInvitation(invitation) {
+    const isDone = await takeBack(invitation, {
+        ...invitationsPage,
+        setStatus: (message, isError = false) => {
+            setStatusInView(isError ? message : "", isError);
+            if (isError)
+                return;
+            banner.className = "visually-hidden";
+            invitationsResult.textContent = message;
+            invitationsResult.hidden = false;
+        },
+    });
+    if (!isDone)
+        return;
+    // The link on the page may be the one that stops working.
+    forgetLink();
+    (invitationsResult.hidden ? byId("invitations-heading") : invitationsResult).focus();
+}
 function showInvitations(open) {
     if (open.length === 0) {
         invitations.replaceChildren(textEl("p", "There is no open invitation.", "muted"));
@@ -162,11 +187,7 @@ function showInvitations(open) {
         const when = document.createElement("div");
         const made = localTime(invitation.created_at);
         when.append(textEl("strong", `Made ${made}`), textEl("div", `Works until ${localTime(invitation.expires_at)}`, "muted"));
-        const end = button("Take Back", async () => {
-            // The link on the page may be the one that stops working.
-            if (await takeBack(invitation, invitationsPage))
-                forgetLink();
-        });
+        const end = button("Take Back", () => endInvitation(invitation));
         end.setAttribute("aria-label", `Take back the invitation made ${made}`);
         const actions = textEl("div", "", "actions");
         actions.append(end);
@@ -176,6 +197,7 @@ function showInvitations(open) {
 }
 async function loadInvitations() {
     const token = sessionToken;
+    invitationsResult.hidden = true;
     try {
         const answer = await serverRequest("/api/v1/operator/invitations", {}, token);
         if (sessionToken !== token)
@@ -355,6 +377,15 @@ inviteForm.addEventListener("submit", (ev) => {
         inviting = false;
     });
 });
+function copyOnClick(id, link, result) {
+    byId(id).addEventListener("click", () => {
+        void copyText(link, "Copied the link.", (message) => {
+            result.textContent = message;
+        });
+    });
+}
+copyOnClick("invited-copy", invitedLink, invitedCopied);
+copyOnClick("organization-copy", organizationLink, organizationCopied);
 byId("first-invitation").addEventListener("click", () => {
     if (inviting)
         return;

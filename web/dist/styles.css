@@ -293,6 +293,19 @@ td > .actions { margin-top: 0.5rem; }
 .data-table .cell-wrap { min-width: 14rem; }
 .data-table .cell-wrap code { overflow-wrap: anywhere; }
 
+/* Two rows for each device. The rule is below the second, so that both read as one entry. */
+.device-table .device-row > th { font-family: inherit; font-size: 1.0625rem; letter-spacing: 0; text-transform: none; white-space: normal; }
+.device-table .device-row > * { border-block-end: 0; padding-block-end: 0.25rem; }
+.device-table .device-detail > td { padding-block: 0 1rem; }
+.device-table .cell-label { display: none; }
+.device-tools { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1rem; margin-block-end: 0.5rem; }
+.device-tools > * { min-inline-size: 0; overflow-wrap: anywhere; }
+.device-tools .form-stack { max-inline-size: 26rem; }
+/* The topics stand in as many columns as fit, and are read down each column. */
+.device-topics { columns: 24rem; column-gap: 2rem; }
+.device-topic { break-inside: avoid; padding-block-end: 0.5rem; }
+.device-topic ul { margin-block: 0.25rem; padding-inline-start: 1.25rem; }
+
 .visually-hidden { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .trend { margin-block-start: 1.5rem; }
@@ -435,6 +448,18 @@ code {
 @media (max-width: 47.5rem) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpi-value { font-size: 1.5rem; }
+}
+
+/* In a narrow window, each value of a device has the name of its column beside it, and nothing scrolls sideways. */
+@media (max-width: 60rem) {
+  .device-table, .device-table tbody, .device-table tr, .device-table th, .device-table td { display: block; }
+  .device-table thead { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+  .device-table .device-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); column-gap: 1rem; padding-block-start: 0.5rem; }
+  .device-table .device-row > th { grid-column: 1 / -1; }
+  .device-table .device-row > td { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 0.5rem; padding-block: 0.2rem; }
+  .device-table .device-row > *, .device-table .device-detail > td { padding-inline: 0; }
+  .device-table .device-detail > td { padding-block-start: 0.75rem; }
+  .device-table .cell-label { display: block; font-weight: 700; }
 }
 
 @media (max-width: 47.5rem), (pointer: coarse) {

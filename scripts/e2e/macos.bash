@@ -352,6 +352,42 @@ quits_when_asked "while it waits for that answer"
 kill -KILL "$(cat asked)" 2>/dev/null || true
 rm asked
 
+step "Say that the state is not known when the daemon stops answering"
+# It says once that all is well. After that it hangs, ignores the first signal, and something that it started keeps the
+# pipe open.
+"${program}" status --json | jq '.overall_healthy = true' >healthy.json
+cat >hanging-daemon <<EOF
+#!/bin/sh
+if [ ! -e "${work}/answered" ]; then
+  touch "${work}/answered"
+  exec cat "${work}/healthy.json"
+fi
+trap '' TERM
+sleep 600 &
+echo "\$\$ \$!" >>"${work}/asked"
+while :; do wait; sleep 1; done
+EOF
+chmod 755 hanging-daemon
+"${menubar}" --daemon-bin "${work}/hanging-daemon" --print-title >menubar.log 2>&1 &
+pid=$!
+last_shows() { [[ $(grep '^Shows: ' menubar.log | tail -n 1) == "Shows: $1" ]]; }
+wait_for "it shows that all is well" 20 last_shows "Vigil ✓"
+wait_for "it asks again, and gets no answer" 45 test -s asked
+last_shows "Vigil ✓" || fail "it did not wait for the answer"
+wait_for "it no longer shows its last state" 30 last_shows "Vigil ?"
+[[ $(wc -l <asked) -eq 1 ]] || fail "it asked again before the first question had ended"
+read -r hanging started <asked
+wait_for "the command that hung is gone" 5 has_ended "${hanging}"
+wait_for "what the command started is gone too" 5 has_ended "${started}"
+# It asks every 30 seconds.
+asked_again() { [[ $(wc -l <asked) -ge 2 ]]; }
+wait_for "it goes on asking" 45 asked_again
+quits_when_asked "while it asks a daemon that hung before"
+while read -r hanging started; do
+  kill -KILL "${hanging}" "${started}" 2>/dev/null || true
+done <asked
+rm asked answered
+
 # Only somebody who chooses the menu item to quit gets a question, and even then a sign-out or a restart must not wait for it.
 swiftc -o "${work}/has-window" "${scripts}/has-window.swift"
 "${menubar}" --daemon-bin "${program}" --choose-quit >menubar.log 2>&1 &

@@ -1,6 +1,7 @@
 // The page of whoever runs the server. Its session is not a moderator's: it has its own accounts and routes, and
 // this page never reads or writes the entry in which the console keeps a moderator's session.
 
+import { copyText } from "./copy-text.js";
 import { button, textEl } from "./elements.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
@@ -38,15 +39,18 @@ const firstModerator = byId<HTMLElement>("first-moderator");
 const fields = byId<HTMLDListElement>("operator-fields");
 const moderators = byId<HTMLDivElement>("moderator-accounts");
 const invitations = byId<HTMLDivElement>("invitations");
+const invitationsResult = byId<HTMLParagraphElement>("invitations-result");
 const inviteForm = byId<HTMLFormElement>("invite-form");
 const inviteOrganization = byId<HTMLInputElement>("invite-organization");
 const invited = byId<HTMLDivElement>("invited");
 const invitedLink = byId<HTMLElement>("invited-link");
+const invitedCopied = byId<HTMLParagraphElement>("invited-copied");
 const invitedOpen = byId<HTMLAnchorElement>("invited-open");
 const organizationForm = byId<HTMLFormElement>("organization-form");
 const organizationName = byId<HTMLInputElement>("organization-name");
 const created = byId<HTMLDivElement>("organization-created");
 const organizationLink = byId<HTMLElement>("organization-link");
+const organizationCopied = byId<HTMLParagraphElement>("organization-copied");
 
 function setStatus(message: string, isError = false): void {
   showStatus(banner, message, isError);
@@ -61,11 +65,13 @@ function setStatusInView(message: string, isError = false): void {
 function forgetOrganizationLink(): void {
   created.hidden = true;
   organizationLink.textContent = "";
+  organizationCopied.textContent = "";
 }
 
 function forgetLink(): void {
   invited.hidden = true;
   invitedLink.textContent = "";
+  invitedCopied.textContent = "";
   invitedOpen.removeAttribute("href");
 }
 
@@ -172,6 +178,24 @@ const invitationsPage = {
   failed: endedSession,
 };
 
+// The button goes away with its row, so the focus moves to what happened. The banner is far above and would say it twice.
+async function endInvitation(invitation: OpenInvitation): Promise<void> {
+  const isDone = await takeBack(invitation, {
+    ...invitationsPage,
+    setStatus: (message, isError = false) => {
+      setStatusInView(isError ? message : "", isError);
+      if (isError) return;
+      banner.className = "visually-hidden";
+      invitationsResult.textContent = message;
+      invitationsResult.hidden = false;
+    },
+  });
+  if (!isDone) return;
+  // The link on the page may be the one that stops working.
+  forgetLink();
+  (invitationsResult.hidden ? byId("invitations-heading") : invitationsResult).focus();
+}
+
 function showInvitations(open: OpenInvitation[]): void {
   if (open.length === 0) {
     invitations.replaceChildren(textEl("p", "There is no open invitation.", "muted"));
@@ -186,10 +210,7 @@ function showInvitations(open: OpenInvitation[]): void {
         textEl("strong", `Made ${made}`),
         textEl("div", `Works until ${localTime(invitation.expires_at)}`, "muted")
       );
-      const end = button("Take Back", async () => {
-        // The link on the page may be the one that stops working.
-        if (await takeBack(invitation, invitationsPage)) forgetLink();
-      });
+      const end = button("Take Back", () => endInvitation(invitation));
       end.setAttribute("aria-label", `Take back the invitation made ${made}`);
       const actions = textEl("div", "", "actions");
       actions.append(end);
@@ -201,6 +222,7 @@ function showInvitations(open: OpenInvitation[]): void {
 
 async function loadInvitations(): Promise<boolean> {
   const token = sessionToken;
+  invitationsResult.hidden = true;
   try {
     const answer = await serverRequest<{ invitations: OpenInvitation[] }>("/api/v1/operator/invitations", {}, token);
     if (sessionToken !== token) return false;
@@ -376,6 +398,15 @@ inviteForm.addEventListener("submit", (ev) => {
     inviting = false;
   });
 });
+function copyOnClick(id: string, link: HTMLElement, result: HTMLElement): void {
+  byId<HTMLButtonElement>(id).addEventListener("click", () => {
+    void copyText(link, "Copied the link.", (message) => {
+      result.textContent = message;
+    });
+  });
+}
+copyOnClick("invited-copy", invitedLink, invitedCopied);
+copyOnClick("organization-copy", organizationLink, organizationCopied);
 byId<HTMLButtonElement>("first-invitation").addEventListener("click", () => {
   if (inviting) return;
   inviting = true;
