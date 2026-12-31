@@ -67,7 +67,7 @@ use crate::journal::{Journal, MAX_JOURNAL_BYTES};
 use crate::learning_week::Gap;
 use crate::limit_watch::{ForegroundRead, LimitWatch, has_strict_rules, limit_that_denied};
 use crate::mac_dns::DnsSettingsError;
-use crate::notices::NoticeFor;
+use crate::notices::{NoticeFor, console_address};
 use crate::outbox::{Batch, Outbox};
 use crate::site_requests::SiteRequests;
 use crate::solo_exit::{RunningClock, SoloExits};
@@ -1333,6 +1333,12 @@ impl DaemonAgent {
         self.name_as_in_rules(&mut all);
         self.offer_to_ask_ally(&mut all, monotonic_secs, wall_unix_ts);
         all
+    }
+
+    /// The address of the console on the server of this device.
+    #[must_use]
+    pub fn console_address(&self) -> Option<String> {
+        console_address(&self.server_url)
     }
 
     /// Give the apps in `notices` the names that the ally wrote, and say which of them the rules always close.

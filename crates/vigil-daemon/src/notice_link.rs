@@ -6,7 +6,8 @@
 //! whether anybody asked.
 //!
 //! The message that an app was closed can have a button that asks the ally to get in touch
-//! ([`ally_requests`](crate::ally_requests)). A press on it goes back over the same socket.
+//! ([`ally_requests`](crate::ally_requests)). A press on it goes back over the same socket. Another button opens the
+//! console in the browser of the user.
 
 use std::io;
 use std::time::Duration;
@@ -40,20 +41,23 @@ struct Question {
     ally: AllyQuestion,
 }
 
-/// Tell every account that connects which of `notices` are for it, or put its question for the ally to `calls`. Runs
-/// until its task is aborted.
+/// Tell every account that connects which of `notices` are for it, or put its question for the ally to `calls`. `console`
+/// is the address of the console. Runs until its task is aborted.
 pub async fn serve_notices(
     listener: UnixListener,
     notices: watch::Receiver<Vec<NoticeFor>>,
     calls: mpsc::Sender<AllyCall>,
+    console: Option<String>,
 ) {
     serve_each(listener, |mut stream, peer| {
         let (notices, calls, account) = (notices.clone(), calls.clone(), peer.uid());
+        let console = console.clone();
         async move {
             let answer = if let Some(Question { ally }) = read_question(&mut stream).await? {
                 serde_json::to_vec(&call(&calls, account, ally).await)?
             } else {
-                let own = uptime_ticks().map(|now| notices_of(&notices.borrow(), account, now));
+                let own = uptime_ticks()
+                    .map(|now| notices_of(&notices.borrow(), account, now, console.as_deref()));
                 serde_json::to_vec(&own.unwrap_or_default())?
             };
             timeout(PATIENCE, stream.write_all(&answer)).await?
@@ -76,18 +80,20 @@ async fn read_question(stream: &mut UnixStream) -> io::Result<Option<Question>> 
 }
 
 mod shown {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::io::{self, Read, Write};
     use std::net::Shutdown;
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::net::UnixStream;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
     use std::sync::mpsc::{Receiver, TryRecvError, channel};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use super::{PATIENCE, Question};
     use crate::ally_requests::{AllyAnswer, AllyQuestion, AllyState, GAP_SECS};
-    use crate::notices::{News, Notice};
+    use crate::desktop_names::{data_dirs, name_of};
+    use crate::notices::{News, Notice, console_address};
     use crate::session_bus::{Argument, Method, Named, SessionBus, Signal};
 
     /// How often to ask the daemon.
@@ -121,8 +127,39 @@ mod shown {
     /// have actions too, but show none, or take a click anywhere on the message for one.
     const WITH_BUTTONS: [&str; 4] = ["gnome-shell", "cinnamon", "Plasma", "Xfce Notify Daemon"];
 
-    /// What the desktop calls the button, and the words on it.
+    /// What the desktop calls each button, and the words on it.
     const ASK: [&str; 2] = ["ask-ally", "Ask my ally to get in touch"];
+    const OPEN: [&str; 2] = ["open-console", "Open the console"];
+
+    /// The buttons of a notification.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub(super) struct Buttons {
+        /// Whether it has [`ASK`].
+        pub(super) asks_ally: bool,
+        /// What [`OPEN`] opens, if it has that.
+        pub(super) console: Option<String>,
+    }
+
+    impl Buttons {
+        fn is_empty(&self) -> bool {
+            *self == Self::default()
+        }
+
+        fn names_and_words(&self) -> Vec<&'static str> {
+            let ask = self.asks_ally.then_some(ASK);
+            let open = self.console.is_some().then_some(OPEN);
+            ask.into_iter().chain(open).flatten().collect()
+        }
+    }
+
+    /// What a press on a button is for.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Press {
+        /// To ask the ally to get in touch.
+        Ask,
+        /// To open the console at this address.
+        Open(String),
+    }
 
     const fn of_the_desktop(member: &str) -> Method<'_> {
         Method {
@@ -145,8 +182,10 @@ mod shown {
         variable: impl Fn(&str) -> Option<String>,
     ) -> io::Result<()> {
         let account = std::fs::metadata("/proc/self")?.uid();
+        let data_dirs = data_dirs(&variable);
         let mut bus = SessionBus::connect(variable, account, NAME)?;
         let mut desktop = Shown::new(&mut bus);
+        desktop.data_dirs = data_dirs;
         let mut failing = false;
         loop {
             let followed = match ask(socket) {
@@ -165,13 +204,20 @@ mod shown {
             } else {
                 INTERVAL
             };
-            if let Some(signal) = bus.next_signal(patience)?
-                && desktop.is_press(&mut bus, &signal)?
-            {
-                desktop.asking = Some(ask_ally_beside(socket));
-                if let Err(err) = desktop.say_asking(&mut bus, signal.number) {
-                    tracing::warn!(error = %err, "the desktop does not show what a press does");
+            let Some(signal) = bus.next_signal(patience)? else {
+                continue;
+            };
+            match desktop.press(&mut bus, &signal)? {
+                Some(Press::Ask) => {
+                    desktop.asking = Some(ask_ally_beside(socket));
+                    if let Err(err) = desktop.say_asking(&mut bus, signal.number) {
+                        tracing::warn!(error = %err, "the desktop does not show what a press does");
+                    }
                 }
+                Some(Press::Open(address)) => {
+                    desktop.opening = Some(open_beside("xdg-open", address));
+                }
+                None => {}
             }
         }
     }
@@ -202,6 +248,22 @@ mod shown {
             let _ = sender.send(ask_ally(&socket, ALLY_PATIENCE));
         });
         became
+    }
+
+    /// Open `address` with `program` in a thread of its own, because that can last as long as the browser runs. The
+    /// address comes back if it failed.
+    pub(super) fn open_beside(program: &'static str, address: String) -> Receiver<String> {
+        let (sender, failed) = channel();
+        std::thread::spawn(move || {
+            let mut open = Command::new(program);
+            open.arg(&address).stdin(Stdio::null());
+            let ended = open.stdout(Stdio::null()).stderr(Stdio::null()).status();
+            if !ended.is_ok_and(|status| status.success()) {
+                // Whoever waits for it may be gone.
+                let _ = sender.send(address);
+            }
+        });
+        failed
     }
 
     /// Have the daemon at `socket` ask the ally, and say what became of it.
@@ -289,8 +351,12 @@ mod shown {
         notices: BTreeMap<String, Option<u32>>,
         /// Whether the bus passes on a press of a button.
         hears_presses: bool,
-        /// The notifications with a button that was not pressed.
-        with_button: BTreeSet<u32>,
+        /// The notifications with buttons, without a button to ask the ally that was pressed.
+        with_buttons: BTreeMap<u32, Buttons>,
+        /// Where the entries of the list of apps are.
+        pub(super) data_dirs: Vec<PathBuf>,
+        /// Brings the address of the console if it did not open.
+        pub(super) opening: Option<Receiver<String>>,
         /// Brings what became of a press.
         pub(super) asking: Option<Receiver<Became>>,
         /// What became of it, until the desktop shows it.
@@ -303,7 +369,7 @@ mod shown {
         pub(super) fn new<S: Read + Write>(bus: &mut SessionBus<S>) -> Self {
             let heard = bus.follow_signal(of_the_desktop("ActionInvoked"));
             if let Err(err) = &heard {
-                tracing::warn!(error = %err, "there is no button to ask the ally");
+                tracing::warn!(error = %err, "messages have no buttons");
             }
             Self {
                 hears_presses: heard.is_ok(),
@@ -326,40 +392,56 @@ mod shown {
                 .collect();
             for id in over {
                 if let Some(Some(number)) = self.notices.remove(&id) {
-                    self.with_button.remove(&number);
+                    self.with_buttons.remove(&number);
                     take_away(bus, number)?;
                 }
             }
             for notice in notices {
                 if !self.notices.contains_key(&notice.id) {
-                    let has_button = matches!(
-                        notice.news,
-                        News::Closed {
-                            asks_ally: true,
-                            ..
-                        }
-                    ) && self.hears_presses
-                        && has_buttons(bus);
-                    let number = show(bus, &message_for(&notice.news, has_button))?;
-                    self.with_button.extend(number.filter(|_| has_button));
+                    let mut buttons = buttons_for(&notice.news);
+                    if !(buttons.is_empty() || self.hears_presses && has_buttons(bus)) {
+                        buttons = Buttons::default();
+                    }
+                    let app = notice.news.app().as_str();
+                    let name = name_of(app, &self.data_dirs);
+                    let name = name.as_deref().unwrap_or(app);
+                    let number = show(bus, &message_for(&notice.news, name, &buttons))?;
+                    if let Some(number) = number.filter(|_| !buttons.is_empty()) {
+                        self.with_buttons.insert(number, buttons);
+                    }
                     self.notices.insert(notice.id.clone(), number);
                 }
             }
             Ok(())
         }
 
-        /// Whether `signal` is a press on a button of ours. Each counts once, and none while an answer is awaited.
-        pub(super) fn is_press<S: Read + Write>(
+        /// The button of ours that `signal` is a press on. One to ask the ally counts once, and not while an answer is
+        /// awaited.
+        pub(super) fn press<S: Read + Write>(
             &mut self,
             bus: &mut SessionBus<S>,
             signal: &Signal,
-        ) -> io::Result<bool> {
-            Ok(self.asking.is_none()
-                && signal.text == ASK[0]
-                && self.with_button.contains(&signal.number)
-                // Not another program that says so.
-                && bus.has_name(&signal.sender, of_the_desktop("").service)?
-                && self.with_button.remove(&signal.number))
+        ) -> io::Result<Option<Press>> {
+            let Some(buttons) = self.with_buttons.get_mut(&signal.number) else {
+                return Ok(None);
+            };
+            let press = if signal.text == ASK[0] && buttons.asks_ally && self.asking.is_none() {
+                Press::Ask
+            } else if let Some(console) = &buttons.console
+                && signal.text == OPEN[0]
+            {
+                Press::Open(console.clone())
+            } else {
+                return Ok(None);
+            };
+            // Not another program that says so.
+            if !bus.has_name(&signal.sender, of_the_desktop("").service)? {
+                return Ok(None);
+            }
+            if press == Press::Ask {
+                buttons.asks_ally = false;
+            }
+            Ok(Some(press))
         }
 
         /// Say that the press on the notification `pressed` does something.
@@ -379,6 +461,15 @@ mod shown {
 
         /// Say what became of a press once that is known, and take the message away when its time is over.
         pub(super) fn tell<S: Read + Write>(&mut self, bus: &mut SessionBus<S>) -> io::Result<()> {
+            match self.opening.as_ref().map(Receiver::try_recv) {
+                Some(Ok(address)) => {
+                    self.opening = None;
+                    let text = format!("Open it in your browser: {address}");
+                    self.say(bus, "The console did not open", &text)?;
+                }
+                Some(Err(TryRecvError::Disconnected)) => self.opening = None,
+                Some(Err(TryRecvError::Empty)) | None => {}
+            }
             if let Some(asking) = &self.asking {
                 self.became = match asking.try_recv() {
                     Ok(became) => Some(became),
@@ -419,7 +510,7 @@ mod shown {
                     secs: LONG_MESSAGE_SECS,
                     // GNOME shows any other for four seconds.
                     urgency: CRITICAL,
-                    has_button: false,
+                    buttons: Vec::new(),
                 },
             )?;
             let until = Instant::now() + Duration::from_secs(LONG_MESSAGE_SECS);
@@ -455,35 +546,65 @@ mod shown {
         pub(super) text: String,
         secs: u64,
         urgency: u8,
-        /// Whether it has the button [`ASK`].
-        has_button: bool,
+        /// What the desktop calls each button, and then the words on it.
+        buttons: Vec<&'static str>,
     }
 
-    pub(super) fn message_for(news: &News, has_button: bool) -> Message {
+    /// The buttons that a message about `news` has where the desktop draws them.
+    fn buttons_for(news: &News) -> Buttons {
+        match news {
+            News::Closed {
+                asks_ally, console, ..
+            } => Buttons {
+                asks_ally: *asks_ally,
+                // It is opened as it is, so it has to be a web address.
+                console: console.as_deref().and_then(console_address),
+            },
+            News::Closing { .. } | News::Ending { .. } => Buttons::default(),
+        }
+    }
+
+    /// For example `1 minute` or `2 minutes`.
+    fn counted(count: u64, unit: &str) -> String {
+        format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
+    }
+
+    /// The message about `news` of the app that the user knows as `name`.
+    pub(super) fn message_for(news: &News, name: &str, buttons: &Buttons) -> Message {
+        let has_button = !buttons.is_empty();
         let (title, text, secs, urgency) = match news {
-            News::Closing { app, secs_left } => (
-                format!("{} closes in {secs_left} seconds", app.as_str()),
-                "One of your rules applies to it now. Save your work.",
+            News::Closing { secs_left, .. } => (
+                format!("{name} closes in {}", counted(*secs_left, "second")),
+                "One of your rules applies to it now. Save your work.".to_owned(),
                 *secs_left,
                 CRITICAL,
             ),
-            News::Ending { app, secs_left } => (
+            News::Ending { secs_left, .. } => (
                 format!(
-                    "About {} minutes left for {}",
-                    secs_left.div_ceil(60),
-                    app.as_str()
+                    "About {} left for {name}",
+                    counted(secs_left.div_ceil(60), "minute")
                 ),
-                "One of your rules applies to it after that, and it will close.",
+                "One of your rules applies to it after that, and it will close.".to_owned(),
                 MESSAGE_SECS,
                 CRITICAL,
             ),
-            News::Closed { app, always, .. } => (
-                format!("{} was closed", app.as_str()),
-                if *always {
-                    "Your rules do not allow this app. You can ask your ally for it in the Vigil console."
-                } else {
-                    "One of your rules applies now. You can ask for more time in the Vigil console."
-                },
+            News::Closed {
+                always, console, ..
+            } => (
+                format!("{name} was closed"),
+                format!(
+                    "{} in the Vigil console{}",
+                    if *always {
+                        "Your rules do not allow this app. You can ask your ally for it"
+                    } else {
+                        "One of your rules applies now. You can ask for more time"
+                    },
+                    // A button opens it, or else the user has to know where it is.
+                    match console.as_deref().and_then(console_address) {
+                        Some(address) if buttons.console.is_none() => format!(": {address}"),
+                        _ => ".".to_owned(),
+                    }
+                ),
                 if has_button {
                     LONG_MESSAGE_SECS
                 } else {
@@ -493,20 +614,27 @@ mod shown {
                 if has_button { CRITICAL } else { NORMAL },
             ),
         };
-        let about_button = if has_button {
+        let about_button = if buttons.asks_ally {
             // GNOME's list of notifications cuts off what comes after six lines. The end has to be what matters least.
-            "\nTo talk, press the button. That does not say that an app was closed. Vigil may report that separately. \
-             All your allies see that you want to talk, when you asked, and that it came from one of your devices, \
-             marked \"tempted\"."
+            format!(
+                "\nTo talk, press the {}button. That does not say that an app was closed. Vigil may report that \
+                 separately. Every ally sees that you want to talk, when you asked, and that it came from one of \
+                 your devices, marked \"tempted\".",
+                if buttons.console.is_some() {
+                    "first "
+                } else {
+                    ""
+                }
+            )
         } else {
-            ""
+            String::new()
         };
         Message {
             title,
             text: format!("{text}{about_button}"),
             secs,
             urgency,
-            has_button,
+            buttons: buttons.names_and_words(),
         }
     }
 
@@ -528,7 +656,7 @@ mod shown {
             Argument::Text(""),
             Argument::Text(&message.title),
             Argument::Text(&message.text),
-            Argument::Texts(if message.has_button { &ASK } else { &[] }),
+            Argument::Texts(&message.buttons),
             Argument::Named(&hints),
             Argument::Signed(shown_ms),
         ];
@@ -545,7 +673,9 @@ mod tests {
 
     use vigil_core::AppId;
 
-    use super::shown::{Became, Shown, ask_ally, message_for, read_notices, words_for};
+    use super::shown::{
+        Became, Buttons, Press, Shown, ask_ally, message_for, open_beside, read_notices, words_for,
+    };
     use super::*;
     use crate::ally_requests::{AllyAnswer, AllyState, ally_calls};
     use crate::notices::{News, Notice};
@@ -576,12 +706,14 @@ mod tests {
             {"id":"b","kind":"from_a_newer_daemon","app":"supertux","more":[1]},
             {"id":"c"},
             {"id":"d","kind":"ending","app":"supertux","secs_left":290},
+            {"id":"g","kind":"ending","app":"supertux","secs_left":60},
+            {"id":"h","kind":"closing","app":"supertux","secs_left":1},
             {"id":"e","kind":"closed","app":"supertux"},
             {"id":"f","kind":"closed","app":"supertux","always":true,"from_a_newer_daemon":1}
         ]"#;
         let read = read_notices(json).expect("a list");
         let ids: Vec<&str> = read.iter().map(|notice| notice.id.as_str()).collect();
-        assert_eq!(ids, ["a", "d", "e", "f"]);
+        assert_eq!(ids, ["a", "d", "g", "h", "e", "f"]);
         assert_eq!(read[0], notice("a"));
         let again = serde_json::to_vec(&read).expect("json");
         assert_eq!(read_notices(&again).expect("a list"), read);
@@ -594,6 +726,8 @@ mod tests {
         for expected in [
             "supertux closes in 47 seconds",
             "About 5 minutes left for supertux",
+            "About 1 minute left for supertux",
+            "supertux closes in 1 second",
             "supertux was closed",
             "supertux was closed",
         ] {
@@ -647,29 +781,43 @@ mod tests {
         member: "ActionInvoked",
     };
 
-    fn closed(id: &str, asks_ally: bool) -> Notice {
+    const CONSOLE: &str = "https://vigil.example.org/";
+
+    fn closed(id: &str, asks_ally: bool, console: Option<&str>) -> Notice {
         Notice {
             id: id.to_owned(),
             news: News::Closed {
                 app: AppId::try_from("supertux".to_owned()).expect("app id"),
                 asks_ally,
                 always: false,
+                console: console.map(str::to_owned),
             },
         }
     }
 
     #[test]
     fn the_message_about_a_closed_app_fits_and_speaks_of_time_only_if_time_was_the_reason() {
-        for always in [false, true] {
+        for (always, is_known) in [(false, false), (false, true), (true, false), (true, true)] {
             let news = News::Closed {
                 app: AppId::try_from("gnome-calculator".to_owned()).expect("app id"),
                 asks_ally: true,
                 always,
+                console: is_known.then(|| CONSOLE.to_owned()),
             };
             for has_button in [false, true] {
-                let message = message_for(&news, has_button);
-                assert_eq!(message.title, "gnome-calculator was closed");
+                let buttons = Buttons {
+                    asks_ally: has_button,
+                    console: (is_known && has_button).then(|| CONSOLE.to_owned()),
+                };
+                let message = message_for(&news, "Calculator", &buttons);
+                assert_eq!(message.title, "Calculator was closed");
                 let text = message.text;
+                assert_eq!(text.contains(CONSOLE), is_known && !has_button, "{text}");
+                assert_eq!(
+                    text.contains("press the first button"),
+                    is_known && has_button,
+                    "{text}"
+                );
                 assert_eq!(text.contains("more time"), !always, "{text}");
                 // What GNOME's list of notifications shows of the older text, which was too long, was about 320 characters.
                 assert!(text.len() <= 310, "{}: {text}", text.len());
@@ -711,7 +859,7 @@ mod tests {
             let showing = thread::spawn(move || {
                 let mut shown = Shown::new(&mut bus);
                 shown
-                    .follow(&mut bus, &[closed("a", offered)])
+                    .follow(&mut bus, &[closed("a", offered, None)])
                     .expect("shown");
             });
             let (serial, member, _) = peer.asked();
@@ -760,7 +908,9 @@ mod tests {
         let (mut bus, mut peer) = connected(NAME);
         let showing = thread::spawn(move || {
             let mut shown = Shown::new(&mut bus);
-            shown.follow(&mut bus, &[closed("a", true)]).expect("shown");
+            shown
+                .follow(&mut bus, &[closed("a", true, Some(CONSOLE))])
+                .expect("shown");
             (bus, shown)
         });
         let (serial, ..) = peer.asked();
@@ -783,27 +933,87 @@ mod tests {
             (DESKTOP, 7, "default"),
             (DESKTOP, 7, ""),
             (":1.9", 7, "ask-ally"),
+            (":1.9", 7, "open-console"),
             (DESKTOP, 7, "ask-ally"),
             (DESKTOP, 7, "ask-ally"),
+            (DESKTOP, 7, "open-console"),
         ] {
             peer.signal_with(sender, &PRESSED, number, text);
         }
         let pressing = thread::spawn(move || {
-            [(); 6].map(|()| {
+            [(); 8].map(|()| {
                 let signal = bus.next_signal(Duration::from_secs(20)).expect("bus");
                 shown
-                    .is_press(&mut bus, &signal.expect("a signal"))
+                    .press(&mut bus, &signal.expect("a signal"))
                     .expect("bus")
             })
         });
-        // The bus is asked who the desktop is for the two that could be a press.
-        for _ in 0..2 {
+        // The bus is asked who the desktop is for the four that could be a press.
+        for _ in 0..4 {
             let (serial, member, _) = peer.asked();
             assert_eq!(member, "GetNameOwner");
             peer.answer(serial, DESKTOP);
         }
         let counted = pressing.join().expect("thread");
-        assert_eq!(counted, [false, false, false, false, true, false]);
+        let open = Press::Open(CONSOLE.to_owned());
+        let nothing = [None, None, None, None, None];
+        assert_eq!(counted[..5], nothing);
+        assert_eq!(counted[5..], [Some(Press::Ask), None, Some(open)]);
+    }
+
+    #[test]
+    fn a_message_has_the_name_from_the_list_of_apps_and_a_button_only_for_a_web_address() {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(root.path().join("applications")).expect("directory");
+        let entry = root.path().join("applications/supertux.desktop");
+        std::fs::write(entry, "[Desktop Entry]\nName=SuperTux 2\n").expect("entry");
+        for (console, is_offered) in [(CONSOLE, true), ("file:///etc/passwd", false)] {
+            let (mut bus, mut peer) = connected(NAME);
+            let data_dirs = vec![root.path().to_owned()];
+            let showing = thread::spawn(move || {
+                let mut shown = Shown::new(&mut bus);
+                shown.data_dirs = data_dirs;
+                let notice = closed("a", false, Some(console));
+                shown.follow(&mut bus, &[notice]).expect("shown");
+            });
+            let (serial, ..) = peer.asked();
+            peer.answer(serial, "");
+            if is_offered {
+                let (serial, ..) = peer.asked();
+                peer.answer_texts(serial, &["gnome-shell", "GNOME", "48", "1.2"], false);
+                let (serial, ..) = peer.asked();
+                peer.answer_texts(serial, &["actions"], true);
+            }
+            let (serial, _, texts) = peer.asked();
+            assert_eq!(texts[2], "SuperTux 2 was closed");
+            assert!(!texts[3].contains(console), "{texts:?}");
+            let button = ["open-console", "Open the console"];
+            assert_eq!(texts[4..], button[..if is_offered { 2 } else { 0 }]);
+            peer.answer_number(serial, 1);
+            showing.join().expect("thread");
+        }
+    }
+
+    #[test]
+    fn a_console_that_does_not_open_is_named_and_one_that_opens_says_nothing() {
+        for (program, fails) in [("true", false), ("false", true), ("/nonexistent", true)] {
+            let (mut bus, mut peer) = connected(NAME);
+            let telling = thread::spawn(move || {
+                let mut shown = Shown::default();
+                shown.opening = Some(open_beside(program, CONSOLE.to_owned()));
+                while shown.opening.is_some() {
+                    shown.tell(&mut bus).expect("shown");
+                    thread::yield_now();
+                }
+            });
+            if fails {
+                let (serial, _, texts) = peer.asked();
+                assert_eq!(texts[2], "The console did not open");
+                assert!(texts[3].contains(CONSOLE), "{texts:?}");
+                peer.answer_number(serial, 1);
+            }
+            telling.join().expect("thread");
+        }
     }
 
     #[test]
@@ -885,7 +1095,7 @@ mod tests {
         let listener = UnixListener::bind(&path).expect("listen");
         let (sender, calls) = ally_calls();
         let (notices, shown) = watch::channel(Vec::new());
-        tokio::spawn(serve_notices(listener, shown, sender));
+        tokio::spawn(serve_notices(listener, shown, sender, None));
         Daemon {
             path,
             calls,

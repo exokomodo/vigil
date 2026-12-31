@@ -70,7 +70,20 @@ pub enum News {
         /// Whether the rules always close it, and not only when a time is over.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         always: bool,
+        /// The address of the console, in which the user can ask for the app or for more time.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        console: Option<String>,
     },
+}
+
+impl News {
+    /// The app that it is about.
+    #[must_use]
+    pub const fn app(&self) -> &AppId {
+        match self {
+            Self::Closing { app, .. } | Self::Ending { app, .. } | Self::Closed { app, .. } => app,
+        }
+    }
 }
 
 /// Which [`News`] it is.
@@ -99,9 +112,25 @@ pub struct NoticeFor {
     pub(crate) always: bool,
 }
 
-/// The notices in `all` that `account` gets at `now`. It hears nothing of the others, not even that there are any.
+/// The address of the console on the server at `server_url`, as a browser can open it. `None` if that is no web address.
+/// A name and a password in it are left out.
 #[must_use]
-pub fn notices_of(all: &[NoticeFor], account: u32, now: u64) -> Vec<Notice> {
+pub fn console_address(server_url: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(server_url).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    url.set_username("").ok()?;
+    url.set_password(None).ok()?;
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.into())
+}
+
+/// The notices in `all` that `account` gets at `now`. It hears nothing of the others, not even that there are any.
+/// `console` is the address of the console, if it is known.
+#[must_use]
+pub fn notices_of(all: &[NoticeFor], account: u32, now: u64, console: Option<&str>) -> Vec<Notice> {
     let own = all
         .iter()
         .filter(|notice| notice.account == account && now < notice.shown_until);
@@ -117,6 +146,7 @@ pub fn notices_of(all: &[NoticeFor], account: u32, now: u64) -> Vec<Notice> {
                     app,
                     asks_ally: notice.asks_ally,
                     always: notice.always,
+                    console: console.map(str::to_owned),
                 },
             },
         }
@@ -538,12 +568,32 @@ mod tests {
     }
 
     #[test]
+    fn the_console_has_an_address_without_a_password() {
+        for (server, console) in [
+            (
+                "https://vigil.example.org",
+                Some("https://vigil.example.org/"),
+            ),
+            ("http://127.0.0.1:8080/", Some("http://127.0.0.1:8080/")),
+            (
+                "https://sam:word@example.org/v/?a=b#c",
+                Some("https://example.org/v/"),
+            ),
+            ("file:///etc/passwd", None),
+            ("--help", None),
+            ("", None),
+        ] {
+            assert_eq!(console_address(server).as_deref(), console, "{server}");
+        }
+    }
+
+    #[test]
     fn a_notice_is_for_the_session_in_front_and_for_nobody_else() {
         let mut notices = Notices::default();
         let (game, other) = (Program::start(), Program::start());
         give(&mut notices, &game.front(1_000), "games", 500);
         let all = notices.to_show();
-        let own = notices_of(&all, 1_000, 1_450);
+        let own = notices_of(&all, 1_000, 1_450, None);
         let secs = own.iter().map(|notice| {
             let News::Closing { app, secs_left } = &notice.news else {
                 panic!("{:?}", notice.news);
@@ -551,9 +601,13 @@ mod tests {
             (app.as_str(), *secs_left)
         });
         assert_eq!(secs.collect::<Vec<_>>(), [("game", 51)]);
-        assert_eq!(notices_of(&all, 1_001, 1_450), []);
-        assert_eq!(notices_of(&all, 0, 1_450), []);
-        assert_eq!(notices_of(&all, 1_000, 500 + LENGTH), [], "it is over");
+        assert_eq!(notices_of(&all, 1_001, 1_450, None), []);
+        assert_eq!(notices_of(&all, 0, 1_450, None), []);
+        assert_eq!(
+            notices_of(&all, 1_000, 500 + LENGTH, None),
+            [],
+            "it is over"
+        );
 
         // Somebody else signs in, and later the first one is back.
         let (theirs, editor) = (other.front(1_001), app("editor"));

@@ -2,6 +2,7 @@
 # What opening the file from the console starts, in a terminal window. It takes nothing from the file itself: it asks for
 # the password of an administrator, and `vigil-daemon set-up` shows the keys and waits for a yes. Without a file, as from
 # the list of apps or a software centre, it only says what to do next.
+printf 'This window is text only. Follow the steps.\n\n'
 if [ $# -eq 0 ]; then
     if /usr/bin/systemctl --quiet is-active vigil-daemon.service; then
         cat <<'EOF'

@@ -290,7 +290,7 @@ sleep 25
 is_running "${reader}" || fail "the app was closed before its notice was over"
 wait_for "the app closes after its notice, behind another window" 90 is_closed "${reader}"
 is_running "${editor}" || fail "another app was closed too"
-is_told() { notices_of 65534 | jq -e 'length == 1 and .[0].kind == "closed" and .[0].app == "quiet-reader" and .[0].asks_ally'; }
+is_told() { notices_of 65534 | jq -e 'length == 1 and .[0].kind == "closed" and .[0].app == "quiet-reader" and .[0].asks_ally and (.[0].console | startswith("http"))'; }
 wait_for "the user hears that it was closed" 30 is_told
 [[ $(notices_of 65533) == "[]" ]] || fail "another account heard that an app was closed"
 check_ins() { api "mod/users/${user}/check-ins"; }

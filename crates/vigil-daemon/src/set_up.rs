@@ -561,3 +561,11 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
     file.sync_all()?;
     fs::rename(&new, path)
 }
+
+/// `key` in groups of four letters, which are easier to compare than one long line.
+#[must_use]
+pub fn in_groups(key: &str) -> String {
+    let letters: Vec<char> = key.chars().collect();
+    let groups: Vec<String> = letters.chunks(4).map(String::from_iter).collect();
+    groups.join(" ")
+}
