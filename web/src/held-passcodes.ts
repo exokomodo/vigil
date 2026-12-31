@@ -196,6 +196,8 @@ export function setupHeldPasscodes({ request, setStatus }: HeldPasscodesConsole)
   let answers = new Map<string, HeldPasscodesResponse | null>();
   let latestLoad = 0;
   let flow: Flow | null = null;
+  // Changes with the session, so that an answer to the last one says nothing to whoever signs in next.
+  let session = 0;
 
   const passcodePath = (deviceId: string, kind: string): string =>
     `/api/v1/mod/devices/${encodeURIComponent(deviceId)}/held-passcodes/${encodeURIComponent(kind)}`;
@@ -240,6 +242,13 @@ export function setupHeldPasscodes({ request, setStatus }: HeldPasscodesConsole)
     devices = [];
     list.replaceChildren(textEl("p", "Could not load who holds passcodes.", "muted"));
     renderDevices();
+  }
+
+  function clear(): void {
+    session++;
+    moderatorId = "";
+    users = [];
+    endFlow();
   }
 
   function renderDevices(): void {
@@ -392,13 +401,15 @@ export function setupHeldPasscodes({ request, setStatus }: HeldPasscodesConsole)
   }
 
   async function change(path: string, init: RequestInit, done: string): Promise<void> {
+    const startedIn = session;
     try {
       await request<unknown>(path, init);
       setStatus(done);
     } catch (err) {
-      setStatus(reportFailure("change_held_passcode", err), true);
+      const failure = reportFailure("change_held_passcode", err);
+      if (startedIn === session || moderatorId === "") setStatus(failure, true);
     }
-    await reload();
+    if (startedIn === session) await reload();
   }
 
   function start(): void {
@@ -567,10 +578,12 @@ export function setupHeldPasscodes({ request, setStatus }: HeldPasscodesConsole)
     const save = button(
       "Record That I Hold It",
       async () => {
+        const startedIn = session;
         try {
           await request<unknown>(passcodePath(device.id, guide.kind), { method: "POST" });
         } catch (err) {
-          setStatus(reportFailure("record_held_passcode", err), true);
+          const failure = reportFailure("record_held_passcode", err);
+          if (startedIn === session || moderatorId === "") setStatus(failure, true);
           return;
         }
         if (flow === current) {
@@ -631,7 +644,7 @@ export function setupHeldPasscodes({ request, setStatus }: HeldPasscodesConsole)
   });
   window.addEventListener("pagehide", () => endFlow(false));
 
-  return { load, showUnavailable };
+  return { load, showUnavailable, clear };
 }
 
 function find<T extends HTMLElement>(id: string): T {

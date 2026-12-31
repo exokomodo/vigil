@@ -76,6 +76,9 @@ function setSession(token) {
         setupForm.reset();
     if (token === null) {
         sessionStorage.removeItem(TOKEN_KEY);
+        inviteForm.reset();
+        organizationForm.reset();
+        byId("organization-id").textContent = "";
         fields.replaceChildren();
         moderators.replaceChildren();
         invitations.replaceChildren();

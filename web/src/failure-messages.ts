@@ -20,6 +20,14 @@ export class NoAnswerError extends Error {
   }
 }
 
+/** The answer came after the session that asked for it, so nobody may see it. */
+export class LateAnswerError extends Error {
+  constructor() {
+    super("the session ended before the answer came");
+    this.name = "LateAnswerError";
+  }
+}
+
 interface Wording {
   failed: string;
   view?: "mod" | "user";
@@ -827,6 +835,10 @@ export function failureMessage(action: Action, err: unknown): string {
       wording.byStatus?.[err.status] ??
       `${wording.failed} ${reason(err.status, wording.view ?? "mod")}`
     );
+  }
+  if (err instanceof LateAnswerError) {
+    const ended = SESSION_ENDED[wording.view ?? "mod"];
+    return wording.unsure ? `${ended} It is not known whether ${wording.unsure}.` : `${wording.failed} ${ended}`;
   }
   if (err instanceof NoAnswerError) {
     if (wording.noAnswer) return wording.noAnswer;

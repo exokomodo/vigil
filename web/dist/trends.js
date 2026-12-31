@@ -226,9 +226,9 @@ export function setupTrends(page) {
     category.replaceChildren(...APP_CATEGORIES.filter((name) => name !== "uncategorized").map((name) => {
         const option = textEl("option", name);
         option.value = name;
+        option.defaultSelected = name === "social";
         return option;
     }));
-    category.value = "social";
     function say(time, goals) {
         trends = undefined;
         choice.replaceChildren();
