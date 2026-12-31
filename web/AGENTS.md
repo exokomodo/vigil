@@ -108,7 +108,7 @@ which must never be sent. It loads no module of a console section.
 
 ## Key setup page
 
-`web/src/key-setup.ts` handles a private signing key. The script must not send, store or log anything, and the page
+`web/src/key-setup.ts` handles a private signing key. The script and `copy-text.ts`, which copies what a page shows, must not send, store or log anything, and the page
 keeps the content security policy that `key_setup` in `crates/vigil-server/src/web.rs` sets.
 `web/src/key-text.ts` and `crates/vigil-core/src/key_text.rs` implement one format, so change them together with their
 shared vectors, and run `make test/unit/web`.
