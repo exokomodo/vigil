@@ -352,6 +352,13 @@ quits_when_asked "while it waits for that answer"
 kill -KILL "$(cat asked)" 2>/dev/null || true
 rm asked
 
+# Only somebody who chooses the menu item to quit gets a question, and even then a sign-out or a restart must not wait for it.
+swiftc -o "${work}/has-window" "${scripts}/has-window.swift"
+"${menubar}" --daemon-bin "${program}" --choose-quit >menubar.log 2>&1 &
+pid=$!
+wait_for "the menu item to quit asks first" 20 "${work}/has-window" "${pid}"
+quits_when_asked "while that question is open"
+
 step "Force the menu bar app to quit"
 "${menubar}" --daemon-bin "${program}" >menubar.log 2>&1 &
 pid=$!
