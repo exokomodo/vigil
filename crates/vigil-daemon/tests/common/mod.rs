@@ -213,7 +213,12 @@ async fn forward(
     }
 }
 
-/// Takes the port of `address` without listening, so that connections to it are refused.
+/// Whether [`World`] keeps the port of a link that is down, so that no other test gets it. macOS does not
+/// refuse a connection to a port that is bound and does not listen, but lets it wait until it times out.
+/// A link that is down must refuse, so there the port is given back and bound again later.
+const KEEPS_PORT: bool = !cfg!(target_os = "macos");
+
+/// Takes the port of `address` without listening yet.
 fn hold_port(address: SocketAddr) -> TcpSocket {
     let socket = TcpSocket::new_v4().expect("socket");
     // As `TcpListener::bind` does, so that connections that have just ended do not stand in the way. On
@@ -240,7 +245,7 @@ pub struct World {
     link_addr: SocketAddr,
     link: watch::Sender<Link>,
     link_task: Option<JoinHandle<()>>,
-    /// Keeps the port of a link that is down, so that no other test gets it.
+    /// The port of a link that is down, with [`KEEPS_PORT`].
     link_port: Option<TcpSocket>,
     /// The database and key file of a server that can be restarted.
     files: Option<(PathBuf, PathBuf)>,
@@ -370,9 +375,11 @@ impl World {
             if let Some(task) = self.link_task.take() {
                 task.abort();
                 let _ = task.await;
-                self.link_port = Some(hold_port(self.link_addr));
+                self.link_port = KEEPS_PORT.then(|| hold_port(self.link_addr));
             }
-        } else if let Some(port) = self.link_port.take() {
+        } else if self.link_task.is_none() {
+            let port = self.link_port.take();
+            let port = port.unwrap_or_else(|| hold_port(self.link_addr));
             let listener = port.listen(1024).expect("link");
             self.link_task = Some(self.serve_link(listener));
         }
