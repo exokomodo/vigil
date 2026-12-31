@@ -36,6 +36,15 @@ export const FIELD_PARTS = `
 export const FIELD_WORDS = `
   2fa csc cvc cvv iban mfa otp pin pwd tan totp
 `;
+export const PRIVATE_PAGE_HOST_LABELS = `
+  account accounts auth billing checkout id identity idp login logon oauth password passwords pay payment payments
+  signin sso
+`;
+export const PRIVATE_PAGE_PATH_SEGMENTS = `
+  2fa auth authenticate billing change-password change_password check-out check_out checkout forgot-password
+  forgot_password log-in log_in login logon mfa oauth oauth2 otp passwd password passwords pay payment payments
+  reset-password reset_password saml sign-in sign_in signin signon sso totp two-factor two_factor wp-login
+`;
 export const SITES = {
     finance: `
   2checkout.com 3dsecure.io 53.com abnamro.nl absa.co.za accessbankplc.com addiko.com adyen.com affirm.com
@@ -234,25 +243,24 @@ export const SITES = {
   roboform.com stickypassword.com teampassword.com truekey.com uniqkey.eu vault.zoho.com vault.zoho.eu zohovault.com
 `,
     messaging: `
-  abv.bg band.us bsky.app/messages chat.google.com chat.reddit.com chat.zalo.me citromail.hu connect.xfinity.com
-  countermail.com discord.com disroot.org e.mail.ru element.io email.163.com email.bol.uol.com.br email.freenet.de
+  abv.bg bsky.app/messages chat.google.com chat.reddit.com chat.zalo.me citromail.hu connect.xfinity.com
+  countermail.com discord.com/channels/@me disroot.org e.mail.ru email.163.com email.bol.uol.com.br email.freenet.de
   email.ionos.com email.ionos.de email.seznam.cz email.t-online.de email.uol.com.br exmail.qq.com
   facebook.com/messages facebook.com/messenger_media fastmail.com freemail.hu freenet.de/mail getsession.org
-  gmail.com gmx.at gmx.ch gmx.com gmx.de gmx.fr gmx.net groupme.com hangouts.google.com hey.com hotmail.com
-  hushmail.com i.ua icloud.com imo.im inbox.eu inbox.lv instagram.com/direct kakaotalk.com keybase.io kolabnow.com
-  laposte.net line.me linkedin.com/messaging mail.126.com mail.163.com mail.aol.com mail.com mail.daum.net mail.ee
-  mail.google.com mail.libero.it mail.naver.com mail.qq.com mail.rambler.ru mail.rediff.com mail.sina.com.cn
-  mail.sohu.com mail.terra.com.br mail.tiscali.it mail.ukr.net mail.virgilio.it mail.walla.co.il mail.yahoo.co.jp
-  mail.yahoo.com mail.yandex.com mail.yandex.ru mail.zoho.com mail.zoho.eu mailbox.org mailfence.com mattermost.com
-  max.ru meet.google.com messagerie.orange.fr messagerie.sfr.fr messages.google.com messenger.com migadu.com
-  nextdoor.com/inbox ok.ru/messages olvid.io outlook.cloud.microsoft outlook.com outlook.live.com outlook.office.com
+  gmail.com gmx.at gmx.ch gmx.com gmx.de gmx.fr gmx.net hangouts.google.com hey.com hotmail.com hushmail.com i.ua
+  icloud.com imo.im inbox.eu inbox.lv instagram.com/direct kakaotalk.com keybase.io kolabnow.com laposte.net line.me
+  linkedin.com/messaging mail.126.com mail.163.com mail.aol.com mail.com mail.daum.net mail.ee mail.google.com
+  mail.libero.it mail.naver.com mail.qq.com mail.rambler.ru mail.rediff.com mail.sina.com.cn mail.sohu.com
+  mail.terra.com.br mail.tiscali.it mail.ukr.net mail.virgilio.it mail.walla.co.il mail.yahoo.co.jp mail.yahoo.com
+  mail.yandex.com mail.yandex.ru mail.zoho.com mail.zoho.eu mailbox.org mailfence.com max.ru meet.google.com
+  messagerie.orange.fr messagerie.sfr.fr messages.google.com messenger.com migadu.com nextdoor.com/inbox
+  ok.ru/messages olvid.io outlook.cloud.microsoft outlook.com outlook.live.com outlook.office.com
   outlook.office365.com poczta.interia.pl poczta.o2.pl poczta.onet.pl poczta.wp.pl posteo.de proton.me protonmail.com
-  reddit.com/chat reddit.com/message riseup.net rocket.chat runbox.com signal.org simplex.chat skype.com slack.com
-  soverin.com startmail.com superhuman.com teams.cloud.microsoft teams.live.com teams.microsoft.com telegram.org
-  threads.com/messages threema.ch threema.com tiktok.com/messages touch.mail.ru tuta.com tutanota.com
-  twitter.com/messages viber.com vk.com/im vk.ru/im voice.google.com web.de web.snapchat.com webex.com
-  webmail.aruba.it wechat.com weixin.qq.com whatsapp.com wire.com wx.qq.com wx2.qq.com x.com/i/chat x.com/messages
-  zimbra.free.fr zoho.com/mail zoom.com zoom.us zulipchat.com
+  reddit.com/chat reddit.com/message riseup.net runbox.com signal.org simplex.chat skype.com soverin.com
+  startmail.com superhuman.com teams.cloud.microsoft teams.live.com teams.microsoft.com threads.com/messages
+  threema.ch threema.com tiktok.com/messages touch.mail.ru tuta.com tutanota.com twitter.com/messages viber.com
+  vk.com/im vk.ru/im voice.google.com web.de web.whatsapp.com webex.com webmail.aruba.it wechat.com weixin.qq.com
+  wire.com wx.qq.com wx2.qq.com x.com/i/chat x.com/messages zimbra.free.fr zoho.com/mail zoom.com zoom.us
 `,
     help: `
   113.nl 116111.pl 116sos.pl 143.ch 147.ch 1522.eu 1712.be 1717.is 1737.org.nz 1800respect.org.au 1in6.org 3018.fr

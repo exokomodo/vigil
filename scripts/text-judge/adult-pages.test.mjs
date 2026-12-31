@@ -76,6 +76,15 @@ const PAGES = new Map(Object.entries({
   "not-found": ["error", answer(adultHtml(), { status: 404 })],
   broken: ["error", answer(adultHtml(), { status: 503 })],
   password: ["leftOut", answer(adultHtml(`<input type="password" name="${MARKER}">`))],
+  "inline-login": [
+    "found",
+    answer(
+      adultHtml(
+        `<input type="password" name="${MARKER}" value="secret-${MARKER}"><textarea>${MARKER}</textarea>` +
+          `<div contenteditable="true">${MARKER}</div><iframe src="https://js.stripe.com/v3/elements-inner-card.html"></iframe>`,
+      ),
+    ),
+  ],
   "cut-off": ["unanswered", (response) => response.destroy()],
   "wrong-packing": ["unanswered", answer(`${MARKER} is not packed`, { "Content-Encoding": "gzip" })],
   picture: ["unanswered", answer(PICTURE, { type: "image/png" })],

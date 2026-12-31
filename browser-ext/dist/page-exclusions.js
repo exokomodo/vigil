@@ -4,7 +4,7 @@
 // crates/vigil-core/src/page_exclusions.rs, and both are tested with
 // crates/vigil-core/testdata/page_exclusions_kat.json. background.ts asks it
 // which search engines to leave out while somebody types, and from which sites nothing is reported.
-import { AUTOCOMPLETE, FIELD_PARTS, FIELD_WORDS, HOST_LABELS, NETWORK_NAMES, SITES } from "./private-sites.js";
+import { AUTOCOMPLETE, FIELD_PARTS, FIELD_WORDS, HOST_LABELS, NETWORK_NAMES, PRIVATE_PAGE_HOST_LABELS, PRIVATE_PAGE_PATH_SEGMENTS, SITES, } from "./private-sites.js";
 import { HELP_SITES, PRIVATE_TOP_LEVELS, SHARED_SECOND_LEVELS } from "./usage.js";
 /** By name, what is left out there: everything, or what begins with the parts of a path. */
 const RULES = new Map();
@@ -19,6 +19,9 @@ const LABELS = new Map(Object.entries(HOST_LABELS));
 const FILLS = new Set(wordsIn(AUTOCOMPLETE));
 const PARTS = wordsIn(FIELD_PARTS);
 const WORDS = new Set(wordsIn(FIELD_WORDS));
+const PRIVATE_HOST_LABELS = new Set(wordsIn(PRIVATE_PAGE_HOST_LABELS));
+const PRIVATE_PATH_SEGMENTS = new Set(wordsIn(PRIVATE_PAGE_PATH_SEGMENTS));
+const PAGE_EXTENSIONS = new Set(["asp", "aspx", "htm", "html", "jsp", "php"]);
 function wordsIn(text) {
     return text.split(/\s+/).filter(Boolean);
 }
@@ -43,8 +46,12 @@ export function judgePage(page, excludedSites) {
         return "excluded_by_ally";
     if (!page.fields || !page.frames)
         return "unknown";
-    const hasPrivateField = page.fields.some((field) => field.shown !== false && isPrivateField(field));
-    return hasPrivateField || page.frames.some(takesPayment) ? "private_field" : "may_analyse";
+    if (isPrivatePage(address)) {
+        const hasPrivateField = page.fields.some((field) => field.shown !== false && isPrivateField(field));
+        if (hasPrivateField || page.frames.some(takesPayment))
+            return "private_field";
+    }
+    return "may_analyse";
 }
 /** Reads an address as the browser writes it. One that is written in another way is not known. */
 function readAddress(url) {
@@ -105,6 +112,23 @@ function pathParts(path) {
 /** Changes only the letters of ASCII, as Rust does. */
 function toSmallLetters(text) {
     return text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+}
+/**
+ * Whether this address is a dedicated sign-in, authentication or checkout page.
+ *
+ * On ordinary content pages, embedded login forms and payment widgets are skipped at the
+ * field/frame level instead of excluding the entire page.
+ */
+function isPrivatePage({ host, path }) {
+    const dot = host.indexOf(".");
+    if (dot > 0 && host.indexOf(".", dot + 1) > 0 && PRIVATE_HOST_LABELS.has(host.slice(0, dot))) {
+        return true;
+    }
+    return path.some((part) => {
+        const ext = part.lastIndexOf(".");
+        const stem = ext > 0 && PAGE_EXTENSIONS.has(part.slice(ext + 1)) ? part.slice(0, ext) : part;
+        return PRIVATE_PATH_SEGMENTS.has(stem);
+    });
 }
 function takesPayment({ url, shown }) {
     const address = shown === false ? "unknown" : readAddress(url);

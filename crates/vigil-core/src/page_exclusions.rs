@@ -38,7 +38,7 @@ pub enum NotAnalysed {
     Help,
     /// The ally left the site out.
     ExcludedByAlly,
-    /// The page shows a field for a password, a payment or a one-time code.
+    /// A dedicated sign-in, authentication or checkout page showing a field for a password, a payment or a one-time code.
     PrivateField,
 }
 
@@ -103,14 +103,17 @@ pub fn check_may_analyse(
     let (Some(fields), Some(frames)) = (page.fields, page.frames) else {
         return Err(NotAnalysed::Unknown);
     };
-    let is_private = |field: &PageField<'_>| field.shown != Some(false) && is_private_field(field);
-    let takes_payment = |frame: &PageFrame<'_>| {
-        frame.shown != Some(false)
-            && Address::read(frame.url)
-                .is_ok_and(|address| address.private_kind() == Some(NotAnalysed::Finance))
-    };
-    if fields.iter().any(is_private) || frames.iter().any(takes_payment) {
-        return Err(NotAnalysed::PrivateField);
+    if address.is_private_page() {
+        let is_private =
+            |field: &PageField<'_>| field.shown != Some(false) && is_private_field(field);
+        let takes_payment = |frame: &PageFrame<'_>| {
+            frame.shown != Some(false)
+                && Address::read(frame.url)
+                    .is_ok_and(|address| address.private_kind() == Some(NotAnalysed::Finance))
+        };
+        if fields.iter().any(is_private) || frames.iter().any(takes_payment) {
+            return Err(NotAnalysed::PrivateField);
+        }
     }
     Ok(())
 }
@@ -120,7 +123,14 @@ struct Exclusions {
     network_names: Vec<String>,
     host_labels: BTreeMap<String, NotAnalysed>,
     fields: FieldWords,
+    private_pages: PrivatePages,
     lists: Vec<SiteList>,
+}
+
+#[derive(Deserialize)]
+struct PrivatePages {
+    host_labels: Vec<String>,
+    path_segments: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -231,6 +241,25 @@ impl Address {
         rest.contains('.')
             .then(|| RULES.data.host_labels.get(label).copied())
             .flatten()
+    }
+
+    /// Whether this address is a dedicated sign-in, authentication or checkout page.
+    ///
+    /// On ordinary content pages, embedded login forms and payment widgets are skipped at the
+    /// field/frame level instead of excluding the entire page.
+    fn is_private_page(&self) -> bool {
+        let pages = &RULES.data.private_pages;
+        let has_host_label = self.host.split_once('.').is_some_and(|(label, rest)| {
+            rest.contains('.') && pages.host_labels.iter().any(|known| known == label)
+        });
+        has_host_label
+            || self.path.iter().any(|part| {
+                let stem = match part.rsplit_once('.') {
+                    Some((stem, "asp" | "aspx" | "htm" | "html" | "jsp" | "php")) => stem,
+                    _ => part.as_str(),
+                };
+                pages.path_segments.iter().any(|known| known == stem)
+            })
     }
 }
 
@@ -358,6 +387,8 @@ mod tests {
 
     #[test]
     fn the_bundled_sites_are_names_that_only_one_party_has() {
+        assert!(RULES.data.private_pages.host_labels.is_sorted());
+        assert!(RULES.data.private_pages.path_segments.is_sorted());
         let mut seen = BTreeSet::new();
         for list in &RULES.data.lists {
             assert!(list.sites.is_sorted(), "{:?}", list.kind);

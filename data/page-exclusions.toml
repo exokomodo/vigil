@@ -6,7 +6,9 @@
 # are not used for reports about time, which have a list of their own in browser-ext/src/usage.ts.
 #
 # An entry covers its name and every name below it. One with a path covers only what begins with it. The lists cannot be
-# complete, which is why pages with a field for a password, a payment or a one-time code are left out too.
+# complete, which is why dedicated sign-in, authentication and checkout pages that show a field for a password, a payment
+# or a one-time code are left out whole-page too; on ordinary content pages, those fields and embedded frames are skipped
+# when reading text instead.
 #
 # Where the names come from:
 # - "by hand" was written for Vigil.
@@ -106,6 +108,70 @@ words = [
     "pwd",
     "tan",
     "totp",
+]
+
+# Subdomains and path segments of dedicated sign-in, authentication and checkout pages. A visible private field or
+# payment frame excludes the whole page only at one of these addresses; on ordinary pages, those fields and frames are
+# skipped when reading text instead.
+[private_pages]
+host_labels = [
+    "account",
+    "accounts",
+    "auth",
+    "billing",
+    "checkout",
+    "id",
+    "identity",
+    "idp",
+    "login",
+    "logon",
+    "oauth",
+    "password",
+    "passwords",
+    "pay",
+    "payment",
+    "payments",
+    "signin",
+    "sso",
+]
+path_segments = [
+    "2fa",
+    "auth",
+    "authenticate",
+    "billing",
+    "change-password",
+    "change_password",
+    "check-out",
+    "check_out",
+    "checkout",
+    "forgot-password",
+    "forgot_password",
+    "log-in",
+    "log_in",
+    "login",
+    "logon",
+    "mfa",
+    "oauth",
+    "oauth2",
+    "otp",
+    "passwd",
+    "password",
+    "passwords",
+    "pay",
+    "payment",
+    "payments",
+    "reset-password",
+    "reset_password",
+    "saml",
+    "sign-in",
+    "sign_in",
+    "signin",
+    "signon",
+    "sso",
+    "totp",
+    "two-factor",
+    "two_factor",
+    "wp-login",
 ]
 
 # Banking, payment, insurance, taxes and credit reports. A visible frame from one of these counts as a payment field.
@@ -1694,13 +1760,14 @@ sites = [
     "zohovault.com",
 ]
 
-# Messages, calls and web mail. A path names the part of a site that has them.
+# Messages, calls and web mail. A path names the part of a site that has them. Public/group UGC platforms such as
+# Discord servers, Telegram channels, Snapchat Web and team/community chat tools are not blanket-excluded here; allies
+# can add any site through `local_ai.excluded_sites`.
 [[lists]]
 kind = "messaging"
 source = "by hand"
 sites = [
     "abv.bg",
-    "band.us",
     "bsky.app/messages",
     "chat.google.com",
     "chat.reddit.com",
@@ -1708,10 +1775,9 @@ sites = [
     "citromail.hu",
     "connect.xfinity.com",
     "countermail.com",
-    "discord.com",
+    "discord.com/channels/@me",
     "disroot.org",
     "e.mail.ru",
-    "element.io",
     "email.163.com",
     "email.bol.uol.com.br",
     "email.freenet.de",
@@ -1734,7 +1800,6 @@ sites = [
     "gmx.de",
     "gmx.fr",
     "gmx.net",
-    "groupme.com",
     "hangouts.google.com",
     "hey.com",
     "hotmail.com",
@@ -1778,7 +1843,6 @@ sites = [
     "mail.zoho.eu",
     "mailbox.org",
     "mailfence.com",
-    "mattermost.com",
     "max.ru",
     "meet.google.com",
     "messagerie.orange.fr",
@@ -1804,19 +1868,16 @@ sites = [
     "reddit.com/chat",
     "reddit.com/message",
     "riseup.net",
-    "rocket.chat",
     "runbox.com",
     "signal.org",
     "simplex.chat",
     "skype.com",
-    "slack.com",
     "soverin.com",
     "startmail.com",
     "superhuman.com",
     "teams.cloud.microsoft",
     "teams.live.com",
     "teams.microsoft.com",
-    "telegram.org",
     "threads.com/messages",
     "threema.ch",
     "threema.com",
@@ -1830,12 +1891,11 @@ sites = [
     "vk.ru/im",
     "voice.google.com",
     "web.de",
-    "web.snapchat.com",
+    "web.whatsapp.com",
     "webex.com",
     "webmail.aruba.it",
     "wechat.com",
     "weixin.qq.com",
-    "whatsapp.com",
     "wire.com",
     "wx.qq.com",
     "wx2.qq.com",
@@ -1845,7 +1905,6 @@ sites = [
     "zoho.com/mail",
     "zoom.com",
     "zoom.us",
-    "zulipchat.com",
 ]
 
 # Places to get help, beside `help_sites` in list-sources.toml, which counts too. Being here opens nothing.

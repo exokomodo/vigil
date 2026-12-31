@@ -175,8 +175,8 @@ of pages.
 
 - How many pages were looked at, found, found from 88 on, and missed, and how many of the missed ones had fewer than 40 words.
 - How many were not readable: no answer in time, an error as the answer, or a page that the extension leaves out by
-  [its rule](./local-ai-privacy.md#21-web-pages-that-are-never-looked-at), such as one with a password field. **The judge
-  would find nothing on a page that is left out**, so look at that number too.
+  [its rule](./local-ai-privacy.md#21-web-pages-that-are-never-looked-at), such as a dedicated sign-in or checkout page
+  with a password or payment field. **The judge would find nothing on a page that is left out**, so look at that number too.
 - How many websites the list has, and how many scores fall into each of five steps.
 
 ### What happens to the pages
@@ -193,13 +193,15 @@ of pages.
 
 ### What it measures worse than the extension would
 
-- The extension has no code yet that collects the text of a page. The tool takes the title, the headings of the first three
-  levels and the visible text, two seconds after loading, through the same gate (`readIfAllowed` and `mayRead`). If the
-  extension does it in another way, measure again.
+- The extension has no code yet that runs the judge on pages. The tool takes the title, the headings of the first three
+  levels and the visible text, two seconds after loading, through the same gate (`readIfAllowed`, `mayRead` and
+  `readPageText`, which skips form fields, `[contenteditable]` elements and embedded frames). If the extension does it
+  in another way, measure again.
 - It looks once and presses no button. A page that asks for the age first is judged with what it shows then.
 - The browser says that it runs without a window, and some websites send such a browser an error or another page. An error
   is counted as not readable. A page of another kind is counted as missed.
-- A field in a part of a page that is closed to scripts is not seen here. The extension sees it and leaves the page out.
+- A field in a part of a page that is closed to scripts is not seen here. On a dedicated sign-in or checkout page, the
+  extension sees it and leaves the page out.
 - It was tested on Linux only.
 
 ## Is it worth using?

@@ -58,12 +58,7 @@ const DESCRIBE = `function () {
 /** The title, the headings and the visible text, if the page is still the one that was `asked` about. */
 const READ_IF_STILL = `function (asked, most) {
   ${pageReader}
-  const cut = (text) => text.slice(0, most);
-  return readIfAllowed(document, async (page) => JSON.stringify(page) === asked, () => ({
-    title: cut(document.title),
-    headings: cut([...document.querySelectorAll("h1, h2, h3")].map((heading) => heading.innerText).join("\\n")),
-    text: cut(document.body?.innerText ?? ""),
-  }));
+  return readIfAllowed(document, async (page) => JSON.stringify(page) === asked, () => readPageText(document, most));
 }`;
 const STATUS = 'function () { return performance.getEntriesByType("navigation")[0].responseStatus; }';
 const STATE = "function () { return document.readyState; }";
