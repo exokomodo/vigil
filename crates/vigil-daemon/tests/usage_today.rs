@@ -151,7 +151,10 @@ async fn another_account_gets_no_numbers() {
     }
     assert_eq!(answer, UsageAnswer::Refused);
     let error = error_of(&usage_today(&socket, &["--json"]).await);
-    assert!(error.contains("another account"), "{error}");
+    assert!(
+        error.contains("Only the account that an administrator chose"),
+        "{error}"
+    );
 }
 
 #[tokio::test]

@@ -21,9 +21,9 @@ test("only a whole picture from a command that succeeded has numbers", () => {
   const unknown = (answer, reason) =>
     assert.deepEqual(reading(answer), { svg: null, text: `Screen time today: unknown\n${reason}` });
   unknown({ ok: false, svg: picture("no answer from &lt;it&gt;") }, "no answer from <it>");
-  unknown(null, "vigil-daemon did not answer");
+  unknown(null, "Vigil did not answer. If this stays, tell your ally.");
   for (const bad of ["", null, "0", svg.slice(0, -10), picture(""), picture(" "), "<svg ></svg>"]) {
-    unknown({ ok: true, svg: bad }, "vigil-daemon gave no numbers");
+    unknown({ ok: true, svg: bad }, "Vigil gave no numbers. If this stays, tell your ally.");
   }
 });
 
@@ -75,10 +75,12 @@ class Signals {
 }
 class Actor extends Signals {
   foreground = { red: 242, green: 242, blue: 242 };
+  has_key_focus = () => this.isFocused === true;
   get_theme_node() {
     return { get_foreground_color: () => this.foreground };
   }
   children = [];
+  clutter_text = {};
   width = 100;
   height = 20;
   constructor(properties = {}) {
@@ -110,6 +112,7 @@ class Actor extends Signals {
 class Menu extends Signals {
   isOpen = false;
   items = [];
+  actor = new Actor();
   addMenuItem(item) {
     this.items.push(item);
   }
@@ -160,7 +163,7 @@ const addSource = (seconds, fire) => {
 const sessionMode = Object.assign(new Signals(), { isLocked: false });
 const monitor = Object.assign(new Signals(), { cancel: () => (monitor.cancelled = true) });
 shell.modules = {
-  Clutter: { ActorAlign: { CENTER: 2 } },
+  Clutter: { ActorAlign: { CENTER: 2 }, KEY_Page_Up: 1, KEY_Page_Down: 2, EVENT_STOP: true, EVENT_PROPAGATE: false },
   St: {
     BoxLayout: Actor,
     Icon: Actor,
@@ -360,12 +363,48 @@ test("the numbers are there while the pointer is on the ring, and stay on the sc
   assert.equal(hint().visible, true);
   assert.equal(hint().text, "Measured today: 5 min");
   assert.deepEqual(hint().at, [900, 30]);
+  assert.match(hint().style, /max-width: 1000px;/);
+  assert.equal(hint().clutter_text.line_wrap, true, "a long line stays on the screen");
   button().menu.toggle();
   assert.equal(hint().visible, false);
   button().menu.toggle();
   button().hover = false;
   button().emit("notify::hover");
   assert.equal(hint().visible, false);
+});
+
+test("the numbers are there while the keyboard is on the ring too", (t) => {
+  start(t);
+  shell.processes[0].end(false, picture("no numbers yet"));
+  const focus = (isFocused) => {
+    button().isFocused = isFocused;
+    button().emit(isFocused ? "key-focus-in" : "key-focus-out");
+  };
+  focus(true);
+  assert.equal(hint().visible, true);
+  assert.equal(hint().text, "Screen time today: unknown\nno numbers yet");
+  button().menu.toggle();
+  assert.equal(hint().visible, false, "the chart is there");
+  button().menu.toggle();
+  assert.equal(hint().visible, true);
+  focus(false);
+  assert.equal(hint().visible, false);
+});
+
+test("a long chart scrolls with the keyboard, in GNOME 45 too", (t) => {
+  start(t);
+  const { menu } = button();
+  const scroll = menu.items[0].children[0];
+  const press = (key) => menu.actor.handlers["key-press-event"](menu.actor, { get_key_symbol: () => key });
+  for (const name of ["vadjustment", "vscroll"]) {
+    const adjustment = { value: 0, page_size: 100 };
+    Object.assign(scroll, { vadjustment: undefined, [name]: name === "vscroll" ? { adjustment } : adjustment });
+    assert.equal(press(2), true);
+    assert.equal(adjustment.value, 90);
+    assert.equal(press(1), true);
+    assert.equal(adjustment.value, 0);
+    assert.equal(press(3), false, "other keys go on to the menu");
+  }
 });
 
 test("a click shows a new chart each time, or that it is unknown", (t) => {

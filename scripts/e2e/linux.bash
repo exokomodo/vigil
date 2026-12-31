@@ -170,7 +170,7 @@ usage_today() { setpriv --reuid "$1" --regid 65534 --clear-groups vigil-daemon u
 no_use_yet() { usage_today nobody | jq -e '.total_secs == 0 and .firewall_enforced and .last_heartbeat_ack_at > 0'; }
 wait_for "the account that was named gets the numbers and the state of the protection" 30 no_use_yet
 refusal=$(usage_today 65533 2>&1) && fail "another account got them too"
-[[ ${refusal} == *"another account"* ]] || fail "it was not refused: ${refusal}"
+[[ ${refusal} == *"Only the account that an administrator chose"* ]] || fail "it was not refused: ${refusal}"
 ok "another account is refused"
 
 step "Say on the computer whether Vigil works"

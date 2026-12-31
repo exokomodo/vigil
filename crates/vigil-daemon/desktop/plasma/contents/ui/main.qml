@@ -1,5 +1,5 @@
 // Today's screen time as a ring in a panel of KDE Plasma 6, with the numbers when the pointer is on it and the chart
-// after a click. All of it comes from `vigil-daemon usage-today`, and the daemon decides which account gets numbers.
+// after a click or Enter. All of it comes from `vigil-daemon usage-today`, and the daemon decides which account gets numbers.
 //
 // It has nothing to do with kwin-foreground.js, which reports the foreground, so that goes on without this widget.
 
@@ -99,9 +99,27 @@ PlasmoidItem {
     }
 
     compactRepresentation: MouseArea {
+        function toggle() {
+            root.expanded = !root.expanded;
+        }
+
         Accessible.name: "Screen time today. " + root.ring.text
         Accessible.role: Accessible.Button
-        onClicked: root.expanded = !root.expanded
+        Accessible.onPressAction: toggle()
+        Keys.onEnterPressed: toggle()
+        Keys.onReturnPressed: toggle()
+        Keys.onSpacePressed: toggle()
+        activeFocusOnTab: true
+        onClicked: toggle()
+
+        Rectangle {
+            anchors.fill: parent
+            border.color: Kirigami.Theme.highlightColor
+            border.width: 2
+            color: "transparent"
+            radius: Kirigami.Units.cornerRadius
+            visible: parent.activeFocus
+        }
 
         Image {
             readonly property real side: Math.min(parent.width, parent.height)
@@ -125,7 +143,22 @@ PlasmoidItem {
         Layout.maximumWidth: Layout.minimumWidth
         Layout.maximumHeight: Layout.minimumHeight
 
+        function scrollBy(right, down) {
+            const view = scroll.contentItem;
+            view.contentX = Math.max(0, Math.min(view.contentX + right, view.contentWidth - view.width));
+            view.contentY = Math.max(0, Math.min(view.contentY + down, view.contentHeight - view.height));
+        }
+
+        // Nothing in the chart takes the keyboard, so it would not scroll by itself.
+        Keys.onDownPressed: scrollBy(0, Kirigami.Units.gridUnit * 3)
+        Keys.onLeftPressed: scrollBy(-Kirigami.Units.gridUnit * 3, 0)
+        Keys.onRightPressed: scrollBy(Kirigami.Units.gridUnit * 3, 0)
+        Keys.onUpPressed: scrollBy(0, -Kirigami.Units.gridUnit * 3)
+        focus: true
+
         PlasmaComponents.ScrollView {
+            id: scroll
+
             readonly property var size: parent.size
             readonly property int bars: size && (size.width > width || size.height > height) ? Controls.ScrollBar.AsNeeded : Controls.ScrollBar.AlwaysOff
 

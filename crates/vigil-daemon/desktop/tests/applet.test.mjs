@@ -183,9 +183,9 @@ test("the ring starts unknown and shows the numbers of the command", async () =>
 test("a command that fails, is killed or prints no text takes the old picture away", async () => {
   const answers = [
     [[1, picture("another account only")], "another account only"],
-    [[null, picture("5 min")], "vigil-daemon did not answer"],
-    [[127, ""], "vigil-daemon did not answer"],
-    [[0, null, false], "vigil-daemon gave no numbers"],
+    [[null, picture("5 min")], "Vigil did not answer. If this stays, tell your ally."],
+    [[127, ""], "Vigil did not answer. If this stays, tell your ally."],
+    [[0, null, false], "Vigil gave no numbers. If this stays, tell your ally."],
   ];
   for (const [answer, reason] of answers) {
     const applet = await start();
@@ -211,7 +211,7 @@ test("a command that hangs is ended, and what it says later counts for nothing",
 test("without the program timeout the time is unknown", async () => {
   const applet = await start({ isTimeoutMissing: true });
   fire(0);
-  assert.equal(applet.tooltip, "Screen time today: unknown\nvigil-daemon did not answer");
+  assert.equal(applet.tooltip, "Screen time today: unknown\nVigil did not answer. If this stays, tell your ally.");
   seen.isTimeoutMissing = false;
   look(60);
   assert.deepEqual(commands(), [RING]);
