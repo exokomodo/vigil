@@ -103,6 +103,7 @@ const OPERATOR_STATUS_JS: &str = include_str!("../../../web/dist/operator-status
 const REQUEST_DETAILS_JS: &str = include_str!("../../../web/dist/request-details.js");
 const SERVER_REQUEST_JS: &str = include_str!("../../../web/dist/server-request.js");
 const GRANT_PICKUP_JS: &str = include_str!("../../../web/dist/grant-pickup.js");
+const TOP_NUMBERS_JS: &str = include_str!("../../../web/dist/top-numbers.js");
 const RUNNING_PAUSES_JS: &str = include_str!("../../../web/dist/running-pauses.js");
 const SOLO_EXITS_JS: &str = include_str!("../../../web/dist/solo-exits.js");
 const ELEMENTS_JS: &str = include_str!("../../../web/dist/elements.js");
@@ -845,6 +846,11 @@ pub async fn server_request_js() -> Response {
 /// Serve the module that says whether a device has a grant.
 pub async fn grant_pickup_js() -> Response {
     script(GRANT_PICKUP_JS)
+}
+
+/// Serve the module that works out the numbers at the top of the console.
+pub async fn top_numbers_js() -> Response {
+    script(TOP_NUMBERS_JS)
 }
 
 /// Serve the module that says on a device that a pause or a travel window runs.

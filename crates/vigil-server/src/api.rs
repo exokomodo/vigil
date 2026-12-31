@@ -337,6 +337,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/request-details.js", get(web::request_details_js))
         .route("/assets/server-request.js", get(web::server_request_js))
         .route("/assets/grant-pickup.js", get(web::grant_pickup_js))
+        .route("/assets/top-numbers.js", get(web::top_numbers_js))
         .route("/assets/running-pauses.js", get(web::running_pauses_js))
         .route("/assets/solo-exits.js", get(web::solo_exits_js))
         .route("/assets/elements.js", get(web::elements_js))
