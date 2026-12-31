@@ -280,6 +280,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/rule-changes.js", get(web::rule_changes_js))
         .route("/assets/end-dates.js", get(web::end_dates_js))
         .route("/assets/excluded-sites.js", get(web::excluded_sites_js))
+        .route("/assets/kept-work.js", get(web::kept_work_js))
         .route("/assets/session-forms.js", get(web::session_forms_js))
         .route("/assets/password.js", get(web::password_js))
         .route("/assets/sign-in-changes.js", get(web::sign_in_changes_js))

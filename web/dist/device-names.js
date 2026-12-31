@@ -33,7 +33,7 @@ export function renameFormHtml(device, role) {
         return "";
     const name = escapeHtml(device.name);
     return `<details class="rename-device"><summary aria-label="Rename ${name}">Rename</summary>
-          <form method="post" class="form-stack" data-rename-id="${escapeHtml(device.id)}">
+          <form method="post" class="form-stack" data-rename-id="${escapeHtml(device.id)}" data-work="${escapeHtml(device.id)}">
             <label>New name
               <input name="device_name" type="text" autocomplete="off" maxlength="${LONGEST_NAME}" value="${name}" required>
             </label>

@@ -797,7 +797,7 @@ export type Action = keyof typeof WORDINGS;
 export const ACTIONS = Object.keys(WORDINGS) as Action[];
 
 const SESSION_ENDED = {
-  mod: "Your session has ended. Press Refresh Dashboard, then sign in again.",
+  mod: "Your session has ended. Sign in again.",
   user: "You are not signed in, or your session has ended. Sign in with a code from your ally.",
 };
 

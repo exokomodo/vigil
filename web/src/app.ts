@@ -19,6 +19,7 @@ import { setupModeratorHolds, setupOwnHolds } from "./holds.js";
 import { setupDeleteAccount, setupLeavingAllies } from "./delete-account.js";
 import { forgetDeletion, setupDeleteRecord, setupModeratorDeletions } from "./delete-record.js";
 import { type KeyHolders, holdersHtml, setupKeyChecks } from "./key-checks.js";
+import { keepWork } from "./kept-work.js";
 import { type LastBackup, lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { type Organization, setupOrganization } from "./organization.js";
@@ -50,6 +51,7 @@ import { setupExcludedSites, setupSiteForm } from "./excluded-sites.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
 import {
+  askedHtml,
   type BrowserCoverage,
   type CategoryCoverage,
   type UnlistedSitesStatus,
@@ -83,7 +85,6 @@ import {
   namedHtml,
   roleBadgeHtml,
   roleLabel,
-  scopeHtml,
   supportCodesHtml,
   severityBadgeHtml,
   tierBadgeHtml,
@@ -333,6 +334,8 @@ interface StarterProfileMeta {
 let sessionToken: string | null = localStorage.getItem("vigil_mod_token");
 let userToken: string | null = localStorage.getItem("vigil_user_token");
 let signedInUserId: string | null = null;
+// Whose notes are on the page. It outlives the session, so that the same moderator finds them again.
+let notesOf: string | null = null;
 let latestUserLoad = 0;
 let moderatorUsers: UserSummaryItem[] = [];
 let moderatorDevices: DeviceSummary[] = [];
@@ -406,7 +409,14 @@ async function apiFetch<T>(
   init: RequestInit = {},
   token: string | null = sessionToken
 ): Promise<T> {
-  return serverRequest<T>(path, init, token);
+  try {
+    return await serverRequest<T>(path, init, token);
+  } catch (err) {
+    if (err instanceof HttpError && err.status === 401 && token !== null && token === sessionToken) {
+      forgetModeratorSession(token);
+    }
+    throw err;
+  }
 }
 
 // Every request of the user view goes through here, so that nothing of a session stays once it has ended.
@@ -434,6 +444,35 @@ function forgetUserSession(token: string): void {
   showSessionControls();
 }
 
+// The user's view does the same. What was pasted or typed for the session goes with it.
+function forgetModeratorSession(token: string): void {
+  sessionToken = null;
+  if (localStorage.getItem("vigil_mod_token") === token) {
+    localStorage.removeItem("vigil_mod_token");
+  }
+  renderModeratorUnavailable();
+  publishRules.clear();
+  limitsEditor.clear();
+  promptsEditor.clear();
+  exitWaitEditor.clear();
+  siteForm.clear();
+  pauseDevice.clear();
+  releaseDevice.clear();
+  changeHolders.clear();
+  addDevice.clear();
+  moderators.clear();
+  allyInvitations.clear();
+  alertChannels.clear();
+  keyChecks.clear();
+  soloExits.clear();
+  suggestionAnswers.clear();
+  requestWork.clear();
+  deviceWork.clear();
+  showSessionControls();
+  // Some sections say nothing about a session that is over. The one that failed can add what it did not do.
+  setStatus("Your session has ended. Sign in again.", true);
+}
+
 const keepInView = keepResultsInView(VIEWS.map((view) => byId<HTMLDivElement>(`${view}-status`)));
 
 function setViewStatus(view: View, msg: string, isError = false, isResult = true): void {
@@ -449,6 +488,9 @@ function setStatus(msg: string, isError = false): void {
 function setUserStatus(msg: string, isError = false): void {
   setViewStatus("user", msg, isError);
 }
+
+const requestWork = keepWork(byId<HTMLDivElement>("requests-list"));
+const deviceWork = keepWork(byId<HTMLTableSectionElement>("devices-tbody"));
 
 const answerConsole = {
   request: apiFetch,
@@ -570,10 +612,24 @@ const passwords = setupPasswords({
   reload: loadDashboard,
 });
 
+const LOADING_DASHBOARD = "Loading your dashboard. Nothing below is current yet.";
+
+// Another moderator does not see what the last one wrote.
+function forgetNotesOfOthers(moderatorId: string): void {
+  if (notesOf !== null && notesOf !== moderatorId) {
+    byId<HTMLTextAreaElement>("mod-checkin-note").value = "";
+    byId<HTMLTextAreaElement>("mod-review-note").value = "";
+  }
+  notesOf = moderatorId;
+}
+
 async function loadDashboard(notice?: string): Promise<void> {
   const token = sessionToken;
+  if (token !== null) setViewStatus("mod", LOADING_DASHBOARD, false, false);
   try {
     const data = await apiFetch<DashboardResponse>("/api/v1/mod/dashboard");
+    if (sessionToken !== token) return;
+    forgetNotesOfOthers(data.moderator_id);
     const users = data.users ?? [];
     moderatorUsers = users;
     moderatorDevices = data.devices;
@@ -582,8 +638,11 @@ async function loadDashboard(notice?: string): Promise<void> {
     // Everywhere but in the table of devices, which shows the whole ID.
     const distinct = withDistinctNames(data.devices);
     renderModeratorKpis(data);
-    renderTriage(byId<HTMLDivElement>("triage-list"), data.triage, data.devices);
     const userNames = new Map(users.map((user) => [user.id, user.display_name || user.id]));
+    const owners = new Map(data.devices.map((d) => [d.id, userNames.get(d.user_id) ?? d.user_id]));
+    renderTriage(byId<HTMLDivElement>("triage-list"), data.triage, data.devices, triageDeviceHtml, (item) =>
+      owners.get(item.device_id) ?? "Somebody unknown"
+    );
     byId<HTMLDivElement>("rules-to-renew").innerHTML = renewalsHtml(
       data.rules_to_renew,
       (id) => userNames.get(id) ?? id,
@@ -592,6 +651,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     byId<HTMLDivElement>("allies-awaiting").innerHTML = waitingAlliesHtml(users);
     populateModeratorUsers(users, data.digests ?? []);
     syncOfflineRoleControls(users);
+    deviceWork.take();
     renderDevices(
       data.devices,
       userRoles(users),
@@ -605,7 +665,10 @@ async function loadDashboard(notice?: string): Promise<void> {
       data.unlisted_sites ?? [],
       data.running_pauses
     );
-    renderRequests(data.pending_requests, distinct, users, data.moderator_id);
+    deviceWork.putBack();
+    requestWork.take();
+    renderRequests(data.pending_requests, distinct, users, owners, data.moderator_id);
+    requestWork.putBack();
     byId<HTMLDivElement>("approvals-list").innerHTML = runningApprovalsHtml(
       data.running_approvals,
       distinct,
@@ -641,50 +704,11 @@ async function loadDashboard(notice?: string): Promise<void> {
     renderGaps("mod", data.digests ?? [], distinct, userRoles(users));
     setViewStatus("mod", notice ?? `Connected as moderator ${data.moderator_id}`, false, notice !== undefined);
   } catch (err) {
-    moderatorUsers = [];
-    moderatorDevices = [];
-    moderatorEntriesDeleted = undefined;
-    renderModeratorUnavailable();
-    syncOfflineRoleControls([]);
-    syncSelectedUserRole(undefined);
-    publishRules.showUnavailable();
-    limitsEditor.showUnavailable();
-    promptsEditor.showUnavailable();
-    exitWaitEditor.showUnavailable();
-    pauseDevice.showUnavailable();
-    releaseDevice.showUnavailable();
-    changeHolders.showUnavailable();
-    addDevice.showUnavailable();
-    moderators.showUnavailable();
-    allyInvitations.showUnavailable();
-    readiness.showUnavailable();
-    alertChannels.showUnavailable();
-    organization.clear();
-    keyChecks.showUnavailable();
-    heldPasscodes.showUnavailable();
-    soloExits.showUnavailable();
-    suggestionAnswers.showUnavailable();
-    if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
-      sessionToken = null;
-      publishRules.clear();
-      limitsEditor.clear();
-      promptsEditor.clear();
-      exitWaitEditor.clear();
-      siteForm.clear();
-      pauseDevice.clear();
-      releaseDevice.clear();
-      changeHolders.clear();
-      addDevice.clear();
-      moderators.clear();
-      allyInvitations.clear();
-      alertChannels.clear();
-      keyChecks.clear();
-      soloExits.clear();
-      showSessionControls();
-    }
+    if (sessionToken === token) renderModeratorUnavailable();
+    // Somebody signed in while this was on its way, so it says nothing about what they see.
+    else if (sessionToken !== null) return;
     const failure = reportFailure("load_dashboard", err);
     setStatus(notice ? `${notice}. ${failure}` : failure, true);
-    renderGapsUnknown("mod");
   }
 }
 
@@ -717,6 +741,28 @@ function renderModeratorKpis(data: DashboardResponse): void {
 }
 
 function renderModeratorUnavailable(): void {
+  moderatorUsers = [];
+  moderatorDevices = [];
+  moderatorEntriesDeleted = undefined;
+  syncOfflineRoleControls([]);
+  syncSelectedUserRole(undefined);
+  publishRules.showUnavailable();
+  limitsEditor.showUnavailable();
+  promptsEditor.showUnavailable();
+  exitWaitEditor.showUnavailable();
+  pauseDevice.showUnavailable();
+  releaseDevice.showUnavailable();
+  changeHolders.showUnavailable();
+  addDevice.showUnavailable();
+  moderators.showUnavailable();
+  allyInvitations.showUnavailable();
+  readiness.showUnavailable();
+  alertChannels.showUnavailable();
+  organization.clear();
+  keyChecks.showUnavailable();
+  heldPasscodes.showUnavailable();
+  soloExits.showUnavailable();
+  suggestionAnswers.showUnavailable();
   for (const id of ["streak", "score", "devices", "requests"]) {
     byId<HTMLElement>(`mod-kpi-${id}`).textContent = UNKNOWN;
   }
@@ -737,10 +783,12 @@ function renderModeratorUnavailable(): void {
   modLeavingAllies.showUnavailable();
   renderKeyHolders("mod", undefined, KEY_HOLDERS_UNKNOWN);
   renderTimeUse("mod", undefined, "The week of time use is unknown, because the console could not load.");
+  deviceWork.take();
   byId<HTMLTableSectionElement>("devices-tbody").innerHTML = mutedRow(
     6,
     "Could not load devices, so it is unknown whether one is paused."
   );
+  requestWork.take();
   byId<HTMLDivElement>("requests-list").innerHTML = mutedText("Could not load access requests.");
   byId<HTMLDivElement>("approvals-list").innerHTML = mutedText(
     "Could not load approvals, so it is unknown whether the devices have them."
@@ -750,6 +798,7 @@ function renderModeratorUnavailable(): void {
     "Could not load tamper events."
   );
   renderSignInChanges("mod", undefined);
+  renderGapsUnknown("mod");
 }
 
 function userRoles(users: UserSummaryItem[]): Map<string, string> {
@@ -933,7 +982,8 @@ function renderTriage(
   container: HTMLDivElement,
   items: TriageItem[] | undefined,
   devices: DeviceSummary[],
-  deviceHtml: (item: TriageItem) => string = triageDeviceHtml
+  deviceHtml: (item: TriageItem) => string = triageDeviceHtml,
+  personOf?: (item: TriageItem) => string
 ): void {
   if (!items) {
     container.innerHTML = mutedText("Device health is unknown, because it could not be loaded.");
@@ -948,7 +998,7 @@ function renderTriage(
       (item) => `
       <div class="triage-card">
         <div class="triage-head">
-          <strong>${escapeHtml(item.headline)}</strong>
+          <strong>${personOf ? `<bdi>${escapeHtml(personOf(item))}</bdi>: ` : ""}${escapeHtml(item.headline)}</strong>
           <span class="${triageBadgeClass(item.severity)}">${escapeHtml(item.severity.toUpperCase())}</span>
         </div>
         <p>${codeHtml(item.next_step)}</p>
@@ -1149,6 +1199,7 @@ function renderRequests(
   requests: AccessRequestSummary[],
   devices: DeviceSummary[],
   users: UserSummaryItem[],
+  owners: Map<string, string>,
   moderatorId: string
 ): void {
   const names = deviceNames(devices);
@@ -1165,20 +1216,21 @@ function renderRequests(
       const role = userId === undefined ? undefined : roles.get(userId);
       const readOnly = role !== undefined && !canModeratorAct(role);
       const targetName = names.get(r.device_id) ?? r.device_id;
+      const person = owners.get(r.device_id);
+      const about = escapeHtml(`${r.requested_scope} for ${person ?? "somebody unknown"} on ${targetName}`);
       const panelId = `approve-panel-${index}`;
       const actions = readOnly
         ? `<span class="muted">Read-only viewer — an acting ally can answer this request.</span>`
         : `<div class="actions">
-          <button type="button" data-approve-id="${escapeHtml(r.id)}" data-panel-id="${panelId}" class="btn" aria-expanded="false" aria-controls="${panelId}" aria-label="Approve ${escapeHtml(r.requested_scope)} on ${escapeHtml(targetName)}">Approve</button>
-          <button type="button" data-deny-id="${escapeHtml(r.id)}" class="btn btn-danger" aria-label="Deny ${escapeHtml(r.requested_scope)} on ${escapeHtml(targetName)}">Deny</button>
+          <button type="button" data-approve-id="${escapeHtml(r.id)}" data-panel-id="${panelId}" class="btn" aria-expanded="false" aria-controls="${panelId}" aria-label="Approve ${about}">Approve</button>
+          <button type="button" data-deny-id="${escapeHtml(r.id)}" class="btn btn-danger" aria-label="Deny ${about}">Deny</button>
         </div>`;
       return `
       <div class="card-row">
         <div>
-          ${scopeHtml(r.requested_scope)}
-          <span class="muted">for ${formatDuration(r.requested_ttl_s)} on</span>
-          ${namedHtml(names.get(r.device_id), r.device_id)}
+          ${askedHtml(person, r.requested_scope, r.requested_ttl_s, names.get(r.device_id))}
           <p>${escapeHtml(r.user_reason)}</p>
+          <p class="muted"><code>${escapeHtml(r.requested_scope)}</code> · <code>${escapeHtml(r.device_id)}</code></p>
         </div>
         ${actions}
       </div>`;
@@ -1197,6 +1249,7 @@ function renderRequests(
     if (btn.dataset.panelId) {
       panel.id = btn.dataset.panelId;
     }
+    panel.dataset.work = asked.id;
     panel.hidden = true;
     btn.closest(".card-row")?.append(panel);
     btn.addEventListener("click", () => {
@@ -1615,12 +1668,13 @@ function renderUserUnavailable(): void {
 
 function showSessionControls(): void {
   const modSession = byId<HTMLDivElement>("mod-session");
+  const noAccount = byId<HTMLParagraphElement>("no-account");
   syncModeratorSession(
-    { form: loginForm, password: loginPassword, session: modSession },
+    { form: loginForm, password: loginPassword, session: modSession, next: noAccount },
     loginForm,
     sessionToken !== null
   );
-  byId("no-account").hidden = sessionToken !== null;
+  noAccount.hidden = sessionToken !== null;
   passwords.showFor(sessionToken !== null);
   syncUserSession(
     {
@@ -1667,14 +1721,12 @@ async function handleLogin(): Promise<void> {
     return;
   }
   try {
-    const res = await apiFetch<{ token: string; moderator_id: string }>("/api/v1/mod/login", {
-      method: "POST",
-      body: JSON.stringify({ email, password }),
-    });
+    // Without a token, because a wrong password is a 401 too and says nothing about a session.
+    const init = { method: "POST", body: JSON.stringify({ email, password }) };
+    const res = await apiFetch<{ token: string }>("/api/v1/mod/login", init, null);
     sessionToken = res.token;
     localStorage.setItem("vigil_mod_token", sessionToken);
     showSessionControls();
-    setStatus(`Signed in as ${res.moderator_id}`);
     await loadDashboard();
   } catch (err) {
     setStatus(reportFailure("sign_in", err), true);
@@ -2027,6 +2079,7 @@ window.addEventListener("DOMContentLoaded", () => {
   // The dashboard and the summary use the plain words, so they come after them.
   const choicesLoaded = loadBlockChoices();
   if (sessionToken) {
+    setViewStatus("mod", LOADING_DASHBOARD, false, false);
     void choicesLoaded.then(() => loadDashboard());
   }
 

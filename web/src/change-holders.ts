@@ -27,6 +27,7 @@ import {
   SAVED_CHANGE_NAME,
   signHoldersCommand,
 } from "./holders-text.js";
+import { keepWork } from "./kept-work.js";
 import { canModeratorAct, type DeviceState, deviceLabels, isSetupClosed, localTime } from "./readable.js";
 import type { LoadedRequests } from "./release-device.js";
 import type { ReleaseKeys } from "./release-keys.js";
@@ -148,6 +149,7 @@ export function setupChangeHolders(page: AnswerConsole) {
   const signed = find<HTMLTextAreaElement>("holders-signed");
   const taken = takeFile(find<HTMLInputElement>("holders-file"), signed, () => page.setStatus(PROBLEMS.not_a_change, true));
 
+  const work = keepWork(list);
   let moderatorId: string | null = null;
   let people: Person[] = [];
   let devices: Device[] = [];
@@ -209,6 +211,7 @@ export function setupChangeHolders(page: AnswerConsole) {
     row.append(
       signPanel(
         {
+          requestId: request.id,
           envelope: toSign.envelope,
           address: changePage({
             isNew: false,
@@ -287,7 +290,6 @@ export function setupChangeHolders(page: AnswerConsole) {
   /** Reads what is ticked and written, and shows what it would change. */
   async function showSet(): Promise<void> {
     const choice = ++latestChoice;
-    taken.drop();
     const device = devices.find((d) => d.id === deviceSelect.value);
     const keys = device && keysOf(device.id);
     if (!device || !keys) return;
@@ -328,6 +330,7 @@ export function setupChangeHolders(page: AnswerConsole) {
     // Loading the page again does not undo what was ticked.
     if (shown === tickedFor) return;
     tickedFor = shown;
+    taken.drop();
     added.value = "";
     threshold.value = String(Math.max(keys.threshold, LEAST_SIGNATURES));
     present.replaceChildren(
@@ -400,6 +403,7 @@ export function setupChangeHolders(page: AnswerConsole) {
   function clear(): void {
     latestLoad++;
     loaded = null;
+    work.clear();
     resetForm();
   }
 
@@ -436,6 +440,7 @@ export function setupChangeHolders(page: AnswerConsole) {
     );
     deviceSelect.value = choices.some((d) => d.id === chosen) ? chosen : "";
     showProblem(null);
+    work.take();
     list.replaceChildren(textEl("p", "Loading changes…", "muted"));
 
     const answer = await loading;
@@ -456,6 +461,7 @@ export function setupChangeHolders(page: AnswerConsole) {
       list.replaceChildren(
         ...(shown.length > 0 ? shown : [textEl("p", "No change waits for signatures.", "muted")])
       );
+      work.putBack();
     }
     await showChosen();
   }
@@ -465,6 +471,7 @@ export function setupChangeHolders(page: AnswerConsole) {
     latestChoice++;
     loaded = null;
     devices = [];
+    work.take();
     list.replaceChildren(textEl("p", UNKNOWN));
     deviceSelect.replaceChildren(option("", "Devices could not be loaded"));
     deviceSelect.disabled = true;
@@ -498,10 +505,19 @@ export function setupChangeHolders(page: AnswerConsole) {
     if (result === "sent") resetForm();
   }
 
-  deviceSelect.addEventListener("change", () => void showChosen());
-  present.addEventListener("change", () => void showSet());
-  added.addEventListener("input", () => void showSet());
-  threshold.addEventListener("input", () => void showSet());
+  /** What was signed is for the set before. */
+  function changeSet(): void {
+    taken.drop();
+    void showSet();
+  }
+
+  deviceSelect.addEventListener("change", () => {
+    taken.drop();
+    void showChosen();
+  });
+  present.addEventListener("change", changeSet);
+  added.addEventListener("input", changeSet);
+  threshold.addEventListener("input", changeSet);
   reason.addEventListener("input", showCommand);
   return { form, show, showUnavailable, clear, submit };
 }

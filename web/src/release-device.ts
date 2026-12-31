@@ -7,6 +7,7 @@ import { commandBox, KEY_STAYS } from "./approve-panel.js";
 import { textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { type SentNotices, sendCosigned, signPanel, takeFile } from "./cosign-panel.js";
+import { keepWork } from "./kept-work.js";
 import type { KeyHolders, KeyProof } from "./key-checks.js";
 import { canModeratorAct, type DeviceState, deviceLabels, isSetupClosed, localTime } from "./readable.js";
 import type { ReleaseKeys } from "./release-keys.js";
@@ -139,6 +140,7 @@ export function setupReleaseDevice(page: AnswerConsole) {
   const signNote = find<HTMLParagraphElement>("release-sign-note");
   const taken = takeFile(find<HTMLInputElement>("release-file"), signed, () => page.setStatus(PROBLEMS.not_a_release, true));
 
+  const work = keepWork(list);
   let moderatorId: string | null = null;
   let people: Person[] = [];
   let devices: Device[] = [];
@@ -220,6 +222,7 @@ export function setupReleaseDevice(page: AnswerConsole) {
       row.append(
         signPanel(
           {
+            requestId: request.id,
             envelope: toSign,
             address,
             compare: [
@@ -323,6 +326,7 @@ export function setupReleaseDevice(page: AnswerConsole) {
 
   function clear(): void {
     latestLoad++;
+    work.clear();
     resetForm();
   }
 
@@ -360,6 +364,7 @@ export function setupReleaseDevice(page: AnswerConsole) {
     );
     deviceSelect.value = choices.some((d) => d.id === chosen) ? chosen : "";
     showProblem(null);
+    work.take();
     list.replaceChildren(textEl("p", "Loading releases…", "muted"));
 
     const [quorum, proof] = await Promise.allSettled([
@@ -383,6 +388,7 @@ export function setupReleaseDevice(page: AnswerConsole) {
     );
     if (load !== latestLoad) return null;
     list.replaceChildren(...(rows.length > 0 ? rows : [textEl("p", "No release waits for signatures.", "muted")]));
+    work.putBack();
     await showChosen();
     return { entries, factsOf };
   }
@@ -392,6 +398,7 @@ export function setupReleaseDevice(page: AnswerConsole) {
     latestChoice++;
     entries = undefined;
     devices = [];
+    work.take();
     list.replaceChildren(textEl("p", UNKNOWN));
     deviceSelect.replaceChildren(option("", "Devices could not be loaded"));
     deviceSelect.disabled = true;

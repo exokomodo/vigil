@@ -764,6 +764,10 @@ characters out of the reason that a shell or a terminal could act on, and shows 
 it sends a pasted grant it checks that it fits the device and scope of the request and has not expired. It refuses
 text that looks like a private key without sending or repeating it. It does not approve a request to unenroll.
 
+Every action loads the dashboard again. A grant that was pasted and not sent yet stays while its request waits, and so do a
+pasted signature for a release or a change of who can release, the reason for declining a suggestion and a new name for a device
+(`web/src/kept-work.ts`). They are only in the memory of the page and go when the session ends. Text that looks like a private key is not kept.
+
 #### Giving a pause
 
 Under **Pause a Device** a moderator gives a pause of 15 minutes, 30 minutes or an hour without a request. They sign it on
@@ -858,12 +862,13 @@ as a one-time code, and device IDs, challenges and user IDs ask not to be rememb
 takes a signing key (`/key-setup`, `/rules-setup`, `/rules-renew`, `/pause-sign`, `/release-sign` and `/holders-sign` do), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
 with a random topic that the page makes, shows once and drops at sign-out, or when a request shows that the session has ended. The settings for a Linux computer
 hold an enrollment token. The link that saves them as a file is made in the page, so the server gets no request for it.
-They are hidden at sign-out, when the dashboard finds that the session has ended, and when the
+They are hidden at sign-out, when a request shows that the session has ended, and when the
 token expires. Every form is `method="post"`, so if the script
 does not run, what was typed goes into the request body and not into the address, and the server answers 405.
 The moderator sign-in form is removed from the page while a session is active, not only hidden, because Firefox offers
 to save the password when the form is removed; the detached password field is cleared immediately afterwards, and an
-empty form returns when the dashboard answers 401. On the user view, the one-time sign-in code form and manual user-ID
+empty form returns in the same place as soon as any request of the session is answered with 401. What was
+typed for the session then leaves the page as well, except the notes to a person. Those stay for the same moderator, and another one does not get to see them. On the user view, the one-time sign-in code form and manual user-ID
 lookup are hidden and cleared while a user session is active, and return when the session ends.
 
 #### What the console shows
