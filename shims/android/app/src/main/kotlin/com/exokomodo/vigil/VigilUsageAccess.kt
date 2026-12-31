@@ -89,15 +89,34 @@ private fun hasUsageAccess(context: Context): Boolean {
  * The start screen. Says whether the phone is protected, when it last reached its server, who the ally is, whether the
  * filter runs and what does not work with it.
  *
+ * Only explanations are folded away. What is missing, not known or off always stands on the page.
+ *
  * It also says what Vigil counts and who sees it, and leads to the setting. Only the user can turn that on: Android has no way
  * for a Device Owner to do it.
  */
 class VigilUsageAccessActivity : Activity() {
+    /** The rows that the user opened or closed. */
+    private val folds = mutableMapOf<Int, Boolean>()
+
+    /** When the user last tapped "Try the filter again", until the filter works. */
+    private var triedAtMs: Long? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.usage_access)
+        for ((row, text) in FOLDED) {
+            savedInstanceState?.getBundle(FOLDS)?.let { if (it.containsKey("$row")) folds[row] = it.getBoolean("$row") }
+            findViewById<View>(row).setOnClickListener {
+                folds[row] = !it.isActivated
+                showFold(row, text)
+            }
+        }
         findViewById<Button>(R.id.open_settings).setOnClickListener { openSettings() }
-        findViewById<Button>(R.id.try_again).setOnClickListener { VigilVpnService.tryAgain(this) }
+        findViewById<Button>(R.id.try_again).setOnClickListener {
+            VigilVpnService.tryAgain(this)
+            triedAtMs = SystemClock.elapsedRealtime()
+            showFilter()
+        }
         findViewById<Button>(R.id.remove).setOnClickListener { openAppPage() }
         findViewById<Button>(R.id.ask).setOnClickListener {
             startActivity(Intent(this, VigilAskActivity::class.java))
@@ -112,8 +131,24 @@ class VigilUsageAccessActivity : Activity() {
         showNow.run()
         showAlly()
         val allowed = hasUsageAccess(this)
-        findViewById<TextView>(R.id.state).setText(if (allowed) R.string.usage_on else R.string.usage_off)
-        findViewById<View>(R.id.open_settings).visibility = if (allowed) View.GONE else View.VISIBLE
+        setNewText(R.id.state, getString(if (allowed) R.string.usage_on else R.string.usage_off))
+        show(R.id.open_settings, !allowed)
+        FOLDED.forEach(::showFold)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBundle(FOLDS, Bundle().apply { folds.forEach { (row, isOpen) -> putBoolean("$row", isOpen) } })
+    }
+
+    /** Who has not allowed usage access yet reads first what it is for. */
+    private fun showFold(row: Int, text: Int) {
+        val isOpen = folds[row] ?: (row == R.id.explanation_row && !hasUsageAccess(this))
+        show(text, isOpen)
+        findViewById<View>(row).apply {
+            isActivated = isOpen
+            stateDescription = getString(if (isOpen) R.string.fold_open else R.string.fold_closed)
+        }
     }
 
     override fun onPause() {
@@ -182,10 +217,14 @@ class VigilUsageAccessActivity : Activity() {
     private fun showAlly() {
         val ally = allyOf(VigilProvisioning.savedSettings(this))
         show(R.id.ally, ally != null)
+        show(R.id.details_row, false)
         if (ally == null) return
         val name = ally.name?.let { getString(R.string.status_ally, it) } ?: getString(R.string.status_ally_unnamed)
-        val key = ally.keyId?.let { getString(R.string.status_ally_key, it) } ?: getString(R.string.status_ally_no_key)
-        setNewText(R.id.ally, "$name\n$key")
+        val key = ally.keyId
+        // A key that cannot be named is not a detail.
+        setNewText(R.id.ally, if (key != null) name else "$name\n${getString(R.string.status_ally_no_key)}")
+        show(R.id.details_row, key != null)
+        if (key != null) setNewText(R.id.details, getString(R.string.status_ally_key, key))
     }
 
     private fun showFilter() {
@@ -198,7 +237,12 @@ class VigilUsageAccessActivity : Activity() {
             VigilFilterState.NOT_SET_UP -> R.string.filter_not_set_up
         }
         setNewText(R.id.filter_state, getString(text))
-        show(R.id.try_again, state != VigilFilterState.WORKING && state != VigilFilterState.NOT_SET_UP)
+        show(R.id.try_again, state.canTryAgain)
+        if (!state.canTryAgain) triedAtMs = null
+        val tried = triedAtMs?.let { triedTextOf(SystemClock.elapsedRealtime() - it) }
+        // Shown before it gets its text, so that a screen reader is told of the text.
+        show(R.id.try_state, tried != null)
+        setNewText(R.id.try_state, tried?.let(::getString).orEmpty())
     }
 
     private fun show(view: Int, visible: Boolean) {
@@ -232,6 +276,17 @@ class VigilUsageAccessActivity : Activity() {
                 continue
             }
         }
-        findViewById<TextView>(R.id.state).setText(R.string.usage_no_setting)
+        setNewText(R.id.state, getString(R.string.usage_no_setting))
+    }
+
+    private companion object {
+        const val FOLDS = "folds"
+
+        /** Each row with the text that it opens. */
+        val FOLDED = mapOf(
+            R.id.limits_row to R.id.limits,
+            R.id.explanation_row to R.id.explanation,
+            R.id.details_row to R.id.details,
+        )
     }
 }

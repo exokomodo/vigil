@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution). -->
+<!-- Points up while the row is open -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_activated="true">
+        <rotate
+            android:drawable="@drawable/ic_fold"
+            android:fromDegrees="180"
+            android:toDegrees="180" />
+    </item>
+    <item android:drawable="@drawable/ic_fold" />
+</selector>

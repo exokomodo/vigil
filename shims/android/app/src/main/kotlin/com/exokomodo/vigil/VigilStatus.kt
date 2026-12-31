@@ -87,6 +87,16 @@ internal fun appsTextOf(protection: VigilProtection, hasPolicy: Boolean, apps: V
     else -> null
 }
 
+/** Whether the user can have the filter started again. */
+internal val VigilFilterState.canTryAgain: Boolean
+    get() = this != VigilFilterState.WORKING && this != VigilFilterState.NOT_SET_UP
+
+/** What stands at the button that tries the filter again, [sinceMs] after a tap that has not helped yet. */
+internal fun triedTextOf(sinceMs: Long): Int =
+    if (sinceMs < TRYING_MS) R.string.filter_trying else R.string.filter_tried
+
+private const val TRYING_MS = 5_000L
+
 /** The moderator whose key this phone pinned. */
 internal class VigilAlly(
     /** From the setup code, or `null` if it had none. */

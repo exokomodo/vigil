@@ -76,6 +76,21 @@
                 android:accessibilityLiveRegion="polite"
                 android:visibility="gone" />
 
+            <Button
+                android:id="@+id/try_again"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="@string/filter_try_again" />
+
+            <TextView
+                android:id="@+id/try_state"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
             <TextView
                 android:id="@+id/last_contact"
                 android:layout_width="match_parent"
@@ -118,17 +133,16 @@
                 android:textStyle="bold" />
 
             <Button
-                android:id="@+id/try_again"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/filter_try_again" />
+                android:id="@+id/limits_row"
+                style="@style/FoldRow"
+                android:text="@string/filter_limits_title" />
 
             <TextView
+                android:id="@+id/limits"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/filter_limits" />
+                android:text="@string/filter_limits"
+                android:visibility="gone" />
 
             <TextView
                 android:layout_width="match_parent"
@@ -143,13 +157,20 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
+                android:accessibilityLiveRegion="polite"
                 android:textStyle="bold" />
 
+            <Button
+                android:id="@+id/explanation_row"
+                style="@style/FoldRow"
+                android:text="@string/usage_explanation_title" />
+
             <TextView
+                android:id="@+id/explanation"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/usage_explanation" />
+                android:text="@string/usage_explanation"
+                android:visibility="gone" />
 
             <Button
                 android:id="@+id/open_settings"
@@ -157,6 +178,18 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="24dp"
                 android:text="@string/usage_open_settings" />
+
+            <Button
+                android:id="@+id/details_row"
+                style="@style/FoldRow"
+                android:layout_marginTop="32dp"
+                android:text="@string/details_title" />
+
+            <TextView
+                android:id="@+id/details"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>
