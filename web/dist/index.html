@@ -317,7 +317,7 @@
         <div id="ally-invitations"><p class="muted">Sign in to see the open invitations.</p></div>
         <details class="details-box">
           <summary>You are not the primary ally, or it is not about one person</summary>
-          <p>Ask whoever runs this server for an invitation. They make a link on <a href="/operator">their page</a>. The new moderator sees nobody until somebody gives them a role below.</p>
+          <p>Ask whoever runs this server for an invitation. They make a link on <a href="/operator">their page</a>. The new moderator sees nobody until somebody gives them a role under Give Someone a Role.</p>
           <p>If nobody has an account for that page yet, whoever can sign in to the computer that the server runs on makes one there, with <code>vigil-server create-operator</code>. That may be you. <a href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#add-a-second-moderator">How to do it</a></p>
         </details>
         <h3>Give Someone a Role</h3>
@@ -360,7 +360,7 @@
 
       <div class="card">
         <h2>Time Limits for Apps</h2>
-        <p class="muted">Change how long and when apps may be used. Choose the latest signed rules from your own computer. This page changes only the limits in them and gives you a new file, which you sign there and publish below. Everything else in the rules stays as it is, curfews included. Your key never belongs here.</p>
+        <p class="muted">Change how long and when apps may be used. Choose the latest signed rules from your own computer. This page changes only the limits in them and gives you a new file, which you sign there and publish under Publish Signed Rules. Everything else in the rules stays as it is, curfews included. Your key never belongs here.</p>
         <details class="details-box">
           <summary>What devices do with a limit today</summary>
           <ul>
@@ -423,7 +423,7 @@
 
       <div class="card">
         <h2>Prompts for Blocked Searches</h2>
-        <p class="muted">Choose what the block page does when somebody comes back to it within a short while. It can get firmer each time, and never gentler. Choose the latest signed rules from your own computer. This page changes only the prompts in them and gives you a new file, which you sign there and publish below. Your key never belongs here.</p>
+        <p class="muted">Choose what the block page does when somebody comes back to it within a short while. It can get firmer each time, and never gentler. Choose the latest signed rules from your own computer. This page changes only the prompts in them and gives you a new file, which you sign there and publish under Publish Signed Rules. Your key never belongs here.</p>
         <p><strong>What is blocked stays blocked, whatever you choose.</strong> Only Vigil's browser extension follows this, where it is connected to Vigil on Linux, and only on the page for blocked searches on the explicit, gambling and alcohol lists. Every other device and block page ignores it.</p>
         <div class="form-stack held-start">
           <label>The latest signed rules
@@ -489,7 +489,7 @@
       <div class="card">
         <h2>Wait Before Leaving Alone</h2>
         <p><strong>This has no effect yet.</strong> Nobody can leave Vigil alone so far: it is planned. Until then, the only way out is a release that the key holders of the device sign, whatever you choose here.</p>
-        <p class="muted">Once it is there, a person will be able to leave without a signature, after a wait that you are told about. The wait is 14 days. You can make it longer, up to 30 days, but not shorter, and you cannot take this way out away. Choose the latest signed rules from your own computer. This page changes only the wait in them and gives you a new file, which you sign there and publish below. Your key never belongs here.</p>
+        <p class="muted">Once it is there, a person will be able to leave without a signature, after a wait that you are told about. The wait is 14 days. You can make it longer, up to 30 days, but not shorter, and you cannot take this way out away. Choose the latest signed rules from your own computer. This page changes only the wait in them and gives you a new file, which you sign there and publish under Publish Signed Rules. Your key never belongs here.</p>
         <div class="form-stack held-start">
           <label>The latest signed rules
             <input id="exit-wait-file" name="exit_wait_rules" type="file" accept=".json,application/json" autocomplete="off" disabled>
@@ -509,7 +509,7 @@
       <div class="card">
         <h2>Publish Signed Rules</h2>
         <h3>Sign the First Rules</h3>
-        <p class="muted">Somebody new has no rules, and a device without rules blocks nothing. Choose a starter profile and sign it on a page that cannot send your key. It gives you a file to publish below.</p>
+        <p class="muted">Somebody new has no rules, and a device without rules blocks nothing. Choose a starter profile and sign it on a page that cannot send your key. It gives you a file to publish under Publish Rules.</p>
         <div class="form-stack">
           <label>Whose rules
             <select id="rules-person" name="rules_person">
@@ -549,7 +549,7 @@
 
       <div class="card">
         <h2>Deletion of a Record</h2>
-        <p class="muted">A person can have everything about them deleted once all their devices are released, and so can whoever runs the server with a command. One year after the last device was released, the server starts it by itself. It takes 14 days. At the start it is shown here, and allies who have alerts switched on get a message. If you know of a court case or an investigation, set a hold above.</p>
+        <p class="muted">A person can have everything about them deleted once all their devices are released, and so can whoever runs the server with a command. One year after the last device was released, the server starts it by itself. It takes 14 days. At the start it is shown here, and allies who have alerts switched on get a message. If you know of a court case or an investigation, set one under Holds: Stop Deleting a Record.</p>
         <p class="muted">If a deletion is called off, Vigil never says whether somebody cancelled it or something stood in its way.</p>
         <h3>The Selected User</h3>
         <div id="mod-deletion"><p class="muted">Select a protected user to see whether a deletion waits.</p></div>
@@ -945,7 +945,7 @@
 
         <div class="card">
           <h2>Device Health &amp; Triage</h2>
-          <div id="user-triage-list"><p class="muted">Sign in above to see plain-English device posture.</p></div>
+          <div id="user-triage-list"><p class="muted">Sign in to see plain-English device posture.</p></div>
           <div id="user-devices-list"></div>
         </div>
       </div>
@@ -967,7 +967,7 @@
             </label>
             <p id="user-ask-reach-note" class="muted field-note">For most sites, ask for everything under it. Then example.com also works as www.example.com. Your ally sees which one you chose and can allow less.</p>
             <label>Device
-              <select id="user-ask-device" name="device" required><option value="">Sign in above first</option></select>
+              <select id="user-ask-device" name="device" required><option value="">Sign in first</option></select>
             </label>
             <label>For how long
               <select id="user-ask-duration" name="duration">
@@ -991,10 +991,10 @@
           <p class="muted">Ask your ally to open one app on one device for a while, although your rules block or limit it. Nothing changes until your ally signs an approval, and they can choose another length of time. Your ally sees the app, how long you ask for, and why. A limit on time on websites stays.</p>
           <form id="user-app-form" method="post" class="form-stack">
             <label>Device
-              <select id="user-app-device" name="device" required><option value="">Sign in above first</option></select>
+              <select id="user-app-device" name="device" required><option value="">Sign in first</option></select>
             </label>
             <label>App
-              <select id="user-app-name" name="app" required aria-describedby="user-app-note"><option value="">Sign in above first</option></select>
+              <select id="user-app-name" name="app" required aria-describedby="user-app-note"><option value="">Sign in first</option></select>
             </label>
             <p id="user-app-note" class="muted field-note" aria-live="polite"></p>
             <label>For how long
@@ -1017,14 +1017,14 @@
 
       <div class="card">
         <h2>Apps That Vigil Closes</h2>
-        <p class="muted">The apps that your rules block by name, on each of your Linux computers. A strict time limit or blocked hours can close other apps too. If you need one of these apps, ask for time in it above. It stays open once your ally's approval is on the computer, until the approval ends.</p>
-        <div id="user-closed-apps"><p class="muted">Sign in above to see which apps close.</p></div>
+        <p class="muted">The apps that your rules block by name, on each of your Linux computers. A strict time limit or blocked hours can close other apps too. If you need one of these apps, ask for time in it under Ask for Time in an App. It stays open once your ally's approval is on the computer, until the approval ends.</p>
+        <div id="user-closed-apps"><p class="muted">Sign in to see which apps close.</p></div>
       </div>
 
       <div class="card">
         <h2>Your Requests</h2>
         <p class="muted">The latest 25 requests from you and your devices. Your ally sees the same ones until they are answered.</p>
-        <div id="user-requests-list"><p class="muted">Sign in above to see your requests.</p></div>
+        <div id="user-requests-list"><p class="muted">Sign in to see your requests.</p></div>
       </div>
 
       <div class="card">
@@ -1036,7 +1036,7 @@
             <table id="user-time-use-table" class="data-table"></table>
           </div>
         </div>
-        <div id="user-time-use-notes"><p class="muted">Sign in above to see your week of time use.</p></div>
+        <div id="user-time-use-notes"><p class="muted">Sign in to see your week of time use.</p></div>
       </div>
 
       <div class="card">
@@ -1048,14 +1048,14 @@
           </label>
         </div>
         <div id="user-trends-notes"></div>
-        <div id="user-trends-charts"><p class="muted">Sign in above to see your time.</p></div>
+        <div id="user-trends-charts"><p class="muted">Sign in to see your time.</p></div>
       </div>
 
       <div class="card">
         <h2>Your Goals</h2>
         <p>A goal is yours alone. It blocks nothing, and nobody gets an alert if you spend more time. No page of Vigil shows your goals to your allies.</p>
         <p class="muted">Your allies make your sign-in codes, so one of them could open this page as you. Whoever runs the server can read its database. Your goals are also in a copy of your record.</p>
-        <div id="user-goals-list"><p class="muted">Sign in above to see your goals.</p></div>
+        <div id="user-goals-list"><p class="muted">Sign in to see your goals.</p></div>
         <form id="user-goal-form" method="post" class="form-stack form-next">
           <label>Kind of app
             <select id="user-goal-category" name="goal_category" required></select>
@@ -1071,30 +1071,30 @@
       <div class="card">
         <h2>Silent Periods</h2>
         <p class="muted">Every time a device was not heard from when a heartbeat was due. Your ally sees the same list. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
-        <div id="user-gaps-list"><p class="muted">Sign in above to see silent periods.</p></div>
+        <div id="user-gaps-list"><p class="muted">Sign in to see silent periods.</p></div>
       </div>
 
       <div class="card">
         <h2>Who Still Has Their Key</h2>
         <p class="muted">The keys that sign your rules or help to release your devices. Without enough of them, a device can never be released. Your allies prove every 90 days that they still have theirs. If a check-up is missing, ask them about it.</p>
         <p class="muted">Changing the people who can release a device does not change the key that signs its rules. The device keeps trusting that key until it is released and enrolled again.</p>
-        <div id="user-key-holders"><p class="muted">Sign in above to see who still has their key.</p></div>
+        <div id="user-key-holders"><p class="muted">Sign in to see who still has their key.</p></div>
       </div>
 
       <div class="card">
         <h2>What Changed in Your Rules</h2>
         <p class="muted">Every version of the rules that an ally published for you, newest first, with what it loosened and tightened. If something was loosened and you do not know why, ask them. The server made this comparison. Not every device enforces every setting.</p>
-        <div id="user-rule-changes"><p class="muted">Sign in above to see what changed in your rules.</p></div>
+        <div id="user-rule-changes"><p class="muted">Sign in to see what changed in your rules.</p></div>
       </div>
 
       <div class="card">
         <h2>Reports About Searches and Pages</h2>
         <p>If your rules say so, your allies hear when somebody searches for adult content or opens a page that labels itself as adult. They hear of what kind it was and when, and never the words or the website. Here you see whether that is on, and all that is sent.</p>
-        <div id="user-finding-reports"><p class="muted">Sign in above to see whether this is on.</p></div>
+        <div id="user-finding-reports"><p class="muted">Sign in to see whether this is on.</p></div>
         <h3>Sites That Are Left Out</h3>
         <p><strong>No Vigil client reads the text or looks at the pictures of pages yet.</strong> Today the list has two uses. Nothing is reported from a site that is in it. And on a search engine that is in it, the browser extension does not check a search before it is sent. Searches that are sent are still checked, as on every other site. This applies only where the extension is connected to Vigil on Linux.</p>
         <p class="muted">Your allies can add sites to it in your rules, and see the same list. Once a client reads pages, it will not look at any page of these sites. Blocked sites stay blocked. Vigil always leaves out banking, health, password managers, messages and places to get help, as far as it knows them, and your allies cannot take those away.</p>
-        <div id="user-excluded-sites"><p class="muted">Sign in above to see which sites your allies added.</p></div>
+        <div id="user-excluded-sites"><p class="muted">Sign in to see which sites your allies added.</p></div>
       </div>
 
       <div class="card">
@@ -1103,7 +1103,7 @@
         <p class="muted">Vigil deletes some old records on schedule, such as time in apps. While a hold is on, nothing of yours is deleted, and nothing for 30 days after the last hold ends.</p>
         <p class="muted">A law can stop a deletion, and we may not be allowed to tell you. So this list is never a promise that there is no other hold.</p>
         <h3>Holds That Your Allies See Too</h3>
-        <div id="user-holds"><p class="muted">Sign in above to see the holds on your record.</p></div>
+        <div id="user-holds"><p class="muted">Sign in to see the holds on your record.</p></div>
         <h3>A Hold of Your Own</h3>
         <p>Your allies are not told of it, and it is not in the list above. You get a code, and only that opens it again. Your allies make your sign-in codes, so one of them could open this page as you. Keep the code where no ally finds it.</p>
         <p class="muted">A precaution lasts 90 days, and you can renew it twice. A hold for a court case or an investigation has no end date.</p>
@@ -1130,7 +1130,7 @@
       <div class="card">
         <h2>Who Helps You</h2>
         <p class="muted">Your allies, and who is invited to help you. If you do not know somebody here, or do not want their help, talk to your primary ally.</p>
-        <div id="user-allies"><p class="muted">Sign in above to see who helps you.</p></div>
+        <div id="user-allies"><p class="muted">Sign in to see who helps you.</p></div>
         <h3>Invite Someone</h3>
         <p>You can ask somebody else to help you too. You make a link, and they open it and make their own account. It has to be another person: a second account of your own helps nobody.</p>
         <p class="muted">They see your whole record as soon as they accept, and Vigil cannot take that back later. They can change nothing, approve nothing and release nothing until one of your primary allies approves them. Your allies are told when they come.</p>
@@ -1149,18 +1149,18 @@
       <div class="card">
         <h2>Who Opened Your Record</h2>
         <p class="muted">The days on which your allies opened your record in Vigil. An ally who never looks cannot help you much, so talk to them if nobody does. Days are counted in UTC. Alerts that were sent to them are not counted, and neither are visits from before the server recorded them.</p>
-        <div id="user-moderator-views"><p class="muted">Sign in above to see who opened your record.</p></div>
+        <div id="user-moderator-views"><p class="muted">Sign in to see who opened your record.</p></div>
       </div>
 
       <div class="card">
         <h2>Who Reviewed Your Week</h2>
         <p class="muted">Once a week is over, each ally who may act for you is asked to look at it and say that they did. They have one week for that. If somebody misses weeks, ask them how they are. A review means that they said so. It does not say that the week went well. A week is not listed if no review was expected, or if this server was off all that time.</p>
-        <div id="user-reviews-list"><p class="muted">Sign in above to see who reviewed your week.</p></div>
+        <div id="user-reviews-list"><p class="muted">Sign in to see who reviewed your week.</p></div>
       </div>
 
       <div class="card">
         <h2>What Can Be Blocked</h2>
-        <p class="muted">Your ally sees the same list. If you want one of these blocked, suggest it below. They sign the rules, and you see under Device Health what each device really blocks.</p>
+        <p class="muted">Your ally sees the same list. If you want one of these blocked, suggest it under Suggest Something to Block. They sign the rules, and you see under Device Health what each device really blocks.</p>
         <div id="user-block-choices" class="profiles-grid"><p class="muted">Loading what can be blocked…</p></div>
       </div>
 
@@ -1170,7 +1170,7 @@
           <p class="muted">Ask your ally to block more for you. Nothing changes until they add it to your rules. To have something opened, use Ask for Access.</p>
           <form id="user-suggest-form" method="post" class="form-stack">
             <label>Please block this for me
-              <select id="user-suggest-choice" name="choice" required><option value="">Sign in above first</option></select>
+              <select id="user-suggest-choice" name="choice" required><option value="">Sign in first</option></select>
             </label>
             <label>A note to your ally, if you want
               <textarea id="user-suggest-note" name="note" rows="2" maxlength="500"></textarea>
@@ -1184,20 +1184,20 @@
         <div class="card">
           <h2>Your Suggestions</h2>
           <p class="muted">The latest 25, and those without an answer first. Your allies see the same list. Under Device Health you see what each device really blocks.</p>
-          <div id="user-suggestions-list"><p class="muted">Sign in above to see your suggestions.</p></div>
+          <div id="user-suggestions-list"><p class="muted">Sign in to see your suggestions.</p></div>
         </div>
       </div>
 
       <div class="card">
         <h2>Changes to Your Allies' Sign-In</h2>
         <p class="muted">When an ally changed their password or got back into their account. If one surprises you or them, talk about it.</p>
-        <div id="user-sign-in-changes"><p class="muted">Sign in above to see changes.</p></div>
+        <div id="user-sign-in-changes"><p class="muted">Sign in to see changes.</p></div>
       </div>
 
       <div class="card">
         <h2>Allies Who Leave</h2>
         <p class="muted">An ally can have their account deleted once your devices no longer need it. What they did stays in your record, without their name. If you want to keep the name, save a copy of your record before then.</p>
-        <div id="user-leaving-allies"><p class="muted">Sign in above to see them.</p></div>
+        <div id="user-leaving-allies"><p class="muted">Sign in to see them.</p></div>
       </div>
 
       <div class="card">
@@ -1208,7 +1208,7 @@
       <div class="card">
         <h2>How Long Data Is Kept</h2>
         <p class="muted">The same for everybody on this server. Whoever runs it can change it. A shorter time applies after 14 days at the earliest, and you and your allies are told.</p>
-        <div id="user-kept-times"><p class="muted">Sign in above to see how long data is kept.</p></div>
+        <div id="user-kept-times"><p class="muted">Sign in to see how long data is kept.</p></div>
       </div>
 
       <div class="card">
@@ -1239,7 +1239,7 @@
         <p class="muted">You can have everything deleted that this server has about you. All your devices have to be released first. It takes 14 days, and you can cancel until the end. Your allies see it from the start, and those who have alerts switched on get a message. You cannot delete only a part, such as one week.</p>
         <p class="muted">One year after your last device was released, the server starts this by itself, with the same 14 days. If you cancel it, your record stays for another year.</p>
         <p class="muted">A law can stop a deletion, and we may not be allowed to tell you.</p>
-        <div id="user-deletion"><p class="muted">Sign in above to see whether a deletion waits.</p></div>
+        <div id="user-deletion"><p class="muted">Sign in to see whether a deletion waits.</p></div>
         <button id="user-delete-btn" type="button" class="btn" disabled>Delete My Record…</button>
         <div id="user-delete-flow" class="held-flow" tabindex="-1"></div>
         <form id="user-delete-form" method="post" class="form-stack" hidden>
@@ -1256,7 +1256,7 @@
       <div class="card">
         <details class="details-box">
           <summary>Raw Accountability &amp; Policy JSON (Advanced)</summary>
-          <pre id="user-portal-output" class="json-box">Sign in above to see the raw data.</pre>
+          <pre id="user-portal-output" class="json-box">Sign in to see the raw data.</pre>
         </details>
       </div>
     </section>

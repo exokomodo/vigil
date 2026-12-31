@@ -231,7 +231,7 @@ export function setupAllyInvitations(page: AllyInvitationsConsole) {
     find<HTMLSpanElement>("invited-ally-until").textContent = localTime(invited.expires_at);
     made.hidden = false;
     name.value = "";
-    page.setStatus(`Made an invitation for ${invitedName}. The link is below the form`);
+    page.setStatus(`Made an invitation for ${invitedName}. The link is under Other Moderators`);
     await load();
   }
 

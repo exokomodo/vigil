@@ -1487,7 +1487,7 @@ async function handleUserCheckIn() {
     const noteEl = byId("user-checkin-note");
     const note = noteEl.value.trim();
     if (!userId) {
-        setUserStatus("Sign in and load your summary above before posting a daily check-in", true);
+        setUserStatus("Sign in and load your summary before posting a daily check-in", true);
         return;
     }
     const saved = byId("user-checkin-saved");
