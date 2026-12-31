@@ -68,6 +68,11 @@ in `site/` is copied to the public web server and into the macOS and Linux relea
 
 ## Working in this repository
 
+### Model selection
+
+Do not use Claude 5.6 (including Opus 5.6) in this repository, whether directly or for subagents. If using Claude,
+use Claude 5.5 only.
+
 ### Use Makefile targets (always)
 
 Use the existing targets instead of composing your own shell commands. CI runs the same targets, so a target that
