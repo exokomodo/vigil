@@ -37,6 +37,9 @@ test("the block page says who hears of a search, and never that nobody does with
   assert.match(words(true, "cc0-bypass-terms-v1:q:proxy"), /ways around the filter/);
   assert.match(words(true, "", "adult_label"), /do not see which page or website it was/);
   assert.equal(words(false, "", "adult_label"), null);
+  for (const isReported of [true, false, null]) {
+    assert.doesNotMatch(words(isReported, "", "adult_label") ?? "", /has not told|search/, "that is about searches");
+  }
   // Nothing is reported for these.
   assert.match(words(true, "cc0-gambling-terms-v1:q:free bet"), /has not told anybody/);
   assert.equal(words(true, "x", "domain_deny"), null);

@@ -17,7 +17,7 @@ import { enginesIn } from "./engines.js";
 import { FINDING_OUT, recognisedIn, reportWords } from "./findings.js";
 import { ANY_COUNTRY, helpFor } from "./help.js";
 import { kindWords, timeLeft, type KindWords } from "./kind-words.js";
-import { describeReason, describeRule, whatToDo } from "./reason.js";
+import { describeReason, describeRule, isWarning, whatToDo } from "./reason.js";
 
 declare const chrome: { runtime?: { sendMessage(message: { type: string; question?: AllyQuestion; reason?: string }): Promise<unknown> } };
 
@@ -46,6 +46,7 @@ say("blocked-reason", describeReason(blockReason));
 say("blocked-rule", describeRule(blockReason, params.get("detail")) ?? "unknown");
 say("blocked-detail", params.get("detail") || "blocked");
 say("blocked-exception", whatToDo(blockReason));
+document.documentElement.classList.toggle("warning", isWarning(blockReason));
 
 function linkTo({ name, url }: { name: string; url: string }): HTMLAnchorElement {
   const link = document.createElement("a");
@@ -81,7 +82,8 @@ showList(
   engineListEl,
   enginesIn(params.get("engines")).map((engine) => [linkTo(engine)]),
 );
-const words = kindWords(params);
+// A page can embed such a part without the reader opening it, so the frame says which website it was and why.
+const words = isFrame && blockReason === "adult_label" ? null : kindWords(params);
 if (isFrame) {
   showInFrame(words !== null);
 }

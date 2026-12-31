@@ -31,6 +31,16 @@ test("a prompt that somebody made up gets the first words", () => {
   assert.deepEqual(kindWords(new URLSearchParams({ reason: DENY, detail: EXPLICIT })), wordsFor("pause"));
 });
 
+test("a page that labels itself as adult has the first words every time, and they are about a page", () => {
+  const words = wordsFor("", { reason: "adult_label", detail: "the label of the page" });
+  for (const prompt of PROMPTS) {
+    assert.deepEqual(wordsFor(prompt, { reason: "adult_label", detail: "the label of the page", wait: "90" }), words);
+  }
+  assert.deepEqual([words.messageFirst, words.waitSecs], [false, null]);
+  assert.match(words.text.join(" "), /^This page .* stays closed/);
+  assert.doesNotMatch(words.text.join(" "), /search/);
+});
+
 test("any other block has no such words", () => {
   for (const [reason, detail] of [
     ["domain_deny", EXPLICIT],
@@ -44,8 +54,8 @@ test("any other block has no such words", () => {
 });
 
 test("the words blame nobody and do not name the search", () => {
-  for (const prompt of PROMPTS) {
-    const { title, text } = wordsFor(prompt);
+  const adultPage = wordsFor("pause", { reason: "adult_label", detail: "the label of the page" });
+  for (const { title, text } of [...PROMPTS.map((prompt) => wordsFor(prompt)), adultPage]) {
     assert.doesNotMatch(
       [title, ...text].join(" "),
       /\b(?:violat|attempt|caught|again|still a|block|porn|gambl|bet\b|time|first|second time|third)/i,
