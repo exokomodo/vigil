@@ -94,6 +94,7 @@ import { setupChangeHolders } from "./change-holders.js";
 import { setupReleaseDevice } from "./release-device.js";
 import { type ReleaseKeys, releaseKeysHtml } from "./release-keys.js";
 import { type RunningPauses, runningPausesHtml } from "./running-pauses.js";
+import { healthyDevices, lowestLabel, lowestOf, type TopNumber } from "./top-numbers.js";
 import { serverRequest } from "./server-request.js";
 import { setupSoloExits } from "./solo-exits.js";
 import { keepResultsInView, showStatus } from "./status.js";
@@ -382,15 +383,8 @@ function mutedRow(columns: number, text: string): string {
   return `<tr><td colspan="${columns}" class="muted">${escapeHtml(text)}</td></tr>`;
 }
 
-function summarizeKnownHtml(
-  values: (number | null)[],
-  summarize: (known: number[]) => string
-): string {
-  const known = values.filter((value) => typeof value === "number");
-  if (known.length === 0) return UNKNOWN;
-  const unknown = values.length - known.length;
-  const note = unknown > 0 ? `<br/><span class="kpi-label">${unknown} unknown</span>` : "";
-  return `${escapeHtml(summarize(known))}${note}`;
+function topNumberHtml({ value, notes }: TopNumber): string {
+  return escapeHtml(value) + notes.map((note) => ` <span class="kpi-label">${escapeHtml(note)}</span>`).join("");
 }
 
 function releaseBadge(device: DeviceSummary, keys: ReleaseKeys[]): string {
@@ -725,18 +719,15 @@ async function loadLastBackup(): Promise<void> {
 
 function renderModeratorKpis(data: DashboardResponse): void {
   const digests = data.digests ?? [];
-  const healthyDevices = data.devices.filter((d) => d.deadman_state === "healthy").length;
+  const userIds = data.users?.map(({ id }) => id) ?? digests.map(({ user_id }) => user_id);
+  const streak = lowestOf(userIds, digests, "clean_streak_days", (days) => `${days}d`);
+  const score = lowestOf(userIds, digests, "protection_score", (points) => `${points} / 100`);
 
-  byId<HTMLElement>("mod-kpi-streak").innerHTML = summarizeKnownHtml(
-    digests.map((d) => d.clean_streak_days),
-    (streaks) => `${Math.max(...streaks)}d`
-  );
-  byId<HTMLElement>("mod-kpi-score").innerHTML = summarizeKnownHtml(
-    digests.map((d) => d.protection_score),
-    (scores) => `${Math.round(scores.reduce((sum, s) => sum + s, 0) / scores.length)} / 100`
-  );
-  byId<HTMLElement>("mod-kpi-devices").textContent =
-    `${healthyDevices} / ${data.devices.length}`;
+  byId<HTMLElement>("mod-kpi-streak-label").textContent = lowestLabel("Clean Streak", userIds.length);
+  byId<HTMLElement>("mod-kpi-score-label").textContent = lowestLabel("Protection Score", userIds.length);
+  byId<HTMLElement>("mod-kpi-streak").innerHTML = topNumberHtml(streak);
+  byId<HTMLElement>("mod-kpi-score").innerHTML = topNumberHtml(score);
+  byId<HTMLElement>("mod-kpi-devices").innerHTML = topNumberHtml(healthyDevices(data.devices, data.running_pauses));
   byId<HTMLElement>("mod-kpi-requests").textContent = String(data.pending_requests.length);
 }
 
@@ -1551,7 +1542,6 @@ function renderSignInChanges(view: View, changes: ModeratorSignInChange[] | unde
 
 function renderUserSummary(summary: UserPortalSummary): void {
   const label = deviceLabels(summary.devices);
-  const healthyCount = summary.devices.filter((d) => d.deadman_state === "healthy").length;
 
   byId<HTMLElement>("user-streak-days").textContent = showOrUnknown(
     summary.clean_streak_days,
@@ -1561,8 +1551,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
     summary.protection_score,
     (score) => `${score} / 100`
   );
-  byId<HTMLElement>("user-active-devices").textContent =
-    `${healthyCount} / ${summary.devices.length}`;
+  byId<HTMLElement>("user-active-devices").innerHTML = topNumberHtml(healthyDevices(summary.devices, summary.running_pauses));
   byId<HTMLElement>("user-policy-version").textContent =
     summary.active_policy_version === null
       ? "None"

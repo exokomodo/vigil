@@ -140,6 +140,7 @@ a { color: inherit; }
   gap: 0.25rem;
   min-width: 0;
 }
+.kpi-grid + .kpi-note { margin-block: -0.75rem 1.5rem; }
 .kpi-card:first-child { background: var(--color-highlight); color: var(--color-highlight-text); }
 
 .kpi-label {
@@ -158,6 +159,8 @@ a { color: inherit; }
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
+
+.kpi-value .kpi-label { display: block; margin-block-start: 0.35rem; }
 
 .grid-2 {
   display: grid;

@@ -33,11 +33,11 @@
 
       <div id="mod-kpi-strip" class="kpi-grid" role="group" aria-label="Moderator accountability overview">
         <div class="kpi-card">
-          <span class="kpi-label">Clean Streak (Best)</span>
+          <span id="mod-kpi-streak-label" class="kpi-label">Clean Streak</span>
           <strong id="mod-kpi-streak" class="kpi-value">—</strong>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Protection Score</span>
+          <span id="mod-kpi-score-label" class="kpi-label">Protection Score</span>
           <strong id="mod-kpi-score" class="kpi-value">—</strong>
         </div>
         <div class="kpi-card">
@@ -900,7 +900,7 @@
 
       <div id="user-shorter-times" class="banner banner-info" hidden></div>
 
-      <div id="user-kpi-strip" class="kpi-grid" role="group" aria-label="Your accountability overview">
+      <div id="user-kpi-strip" class="kpi-grid" role="group" aria-label="Your accountability overview" aria-describedby="user-kpi-note">
         <div class="kpi-card">
           <span class="kpi-label">Clean Streak</span>
           <strong id="user-streak-days" class="kpi-value">—</strong>
@@ -918,6 +918,7 @@
           <strong id="user-policy-version" class="kpi-value">—</strong>
         </div>
       </div>
+      <p id="user-kpi-note" class="muted kpi-note">The streak starts again at 0 after a serious event, such as possible tampering or a device that goes silent. The score is lower while a device is silent, has a problem or an unknown state, or is below the Hardened tier, and after serious events in the last 7 days. A device can be silent just because it is switched off or offline, so a low number alone does not mean that anybody did something wrong.</p>
 
       <div class="grid-2">
         <div class="card">
