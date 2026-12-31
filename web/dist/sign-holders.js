@@ -42,6 +42,20 @@ export function compareSets(present, next) {
 export function presentNeeded({ threshold, keys }) {
     return Math.min(threshold, keys.length);
 }
+/** Says whose signatures are missing in a file, and leaves out a kind of which none is. */
+export function missingText({ present, added }) {
+    const count = present + added.length;
+    if (count === 0)
+        return "Without yours, no signature is missing.";
+    if (count === 1) {
+        return `Without yours, 1 signature is missing, of ${present === 1 ? "a present key holder" : `an added key holder: ${added[0]}`}.`;
+    }
+    const parts = [
+        ...(present > 0 ? [`${present} of present key holders`] : []),
+        ...(added.length > 0 ? [`${added.length} of added key holders: ${added.join(", ")}`] : []),
+    ];
+    return `Without yours, ${count} signatures are missing, ${parts.join(", and ")}.`;
+}
 /** What a release needs now. */
 export function presentSet({ threshold, keys }) {
     return keys.length === 1
@@ -56,14 +70,23 @@ export function missingSignatures(present, nextIds, signerIds) {
         added: compareSets(present.ids, nextIds).added.filter((id) => !signerIds.includes(id)),
     };
 }
+/** The first sentence of the warning that one lost key locks the device for good, and the rest of it. Null if none does. */
+export function lockWarning(next) {
+    return oneLostKeyLocks(next.keys.length, next.threshold)
+        ? [
+            "Warning: every one of these keys is needed.",
+            "If one of these people loses their key, nobody can ever release the device. Name one more key holder than has to sign.",
+        ]
+        : null;
+}
 /** What the change does besides the names, in the order in which a signer reads it. */
 export function changeEffects(present, next) {
+    const warning = lockWarning(next);
+    return [...(warning ? [warning.join(" ")] : []), ...effectsAtOnce(present, next)];
+}
+/** The same without the warning, for a page that has it beside the keys. */
+export function effectsAtOnce(present, next) {
     return [
-        ...(oneLostKeyLocks(next.keys.length, next.threshold)
-            ? [
-                "Warning: every one of these keys is needed. If one of these people loses their key, nobody can ever release the device. Name one more key holder than has to sign.",
-            ]
-            : []),
         "Once the device has taken over the change, no release that was signed before counts any more.",
         "The key that signs the rules stays the same, also if it is not one of these keys. To stop trusting that key, release the device and set it up again.",
         ...(present.keys.length === 1

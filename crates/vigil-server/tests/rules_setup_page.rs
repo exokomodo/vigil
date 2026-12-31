@@ -391,6 +391,35 @@ async fn only_the_key_is_offered_to_a_password_manager() {
     assert!(page.contains("<form id=\"sign-form\" method=\"post\""));
 }
 
+/// The script says it of a choice only if it is not so for all of them.
+#[tokio::test]
+async fn the_page_says_above_the_choices_what_holds_for_all_of_them() {
+    let (_, _, page) = send("GET", "/rules-setup").await;
+    let (above, _) = page
+        .split_once("<div id=\"sign-choices\">")
+        .expect("the choices");
+    for text in [
+        "<strong>No website of a kind, such as adult sites, is blocked yet.</strong>",
+        "Only Linux computers and Android phones with Vigil block the websites on the list.",
+    ] {
+        assert!(above.contains(text), "missing: {text}");
+    }
+}
+
+#[tokio::test]
+async fn the_pages_name_the_file_that_their_script_saves() {
+    for (page, file) in [
+        ("pause-sign", "vigil-pause.signed.json"),
+        ("release-sign", "vigil-release.signed.json"),
+        ("holders-sign", "vigil-key-holders.signed.json"),
+    ] {
+        let (_, _, html) = send("GET", &format!("/{page}")).await;
+        assert!(html.contains(&format!("This saves it as <code>{file}</code>")));
+        let (_, _, js) = send("GET", &format!("/assets/{page}.js")).await;
+        assert!(js.contains(&format!("\"{file}\"")), "{page}");
+    }
+}
+
 /// What `web/tests/sign-pause.test.mjs` checks the script of the page for a pause against.
 fn known_pauses() -> Value {
     let key = ModeratorKeypair::from_secret_bytes(&[0x11; 32]);
