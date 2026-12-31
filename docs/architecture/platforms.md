@@ -2469,9 +2469,11 @@ Linux daemon as [content findings](./protocol.md#content-findings). Without that
   picture or hash of the page. `findings.ts` has no field for them. The daemon reads only the fields it knows, so
   the name of a site that an extension sends anyway is dropped (`browser_findings.rs`).
 - **What is not reported:** searches on the gambling and alcohol lists and an ally's own terms, because findings have no category
-  for them. Blocked sites, image search and video search. Anything on [pages that are never looked
-  at](../local-ai-privacy.md#21-web-pages-that-are-never-looked-at) by their address, or on `local_ai.excluded_sites`. What a frame
-  holds, because a page can embed one where nobody sees it.
+  for them. Blocked sites, image search and video search. Anything on sensitive or help sites ([help, health, finance,
+  password managers, home network and internal browser pages](../local-ai-privacy.md#21-web-pages-that-are-never-looked-at)).
+  Explicit blocked searches and adult-labelled pages on `local_ai.excluded_sites` or messaging domains are still reported as
+  labels only (without the URL, domain, search query or page text). What a frame holds is not reported, because a page can
+  embed one where nobody sees it.
 - **A pause does not stop it.** What opens because of one is reported with the action `none`. What an ally approved with a grant for
   the site is not reported.
 - **How many:** the same category, surface and action count once a minute. The extension and the daemon both see to that.

@@ -1277,6 +1277,8 @@ field PrivateHoldResp.code: Option<String>
 field PrivateHoldResp.operator_note: &'static str
 field PrivateHoldResp.private_note: &'static str
 field PrivateNotes.ally: String
+field PrivatePages.host_labels: Vec<String>
+field PrivatePages.path_segments: Vec<String>
 field PublicHalf.public_key_b64: String
 field PublishedVersion.device_id: Option<String>
 field PublishedVersion.other_key_device_ids: Vec<String>

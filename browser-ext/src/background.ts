@@ -26,7 +26,7 @@ import { hidesPictures, isSearchEngine, judgeMediaSearch, type MediaSearchPolicy
 import { DEFAULT_INTERRUPTS, type Interrupts } from "./interrupts.js";
 import { Moments } from "./moments.js";
 import { pageAddress } from "./page-address.js";
-import { judgePage } from "./page-exclusions.js";
+import { judgePage, type PageVerdict } from "./page-exclusions.js";
 import { DEFAULT_POLICY, hasListsOf, readPolicy, withSigned } from "./policy.js";
 import { describeHiddenPictures, type PicturesNotice, type UnlistedReason } from "./reason.js";
 import { type SiteCategory, categoryOfSite } from "./site-categories.js";
@@ -301,9 +301,31 @@ function deliverFindings(): Promise<void> {
 }
 
 /**
+ * Page verdicts for which even label-only findings from explicit blocks or adult labels stay private:
+ * crisis/help sites, medical/health, banking/finance, password managers, internal browser pages,
+ * home/LAN addresses, and unclassifiable URLs.
+ *
+ * Ally-excluded sites (`excluded_by_ally`), messaging routes (`messaging`), and pages with private
+ * fields (`private_field`) only opt out of page-text analysis; explicit blocked-search and
+ * adult-label findings still report labels only (never URLs, queries, domains, or page text).
+ */
+const PRIVATE_FINDING_VERDICTS: ReadonlySet<PageVerdict> = new Set([
+  "unknown",
+  "browser_page",
+  "home_network",
+  "finance",
+  "health",
+  "password_manager",
+  "help",
+]);
+
+/**
  * Reports what the block with `reason` and `detail` was about, if the signed rules ask for it. `isBlocked` is false for a
  * page that opened although it is blocked otherwise. A pause does not stop the report, and the approval of a site does.
  * Only what fills a tab may come here. A page can embed another one where nobody sees it.
+ *
+ * Findings are labels only (`category`, `surface`, `action`, `at`) and stay private on help, health, finance,
+ * password-manager, home-network, and internal browser pages; they are not dropped on ally-excluded or messaging sites.
  */
 async function noteFinding(url: string, reason: string, detail: string, isBlocked: boolean): Promise<void> {
   const recognised = recognisedIn(reason, detail);
@@ -313,7 +335,10 @@ async function noteFinding(url: string, reason: string, detail: string, isBlocke
     return;
   }
   const rules = (await linkFor(current)?.signedRules(true)) ?? null;
-  if (!asksForFindings(rules) || judgePage({ url, fields: [], frames: [] }, rules?.excluded_sites ?? null) !== "may_analyse") {
+  if (!asksForFindings(rules)) {
+    return;
+  }
+  if (PRIVATE_FINDING_VERDICTS.has(judgePage({ url, fields: [], frames: [] }, rules?.excluded_sites ?? null))) {
     return;
   }
   if (!isBlocked) {
