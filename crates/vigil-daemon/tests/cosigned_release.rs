@@ -288,7 +288,7 @@ async fn a_device_from_an_earlier_version_goes_on_and_gets_a_second_holder_befor
     assert_eq!(agent.release_holders(), &alone);
     let saved = std::fs::read(tmp.path().join("state.json")).expect("read");
     let saved: Value = serde_json::from_slice(&saved).expect("json");
-    assert_eq!(saved["format"], 3);
+    assert_eq!(saved["format"], 4);
     assert_eq!(saved["grant_uses"], json!({ "grt_used": T0 }));
 
     // Neither one signature nor two release it, because the device trusts one key only.

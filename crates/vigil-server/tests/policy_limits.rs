@@ -166,13 +166,26 @@ async fn limits_outside_the_bounds_are_refused() {
         assert!(body.to_string().contains(expected), "{expected}");
     }
     policy.interrupts = None;
-    for days in [0, 13, 31] {
+    for days in [0, 13, 366] {
         policy.exit_wait_days = Some(days);
         let (status, body) = h.publish(&policy).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{days}");
-        assert!(body.to_string().contains("must be 14 to 30 days"), "{days}");
+        assert!(
+            body.to_string().contains("must be 14 to 365 days"),
+            "{days}"
+        );
     }
     policy.exit_wait_days = None;
+    policy.solo_exit_enabled = Some(false);
+    policy.solo_exit_without_server = Some(true);
+    let (status, body) = h.publish(&policy).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body.to_string().contains("solo_exit_without_server"),
+        "{body}"
+    );
+    policy.solo_exit_enabled = None;
+    policy.solo_exit_without_server = None;
     policy.categories.list_bundle_sha256 = Some("newest".to_owned());
     let (status, body) = h.publish(&policy).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -185,9 +198,9 @@ async fn limits_outside_the_bounds_are_refused() {
 }
 
 #[tokio::test]
-async fn a_wait_of_14_to_30_days_is_stored_as_it_was_signed() {
+async fn a_wait_of_14_to_365_days_and_solo_exit_options_are_stored_as_signed() {
     let h = harness().await;
-    for (version, days) in [(1, 14), (2, 30)] {
+    for (version, days) in [(1, 14), (2, 90), (3, 365)] {
         let mut policy = starter(StarterProfileKind::Strict, version);
         policy.exit_wait_days = Some(days);
         let (status, body) = h.publish(&policy).await;
@@ -195,6 +208,19 @@ async fn a_wait_of_14_to_30_days_is_stored_as_it_was_signed() {
         let stored = body["policy"]["payload_jcs"].as_str().expect("payload");
         assert!(stored.contains(&format!(r#""exit_wait_days":{days},"#)));
     }
+    let mut disabled = starter(StarterProfileKind::Strict, 4);
+    disabled.solo_exit_enabled = Some(false);
+    let (status, body) = h.publish(&disabled).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let stored = body["policy"]["payload_jcs"].as_str().expect("payload");
+    assert!(stored.contains(r#""solo_exit_enabled":false"#));
+
+    let mut offline = starter(StarterProfileKind::Strict, 5);
+    offline.solo_exit_without_server = Some(true);
+    let (status, body) = h.publish(&offline).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let stored = body["policy"]["payload_jcs"].as_str().expect("payload");
+    assert!(stored.contains(r#""solo_exit_without_server":true"#));
 }
 
 #[tokio::test]

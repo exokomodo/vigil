@@ -17,7 +17,7 @@ use crate::policy::{
     EnforcementConfig, KeywordsConfig, LimitMode, LimitSchedule, LocalAiConfig, PolicyBundle,
     SafeSearchConfig, SafeSearchLevel, WEEK, Weekday, blocked_minutes, normalize_rule_pattern,
 };
-use crate::solo_exit::{DAY_SECS, exit_wait_secs};
+use crate::solo_exit::{DAY_SECS, SoloExitPolicy};
 use crate::unlisted_sites::{UnlistedSites, UnlistedSitesMode};
 use crate::url_filter::{KeywordListRegistry, normalize_path_pattern};
 
@@ -87,7 +87,9 @@ pub fn policy_changes(
         local_ai,
         unlisted_sites: _,
         interrupts,
-        exit_wait_days,
+        exit_wait_days: _,
+        solo_exit_enabled: _,
+        solo_exit_without_server: _,
     } = old;
     if *user_id != new.user_id {
         return Err(OtherUser);
@@ -115,13 +117,47 @@ pub fn policy_changes(
     changes.unlisted_sites(old, new);
     changes.hidden_pictures(old, new);
     changes.interrupts(interrupts.as_ref(), new.interrupts.as_ref());
-    // Compared as a device counts it, so that no value is the same as 14 days.
+    // Compared as a device counts them, so that omitted defaults equal their effective values.
+    let (old_solo, new_solo) = (
+        SoloExitPolicy::from_policy(old),
+        SoloExitPolicy::from_policy(new),
+    );
+    match (old_solo.enabled, new_solo.enabled) {
+        (true, true) => {
+            changes.level(
+                EXIT_WAIT,
+                &old_solo.wait_secs(),
+                &new_solo.wait_secs(),
+                ChangeEffect::Tightens,
+                |secs| format!("{} days", secs / DAY_SECS),
+            );
+        }
+        (true, false) => {
+            changes.add(
+                ChangeEffect::Tightens,
+                format!(
+                    "{EXIT_ENABLED}: off (two-key release only), was on ({} days)",
+                    old_solo.wait_secs() / DAY_SECS
+                ),
+            );
+        }
+        (false, true) => {
+            changes.add(
+                ChangeEffect::Loosens,
+                format!(
+                    "{EXIT_ENABLED}: on ({} days), was off (two-key release only)",
+                    new_solo.wait_secs() / DAY_SECS
+                ),
+            );
+        }
+        (false, false) => {}
+    }
     changes.level(
-        EXIT_WAIT,
-        &exit_wait_secs(*exit_wait_days),
-        &exit_wait_secs(new.exit_wait_days),
-        ChangeEffect::Tightens,
-        |secs| format!("{} days", secs / DAY_SECS),
+        EXIT_WITHOUT_SERVER,
+        &old_solo.allows_without_server(),
+        &new_solo.allows_without_server(),
+        ChangeEffect::Loosens,
+        |on| if *on { "allowed" } else { "off" }.to_owned(),
     );
     changes.0.sort_by_key(|change| change.effect);
     Ok(changes.0)
@@ -183,6 +219,12 @@ const PROMPTS: &str = "the prompts on a blocked page (only the browser extension
 /// Said with every change to `exit_wait_days`. Take the brackets out when a device lets a person leave alone.
 const EXIT_WAIT: &str =
     "Wait before the person can leave Vigil alone (nobody can yet, so this has no effect so far)";
+
+/// Said when `solo_exit_enabled` turns leaving alone on or off.
+const EXIT_ENABLED: &str = "Leaving Vigil alone (nobody can yet, so this has no effect so far)";
+
+/// Said when `solo_exit_without_server` changes.
+const EXIT_WITHOUT_SERVER: &str = "Leaving Vigil alone without the server after 30 days offline (nobody can yet, so this has no effect so far)";
 
 struct Changes(Vec<PolicyChange>);
 
@@ -1780,10 +1822,52 @@ mod tests {
             policy
         };
         assert_eq!(changes(&with(Some(30)), &with(Some(20)))[0].0, Loosens);
+        assert_eq!(changes(&with(Some(30)), &with(Some(90)))[0].0, Tightens);
         // A device counts these the same.
-        for (one, other) in [(None, Some(14)), (Some(0), Some(13)), (Some(30), Some(31))] {
+        for (one, other) in [
+            (None, Some(14)),
+            (Some(0), Some(13)),
+            (Some(365), Some(366)),
+        ] {
             assert_eq!(changes(&with(one), &with(other)), []);
         }
+    }
+
+    #[test]
+    fn disabling_solo_exit_tightens_and_allowing_without_server_loosens() {
+        check(&[
+            (
+                |p| p.solo_exit_enabled = Some(false),
+                Tightens,
+                "Leaving Vigil alone (nobody can yet, so this has no effect so far): off (two-key release only), was \
+                 on (14 days)",
+            ),
+            (
+                |p| p.solo_exit_without_server = Some(true),
+                Loosens,
+                "Leaving Vigil alone without the server after 30 days offline (nobody can yet, so this has no effect \
+                 so far): allowed, was off",
+            ),
+        ]);
+        let mut disabled = policy();
+        disabled.solo_exit_enabled = Some(false);
+        let mut enabled = policy();
+        enabled.exit_wait_days = Some(60);
+        let found = changes(&disabled, &enabled);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, Loosens);
+        assert!(found[0].1.contains("on (60 days), was off"));
+
+        // Explicit defaults compare equal to omitted fields.
+        let mut explicit = policy();
+        explicit.solo_exit_enabled = Some(true);
+        explicit.solo_exit_without_server = Some(false);
+        assert_eq!(changes(&policy(), &explicit), []);
+
+        // Changing exit_wait_days while solo exit stays disabled changes nothing in effect.
+        let mut disabled_longer = disabled.clone();
+        disabled_longer.exit_wait_days = Some(90);
+        assert_eq!(changes(&disabled, &disabled_longer), []);
     }
 
     #[test]

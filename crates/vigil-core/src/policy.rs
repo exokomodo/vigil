@@ -595,6 +595,17 @@ pub struct PolicyBundle {
     /// less than 14 days. Nobody can leave alone yet, so nothing follows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_wait_days: Option<u64>,
+    /// Whether a person can leave Vigil alone at all. `None` (default) or `Some(true)` allows leaving alone after the
+    /// wait; `Some(false)` disables leaving alone so that only a co-signed release can end protection. Left out when
+    /// `None`, so that a policy without it keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solo_exit_enabled: Option<bool>,
+    /// Whether a person can leave Vigil alone without server receipts after [`WITHOUT_SERVER_SECS`](crate::WITHOUT_SERVER_SECS)
+    /// of running time. Opt-in: `None` (default) or `Some(false)` disables offline exit; `Some(true)` enables it when
+    /// leaving alone is enabled. Ignored when `solo_exit_enabled` is `Some(false)`. Left out when `None`, so that a
+    /// policy without it keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solo_exit_without_server: Option<bool>,
 }
 
 const fn default_schema_version() -> u32 {
@@ -1853,6 +1864,8 @@ mod tests {
             unlisted_sites: None,
             interrupts: None,
             exit_wait_days: None,
+            solo_exit_enabled: None,
+            solo_exit_without_server: None,
         }
     }
 

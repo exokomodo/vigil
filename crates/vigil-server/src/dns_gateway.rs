@@ -253,6 +253,8 @@ impl DnsGateway {
             unlisted_sites: None,
             interrupts: None,
             exit_wait_days: None,
+            solo_exit_enabled: None,
+            solo_exit_without_server: None,
         };
         let upstream = Arc::new(UdpGatewayUpstream::new(
             SocketAddr::from(([9, 9, 9, 9], 53)),

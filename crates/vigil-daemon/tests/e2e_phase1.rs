@@ -112,6 +112,8 @@ fn build_policy_v1(user_id: &str, issued_at: u64) -> PolicyBundle {
         unlisted_sites: None,
         interrupts: None,
         exit_wait_days: None,
+        solo_exit_enabled: None,
+        solo_exit_without_server: None,
     }
 }
 

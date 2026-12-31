@@ -145,6 +145,8 @@ fn build_gateway_fixtures() -> (PolicyBundle, Vec<u8>, HashMap<String, Vec<u8>>)
         unlisted_sites: None,
         interrupts: None,
         exit_wait_days: None,
+        solo_exit_enabled: None,
+        solo_exit_without_server: None,
     };
 
     let mut responses = HashMap::new();

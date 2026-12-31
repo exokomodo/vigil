@@ -226,14 +226,20 @@ async fn the_user_and_every_ally_see_the_prompts_and_the_wait_of_a_version_that_
     let section = json!({ "steps": ["pause", "later"], "window_minutes": 45, "delay_seconds": 90 });
     first.interrupts = Some(serde_json::from_value(section.clone()).expect("section"));
     first.exit_wait_days = Some(21);
+    first.solo_exit_enabled = Some(true);
+    first.solo_exit_without_server = Some(true);
     h.store(&first, PAT);
     h.store(&policy(2, None), PAT);
 
     let versions = h.versions().await;
     assert_eq!(versions[1]["interrupts"], section);
     assert_eq!(versions[1]["exit_wait_days"], 21);
+    assert_eq!(versions[1]["solo_exit_enabled"], true);
+    assert_eq!(versions[1]["solo_exit_without_server"], true);
     assert!(versions[0].get("interrupts").is_none());
     assert!(versions[0].get("exit_wait_days").is_none());
+    assert!(versions[0].get("solo_exit_enabled").is_none());
+    assert!(versions[0].get("solo_exit_without_server").is_none());
     for moderator in [PAT, VIEWER] {
         let path = format!("/api/v1/mod/users/{SAM}/policy-changes");
         let (status, page) = h.get(&path, Some(&session(moderator))).await;

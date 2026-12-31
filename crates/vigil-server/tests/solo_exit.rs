@@ -269,13 +269,25 @@ impl Harness {
         self.receipt(&notice, &answer)
     }
 
-    /// Publish a policy with this value for the wait, as an earlier version may have stored it, and return the digest.
-    fn publish(&self, version: u64, exit_wait_days: &Value) -> String {
+    /// Publish a policy with these solo-exit fields, as an earlier version may have stored it, and return the digest.
+    fn publish_solo(
+        &self,
+        version: u64,
+        exit_wait_days: &Value,
+        solo_exit_enabled: Option<bool>,
+        solo_exit_without_server: Option<bool>,
+    ) -> String {
         let kind = StarterProfileKind::Standard;
         let bundle = build_starter_policy(kind, format!("pol_{version}"), SAM, None, T0, 30);
         let mut payload = serde_json::to_value(bundle).expect("policy");
         payload["policy_version"] = json!(version);
         payload["exit_wait_days"] = exit_wait_days.clone();
+        if let Some(enabled) = solo_exit_enabled {
+            payload["solo_exit_enabled"] = json!(enabled);
+        }
+        if let Some(without_server) = solo_exit_without_server {
+            payload["solo_exit_without_server"] = json!(without_server);
+        }
         let sha256 = random() + &random();
         let policy = PolicyRecord {
             id: format!("pol_{version}"),
@@ -290,6 +302,16 @@ impl Harness {
         };
         self.state.db.insert_policy(&policy).expect("publish");
         sha256
+    }
+
+    /// Publish a policy with this value for the wait, as an earlier version may have stored it, and return the digest.
+    fn publish(&self, version: u64, exit_wait_days: &Value) -> String {
+        self.publish_solo(version, exit_wait_days, None, None)
+    }
+
+    async fn allow_without_server(&self) {
+        let digest = self.publish_solo(1, &Value::Null, None, Some(true));
+        self.use_policy(1, &digest).await;
     }
 
     /// The laptop has this policy from now on, and says so in a heartbeat.
@@ -906,9 +928,19 @@ async fn a_claimed_exit_without_a_finished_notice_keeps_the_device_enrolled() {
 }
 
 #[tokio::test]
-async fn leaving_without_the_server_is_recorded_as_that() {
-    // A device that was cut off for 30 days, and reports when it is over.
+async fn leaving_without_the_server_requires_policy_opt_in_and_is_recorded_as_that() {
+    // Without policy opt-in, 30 days offline is refused as without_server_disabled.
     let h = harness().await;
+    let mut exit = Exit::new(LAPTOP);
+    h.clock.advance(30 * DAY);
+    h.accepted(&mut exit, ExitStep::Declared).await;
+    let answer = h.step(&mut exit, ExitStep::Finished).await;
+    assert_eq!(refusal(&answer), "without_server_disabled");
+    h.assert_attempt(1);
+
+    // With policy opt-in, a device cut off for 30 days can finish via without_server.
+    let h = harness().await;
+    h.allow_without_server().await;
     let mut exit = Exit::new(LAPTOP);
     h.clock.advance(30 * DAY);
     h.accepted(&mut exit, ExitStep::Declared).await;
@@ -921,8 +953,9 @@ async fn leaving_without_the_server_is_recorded_as_that() {
     assert_eq!(events[0].severity, "WARN");
     assert_eq!(h.audited("CLEAN_UNENROLL")[0]["way"], "without_server");
 
-    // One second less is not enough.
+    // One second less is not enough even with opt-in.
     let h = harness().await;
+    h.allow_without_server().await;
     let mut exit = Exit::new(LAPTOP);
     h.clock.advance(30 * DAY - 1);
     h.accepted(&mut exit, ExitStep::Declared).await;
@@ -934,6 +967,7 @@ async fn leaving_without_the_server_is_recorded_as_that() {
 #[tokio::test]
 async fn heartbeats_that_come_while_the_receipt_is_missing_count_for_the_way_without_the_server() {
     let h = harness().await;
+    h.allow_without_server().await;
     let mut exit = Exit::new(LAPTOP);
     let declared = exit.next(ExitStep::Declared, T0);
     let mut told = 0;
@@ -1232,7 +1266,7 @@ async fn a_notice_that_comes_after_a_newer_policy_keeps_the_wait_of_its_declarat
 
 #[tokio::test]
 async fn a_policy_outside_the_limits_counts_as_the_nearest_limit() {
-    for (value, least) in [(0, 14), (13, 14), (31, 30), (9_999, 30)] {
+    for (value, least) in [(0, 14), (13, 14), (90, 90), (366, 365), (9_999, 365)] {
         let h = harness().await;
         let digest = h.publish(1, &json!(value));
         h.use_policy(1, &digest).await;
@@ -1241,9 +1275,32 @@ async fn a_policy_outside_the_limits_counts_as_the_nearest_limit() {
             assert_eq!(refusal(&answer), "wait_too_short");
         }
         let (_, answer, heard) = h.declare(least).await;
-        assert_eq!(answer.0, StatusCode::OK);
+        assert_eq!(answer.0, StatusCode::OK, "{value}");
         assert!(!heard[0].contains("newest rules"));
     }
+}
+
+#[tokio::test]
+async fn a_policy_that_disables_solo_exit_refuses_declarations() {
+    let h = harness().await;
+    let digest = h.publish_solo(1, &Value::Null, Some(false), None);
+    h.use_policy(1, &digest).await;
+    let (_, answer, heard) = h.declare(14).await;
+    assert_eq!(refusal(&answer), "disabled_by_policy");
+    assert_heard(&heard, &[NOT_FOLLOWING]);
+
+    // If the device reported an older policy that allowed solo exit and a newer one disables it, the declaration is
+    // accepted against the older policy and the allies are told.
+    let h = harness().await;
+    let older = h.publish_solo(1, &json!(20), Some(true), None);
+    h.use_policy(1, &older).await;
+    h.publish_solo(2, &Value::Null, Some(false), None);
+    let (_, answer, heard) = h.declare(20).await;
+    assert_eq!(answer.0, StatusCode::OK);
+    assert_heard(&heard, &[STARTED]);
+    assert!(heard[0].contains("The newest rules disable leaving alone"));
+    let stored = &h.audited("SOLO_EXIT_NOTICE_STORED")[0];
+    assert_eq!(stored["policy_difference"], "disabled");
 }
 
 #[tokio::test]
@@ -1486,6 +1543,7 @@ async fn a_device_that_somebody_left_alone_is_never_shown_as_an_ordinary_release
 #[tokio::test]
 async fn leaving_without_the_server_looks_worse_than_waiting() {
     let h = harness().await;
+    h.allow_without_server().await;
     let mut exit = Exit::new(LAPTOP);
     h.clock.advance(30 * DAY);
     h.accepted(&mut exit, ExitStep::Declared).await;

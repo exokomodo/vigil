@@ -1525,7 +1525,7 @@ fn cli_signs_only_a_wait_of_14_to_30_days_and_says_that_it_has_no_effect_yet() {
     let (signed, shown) = sign(&plain);
     assert!(!signed.contains("exit_wait_days") && !shown.contains("exit_wait_days"));
 
-    for days in ["14", "30"] {
+    for days in ["14", "30", "365"] {
         write(days);
         let (signed, shown) = sign(&adding);
         let envelope: SignedEnvelope = serde_json::from_str(&signed).expect("envelope");
@@ -1538,17 +1538,37 @@ fn cli_signs_only_a_wait_of_14_to_30_days_and_says_that_it_has_no_effect_yet() {
     }
     let changes = run_ok(&["compare-policies", "--old", &plain, "--new", &adding]);
     assert!(
-        changes.contains("no effect so far): 30 days, was 14 days"),
+        changes.contains("no effect so far): 365 days, was 14 days"),
         "{changes}"
     );
 
-    for days in ["0", "13", "31"] {
+    for days in ["0", "13", "366"] {
         write(days);
         assert_refused(
             &["sign-policy", "--policy", &adding, "--key", &key],
-            "exit_wait_days: must be 14 to 30 days",
+            "exit_wait_days: must be 14 to 365 days",
         );
     }
+
+    // Disabling solo exit and contradicting with solo_exit_without_server.
+    fs::write(&adding, format!("{base}solo_exit_enabled = false\n")).expect("write policy");
+    let (signed, shown) = sign(&adding);
+    let envelope: SignedEnvelope = serde_json::from_str(&signed).expect("envelope");
+    assert!(
+        envelope
+            .payload_jcs
+            .contains(r#""solo_exit_enabled":false"#)
+    );
+    assert!(shown.contains("no effect yet"), "{shown}");
+    fs::write(
+        &adding,
+        format!("{base}solo_exit_enabled = false\nsolo_exit_without_server = true\n"),
+    )
+    .expect("write policy");
+    assert_refused(
+        &["sign-policy", "--policy", &adding, "--key", &key],
+        "solo_exit_without_server: cannot be enabled when solo_exit_enabled is false",
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

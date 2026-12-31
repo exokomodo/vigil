@@ -53,10 +53,12 @@ test("the prompts of a version are named also if there are no earlier rules", ()
 });
 
 test("the wait before leaving alone is named, and that it has no effect yet", () => {
-  const notes = (exit_wait_days) => versionNotes({ ...version(outcome("no_earlier_policy")), exit_wait_days }, label).join(" ");
-  assert.doesNotMatch(notes(undefined), /leave|leaving/);
-  assert.match(notes(21), /leave Vigil alone: 21 days\. This has no effect yet/);
-  assert.match(notes(13), /never counts fewer than 14 days/);
+  const notes = (more) => versionNotes({ ...version(outcome("no_earlier_policy")), ...more }, label).join(" ");
+  assert.doesNotMatch(notes({}), /leave|leaving/);
+  assert.match(notes({ exit_wait_days: 21 }), /leave Vigil alone: 21 days\. This has no effect yet/);
+  assert.match(notes({ exit_wait_days: 13 }), /never counts fewer than 14 days/);
+  assert.match(notes({ solo_exit_enabled: false }), /disabled \(two-key release only\)/);
+  assert.match(notes({ solo_exit_without_server: true }), /Leaving without the server after 30 days offline is allowed/);
 });
 
 test("a comparison that could not be made is unknown and never no change", () => {

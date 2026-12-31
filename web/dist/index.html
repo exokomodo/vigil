@@ -528,7 +528,7 @@
         <div class="card">
           <h2>Wait Before Leaving Alone</h2>
           <p><strong>This has no effect yet.</strong> Nobody can leave Vigil alone so far: it is planned. Until then, the only way out is a release that the key holders of the device sign, whatever you choose here.</p>
-          <p class="muted">Once it is there, a person will be able to leave without a signature, after a wait that you are told about. The wait is 14 days. You can make it longer, up to 30 days, but not shorter, and you cannot take this way out away. Choose the latest signed rules from your own computer. This page changes only the wait in them and gives you a new file, which you sign there and publish under Publish Signed Rules. Your key never belongs here.</p>
+          <p class="muted">Once it is there, signed rules can allow leaving alone after a wait of 14 to 365 days that you are told about, or disable leaving alone so that only a co-signed release can end protection. Leaving without the server after 30 days offline is off unless you turn it on here. Choose the latest signed rules from your own computer. This page changes only these settings and gives you a new file, which you sign there and publish under Publish Signed Rules. Your key never belongs here.</p>
           <div class="form-stack held-start">
             <label>The latest signed rules
               <input id="exit-wait-file" name="exit_wait_rules" type="file" accept=".json,application/json" autocomplete="off" disabled>
@@ -536,8 +536,14 @@
           </div>
           <div id="exit-wait-now" class="held-start" aria-live="polite"></div>
           <form id="exit-wait-form" method="post" class="form-stack held-start" novalidate hidden>
-            <label>Days to wait, from 14 to 30
+            <label>Allow leaving Vigil alone
+              <input id="exit-wait-enabled" name="solo_exit_enabled" type="checkbox">
+            </label>
+            <label>Days to wait, from 14 to 365
               <input id="exit-wait-days" name="exit_wait_days" type="text" inputmode="numeric" autocomplete="off">
+            </label>
+            <label>Allow leaving without the server after 30 days offline
+              <input id="exit-wait-without-server" name="solo_exit_without_server" type="checkbox">
             </label>
             <p id="exit-wait-problem" class="form-problem" role="alert"></p>
             <div class="actions"><button type="submit" class="btn btn-primary">Show What Changes</button></div>

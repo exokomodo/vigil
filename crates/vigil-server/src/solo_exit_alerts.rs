@@ -42,6 +42,8 @@ pub enum PolicyDifference {
         /// The days in that policy.
         days: u64,
     },
+    /// The newest policy disables leaving alone, while the device counts older rules.
+    Disabled,
     /// The newest policy cannot be read.
     Unreadable,
 }
@@ -50,6 +52,7 @@ impl PolicyDifference {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::AsksForMore { .. } => "asks_for_more",
+            Self::Disabled => "disabled",
             Self::Unreadable => "unreadable",
         }
     }
@@ -60,6 +63,9 @@ impl PolicyDifference {
                 " The newest rules ask for a wait of {days} days, but the device counts the wait of older ones. \
                  The shorter wait stays."
             ),
+            Self::Disabled => {
+                " The newest rules disable leaving alone, but the device counts older ones.".to_owned()
+            }
             Self::Unreadable => {
                 " This server cannot read the newest rules, so it cannot say whether they ask for a longer wait."
                     .to_owned()
