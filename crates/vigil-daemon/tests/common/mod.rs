@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -213,6 +213,17 @@ async fn forward(
     }
 }
 
+/// Takes the port of `address` without listening, so that connections to it are refused.
+fn hold_port(address: SocketAddr) -> TcpSocket {
+    let socket = TcpSocket::new_v4().expect("socket");
+    // As `TcpListener::bind` does, so that connections that have just ended do not stand in the way. On
+    // Windows the option would let another program take the port.
+    #[cfg(not(windows))]
+    socket.set_reuseaddr(true).expect("reuse the address");
+    socket.bind(address).expect("keep the port of the link");
+    socket
+}
+
 pub struct World {
     pub state: Arc<AppState>,
     pub clock: Arc<ManualServerClock>,
@@ -229,6 +240,8 @@ pub struct World {
     link_addr: SocketAddr,
     link: watch::Sender<Link>,
     link_task: Option<JoinHandle<()>>,
+    /// Keeps the port of a link that is down, so that no other test gets it.
+    link_port: Option<TcpSocket>,
     /// The database and key file of a server that can be restarted.
     files: Option<(PathBuf, PathBuf)>,
 }
@@ -302,6 +315,7 @@ impl World {
             link_addr,
             link,
             link_task: None,
+            link_port: None,
             files,
         };
         world.link_task = Some(world.serve_link(listener));
@@ -356,9 +370,10 @@ impl World {
             if let Some(task) = self.link_task.take() {
                 task.abort();
                 let _ = task.await;
+                self.link_port = Some(hold_port(self.link_addr));
             }
-        } else if self.link_task.is_none() {
-            let listener = TcpListener::bind(self.link_addr).await.expect("link");
+        } else if let Some(port) = self.link_port.take() {
+            let listener = port.listen(1024).expect("link");
             self.link_task = Some(self.serve_link(listener));
         }
     }
