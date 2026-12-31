@@ -260,34 +260,42 @@ refuses a policy outside the bounds, which only a tool other than `vigilctl` can
 
 ### Wait before leaving alone
 
-`exit_wait_days` is an optional whole number at the top of the policy. It says how many days a person waits before they can
-[leave alone](#leaving-alone). **It has no effect yet**, because no client lets anybody leave alone. `vigilctl sign-policy`,
-the comparison of two policies and the console say so too. The server already [checks declarations](./server.md#which-wait-is-long-enough)
-against it.
+Three optional fields at the top of the policy configure [leaving alone](#leaving-alone). **They have no effect yet**,
+because no client lets anybody leave alone. `vigilctl sign-policy`, the comparison of two policies and the console say
+so too. The server already [checks declarations](./server.md#which-wait-is-long-enough) against them.
 
-| Value | Signing and storing | What a device counts |
+| Field | Meaning | Without it (or `null`) | Bounds |
+| --- | --- | --- | --- |
+| `exit_wait_days` | Whole days a person waits before they can leave alone | 14 days | 14 to 365. `check_policy_limits` refuses values outside this range; a device clamps to the nearest limit |
+| `solo_exit_enabled` | Whether leaving alone is allowed. `false` disables leaving alone so only a co-signed release can end protection | Allowed (`true`) | Boolean. Any non-boolean value prevents reading the policy |
+| `solo_exit_without_server` | Whether a device may finish an exit without server receipts after 30 days of running time (`ExitWay::WithoutServer`) | Disabled (`false`) | Boolean. Opt-in. Refused by `check_policy_limits` if `solo_exit_enabled` is `false`; a device ignores it whenever `solo_exit_enabled` is `false` |
+
+| `exit_wait_days` | Signing and storing | What a device counts (when enabled) |
 | --- | --- | --- |
 | Not there, or `null` | Accepted | 14 days |
-| 14 to 30 | Accepted | That many days |
+| 14 to 365 | Accepted | That many days |
 | 0 to 13 | Refused | 14 days |
-| 31 or more | Refused | 30 days |
+| 366 or more | Refused | 365 days |
 | Anything else, such as `-1`, `14.5` or `"never"` | Refused | Nothing: the policy cannot be read, so the device keeps the rules that it has |
 
-- **No value means "never", and none gives less than 14 days.** `exit_wait_secs` in `crates/vigil-core/src/solo_exit.rs` is
-  the only reading of the field, and it applies the nearest limit. A device does not refuse a policy for a number outside
-  the limits, because its other rules would be lost with it.
-- **Bounds.** `check_policy_limits` refuses a number outside 14 to 30. The server answers 400, `vigilctl sign-policy` will not
-  sign it, and the console neither edits nor renews rules that have it.
-- **Comparison.** A longer wait counts as tighter and a shorter one as looser. The days are compared as a device counts them,
-  so no value and 14 are the same.
+- **No wait gives less than 14 days.** `SoloExitPolicy::from_policy` and `exit_wait_secs` in
+  `crates/vigil-core/src/solo_exit.rs` are the single source of truth for reading these fields. A device does not refuse
+  a signed policy for a number outside the limits or a contradictory `solo_exit_without_server`, because its other rules
+  would be lost with it: it clamps `exit_wait_days` and treats `solo_exit_enabled: false` as disabling offline exit too.
+- **Bounds.** `check_policy_limits` refuses `exit_wait_days` outside 14 to 365, and refuses `solo_exit_without_server:
+  true` when `solo_exit_enabled` is `false`. The server answers 400, `vigilctl sign-policy` will not sign it, and the
+  console neither edits nor renews rules that have it.
+- **Comparison.** Turning `solo_exit_enabled` off tightens; turning it on loosens. When enabled in both policies, a
+  longer wait counts as tighter and a shorter one as looser (no value and 14 are the same). Turning
+  `solo_exit_without_server` on loosens; turning it off tightens.
 
-The field is left out of the payload when it is not set, so a policy without it keeps its bytes, hash and signature. A client
-older than the field accepts the policy under the same prefix and ignores the field. That is safe because such a client
-cannot let anybody leave alone. The first client that does has to know the field.
+Each field is left out of the payload when it is not set, so a policy without them keeps its bytes, hash and signature.
+A client older than the fields accepts the policy under the same prefix and ignores them. That is safe because such a
+client cannot let anybody leave alone. The first client that does has to know all three fields.
 
-**Upgrade order:** the server, then `vigilctl`. A `vigilctl` from before the field warns that it does not know the setting,
-and signs the policy without it. An older server stores the policy without checking the limits, and its comparison only says
-that it does not know the setting.
+**Upgrade order:** the server, then `vigilctl`. A `vigilctl` from before the fields warns that it does not know them,
+and signs the policy without them. An older server stores the policy without checking them, and its comparison only says
+that it does not know the settings.
 
 ### App limits
 
@@ -1232,7 +1240,7 @@ Both messages travel as a `SignedExitMessage` with `payload_jcs` and `signature_
 | Notice (`ExitNotice`) | `exit_id` | `exit_` and 32 random lowercase hexadecimal digits |
 | | `device_id` | The device that is to leave |
 | | `step` | `declared`, `last_day`, `finished`, `cancelled` or `lapsed` |
-| | `wait_secs` | The wait, 14 to 30 whole days, fixed by the declaration |
+| | `wait_secs` | The wait, 14 to 365 whole days, fixed by the declaration |
 | | `device_unix_ts` | Wall-clock time of the device. Information only |
 | | `previous_sha256` | SHA-256 of the canonical notice before it in this exit, in lowercase hex. `declared` leaves it out, and every other step must have it |
 | Receipt (`ExitReceipt`) | `exit_id`, `device_id`, `step` | As in the notice |
@@ -1268,9 +1276,10 @@ before the next heartbeat. The server [compares](./server.md#comparison-with-the
 `SoloExit` in `crates/vigil-core/src/solo_exit_count.rs` decides when a person may leave. Protection may end only after
 all of this:
 
-1. The person declared on the device, and did not cancel.
+1. The signed policy in force at the declaration did not disable leaving alone (`solo_exit_enabled` is not `false`), and
+   the person declared on the device and did not cancel.
 2. A receipt covers exactly the `declared` notice of this exit. The wait starts at its `received_at`.
-3. The wait has passed. It is what [the policy](#wait-before-leaving-alone) said at the declaration, 14 to 30 days.
+3. The wait has passed. It is what [the policy](#wait-before-leaving-alone) said at the declaration, 14 to 365 days.
 4. A receipt covers the `last_day` notice, which the device makes 24 hours before the end, and 24 hours have passed since.
 5. The person confirmed within 7 days after that was possible. Otherwise the exit lapses, and protection goes on.
 
@@ -1280,8 +1289,11 @@ all of this:
   are over.
 - **A second declaration is refused for 24 hours,** however the first one ended, and it starts from zero.
 
-**Without the server** a person can leave after 30 days on the running clock. Time while the device is off does not count.
-It still takes the confirmation within 7 days. The device then knows that this was no ordinary release (`ExitWay::WithoutServer`).
+**Without the server** is opt-in via signed policy (`solo_exit_without_server: true`, while `solo_exit_enabled` is not
+`false`). When omitted or `false`, a device cannot leave without the server regardless of how long it runs offline. When
+opted in at declaration time, a person can leave after 30 days on the running clock. Time while the device is off does
+not count. It still takes the confirmation within 7 days. The device then knows that this was no ordinary release
+(`ExitWay::WithoutServer`).
 
 | The device waits for | The 30 days count from |
 | --- | --- |

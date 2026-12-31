@@ -1546,7 +1546,9 @@ its own, and none has a route of its own. `rules-file.ts` does what they share:
 - **"As usual" takes `interrupts` out.** The form cannot choose a prompt that is gentler than the one before. It writes
   `words` and `adult_pages` only where they are not what applies without them, and words that it does not know are shown with
   their name, with the form closed.
-- **The usual 14 days take `exit_wait_days` out.** The form takes 14 to 30 days, and says that nobody can leave alone yet.
+- **Default solo-exit settings take the fields out.** The form lets an ally allow or disable leaving alone
+  (`solo_exit_enabled`), set a wait from 14 to 365 days (`exit_wait_days`), and opt into leaving without the server
+  (`solo_exit_without_server`), and says that nobody can leave alone yet.
 - **It offers no file to sign before the server has compared the new rules**, and none if a newer policy is in force on every
   device or if no device takes policies from this moderator's key.
 - **The key stays out of it.** The moderator signs with `vigilctl sign-policy --replaces`, which compares again on their
@@ -1945,9 +1947,11 @@ has is a 409 with one of these words:
 | `exit_ended` | The exit was cancelled, has lapsed or is finished |
 | `another_exit` | Another exit of the device runs or was finished, or the ID belongs to another device |
 | `declared_recently` | The last declaration arrived less than 24 hours ago |
+| `disabled_by_policy` | Every policy that the device can have disables leaving alone (`solo_exit_enabled: false`) |
 | `wait_too_short`, `wait_changed` | The wait is shorter than [every policy allows](#which-wait-is-long-enough) that the device can have, or not the declared one |
 | `broken_chain` | It does not name the notice before it, or a step is left out |
 | `too_early` | `last_day` more than 24 hours before the end, or `finished` before the end, by the server's clock |
+| `without_server_disabled` | `finished` came after 30 days without the server, without `last_day` or before the wait, and no policy that the device can have opted into `solo_exit_without_server` |
 | `too_late` | The time to confirm was over, and the device was heard from after that |
 | `refused_before` | The device said earlier that this exit was finished, when it could not be |
 
@@ -1967,9 +1971,11 @@ a declaration is held against the policies that the device can have had:
 A device that named the exit in a heartbeat before the notice arrived is also held to what was enough at that time, because the
 wait is fixed when it is declared.
 
-If the newest policy asks for more days than the declaration has, or cannot be read, the declaration is accepted. The alert
-`SOLO_EXIT_STARTED` then says so, and so does `SOLO_EXIT_NOTICE_STORED` with `policy_difference` (`asks_for_more` or `unreadable`) and
-`policy_wait_secs`. A policy that is published during the wait changes nothing.
+If every policy that the device can have disables leaving alone (`solo_exit_enabled: false`), a declaration is refused
+with `disabled_by_policy`. If the newest policy disables leaving alone, asks for more days than the declaration has, or
+cannot be read, a declaration allowed by an older policy is accepted. The alert `SOLO_EXIT_STARTED` then says so, and so
+does `SOLO_EXIT_NOTICE_STORED` with `policy_difference` (`asks_for_more`, `disabled` or `unreadable`) and
+`policy_wait_secs` (for `asks_for_more`). A policy that is published during the wait changes nothing.
 
 ### A finished exit
 
@@ -1977,8 +1983,10 @@ If the newest policy asks for more days than the declaration has, or cannot be r
 
 - **`after_the_wait`:** `last_day` was accepted, the declared wait has passed since the declaration arrived, and 24 hours have
   passed since `last_day` arrived. The device was not heard from later than 7 days and an hour after that.
-- **`without_server`:** the server had no heartbeat for 30 days, or the heartbeats said for 30 days that the same receipt was
-  missing. If this holds, the record says so even if the wait has passed.
+- **`without_server`:** at least one policy that the device can have opted into `solo_exit_without_server: true` (while
+  leaving alone is enabled), and the server had no heartbeat for 30 days or the heartbeats said for 30 days that the same
+  receipt was missing. If this holds, the record says so even if the wait has passed. Without that opt-in, a `finished`
+  notice that did not complete `after_the_wait` is refused with `without_server_disabled`.
 
 Anything else is an attempt to remove Vigil: an `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, the state `tamper_suspected` and the alert
 `SOLO_EXIT_REFUSED`. **The device stays enrolled,** and the dead-man's switch stays armed. An exit that was finished too early

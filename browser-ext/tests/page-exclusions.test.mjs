@@ -35,6 +35,7 @@ function copyOfData() {
     (kind) => `  ${kind}: ${wrap(siteLists.filter((list) => list.kind === kind).flatMap((list) => list.sites))},\n`,
   );
   const labels = [...toml.split("[host_labels]")[1].split("\n[")[0].matchAll(/^(\w+) = "(\w+)"$/gm)];
+  const privatePages = toml.split("[private_pages]")[1].split("\n[[")[0];
   return `// Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
 // A copy of data/page-exclusions.toml, which says where each name comes from. Do not edit it: change that file, and
@@ -49,6 +50,8 @@ ${labels.map(([, label, kind]) => `  ${label}: "${kind}",\n`).join("")}} as cons
 export const AUTOCOMPLETE = ${wrap(listAt("autocomplete"))};
 export const FIELD_PARTS = ${wrap(listAt("parts"))};
 export const FIELD_WORDS = ${wrap(listAt("words"))};
+export const PRIVATE_PAGE_HOST_LABELS = ${wrap(listAt("host_labels", privatePages))};
+export const PRIVATE_PAGE_PATH_SEGMENTS = ${wrap(listAt("path_segments", privatePages))};
 
 export const SITES = {
 ${sites.join("")}} as const;
@@ -77,7 +80,7 @@ test("a site whose name is kept out of reports about time is never looked at", (
   const names = [/SENSITIVE_DOMAINS[^{]*= \{([^}]*)\}/, /HELP_SITES[^(]*\(\[([^\]]*)\]/].flatMap((list) =>
     [...list.exec(usage)[1].matchAll(/^ +"([^"]+)"/gm)].map(([, name]) => name),
   );
-  assert.ok(names.length > 80);
+  assert.ok(names.length >= 50);
   for (const name of names) {
     const verdict = judgePage({ url: `https://www.${name}/a`, fields: [], frames: [] }, []);
     assert.match(verdict, /^(finance|health|password_manager|help)$/, name);

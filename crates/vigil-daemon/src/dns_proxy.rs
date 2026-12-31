@@ -917,6 +917,8 @@ mod tests {
             unlisted_sites: None,
             interrupts: None,
             exit_wait_days: None,
+            solo_exit_enabled: None,
+            solo_exit_without_server: None,
         }
     }
 
@@ -1251,7 +1253,9 @@ mod tests {
                 ("not988lifeline.org", RCODE_NXDOMAIN),
                 ("988lifeline.org.example.test", RCODE_NXDOMAIN),
                 ("lookalike.test", RCODE_NXDOMAIN),
-                ("dns.gamban.com", RCODE_NXDOMAIN),
+                ("dns.gamcare.org.uk", RCODE_NXDOMAIN),
+                ("nofap.com", RCODE_NXDOMAIN),
+                ("nhs.uk", RCODE_NXDOMAIN),
             ],
         )
         .await;

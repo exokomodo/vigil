@@ -1536,7 +1536,7 @@ fn cli_signs_only_a_wait_of_14_to_30_days_and_says_that_it_has_no_effect_yet() {
     let (signed, shown) = sign(&plain);
     assert!(!signed.contains("exit_wait_days") && !shown.contains("exit_wait_days"));
 
-    for days in ["14", "30"] {
+    for days in ["14", "30", "365"] {
         write(days);
         let (signed, shown) = sign(&adding);
         let envelope: SignedEnvelope = serde_json::from_str(&signed).expect("envelope");
@@ -1549,17 +1549,37 @@ fn cli_signs_only_a_wait_of_14_to_30_days_and_says_that_it_has_no_effect_yet() {
     }
     let changes = run_ok(&["compare-policies", "--old", &plain, "--new", &adding]);
     assert!(
-        changes.contains("no effect so far): 30 days, was 14 days"),
+        changes.contains("no effect so far): 365 days, was 14 days"),
         "{changes}"
     );
 
-    for days in ["0", "13", "31"] {
+    for days in ["0", "13", "366"] {
         write(days);
         assert_refused(
             &["sign-policy", "--policy", &adding, "--key", &key],
-            "exit_wait_days: must be 14 to 30 days",
+            "exit_wait_days: must be 14 to 365 days",
         );
     }
+
+    // Disabling solo exit and contradicting with solo_exit_without_server.
+    fs::write(&adding, format!("{base}solo_exit_enabled = false\n")).expect("write policy");
+    let (signed, shown) = sign(&adding);
+    let envelope: SignedEnvelope = serde_json::from_str(&signed).expect("envelope");
+    assert!(
+        envelope
+            .payload_jcs
+            .contains(r#""solo_exit_enabled":false"#)
+    );
+    assert!(shown.contains("no effect yet"), "{shown}");
+    fs::write(
+        &adding,
+        format!("{base}solo_exit_enabled = false\nsolo_exit_without_server = true\n"),
+    )
+    .expect("write policy");
+    assert_refused(
+        &["sign-policy", "--policy", &adding, "--key", &key],
+        "solo_exit_without_server: cannot be enabled when solo_exit_enabled is false",
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -2023,13 +2043,13 @@ fn a_list_of_ones_own_leaves_help_open_and_signing_warns_about_sites_denied_by_n
     let compile = ["compile-lists", "--input", &input, "--out", &list];
     fs::write(
         &input,
-        "drugs.test\nharmreduction.org\n*.talktofrank.com\nnottalktofrank.com\n",
+        "drugs.test\nsamhsa.gov\n*.talktofrank.com\nnottalktofrank.com\n",
     )
     .expect("write");
     let summary = json(&run(&compile).stdout);
     assert_eq!(
         summary["help_sites_kept_open"],
-        serde_json::json!(["harmreduction.org", "talktofrank.com"])
+        serde_json::json!(["samhsa.gov", "talktofrank.com"])
     );
     assert_eq!(summary["entry_count"], 2);
     let before = fs::read(&list).expect("list");
@@ -2046,9 +2066,13 @@ fn a_list_of_ones_own_leaves_help_open_and_signing_warns_about_sites_denied_by_n
         let output = run(&["sign-policy", "--policy", &policy_path, "--key", &key]);
         String::from_utf8(output.stderr).expect("utf8")
     };
-    let named = warning(serde_json::json!(["bets.test", "www.aa.org", "*.nami.org"]));
+    let named = warning(serde_json::json!([
+        "bets.test",
+        "www.aa.org",
+        "*.rainn.org"
+    ]));
     assert!(
-        named.contains("blocks places to get help: www.aa.org, *.nami.org\n"),
+        named.contains("blocks places to get help: www.aa.org, *.rainn.org\n"),
         "{named}"
     );
     assert!(!warning(serde_json::json!(["bets.test", "notaa.org"])).contains("get help:"));

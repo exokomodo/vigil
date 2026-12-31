@@ -98,9 +98,12 @@ test("the page says in words what is about to be published", () => {
   assert.match(prompts({ steps: ["breathe"] }), /"breathe", which this version of Vigil does not know/);
   assert.match(prompts({ steps: ["block", "pause"] }), /not ones that Vigil accepts/);
   assert.doesNotMatch(lines, /leave Vigil alone/);
-  const wait = (exit_wait_days) => summaryLines(rules({ exit_wait_days }), USERS, DEVICES).at(-1);
-  assert.match(wait(30), /leave Vigil alone: 30 days\. This has no effect yet/);
-  assert.match(wait(31), /not a whole number from 14 to 30/);
+  const wait = (fields) => summaryLines(rules(fields), USERS, DEVICES).at(-1);
+  assert.match(wait({ exit_wait_days: 30 }), /leave Vigil alone: 30 days\. This has no effect yet/);
+  assert.match(wait({ exit_wait_days: 365 }), /leave Vigil alone: 365 days\. This has no effect yet/);
+  assert.match(wait({ exit_wait_days: 366 }), /from 14 to 365 days/);
+  assert.match(wait({ solo_exit_enabled: false }), /disabled \(two-key release only\)/);
+  assert.match(wait({ solo_exit_without_server: true }), /Leaving without the server after 30 days offline is allowed/);
   assert.match(summaryLines(rules({ categories: {} }), USERS, DEVICES).join(), /No category of sites is blocked/);
 });
 

@@ -15,7 +15,9 @@ use crate::interrupts::{InterruptsError, check_interrupts, check_names_are_known
 use crate::jcs::to_canonical_string;
 use crate::policy::{AppLimit, PolicyBundle, parse_hh_mm};
 use crate::silence_limits::{SilenceLimitError, check_silence_limits};
-use crate::solo_exit::{ExitWaitError, check_exit_wait_days};
+use crate::solo_exit::{
+    ExitWaitError, SoloExitConfigError, check_exit_wait_days, check_solo_exit_config,
+};
 use crate::unlisted_sites::{UnlistedSitesError, check_hosts_are_public, check_unlisted_sites};
 use crate::usage::{AppCategory, AppId};
 
@@ -120,11 +122,14 @@ pub enum PolicyLimitError {
     /// The wait before leaving alone is outside its limits.
     #[error("exit_wait_days: {0}")]
     ExitWait(#[from] ExitWaitError),
+    /// Solo exit settings contradict each other.
+    #[error("solo_exit_without_server: {0}")]
+    SoloExitConfig(#[from] SoloExitConfigError),
 }
 
 /// Check how long `policy` lets a device be silent, its `unlisted_sites`, its `interrupts`, its
 /// `local_ai.excluded_sites`, the list that it names for hiding pictures, the denied apps that it closes, its
-/// `exit_wait_days`, and every limit in `policy.apps.limits`.
+/// `exit_wait_days` and solo-exit settings, and every limit in `policy.apps.limits`.
 ///
 /// # Errors
 ///
@@ -135,6 +140,7 @@ pub fn check_policy_limits(policy: &PolicyBundle) -> Result<(), PolicyLimitError
     check_hidden_pictures(policy)?;
     check_close_denied(&policy.apps)?;
     check_exit_wait_days(policy.exit_wait_days)?;
+    check_solo_exit_config(policy)?;
     if let Some(section) = &policy.unlisted_sites {
         // A policy that has no canonical form cannot be signed either.
         let payload_bytes = to_canonical_string(policy).map_or(usize::MAX, |text| text.len());
@@ -313,22 +319,33 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_before_leaving_alone_is_14_to_30_days_or_left_out() {
+    fn a_wait_before_leaving_alone_is_14_to_365_days_or_left_out() {
         let check = |days| {
             let mut policy = policy_with(Vec::new());
             policy.exit_wait_days = days;
             check_policy_limits(&policy)
         };
-        for days in [None, Some(14), Some(21), Some(30)] {
+        for days in [None, Some(14), Some(21), Some(30), Some(90), Some(365)] {
             assert_eq!(check(days), Ok(()), "{days:?}");
         }
-        for days in [0, 1, 13, 31, u64::MAX] {
+        for days in [0, 1, 13, 366, u64::MAX] {
             assert_eq!(check(Some(days)), Err(ExitWaitError.into()), "{days}");
         }
         assert_eq!(
             check(Some(13)).expect_err("too short").to_string(),
-            "exit_wait_days: must be 14 to 30 days. Without it, the wait is 14 days"
+            "exit_wait_days: must be 14 to 365 days. Without it, the wait is 14 days"
         );
+
+        let mut policy = policy_with(Vec::new());
+        policy.solo_exit_enabled = Some(false);
+        assert_eq!(check_policy_limits(&policy), Ok(()));
+        policy.solo_exit_without_server = Some(true);
+        assert_eq!(
+            check_policy_limits(&policy),
+            Err(SoloExitConfigError.into())
+        );
+        policy.solo_exit_enabled = Some(true);
+        assert_eq!(check_policy_limits(&policy), Ok(()));
     }
 
     #[test]

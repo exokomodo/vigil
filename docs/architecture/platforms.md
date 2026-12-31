@@ -1763,10 +1763,15 @@ decided in `crates/vigil-core/src/app_blocks.rs`:
   not on it is not covered, unless the policy names it.
 - **When.** Before each heartbeat, after a new policy or a grant arrived, when [blocked hours](#blocked-hours-on-android) begin or end, and as soon as an app is installed or updated. A phone
   that is offline goes by the policy that it has.
-- **Never blocked, also if the policy names it:** Vigil, every app that came with the phone, the apps in use for calls, messages, the home screen
-  and settings, each keyboard and accessibility service that is switched on, and apps for passwords, banking, health and the lock
-  screen that Vigil knows. Without them the user could lose the phone, or help that they need. If the policy blocks one of them anyway,
-  the phone reports it as not blocked, so the ally sees that the rule has no effect.
+- **Never blocked, also if the policy names it:** Vigil, essential Android OS components (the core framework, SystemUI,
+  telephony and emergency services, package installer, permission controller, and persistent system processes carrying
+  `FLAG_PERSISTENT`), the apps in use for calls, messages, the home screen and settings, each keyboard and accessibility
+  service that is switched on, and apps for passwords, core banking, health and the lock screen that Vigil knows. Without
+  them the user could lose the phone, or help that they need. Preinstalled consumer apps that carry `FLAG_SYSTEM`
+  (such as Chrome, Samsung Internet, YouTube, Google Play Store and OEM-preinstalled social apps) and brokerage or crypto
+  trading apps (such as Coinbase and Robinhood) are not exempt and are suspended when the policy blocks or limits them;
+  trading apps remain excluded from AI screen capture and named usage reporting. If the policy blocks a protected app
+  anyway, the phone reports it as not blocked, so the ally sees that the rule has no effect.
   A user can therefore keep an app open by making it the home screen or a keyboard, if the app offers that. That is reported too.
 - **If Android does not say which apps those are**, nothing new is suspended, and what was suspended stays so. On a phone that does not say which
   app is its settings, for example, no app gets blocked, and the ally reads "Not blocked" for each kind of rule that applies then.
@@ -2469,9 +2474,11 @@ Linux daemon as [content findings](./protocol.md#content-findings). Without that
   picture or hash of the page. `findings.ts` has no field for them. The daemon reads only the fields it knows, so
   the name of a site that an extension sends anyway is dropped (`browser_findings.rs`).
 - **What is not reported:** searches on the gambling and alcohol lists and an ally's own terms, because findings have no category
-  for them. Blocked sites, image search and video search. Anything on [pages that are never looked
-  at](../local-ai-privacy.md#21-web-pages-that-are-never-looked-at) by their address, or on `local_ai.excluded_sites`. What a frame
-  holds, because a page can embed one where nobody sees it.
+  for them. Blocked sites, image search and video search. Anything on sensitive or help sites ([help, health, finance,
+  password managers, home network and internal browser pages](../local-ai-privacy.md#21-web-pages-that-are-never-looked-at)).
+  Explicit blocked searches and adult-labelled pages on `local_ai.excluded_sites` or messaging domains are still reported as
+  labels only (without the URL, domain, search query or page text). What a frame holds is not reported, because a page can
+  embed one where nobody sees it.
 - **A pause does not stop it.** What opens because of one is reported with the action `none`. What an ally approved with a grant for
   the site is not reported.
 - **How many:** the same category, surface and action count once a minute. The extension and the daemon both see to that.

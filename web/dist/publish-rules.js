@@ -2,7 +2,7 @@
 // The devices check the signature and the list again. Nothing here takes a private key.
 import { categoryNames } from "./block-choices.js";
 import { textEl } from "./elements.js";
-import { exitWaitText } from "./exit-wait.js";
+import { soloExitText } from "./exit-wait.js";
 import { reportFailure } from "./failure-messages.js";
 import { holdsPrivateKey, parseObject, readEnvelope } from "./grant-text.js";
 import { NOT_VALID, promptText, readPrompts } from "./prompt-rules.js";
@@ -90,7 +90,7 @@ export function readRules(text, nowSecs) {
         reportsFindings: analysis.enabled === true,
         excludedSites: Array.isArray(excluded) ? excluded.map(String) : [],
         prompts: readPrompts(policy.interrupts),
-        exitWait: exitWaitText(policy.exit_wait_days),
+        exitWait: soloExitText(policy),
         searchesOff: ["image", "video"].filter((kind) => safesearch[`block_${kind}_search`] === true),
         hidesPictures,
         closedApps: apps.close_denied === true ? (Array.isArray(apps.deny) ? apps.deny.map(String) : []) : null,

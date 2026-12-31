@@ -595,6 +595,17 @@ pub struct PolicyBundle {
     /// less than 14 days. Nobody can leave alone yet, so nothing follows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_wait_days: Option<u64>,
+    /// Whether a person can leave Vigil alone at all. `None` (default) or `Some(true)` allows leaving alone after the
+    /// wait; `Some(false)` disables leaving alone so that only a co-signed release can end protection. Left out when
+    /// `None`, so that a policy without it keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solo_exit_enabled: Option<bool>,
+    /// Whether a person can leave Vigil alone without server receipts after [`WITHOUT_SERVER_SECS`](crate::WITHOUT_SERVER_SECS)
+    /// of running time. Opt-in: `None` (default) or `Some(false)` disables offline exit; `Some(true)` enables it when
+    /// leaving alone is enabled. Ignored when `solo_exit_enabled` is `Some(false)`. Left out when `None`, so that a
+    /// policy without it keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solo_exit_without_server: Option<bool>,
 }
 
 const fn default_schema_version() -> u32 {
@@ -1853,6 +1864,8 @@ mod tests {
             unlisted_sites: None,
             interrupts: None,
             exit_wait_days: None,
+            solo_exit_enabled: None,
+            solo_exit_without_server: None,
         }
     }
 
@@ -2018,7 +2031,14 @@ mod tests {
             ("chat.988Lifeline.org.", &open),
             ("not988lifeline.org", &blocked),
             ("988lifeline.org.lookalike.test", &blocked),
-            ("dns.gamban.com", &blocked),
+            ("dns.gamcare.org.uk", &blocked),
+            // Non-emergency health, sex-ed, editorial, and forum sites fail closed without a blocklist.
+            ("nofap.com", &blocked),
+            ("scarleteen.com", &blocked),
+            ("sexetc.org", &blocked),
+            ("plannedparenthood.org", &blocked),
+            ("nhs.uk", &blocked),
+            ("harmreduction.org", &blocked),
             ("aa.org", &Decision::Deny(DecisionReason::ExplicitDeny)),
         ] {
             let missing = evaluator.evaluate_domain_requiring_blocklist(domain, &[], None, clock);
@@ -2031,17 +2051,17 @@ mod tests {
         // A category that the client already knows still counts.
         assert!(
             evaluator
-                .evaluate_domain_requiring_blocklist("nami.org", &["adult"], None, clock)
+                .evaluate_domain_requiring_blocklist("rainn.org", &["adult"], None, clock)
                 .is_denied()
         );
 
         // What a place to get help leads to is open for it, and for nothing else.
         for (asked, target, expected) in [
-            ("nami.org", "edge.hosting.test", &open),
+            ("rainn.org", "edge.hosting.test", &open),
             ("undecided.test", "edge.hosting.test", &blocked),
-            ("undecided.test", "nami.org", &blocked),
+            ("undecided.test", "rainn.org", &blocked),
             (
-                "nami.org",
+                "rainn.org",
                 "aa.org",
                 &Decision::Deny(DecisionReason::ExplicitDeny),
             ),
@@ -2051,14 +2071,27 @@ mod tests {
             assert_eq!(decision, *expected, "{asked} to {target}");
         }
 
+        // An ally can still allow a non-helpline site explicitly via `domains.allow`.
+        let mut with_allow = policy.clone();
+        with_allow.domains.allow.push("nhs.uk".to_owned());
+        assert_eq!(
+            PolicyEvaluator::new(with_allow).evaluate_domain_requiring_blocklist(
+                "nhs.uk",
+                &[],
+                None,
+                clock
+            ),
+            Decision::Allow(DecisionReason::ExplicitAllow)
+        );
+
         // With its list, a policy decides as it says.
         let mut builder = crate::blocklist::BlocklistBuilder::new();
-        builder.add_rule("nami.org", "adult").expect("rule");
+        builder.add_rule("rainn.org", "adult").expect("rule");
         let bytes = builder.build().expect("build");
         let list = BlocklistRef::parse(&bytes).expect("parse");
         assert!(
             evaluator
-                .evaluate_domain_requiring_blocklist("nami.org", &[], Some(&list), clock)
+                .evaluate_domain_requiring_blocklist("rainn.org", &[], Some(&list), clock)
                 .is_denied()
         );
 
@@ -2066,7 +2099,7 @@ mod tests {
         policy.categories.list_bundle_sha256 = None;
         assert_eq!(
             PolicyEvaluator::new(policy).evaluate_domain_requiring_blocklist(
-                "nami.org",
+                "rainn.org",
                 &[],
                 None,
                 clock

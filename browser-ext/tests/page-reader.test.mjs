@@ -6,12 +6,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 
 import { mayRead } from "../dist/page-gate.js";
-import { describePage, readIfAllowed } from "../dist/page-reader.js";
+import { describePage, readIfAllowed, readPageText } from "../dist/page-reader.js";
 
 const examples = JSON.parse(
   fs.readFileSync(new URL("../../crates/vigil-core/testdata/page_exclusions_kat.json", import.meta.url), "utf8"),
 );
 const FINE = "https://news.example.com/a";
+const LOGIN = "https://news.example.com/login";
 const NO_SITES = { excluded_sites: [] };
 
 /** Whatever holds text or what somebody typed. Asking a page for it before the answer fails the test. */
@@ -77,17 +78,20 @@ test("each shared example is read only if the rule says so", async () => {
   assert.ok(read > 5 && read < known);
 });
 
-test("a private field is found in frames and shadow roots, and counts only if it may be on the screen", async () => {
+test("a private field on a dedicated login page is found in frames and shadow roots, and counts only if it may be on the screen", async () => {
   const password = (shown) => input({ kind: "password", shown });
   const inFrame = (shown, isFrameShown) =>
     frame({ url: "about:srcdoc", shown: isFrameShown, inside: documentAt("about:srcdoc", [password(shown)]) });
   const inShadow = (shown) => element("login-box", { shadowRoot: rootOf([password(shown)]) });
   const inClosed = element("login-box", { openOrClosedShadowRoot: rootOf([password(true)]) });
   for (const part of [password(true), password(null), inFrame(true, true), inFrame(true, null), inShadow(true), inClosed]) {
-    assert.equal(await wasRead(documentAt(FINE, [part])), false);
+    assert.equal(await wasRead(documentAt(LOGIN, [part])), false);
+    // On an ordinary content page, embedded login/payment widgets do not exclude the whole page;
+    // readPageText skips those fields and frames instead.
+    assert.equal(await wasRead(documentAt(FINE, [part])), true);
   }
   for (const part of [password(false), inFrame(true, false), inFrame(false, true), inShadow(false)]) {
-    assert.equal(await wasRead(documentAt(FINE, [part])), true);
+    assert.equal(await wasRead(documentAt(LOGIN, [part])), true);
   }
 });
 
@@ -100,7 +104,8 @@ test("a closed shadow root is found in Chromium", async (t) => {
     delete globalThis.HTMLElement;
     delete globalThis.chrome;
   });
-  assert.equal(await wasRead(documentAt(FINE, [box])), false);
+  assert.equal(await wasRead(documentAt(LOGIN, [box])), false);
+  assert.equal(await wasRead(documentAt(FINE, [box])), true);
 });
 
 test("a page is not read without rules of an ally, or if their list is not known", async () => {
@@ -189,4 +194,58 @@ test("a description has the fields and frames of a page and nothing else of it",
       { url: "https://news.example.com/inner", shown: true },
     ],
   });
+});
+
+test("readPageText skips form fields, contenteditable regions, embedded frames, scripts, and hidden elements", () => {
+  const textNode = (nodeValue) => ({ nodeType: 3, nodeValue });
+  const dom = (localName, children = [], { attrs = {}, shown = true, isContentEditable = false } = {}) => ({
+    nodeType: 1,
+    localName,
+    isContentEditable,
+    getAttribute: (key) => (key in attrs ? attrs[key] : null),
+    checkVisibility: () => shown,
+    childNodes: children.map((child) => (typeof child === "string" ? textNode(child) : child)),
+    get value() {
+      assert.fail("input value was read");
+    },
+    get contentDocument() {
+      assert.fail("iframe contentDocument was read");
+    },
+  });
+
+  const body = dom("body", [
+    dom("h1", ["Public ", dom("span", ["Heading"])]),
+    dom("p", ["Ordinary ", dom("b", ["article"]), " content."]),
+    dom("input", ["secret-input"]),
+    dom("textarea", ["secret-textarea"]),
+    dom("select", [dom("option", ["Visa ending 4242"])]),
+    dom("div", [dom("h2", ["Secret Editable Heading"]), "secret-draft-1"], { attrs: { contenteditable: "true" } }),
+    dom("div", ["secret-draft-2"], { attrs: { contenteditable: "" } }),
+    dom("div", ["secret-draft-3"], { attrs: { contenteditable: "plaintext-only" } }),
+    dom("div", ["secret-draft-4"], { isContentEditable: true }),
+    dom("div", [dom("h2", ["Visible Subheading"]), "Non-editable region."], { attrs: { contenteditable: "false" } }),
+    dom("iframe", ["stripe-card-fallback"], { attrs: { src: "https://js.stripe.com/v3/elements-inner-card.html" } }),
+    dom("frame", ["auth-frame"]),
+    dom("object", ["payment-object"]),
+    dom("embed", ["payment-embed"]),
+    dom("script", ["const secret = 'nope';"]),
+    dom("style", [".secret { color: red; }"]),
+    dom("div", ["hidden-secret"], { shown: false }),
+  ]);
+
+  const result = readPageText({ title: "Example Page", body }, 20_000);
+  assert.deepEqual(result, {
+    title: "Example Page",
+    headings: "Public Heading\nVisible Subheading",
+    text: "Public Heading\nOrdinary article content.\nVisible Subheading\nNon-editable region.",
+  });
+  for (const forbidden of ["secret", "4242", "stripe", "auth-frame", "payment", "nope"]) {
+    assert.ok(!JSON.stringify(result).toLowerCase().includes(forbidden), `leaked ${forbidden}`);
+  }
+
+  // Respects maxChars limit on title, headings, and text.
+  const truncated = readPageText({ title: "1234567890", body }, 10);
+  assert.equal(truncated.title, "1234567890");
+  assert.ok(truncated.headings.length <= 10);
+  assert.ok(truncated.text.length <= 10);
 });

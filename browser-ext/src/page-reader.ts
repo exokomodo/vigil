@@ -10,6 +10,56 @@ declare const chrome: { dom?: { openOrClosedShadowRoot?(element: Element): Shado
 
 const FIELDS = new Set(["input", "select", "textarea"]);
 const FRAMES = new Set(["iframe", "frame", "object", "embed"]);
+const SKIPPED_IN_TEXT = new Set([
+  ...FIELDS,
+  ...FRAMES,
+  "script",
+  "style",
+  "noscript",
+  "template",
+]);
+const HEADINGS = new Set(["h1", "h2", "h3"]);
+const INLINE_ELEMENTS = new Set([
+  "a",
+  "abbr",
+  "b",
+  "bdi",
+  "bdo",
+  "cite",
+  "code",
+  "data",
+  "del",
+  "dfn",
+  "em",
+  "i",
+  "ins",
+  "kbd",
+  "mark",
+  "q",
+  "rp",
+  "rt",
+  "ruby",
+  "s",
+  "samp",
+  "small",
+  "span",
+  "strong",
+  "sub",
+  "sup",
+  "time",
+  "u",
+  "var",
+  "wbr",
+]);
+const ELEMENT_NODE = 1;
+const TEXT_NODE = 3;
+
+/** Visible text extracted from a page for content analysis, excluding form fields, editable elements, and frames. */
+export interface PageText {
+  title: string;
+  headings: string;
+  text: string;
+}
 
 /** The fields and frames of a page, also those in shadow roots and in frames that can be read. */
 export function describePage(document: Document): Page {
@@ -77,4 +127,91 @@ export async function readIfAllowed<T>(
   // The answer is about the page as it was.
   const isSame = JSON.stringify(describePage(document)) === JSON.stringify(asked);
   return isSame ? read() : null;
+}
+
+/**
+ * Extracts visible title, headings (`h1`-`h3`), and body text from `document` up to `maxChars` each, explicitly
+ * omitting all `<input>`, `<textarea>`, `<select>`, `[contenteditable]`, embedded frame (`<iframe>`, `<frame>`,
+ * `<object>`, `<embed>`), script/style/template, and hidden elements so credentials, payment fields, and user-typed
+ * text are never read.
+ */
+export function readPageText(document: Document, maxChars: number): PageText {
+  const limit = Math.max(0, maxChars);
+  const title = (document.title ?? "").slice(0, limit);
+  const text = textCollector(limit);
+  const headings = textCollector(limit);
+
+  const walk = (node: Node, inHeading: boolean): void => {
+    if (text.isFull() && (!inHeading || headings.isFull())) return;
+    if (node.nodeType === TEXT_NODE) {
+      const raw = node.nodeValue ?? "";
+      text.add(raw);
+      if (inHeading) headings.add(raw);
+      return;
+    }
+    if (node.nodeType !== ELEMENT_NODE) return;
+    const element = node as Element;
+    if (isSkippedForText(element)) return;
+    const tag = element.localName.toLowerCase();
+    const isBlock = !INLINE_ELEMENTS.has(tag);
+    const nowHeading = inHeading || HEADINGS.has(tag);
+    if (isBlock) {
+      text.breakLine();
+      if (nowHeading) headings.breakLine();
+    }
+    for (const child of element.childNodes) {
+      walk(child, nowHeading);
+      if (text.isFull() && (!nowHeading || headings.isFull())) break;
+    }
+    if (isBlock) {
+      text.breakLine();
+      if (nowHeading) headings.breakLine();
+    }
+  };
+
+  if (document.body) walk(document.body, false);
+  return { title, headings: headings.result(), text: text.result() };
+}
+
+function isSkippedForText(element: Element): boolean {
+  const tag = element.localName.toLowerCase();
+  if (SKIPPED_IN_TEXT.has(tag) || isEditableElement(element)) return true;
+  return typeof element.checkVisibility === "function" && !element.checkVisibility();
+}
+
+function isEditableElement(element: Element): boolean {
+  if ((element as HTMLElement).isContentEditable === true) return true;
+  const editable = element.getAttribute("contenteditable");
+  return editable !== null && editable.toLowerCase() !== "false";
+}
+
+function textCollector(limit: number): {
+  isFull(): boolean;
+  breakLine(): void;
+  add(raw: string): void;
+  result(): string;
+} {
+  const parts: string[] = [];
+  let length = 0;
+  let needsBreak = false;
+  return {
+    isFull: () => length >= limit,
+    breakLine() {
+      if (length > 0) needsBreak = true;
+    },
+    add(raw: string) {
+      if (!raw || length >= limit) return;
+      if (needsBreak && !/^\s/.test(raw) && !/\s$/.test(parts.at(-1) ?? "")) {
+        parts.push("\n");
+        length += 1;
+      }
+      needsBreak = false;
+      const remaining = limit - length;
+      if (remaining <= 0) return;
+      const slice = raw.length > remaining ? raw.slice(0, remaining) : raw;
+      parts.push(slice);
+      length += slice.length;
+    },
+    result: () => parts.join("").trim(),
+  };
 }

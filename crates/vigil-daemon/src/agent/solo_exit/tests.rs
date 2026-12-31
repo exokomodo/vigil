@@ -61,8 +61,12 @@ fn policy(version: u64, exit_wait_days: Option<u64>) -> PolicyBundle {
 
 impl Laptop {
     async fn new(exit_wait_days: Option<u64>) -> Self {
+        Self::with_policy(policy(1, exit_wait_days)).await
+    }
+
+    async fn with_policy(initial: PolicyBundle) -> Self {
         let world = World::new().await;
-        world.store_policy(&policy(1, exit_wait_days), &world.moderator);
+        world.store_policy(&initial, &world.moderator);
         let dir = tempfile::tempdir().expect("tempdir");
         let agent = Box::new(Box::pin(world.enroll(dir.path())).await);
         let mut laptop = Self {
@@ -87,6 +91,12 @@ impl Laptop {
         laptop.declare().await.expect("declare");
         assert_eq!(laptop.stored(), ["declared"]);
         laptop
+    }
+
+    async fn new_allowing_without_server(exit_wait_days: Option<u64>) -> Self {
+        let mut initial = policy(1, exit_wait_days);
+        initial.solo_exit_without_server = Some(true);
+        Self::with_policy(initial).await
     }
 
     fn set_clock(&mut self) {
@@ -326,7 +336,13 @@ async fn root_accepts_what_the_daemon_leaves_after_either_way_out_and_nothing_be
     for way in [ExitWay::AfterTheWait, ExitWay::WithoutServer] {
         let root = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(root.path().join("etc/vigil")).expect("directory");
-        let mut laptop = Laptop::declared(None).await;
+        let mut laptop = if way == ExitWay::WithoutServer {
+            let mut l = Laptop::new_allowing_without_server(None).await;
+            l.declare().await.expect("declare");
+            l
+        } else {
+            Laptop::declared(None).await
+        };
         enrolled_device::note(root.path(), laptop.dir.path()).expect("noted");
         let read = |laptop: &Laptop| CheckedEnd::read(laptop.dir.path(), root.path());
         if way == ExitWay::AfterTheWait {
@@ -459,7 +475,7 @@ impl Computer {
 impl Laptop {
     /// Up to where the person can confirm without the server.
     async fn ready_without_server() -> Self {
-        let mut laptop = Box::pin(Self::new(None)).await;
+        let mut laptop = Box::pin(Self::new_allowing_without_server(None)).await;
         laptop.world.set_link(Link::Down).await;
         laptop.declare().await.expect("saved");
         for _ in 0..30 {
@@ -846,8 +862,47 @@ async fn an_ended_exit_that_the_server_refuses_does_not_hold_up_the_next_one() {
 }
 
 #[tokio::test]
+async fn solo_exit_disabled_by_policy_refuses_declaration() {
+    let mut strict = policy(1, None);
+    strict.solo_exit_enabled = Some(false);
+    let mut laptop = Laptop::with_policy(strict).await;
+    let refused = laptop.declare().await;
+    assert!(matches!(
+        refused,
+        Err(DaemonError::SoloExit(SoloExitError::DisabledByPolicy))
+    ));
+    assert!(laptop.agent.solo_exits.is_empty());
+    assert_eq!(laptop.stored(), Vec::<String>::new());
+    laptop.assert_state(true);
+    assert!(laptop.filters().await);
+}
+
+#[tokio::test]
+async fn without_a_server_is_disabled_by_default_and_long_waits_are_followed() {
+    let mut laptop = Laptop::new(Some(45)).await;
+    laptop.world.set_link(Link::Down).await;
+    laptop.declare().await.expect("saved");
+    for _ in 0..35 {
+        laptop.day_without_server().await;
+    }
+    // WithoutServer is not opted into, so 35 days offline cannot end protection.
+    laptop.assert_too_early().await;
+    laptop.world.set_link(Link::Up).await;
+    laptop.beat().await;
+    assert_eq!(laptop.stored(), ["declared"]);
+    laptop.beat_daily(43).await;
+    assert_eq!(laptop.stored(), ["declared"]);
+    laptop.beat_daily(1).await;
+    assert_eq!(laptop.stored(), ["declared", "last_day"]);
+    laptop.beat_daily(1).await;
+    let way = laptop.confirm().await.expect("after 45 days");
+    assert_eq!(way, ExitWay::AfterTheWait);
+    assert!(laptop.is_released_on_server());
+}
+
+#[tokio::test]
 async fn without_a_server_it_takes_30_days_of_running_time() {
-    let mut laptop = Laptop::new(Some(14)).await;
+    let mut laptop = Laptop::new_allowing_without_server(Some(14)).await;
     laptop.world.set_link(Link::Down).await;
     laptop.declare().await.expect("saved");
     for _ in 0..29 {
@@ -893,7 +948,7 @@ async fn without_a_server_it_takes_30_days_of_running_time() {
 
 #[tokio::test]
 async fn a_server_that_answers_and_gets_no_notice_hears_of_the_exit_and_cannot_close_the_way_out() {
-    let mut laptop = Laptop::new(None).await;
+    let mut laptop = Laptop::new_allowing_without_server(None).await;
     laptop.world.set_link(Link::LosesExitNotices).await;
     laptop.declare().await.expect("saved");
     laptop.beat().await;
@@ -1013,7 +1068,7 @@ async fn an_end_that_the_server_recorded_already_is_not_reported_for_ever() {
 
 #[tokio::test]
 async fn an_end_that_the_server_does_not_count_keeps_the_key_and_the_state() {
-    let mut laptop = Laptop::new(None).await;
+    let mut laptop = Laptop::new_allowing_without_server(None).await;
     laptop.world.set_link(Link::Down).await;
     laptop.declare().await.expect("saved");
     laptop.pass(30 * DAY);
@@ -1100,7 +1155,7 @@ type Change = &'static dyn Fn(&mut Value);
 async fn a_saved_exit_that_makes_no_sense_ends_nothing() {
     let mut laptop = Laptop::ready().await;
     let good = laptop.saved();
-    assert_eq!(good["format"], 3);
+    assert_eq!(good["format"], 4);
     let changes: [(&str, Change); 7] = [
         ("format", &|saved| saved["format"] = json!(2)),
         ("device", &|saved| saved["device_id"] = json!("dev_other")),
@@ -1133,12 +1188,12 @@ async fn a_saved_exit_that_makes_no_sense_ends_nothing() {
     }
 
     let mut newer = good.clone();
-    newer["format"] = json!(4);
+    newer["format"] = json!(5);
     laptop.write_saved(&newer);
     let refused = laptop.try_restart().await;
     assert!(matches!(
         refused,
-        Err(DaemonError::State(StateError::NewerFormat { found: 4, .. }))
+        Err(DaemonError::State(StateError::NewerFormat { found: 5, .. }))
     ));
     laptop.write_saved(&good);
     laptop.restart().await;
@@ -1156,7 +1211,7 @@ async fn a_file_from_before_exits_is_read_and_replaced() {
     let device_id = laptop.agent.device_id().to_owned();
     laptop.restart().await;
     assert_eq!(laptop.agent.device_id(), device_id);
-    assert_eq!(laptop.saved()["format"], 3);
+    assert_eq!(laptop.saved()["format"], 4);
     assert!(laptop.filters().await);
     laptop.beat().await;
     laptop.declare().await.expect("declare");

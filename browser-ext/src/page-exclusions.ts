@@ -5,7 +5,16 @@
 // crates/vigil-core/testdata/page_exclusions_kat.json. background.ts asks it
 // which search engines to leave out while somebody types, and from which sites nothing is reported.
 
-import { AUTOCOMPLETE, FIELD_PARTS, FIELD_WORDS, HOST_LABELS, NETWORK_NAMES, SITES } from "./private-sites.js";
+import {
+  AUTOCOMPLETE,
+  FIELD_PARTS,
+  FIELD_WORDS,
+  HOST_LABELS,
+  NETWORK_NAMES,
+  PRIVATE_PAGE_HOST_LABELS,
+  PRIVATE_PAGE_PATH_SEGMENTS,
+  SITES,
+} from "./private-sites.js";
 import { HELP_SITES, PRIVATE_TOP_LEVELS, SHARED_SECOND_LEVELS } from "./usage.js";
 
 export type PrivateKind = "finance" | "health" | "password_manager" | "messaging" | "help";
@@ -66,6 +75,9 @@ const LABELS: ReadonlyMap<string, PrivateKind> = new Map(Object.entries(HOST_LAB
 const FILLS: ReadonlySet<string> = new Set(wordsIn(AUTOCOMPLETE));
 const PARTS = wordsIn(FIELD_PARTS);
 const WORDS: ReadonlySet<string> = new Set(wordsIn(FIELD_WORDS));
+const PRIVATE_HOST_LABELS: ReadonlySet<string> = new Set(wordsIn(PRIVATE_PAGE_HOST_LABELS));
+const PRIVATE_PATH_SEGMENTS: ReadonlySet<string> = new Set(wordsIn(PRIVATE_PAGE_PATH_SEGMENTS));
+const PAGE_EXTENSIONS: ReadonlySet<string> = new Set(["asp", "aspx", "htm", "html", "jsp", "php"]);
 
 function wordsIn(text: string): string[] {
   return text.split(/\s+/).filter(Boolean);
@@ -87,8 +99,11 @@ export function judgePage(page: Page, excludedSites: readonly string[] | null): 
   if (!excludedSites?.every(isHostName)) return "unknown";
   if (namesAbove(address.host).some((name) => excludedSites.includes(name))) return "excluded_by_ally";
   if (!page.fields || !page.frames) return "unknown";
-  const hasPrivateField = page.fields.some((field) => field.shown !== false && isPrivateField(field));
-  return hasPrivateField || page.frames.some(takesPayment) ? "private_field" : "may_analyse";
+  if (isPrivatePage(address)) {
+    const hasPrivateField = page.fields.some((field) => field.shown !== false && isPrivateField(field));
+    if (hasPrivateField || page.frames.some(takesPayment)) return "private_field";
+  }
+  return "may_analyse";
 }
 
 /** Reads an address as the browser writes it. One that is written in another way is not known. */
@@ -150,6 +165,24 @@ function pathParts(path: string): string[] {
 /** Changes only the letters of ASCII, as Rust does. */
 function toSmallLetters(text: string): string {
   return text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+}
+
+/**
+ * Whether this address is a dedicated sign-in, authentication or checkout page.
+ *
+ * On ordinary content pages, embedded login forms and payment widgets are skipped at the
+ * field/frame level instead of excluding the entire page.
+ */
+function isPrivatePage({ host, path }: Address): boolean {
+  const dot = host.indexOf(".");
+  if (dot > 0 && host.indexOf(".", dot + 1) > 0 && PRIVATE_HOST_LABELS.has(host.slice(0, dot))) {
+    return true;
+  }
+  return path.some((part) => {
+    const ext = part.lastIndexOf(".");
+    const stem = ext > 0 && PAGE_EXTENSIONS.has(part.slice(ext + 1)) ? part.slice(0, ext) : part;
+    return PRIVATE_PATH_SEGMENTS.has(stem);
+  });
 }
 
 function takesPayment({ url, shown }: PageFrame): boolean {

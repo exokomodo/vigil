@@ -108,10 +108,12 @@ const REFUSALS: Record<string, string> = {
   exit_ended: "the exit had ended before",
   another_exit: "another exit was running or finished",
   declared_recently: "the last start was less than 24 hours before",
+  disabled_by_policy: "the rules do not allow leaving alone",
   wait_too_short: "its wait is shorter than the rules allow",
   wait_changed: "its wait is not the one from the start",
   broken_chain: "it does not follow from the notice before it",
   too_early: "it came too early",
+  without_server_disabled: "the rules do not allow leaving without the server",
   too_late: "it came too late",
   refused_before: "the device had already said that this exit was finished, when it could not be",
 };

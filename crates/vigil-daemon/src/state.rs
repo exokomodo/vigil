@@ -32,7 +32,11 @@ use crate::warnings::Warned;
 
 /// Version of the file layout. A daemon refuses a file with a number it does not know, and says so apart
 /// when the file is from a newer daemon.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
+
+/// Layout from before `SoloExit::allow_without_server` existed. The file is replaced by one in the current layout with
+/// the next save.
+const FORMAT_WITHOUT_OFFLINE_OPT_IN: u32 = 3;
 
 /// Layout without [`DaemonState::solo_exits`]. A daemon that writes it would forget a running exit, so it must not read
 /// a later file. The file is replaced by one in the current layout with the next save.
@@ -713,16 +717,18 @@ fn parse_saved(path: PathBuf, raw: &[u8]) -> Result<DaemonState, StateError> {
     state
         .grant_reports
         .get_or_insert_with(|| UseReports::after_upgrade(last_active));
-    if format < FORMAT && !state.solo_exits.is_empty() {
+    if format <= FORMAT_WITHOUT_EXITS && !state.solo_exits.is_empty() {
         return Err(unreadable(format!(
             "format {format} has no exits, and there is one"
         )));
     }
     match (format, &state.release_holders) {
-        (FORMAT | FORMAT_WITHOUT_EXITS, Some(_)) | (FORMAT_WITH_ONE_KEY, None) => Ok(state),
-        (FORMAT | FORMAT_WITHOUT_EXITS | FORMAT_WITH_ONE_KEY, _) => {
-            Err(unreadable("the release key holders do not fit".to_owned()))
-        }
+        (FORMAT | FORMAT_WITHOUT_OFFLINE_OPT_IN | FORMAT_WITHOUT_EXITS, Some(_))
+        | (FORMAT_WITH_ONE_KEY, None) => Ok(state),
+        (
+            FORMAT | FORMAT_WITHOUT_OFFLINE_OPT_IN | FORMAT_WITHOUT_EXITS | FORMAT_WITH_ONE_KEY,
+            _,
+        ) => Err(unreadable("the release key holders do not fit".to_owned())),
         _ => Err(unreadable(format!("unknown format {format}"))),
     }
 }

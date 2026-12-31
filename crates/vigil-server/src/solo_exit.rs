@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use vigil_core::{
     CONFIRM_WITHIN_SECS, CryptoError, DECLARE_AGAIN_SECS, DevicePublicKey, ExitNotice, ExitReceipt,
     ExitReport, ExitStep, LAST_DAY_SECS, PolicyBundle, SignedExitMessage, SoloExitError,
-    TamperEventKind, TelemetryEvent, TelemetrySeverity, WITHOUT_SERVER_SECS, exit_wait_secs,
+    SoloExitPolicy, TamperEventKind, TelemetryEvent, TelemetrySeverity, WITHOUT_SERVER_SECS,
     sign_exit_receipt, verify_exit_notice,
 };
 
@@ -53,76 +53,103 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/api/v1/mod/devices/{id}/solo-exit/seen", post(mod_seen))
 }
 
-/// What the policies of a device say about the wait of an exit that it declares now.
+/// What the policies of a device allow for an exit that it declares or finishes now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PolicyWaits {
-    /// The shortest wait in any policy that the device can have.
-    least_secs: u64,
-    /// The wait in the newest policy, or `None` if that cannot be read.
-    newest_secs: Option<u64>,
+struct PolicySoloExits {
+    /// The shortest wait in any policy that the device can have that allows leaving alone.
+    /// `None` if every policy that the device can have disables leaving alone.
+    least_secs: Option<u64>,
+    /// Whether any policy that the device can have opts into `without_server`.
+    allows_without_server: bool,
+    /// What the newest policy says, or `None` if that cannot be read.
+    newest: Option<SoloExitPolicy>,
 }
 
-fn wait_in(policy: &PolicyForWait) -> Option<u64> {
+fn solo_in(policy: &PolicyForWait) -> Option<SoloExitPolicy> {
     let policy = serde_json::from_str::<PolicyBundle>(&policy.payload_jcs).ok()?;
-    Some(exit_wait_secs(policy.exit_wait_days))
+    Some(SoloExitPolicy::from_policy(&policy))
 }
 
-/// The device counts the days in the policy that it has, and the server does not know for certain which one that is.
+/// The device follows the solo-exit settings of the policy that it has, and the server does not know for certain which
+/// one that is.
 ///
-/// It is the one in the last heartbeat, or a newer one that the device has fetched since. If the server does not have the
-/// reported one or cannot read it, only the newest counts.
-fn policy_waits(reported: Option<&ReportedPolicy>, newest_first: &[PolicyForWait]) -> PolicyWaits {
-    let usual = exit_wait_secs(None);
-    let newest_secs = newest_first.first().map_or(Some(usual), wait_in);
-    let in_use = reported.and_then(|reported| {
-        if reported.version == 0 {
-            // The device said that it has no policy.
-            return Some(usual);
+/// It is the one in the last heartbeat, or a newer one that the device has fetched since. If the server does not have
+/// the reported one or cannot read it, only the newest counts.
+fn policy_solo_exits(
+    reported: Option<&ReportedPolicy>,
+    newest_first: &[PolicyForWait],
+) -> PolicySoloExits {
+    let usual = SoloExitPolicy::default();
+    let newest = newest_first.first().map_or(Some(usual), solo_in);
+    let candidates: Vec<SoloExitPolicy> = match reported {
+        Some(reported) if reported.version == 0 => {
+            // The device said that it has no policy, or may have fetched any published one since.
+            std::iter::once(usual)
+                .chain(newest_first.iter().filter_map(solo_in))
+                .collect()
         }
-        let is_reported = |policy: &&PolicyForWait| {
-            policy.version == reported.version
-                && reported
-                    .sha256
-                    .as_ref()
-                    .is_none_or(|sha256| *sha256 == policy.sha256)
-        };
-        newest_first
-            .iter()
-            .filter(is_reported)
-            .filter_map(wait_in)
-            .min()
-    });
-    let least_secs = match (reported, in_use) {
-        (Some(reported), Some(in_use)) => newest_first
-            .iter()
-            .filter(|policy| policy.version > reported.version)
-            .filter_map(wait_in)
-            .fold(in_use, u64::min),
+        Some(reported) => {
+            let is_reported = |policy: &&PolicyForWait| {
+                policy.version == reported.version
+                    && reported
+                        .sha256
+                        .as_ref()
+                        .is_none_or(|sha256| *sha256 == policy.sha256)
+            };
+            let in_use: Vec<SoloExitPolicy> = newest_first
+                .iter()
+                .filter(is_reported)
+                .filter_map(solo_in)
+                .collect();
+            if in_use.is_empty() {
+                vec![newest.unwrap_or(usual)]
+            } else {
+                in_use
+                    .into_iter()
+                    .chain(
+                        newest_first
+                            .iter()
+                            .filter(|policy| policy.version > reported.version)
+                            .filter_map(solo_in),
+                    )
+                    .collect()
+            }
+        }
         // If even the newest cannot be read, nobody can say what the device counts. The allies are told that.
-        _ => newest_secs.unwrap_or(usual),
+        None => vec![newest.unwrap_or(usual)],
     };
-    PolicyWaits {
+    let least_secs = candidates
+        .iter()
+        .filter(|policy| policy.enabled)
+        .map(|policy| policy.wait_secs())
+        .min();
+    let allows_without_server = candidates
+        .iter()
+        .any(|policy| policy.allows_without_server());
+    PolicySoloExits {
         least_secs,
-        newest_secs,
+        allows_without_server,
+        newest,
     }
 }
 
-fn policy_waits_of(
+fn policy_solo_exits_of(
     tx: &WriteTransaction<'_>,
     device: &DeviceRecord,
-) -> Result<PolicyWaits, DbError> {
-    Ok(policy_waits(
+) -> Result<PolicySoloExits, DbError> {
+    Ok(policy_solo_exits(
         tx.reported_policy(&device.id)?.as_ref(),
         &tx.policies_for_wait(&device.user_id, &device.id)?,
     ))
 }
 
 /// How the newest policy differs from a declaration with `wait_secs`, if the allies have to know.
-fn policy_difference(waits: PolicyWaits, wait_secs: u64) -> Option<PolicyDifference> {
-    match waits.newest_secs {
+fn policy_difference(settings: PolicySoloExits, wait_secs: u64) -> Option<PolicyDifference> {
+    match settings.newest {
         None => Some(PolicyDifference::Unreadable),
-        Some(newest) if newest > wait_secs => Some(PolicyDifference::AsksForMore {
-            days: newest / DAY_SECS,
+        Some(newest) if !newest.enabled => Some(PolicyDifference::Disabled),
+        Some(newest) if newest.wait_secs() > wait_secs => Some(PolicyDifference::AsksForMore {
+            days: newest.wait_secs() / DAY_SECS,
         }),
         Some(_) => None,
     }
@@ -141,6 +168,8 @@ enum Refusal {
     AnotherExit,
     /// The last declaration was less than 24 hours ago.
     DeclaredRecently,
+    /// Leaving alone is disabled by every policy that the device can have.
+    DisabledByPolicy,
     /// The wait is shorter than in every policy that the device can have.
     WaitTooShort,
     /// The wait is not the one that was declared.
@@ -149,6 +178,8 @@ enum Refusal {
     BrokenChain,
     /// The step comes too early by the server's clock.
     TooEarly,
+    /// Leaving without the server is disabled by policy.
+    WithoutServerDisabled,
     /// The time to confirm was over, and the device was heard from after that.
     TooLate,
     /// The device said before that the exit was finished, when it could not be.
@@ -163,10 +194,12 @@ impl Refusal {
             Self::Ended => "exit_ended",
             Self::AnotherExit => "another_exit",
             Self::DeclaredRecently => "declared_recently",
+            Self::DisabledByPolicy => "disabled_by_policy",
             Self::WaitTooShort => "wait_too_short",
             Self::WaitChanged => "wait_changed",
             Self::BrokenChain => "broken_chain",
             Self::TooEarly => "too_early",
+            Self::WithoutServerDisabled => "without_server_disabled",
             Self::TooLate => "too_late",
             Self::RefusedBefore => "refused_before",
         }
@@ -182,8 +215,10 @@ struct Known {
     last_contact: u64,
     /// Since when the device has lacked what it needs from the server.
     without_server_since: u64,
-    /// The shortest wait that a declaration may have.
-    least_wait_secs: u64,
+    /// The shortest wait that a declaration may have, or `None` if leaving alone is disabled.
+    least_wait_secs: Option<u64>,
+    /// Whether any policy that the device can have opts into leaving without the server.
+    allows_without_server: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -220,7 +255,8 @@ fn decide(notice: &ExitNotice, sha256: &str, known: &Known, now: u64) -> Result<
                 return Err(Refusal::DeclaredRecently);
             }
         }
-        if notice.wait_secs < known.least_wait_secs {
+        let least_wait_secs = known.least_wait_secs.ok_or(Refusal::DisabledByPolicy)?;
+        if notice.wait_secs < least_wait_secs {
             return Err(Refusal::WaitTooShort);
         }
         return Ok(Decision::Take(None));
@@ -272,18 +308,23 @@ pub(crate) fn ends_at_the_earliest(exit: &ExitRecord) -> u64 {
 
 /// How the person can have left by now, by what the server itself saw.
 ///
-/// If the device was without the server for long enough, that is what the record says, also when the wait has passed. The
-/// record must not look better than it is.
+/// If the policy opts into leaving without the server and the device was without the server for long enough, that is
+/// what the record says, also when the wait has passed. The record must not look better than it is.
 fn way_out(exit: &ExitRecord, known: &Known, now: u64) -> Result<&'static str, Refusal> {
     if exit.refused_at.is_some() {
         return Err(Refusal::RefusedBefore);
     }
-    if now.saturating_sub(known.without_server_since) >= WITHOUT_SERVER_SECS {
+    let long_without_server = now.saturating_sub(known.without_server_since) >= WITHOUT_SERVER_SECS;
+    if long_without_server && known.allows_without_server {
         return Ok(WITHOUT_SERVER);
     }
     let ends = ends_at_the_earliest(exit);
     if exit.last_step() != Some(ExitStep::LastDay) || now < ends {
-        return Err(Refusal::TooEarly);
+        return Err(if long_without_server {
+            Refusal::WithoutServerDisabled
+        } else {
+            Refusal::TooEarly
+        });
     }
     // The device lapses at the first answer after this time. A report of a silent device may come later than that.
     if known.last_contact >= ends.saturating_add(CONFIRM_WITHIN_SECS + LAST_CONFIRMATION_SLACK_SECS)
@@ -395,7 +436,15 @@ fn take_notice(
         .as_ref()
         .is_some_and(|exit| exit.device_id != device.id);
     let is_reported = report.exit_id.as_ref() == Some(&notice.exit_id);
-    let waits = policy_waits_of(tx, device)?;
+    let settings = policy_solo_exits_of(tx, device)?;
+    let least_wait_secs = match (
+        report.least_wait_secs.filter(|_| is_reported),
+        settings.least_secs,
+    ) {
+        (Some(then), Some(now_least)) => Some(then.min(now_least)),
+        (Some(then), None) => Some(then),
+        (None, now_least) => now_least,
+    };
     let known = Known {
         this: named.filter(|_| !of_another_device),
         latest: tx.latest_solo_exit(&device.id)?,
@@ -405,10 +454,8 @@ fn take_notice(
             .filter(|_| is_reported)
             .unwrap_or(last_contact),
         // The wait is fixed when it is declared, and the notice may come after a newer policy.
-        least_wait_secs: report
-            .least_wait_secs
-            .filter(|_| is_reported)
-            .map_or(waits.least_secs, |then| then.min(waits.least_secs)),
+        least_wait_secs,
+        allows_without_server: settings.allows_without_server,
     };
     let decision = if of_another_device {
         Err(Refusal::AnotherExit)
@@ -425,7 +472,7 @@ fn take_notice(
     };
 
     let difference =
-        policy_difference(waits, notice.wait_secs).filter(|_| notice.step == ExitStep::Declared);
+        policy_difference(settings, notice.wait_secs).filter(|_| notice.step == ExitStep::Declared);
     let alert = alert_about(tx, device, notice, &known, way, difference, now)?.message(
         &device.id,
         &device.user_id,
@@ -456,7 +503,10 @@ fn take_notice(
             "allies_told": stored.allies_told,
             "way": way,
             "policy_difference": difference.map(PolicyDifference::as_str),
-            "policy_wait_secs": difference.and(waits.newest_secs),
+            "policy_wait_secs": match difference {
+                Some(PolicyDifference::AsksForMore { days }) => Some(days * DAY_SECS),
+                _ => None,
+            },
         }),
         now,
     )?;
@@ -515,7 +565,12 @@ fn record_refusal(
     now: u64,
 ) -> Result<Option<AlertMessage>, DbError> {
     let finished = notice.step == ExitStep::Finished;
-    if finished && matches!(refusal, Refusal::TooEarly | Refusal::TooLate) {
+    if finished
+        && matches!(
+            refusal,
+            Refusal::TooEarly | Refusal::TooLate | Refusal::WithoutServerDisabled
+        )
+    {
         tx.refuse_exit(&notice.exit_id, now)?;
     }
     if !tx.note_refused_notice(&device.id, sha256)? {
@@ -651,7 +706,7 @@ pub(crate) fn compare(
     let least_wait_secs = match &exit_id {
         None => None,
         Some(_) if same_exit => before.least_wait_secs,
-        Some(_) => Some(policy_waits_of(tx, device)?.least_secs),
+        Some(_) => policy_solo_exits_of(tx, device)?.least_secs,
     };
     let is_new = before.difference.as_deref() != found
         || before.exit_id != exit_id

@@ -145,6 +145,8 @@ fn build_gateway_fixtures() -> (PolicyBundle, Vec<u8>, HashMap<String, Vec<u8>>)
         unlisted_sites: None,
         interrupts: None,
         exit_wait_days: None,
+        solo_exit_enabled: None,
+        solo_exit_without_server: None,
     };
 
     let mut responses = HashMap::new();
@@ -312,7 +314,13 @@ async fn places_to_get_help_resolve_through_the_gateway_while_its_list_is_damage
     };
     assert!(!ask("www.988lifeline.org").await.expect("answer").blocked);
     assert!(ask("aa.org").await.expect("answer").blocked);
-    for other in ["undecided.test", "not988lifeline.org", "dns.gamban.com"] {
+    for other in [
+        "undecided.test",
+        "not988lifeline.org",
+        "dns.gamcare.org.uk",
+        "nofap.com",
+        "nhs.uk",
+    ] {
         assert!(
             matches!(ask(other).await, Err(DnsGatewayError::Blocklist(_))),
             "{other}"

@@ -2,7 +2,7 @@
 // compare is shown as unknown, never as a version that changed nothing.
 
 import { button, saveRulesLink, textEl } from "./elements.js";
-import { exitWaitText } from "./exit-wait.js";
+import { soloExitText } from "./exit-wait.js";
 import { reportFailure } from "./failure-messages.js";
 import type { SignedEnvelope } from "./grant-text.js";
 import { NOT_VALID, promptText, readPrompts } from "./prompt-rules.js";
@@ -32,6 +32,10 @@ export interface PublishedVersion {
   interrupts?: unknown;
   /** The days to wait before leaving alone. Not there if the rules set none or cannot be read. */
   exit_wait_days?: unknown;
+  /** Whether leaving alone is enabled. Not there if unset or cannot be read. */
+  solo_exit_enabled?: unknown;
+  /** Whether leaving alone without the server is allowed. Not there if unset or cannot be read. */
+  solo_exit_without_server?: unknown;
   comparisons: VersionComparison[];
   /** Devices that take rules from another ally only. */
   other_key_device_ids: string[];
@@ -116,7 +120,11 @@ export function versionNotes(version: PublishedVersion, label: Label): string[] 
   ];
   const prompts = readPrompts(interrupts);
   if (prompts !== null) notes.push(prompts === undefined ? NOT_VALID : promptText(prompts));
-  const exitWait = exitWaitText(version.exit_wait_days);
+  const exitWait = soloExitText({
+    exit_wait_days: version.exit_wait_days,
+    solo_exit_enabled: version.solo_exit_enabled,
+    solo_exit_without_server: version.solo_exit_without_server,
+  });
   if (exitWait !== null) notes.push(exitWait);
   if (others.length > 0) {
     notes.push(`It does not reach these devices, which take rules from another ally: ${names(others, label)}.`);

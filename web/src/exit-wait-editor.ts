@@ -1,8 +1,19 @@
-// The form with which an ally chooses how many days a person waits before they can leave Vigil alone. It changes the signed
-// rules in the ally's own file, which they sign again themselves.
+// The form with which an ally chooses solo-exit settings (enabled or two-key release only, wait days, and optional
+// offline exit without the server). It changes the signed rules in the ally's own file, which they sign again
+// themselves.
 
 import { problemLine, textEl } from "./elements.js";
-import { NOT_VALID, PROBLEM, USUAL_DAYS, exitWaitText, readExitWait, readTypedDays, withExitWait } from "./exit-wait.js";
+import {
+  DEFAULT_SOLO_EXIT,
+  NOT_VALID,
+  PROBLEM,
+  type SoloExitConfig,
+  USUAL_DAYS,
+  readSoloExit,
+  readTypedDays,
+  soloExitText,
+  withSoloExit,
+} from "./exit-wait.js";
 import { nextVersion } from "./limit-rules.js";
 import type { PublishConsole } from "./publish-rules.js";
 import { type OpenedRules, setupRulesFile } from "./rules-file.js";
@@ -16,23 +27,40 @@ function find<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
+function sameConfig(a: SoloExitConfig, b: SoloExitConfig): boolean {
+  return a.enabled === b.enabled && (!a.enabled || (a.days === b.days && a.withoutServer === b.withoutServer));
+}
+
 export function setupExitWaitEditor(page: Pick<PublishConsole, "request" | "setStatus">) {
   const form = find<HTMLFormElement>("exit-wait-form");
+  const enabled = find<HTMLInputElement>("exit-wait-enabled");
   const days = find<HTMLInputElement>("exit-wait-days");
+  const withoutServer = find<HTMLInputElement>("exit-wait-without-server");
   const showProblem = problemLine(find<HTMLParagraphElement>("exit-wait-problem"));
 
-  let opened: { rules: OpenedRules; before: number } | null = null;
+  let opened: { rules: OpenedRules; before: SoloExitConfig } | null = null;
+
+  function syncControls(): void {
+    const on = enabled.checked;
+    days.disabled = !on;
+    withoutServer.disabled = !on;
+    if (!on) withoutServer.checked = false;
+  }
 
   const file = setupRulesFile("exit-wait", page, {
     open: (rules) => {
-      const { exit_wait_days: value } = rules.policy;
-      const read = readExitWait(value);
+      const read = readSoloExit(rules.policy);
       if (read === undefined) return `${NOT_VALID} ${EDIT_ELSEWHERE}`;
-      const before = read ?? USUAL_DAYS;
+      const before = read ?? DEFAULT_SOLO_EXIT;
       opened = { rules, before };
-      const saying = exitWaitText(value) ?? `They set no wait before leaving alone, which means the usual ${USUAL_DAYS} days.`;
-      file.now.replaceChildren(file.describe(rules, "changing the wait"), textEl("p", saying));
-      days.value = String(before);
+      const saying =
+        soloExitText(rules.policy) ??
+        `They set no solo-exit rules, which means leaving alone is allowed after the usual ${USUAL_DAYS} days and leaving without the server is off.`;
+      file.now.replaceChildren(file.describe(rules, "changing the solo-exit rules"), textEl("p", saying));
+      enabled.checked = before.enabled;
+      days.value = String(before.days);
+      withoutServer.checked = before.withoutServer;
+      syncControls();
       form.hidden = false;
       return null;
     },
@@ -47,19 +75,30 @@ export function setupExitWaitEditor(page: Pick<PublishConsole, "request" | "setS
     if (opened === null) return;
     showProblem("");
     file.forgetReview();
-    const chosen = readTypedDays(days.value);
-    if (chosen === undefined) {
-      showProblem(PROBLEM, days);
-      return;
+    let chosen: SoloExitConfig;
+    if (!enabled.checked) {
+      chosen = { enabled: false, days: USUAL_DAYS, withoutServer: false };
+    } else {
+      const parsedDays = readTypedDays(days.value);
+      if (parsedDays === undefined) {
+        showProblem(PROBLEM, days);
+        return;
+      }
+      chosen = { enabled: true, days: parsedDays, withoutServer: withoutServer.checked };
     }
-    if (chosen === opened.before) {
+    if (sameConfig(chosen, opened.before)) {
       showProblem(NOT_CHANGED);
       return;
     }
-    await file.review(nextVersion(withExitWait(opened.rules.policy, chosen)));
+    await file.review(nextVersion(withSoloExit(opened.rules.policy, chosen)));
   }
 
-  // A problem or a comparison about other days than those in the form would mislead.
+  enabled.addEventListener("change", () => {
+    syncControls();
+    showProblem("");
+    file.forgetReview();
+  });
+  // A problem or a comparison about other settings than those in the form would mislead.
   form.addEventListener("input", () => {
     showProblem("");
     file.forgetReview();

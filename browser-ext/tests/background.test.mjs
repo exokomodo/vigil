@@ -595,7 +595,16 @@ test("every page is blocked when the managed policy cannot be read", async () =>
       assert.equal((await browser.ask({ type: "vigil:check_document" }, { url })).blockedUrl, null);
     }
     await browser.navigate("https://988lifeline.org.example.test/");
-    assert.deepEqual(reasons(browser), ["policy_unreadable", "policy_unreadable"]);
+    for (const url of ["https://nofap.com/", "https://www.scarleteen.com/", "https://www.nhs.uk/"]) {
+      await browser.navigate(url);
+    }
+    assert.deepEqual(reasons(browser), [
+      "policy_unreadable",
+      "policy_unreadable",
+      "policy_unreadable",
+      "policy_unreadable",
+      "policy_unreadable",
+    ]);
     await browser.navigate("https://findahelpline.com/?q=porn+videos");
     assert.equal(reasons(browser).at(-1), "search_query_keyword_deny");
     const { blockedUrl } = await browser.ask({ type: "vigil:check_document" }, { url: "https://docs.rs/" });
@@ -3128,7 +3137,7 @@ test("nothing is reported or held unless rules that the ally signed ask for it",
   }
 });
 
-test("a frame, another kind of block and a site that is never looked at are not reported", async () => {
+test("a frame, another kind of block and a sensitive or help site are not reported", async () => {
   const settings = {
     search_query_deny_lists: ["cc0-explicit-terms-v1", "cc0-gambling-terms-v1"],
     custom_search_terms: ["forbidden words"],
@@ -3146,15 +3155,33 @@ test("a frame, another kind of block and a site that is never looked at are not 
     IMAGES,
     "https://find.test/?q=forbidden+words",
     "https://find.test/?q=online+casino",
-    "https://www.excluded.test/?q=porn",
-    "https://mail.google.com/?q=porn",
+    "https://www.samaritans.org/?q=porn",
+    "https://www.mayoclinic.org/?q=porn",
+    "https://chase.com/?q=porn",
+    "https://vault.bitwarden.com/?q=porn",
     "http://192.168.1.1/?q=porn",
   ]) {
     await browser.open(url);
   }
-  assert.ok(browser.redirects.length >= 7, "they are all blocked");
+  assert.ok(browser.redirects.length >= 9, "they are all blocked");
   await checked();
   assert.deepEqual(reported(browser), []);
+});
+
+test("blocked searches and adult-labelled pages still report labels on ally-excluded and messaging domains", async () => {
+  const browser = await startReporting({ policy: ally.signRules(REPORTING, ["excluded.test"]) });
+  await browser.open("https://www.excluded.test/?q=porn");
+  await checkLabel(browser, "https://labelled.excluded.test/");
+  await checked();
+  assert.deepEqual(reported(browser), ["adult search block", "adult page block"]);
+  assert.doesNotMatch(JSON.stringify(browser.ports[0].sent), /excluded|porn/);
+
+  const messaging = await startReporting({ policy: ally.signRules(REPORTING) });
+  await messaging.open("https://mail.google.com/?q=porn");
+  await checkLabel(messaging, "https://discord.com/channels/@me");
+  await checked();
+  assert.deepEqual(reported(messaging), ["adult search block", "adult page block"]);
+  assert.doesNotMatch(JSON.stringify(messaging.ports[0].sent), /google|discord|porn/);
 });
 
 test("a pause does not stop the reports, and the approval of a site does", async () => {

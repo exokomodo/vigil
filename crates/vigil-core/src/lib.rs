@@ -283,7 +283,8 @@ pub use sni::{
 pub use solo_exit::{
     EXIT_NOTICE_DOMAIN_PREFIX, EXIT_RECEIPT_DOMAIN_PREFIX, ExitNotice, ExitReceipt, ExitReport,
     ExitStep, ExitWaitError, MAX_EXIT_WAIT_DAYS, MIN_EXIT_WAIT_DAYS, SignedExitMessage,
-    SoloExitError, check_exit_wait_days, exit_wait_secs, sign_exit_notice, sign_exit_receipt,
+    SoloExitConfigError, SoloExitError, SoloExitPolicy, check_exit_wait_days,
+    check_solo_exit_config, exit_wait_secs, sign_exit_notice, sign_exit_receipt,
     verify_exit_notice, verify_exit_receipt,
 };
 pub use solo_exit_count::{
