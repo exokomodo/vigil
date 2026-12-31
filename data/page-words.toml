@@ -6,14 +6,17 @@
 #
 # How it judges: every word and every pair of neighbouring words adds its weight, each time it is there. The page needs a
 # high sum for its length, and several different words that weigh at least `strong_weight`. So a page that repeats one
-# word does not count, and neither does ordinary writing about the subject, because its small words weigh against it.
+# word does not count, and neither does ordinary writing about the subject: its other words weigh nothing but make the page
+# longer, and it seldom has five different strong words.
 #
 # What belongs here, all written by hand for Vigil and copied from nowhere:
-# - For: what the menus, tags and titles of adult websites say, in English, and names of such websites.
-# - Against: the small words of ordinary sentences in seven languages, and words of the subjects that such a page is
-#   easily confused with: health, help, law, news, art, religion and shops.
-# - Never for: words for who somebody is, such as "gay", "lesbian", "trans", "teen", or a people or country. They would
-#   accuse people for reading about themselves. A test refuses the commonest.
+# - For: what the menus, tags, titles, stories and comments of adult websites say, in English, and names of such websites.
+# - Against: words of the subjects that such a page is easily confused with: health, help, law, news, art, religion and
+#   shops. Not words that adult pages use themselves, such as "women", "bra" or "pornography", which would cancel the
+#   words for a finding on the very pages that are meant.
+# - Never for and never against: words for who somebody is, such as "gay", "lesbian", "trans", "teen", "women", or a
+#   people or country. For would accuse people for reading about themselves, and against would hide adult pages that name
+#   them. A test refuses the commonest.
 #
 # A finding goes to an ally, so a doubtful word stays out. Terms have only small letters from a to z and digits, and at
 # most two words. After a change, run `make test/unit/browser-ext`, which says what browser-ext/src/page-words.ts has to
@@ -27,13 +30,14 @@ category = "adult"
 
 [rules]
 # A shorter page is not judged.
-min_words = 40
+min_words = 25
 # From this weight on, a word counts towards the number of different words.
 strong_weight = 3
 # How sure the judge is, by the number of different strong words: 50 at the first, 100 at the second, nothing below. The
-# same by the sum for each 1,000 words. The lower of both counts.
-different_words = [6, 12]
-sum_per_thousand = [200, 600]
+# same by the sum for each 1,000 words. The lower of both counts. 88, which a policy asks for if its ally changes nothing,
+# needs 8 different strong words and 302 for each 1,000 words.
+different_words = [5, 8]
+sum_per_thousand = [150, 350]
 
 # Phrases that hardly anybody writes but such websites.
 [[words]]
@@ -114,9 +118,7 @@ weight = 3
 terms = [
     "anal",
     "boobs",
-    "brazzers",
     "busty",
-    "chaturbate",
     "cock",
     "cum",
     "fuck",
@@ -127,18 +129,27 @@ terms = [
     "livecams",
     "nsfw",
     "nudes",
-    "onlyfans",
     "porn",
-    "pornhub",
     "porno",
     "pornstar",
     "pornstars",
     "pov",
-    "redtube",
     "sexcam",
     "sexcams",
-    "stripchat",
     "threesome",
+]
+
+# Names of adult websites. News, help and recovery pages name them too, often several at once, so they add to the sum
+# but never count as different strong words.
+[[words]]
+weight = 2
+terms = [
+    "brazzers",
+    "chaturbate",
+    "onlyfans",
+    "pornhub",
+    "redtube",
+    "stripchat",
     "xhamster",
     "xnxx",
     "xvideos",
@@ -168,108 +179,6 @@ terms = [
     "webcam",
 ]
 
-# The small words of sentences. Menus, tags and titles have few of them.
-[[words]]
-weight = -1
-terms = [
-    "a",
-    "als",
-    "also",
-    "an",
-    "and",
-    "are",
-    "as",
-    "at",
-    "att",
-    "aus",
-    "be",
-    "because",
-    "been",
-    "but",
-    "by",
-    "can",
-    "como",
-    "con",
-    "da",
-    "dans",
-    "das",
-    "de",
-    "del",
-    "den",
-    "der",
-    "des",
-    "det",
-    "die",
-    "do",
-    "du",
-    "een",
-    "ein",
-    "eine",
-    "el",
-    "em",
-    "en",
-    "er",
-    "est",
-    "et",
-    "ett",
-    "for",
-    "from",
-    "had",
-    "has",
-    "have",
-    "he",
-    "het",
-    "his",
-    "if",
-    "in",
-    "is",
-    "ist",
-    "it",
-    "its",
-    "la",
-    "las",
-    "le",
-    "les",
-    "los",
-    "med",
-    "mit",
-    "nao",
-    "not",
-    "och",
-    "of",
-    "om",
-    "on",
-    "op",
-    "or",
-    "os",
-    "para",
-    "por",
-    "que",
-    "som",
-    "su",
-    "that",
-    "the",
-    "their",
-    "they",
-    "this",
-    "to",
-    "um",
-    "una",
-    "und",
-    "une",
-    "van",
-    "von",
-    "was",
-    "were",
-    "when",
-    "which",
-    "who",
-    "will",
-    "with",
-    "would",
-    "zijn",
-]
-
 # Words of the subjects that such a page is easily confused with.
 [[words]]
 weight = -4
@@ -283,9 +192,6 @@ terms = [
     "basket",
     "bible",
     "birth",
-    "bra",
-    "bras",
-    "briefs",
     "cancer",
     "cart",
     "century",
@@ -312,7 +218,6 @@ terms = [
     "infection",
     "infections",
     "journal",
-    "lace",
     "law",
     "laws",
     "medical",
@@ -323,8 +228,6 @@ terms = [
     "paintings",
     "patients",
     "police",
-    "pornographic",
-    "pornography",
     "pregnancy",
     "psychology",
     "published",
@@ -350,5 +253,4 @@ terms = [
     "victims",
     "violence",
     "virus",
-    "women",
 ]

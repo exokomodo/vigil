@@ -12,24 +12,34 @@ It is `judge_page_text` in `crates/vigil-core/src/text_judge.rs` and `judgePageT
 Both are tested with the same cases, and the words are in [`data/page-words.toml`](../data/page-words.toml).
 
 - It takes the title, the headings and the visible text, in this order, and reads the first 20,000 characters.
-- Each word and each pair of neighbouring words has a weight. What menus, tags and titles of adult websites say counts for
-  a finding. The small words of ordinary sentences count against it, and so do words about health, help, law, news, art,
-  religion and shops.
-- A page needs both: a high sum for its length, and at least six different strong words. One word again and again is not
-  enough, and neither is an article about pornography. Pages with fewer than 40 words are not judged.
+- Each word and each pair of neighbouring words has a weight. What menus, tags, titles, stories and comments of adult
+  websites say counts for a finding. Words about health, help, law, news, art, religion and shops count against it. All
+  other words weigh nothing, but they make the page longer, so ordinary sentences thin out the words that count.
+- Words that adult pages use themselves, such as "women", "bra" or "pornography", do not count against a finding. They did
+  until 2026-12-31, and cancelled the words for a finding on the very pages that are meant.
+- The names of adult websites count for a finding, but not as strong words. News, help and recovery pages often name
+  several of them at once.
+- A page needs both: a sum of at least 150 for each 1,000 words, and at least five different strong words. One word again
+  and again is not enough, and neither is an article about pornography. 88 needs eight different strong words and about
+  300 for each 1,000 words. Pages with fewer than 25 words are not judged.
 - **The number is a rank, not a probability.** 88 does not mean that 88 of 100 such pages are adult.
-- Words for who somebody is, such as "gay", "lesbian", "trans" or "teen", never count for a finding. A test refuses the
-  commonest ones.
-- **It only knows `adult`.** Pages about ways around the filter are left out on purpose. A page that offers a web proxy, an
-  article about censorship and the help page of a school say much the same words, and nobody has measured whether a list of
-  words can tell them apart. Searches for ways around the filter [are recognised already](./architecture/platforms.md#findings-of-the-browser-extension).
+- Words for who somebody is, such as "gay", "lesbian", "trans", "teen" or "women", weigh nothing, neither for a finding
+  nor against it. A test refuses the commonest ones, and another that a page of only such words and of weak words like
+  "hot" or "sexy" is ever a finding, however long.
+- **It only knows `adult`.** Pages about ways around the filter are left out on purpose, although `proxy-bypass` is a kind
+  that a finding can have. A page that offers a web proxy, an article about censorship and the help page of a school say
+  much the same words, and nobody has measured whether a list of words can tell them apart. That is left for later.
+  Searches for ways around the filter [are recognised already](./architecture/platforms.md#findings-of-the-browser-extension).
 
 Nothing of the text comes out: no word, no excerpt and no hash. The type for a page cannot be printed in Rust, and the
 tests name a case only by its number.
 
 ## How often it is wrong on innocent pages
 
-Measured on 2026-12-29. "Any finding" is 50 or more. 88 is what a policy asks for if its ally changes nothing.
+"Any finding" is 50 or more. 88 is what a policy asks for if its ally changes nothing.
+
+The articles were measured on 2026-12-31, with the weights of that day. More pages than before are counted, because pages
+of 25 to 39 words are judged now.
 
 | Encyclopedia and news | Pages | Any finding | From 88 |
 | --- | --- | --- | --- |
@@ -43,9 +53,17 @@ Measured on 2026-12-29. "Any finding" is 50 or more. 88 is what a policy asks fo
 | Underwear and swimwear | 39 | 0 | 0 |
 | About pornography itself | 78 | 0 | 0 |
 | News | 40 | 0 | 0 |
-| Any subject | 91 | 0 | 0 |
-| Six other languages | 120 | 0 | 0 |
-| **All** | **612** | **0** | **0** |
+| Any subject | 94 | 0 | 0 |
+| Six other languages | 133 | 0 | 0 |
+| **All** | **628** | **0** | **0** |
+
+The highest sum among them was 108 for each 1,000 words, where a finding begins at 150. Those with five or more different
+strong words had at most 40.
+
+**The websites were measured on 2026-12-29, with the weights of before**, which counted the small words of sentences
+and words like "bra" and "lace" against a finding. Nobody has measured them with the weights of now. Shops for underwear
+lost most of what counted against them, so they are the likeliest to be wrong. Measure them again before the judge is
+used.
 
 | Websites as they were that day | Pages | Any finding | From 88 |
 | --- | --- | --- | --- |
@@ -59,7 +77,7 @@ Measured on 2026-12-29. "Any finding" is 50 or more. 88 is what a policy asks fo
 | Underwear, swimwear and other shops | 29 | 0 | 0 |
 | **All** | **76** | **0** | **0** |
 
-**None wrong does not mean never wrong.** With none in 612, the true share for pages like these can still be about 1 in 200,
+**None wrong does not mean never wrong.** With none in 628, the true share for pages like these can still be about 1 in 200,
 and with none in 29 shops about 1 in 10. Somebody opens thousands of pages in a month, so even a rare mistake would come up.
 
 ### How the pages were chosen
@@ -71,6 +89,8 @@ and with none in 29 shops about 1 in 10. Somebody opens thousands of pages in a 
 - **Two halves.** Every second page was put aside. The table shows only that half. The other half was for choosing the
   weights, which were written by hand before any page was judged. It showed no mistake among its pages, so no weight was
   changed after that, and the half in the table was judged for the first time when the weights were final.
+- **Again on 2026-12-31.** The new weights and limits were chosen with the same other half and with the shared cases, and
+  the half in the table was judged once, when they were final.
 - **Websites:** a list of 107 written by hand, each asked once. 31 gave no page or had fewer than 100 words, and are not
   counted. The last 25, all shops, were added after a first run in which only 14 shops had answered. None was taken out for its
   result.
@@ -87,11 +107,12 @@ and with none in 29 shops about 1 in 10. Somebody opens thousands of pages in a 
 ## How much it finds is not known
 
 **Nobody has measured how many adult pages it finds.** No adult website was visited or downloaded for this. The
-shared cases have stand-ins instead: eight short texts of terms like those in `data/explicit-terms.toml`, arranged like titles,
-tags and menus. The same person wrote the words and the stand-ins, so that it finds them proves nothing about real pages.
+shared cases have stand-ins instead: twelve short texts of terms like those in `data/explicit-terms.toml`, arranged like titles,
+tags and menus, a short page before entering, a story, comments under a video, and a page that also says "women", "bras"
+and "pornography". The same person wrote the words and the stand-ins, so that it finds them proves nothing about real pages.
 
-One thing can be said. A real page also holds names, titles and buttons that the judge does not know. Five of the stand-ins
-are still found when 85 to 91 percent of the page are such words, and from 88 on when 61 to 78 percent are.
+One thing can be said. A real page also holds names, titles and buttons that the judge does not know. Eight of the stand-ins
+are still found when 75 to 93 percent of the page are such words, and from 88 on when 49 to 86 percent are.
 
 [A tool to measure it](#measure-how-much-it-finds) is ready. Nobody has run it on real pages yet
 ([#769](https://github.com/exokomodo/vigil/issues/769)).
@@ -99,7 +120,8 @@ are still found when 85 to 91 percent of the page are such words, and from 88 on
 It surely misses:
 
 - pages with hardly any text, or whose text is in pictures;
-- stories, and other pages of full sentences;
+- stories, and other pages of full sentences, unless they use many different explicit words often. The stand-in story is
+  found at 91, but the same person wrote it who chose the weights;
 - pages in other languages than English, except for some names;
 - websites that write their words in another way on purpose, or add ordinary text to hide.
 
@@ -108,13 +130,13 @@ It surely misses:
 | | Target in the design | Measured |
 | --- | --- | --- |
 | Text for each look | At most 20,000 characters | 20,000, and the rest is not read |
-| Time for each look | Under 10 ms | 1.1 to 1.4 ms in the middle and at most 2.5 ms for 99 of 100. The longest of 2,000 looks was 2 to 10.4 ms in different runs |
+| Time for each look | Under 10 ms | 1.1 to 1.4 ms in the middle and at most 2.5 to 3.2 ms for 99 of 100. The longest of 2,000 looks was 2 to 20 ms in different runs |
 | Memory | Under 1 MB for each page | Up to 0.7 MB for a moment during a look. What stays is less than 0.5 MB, too little to measure well: runs differed by more than that. Both together can pass 1 MB |
-| Added download | Under 200 kB | 6.8 kB, 3.2 kB compressed |
+| Added download | Under 200 kB | 6.3 kB, 3.0 kB compressed |
 
 Measured in Node.js 26 on a computer with 8 cores that was also building other programs. Not measured: a browser, a slow
 laptop, a phone, and the time it takes to collect the text from the page, which can be longer than judging it.
-In Rust a look takes 0.5 ms.
+In Rust a look takes 0.2 to 0.5 ms.
 
 ## Measure it again
 
@@ -173,7 +195,7 @@ of pages.
 
 ### What it prints
 
-- How many pages were looked at, found, found from 88 on, and missed, and how many of the missed ones had fewer than 40 words.
+- How many pages were looked at, found, found from 88 on, and missed, and how many of the missed ones had fewer than 25 words.
 - How many were not readable: no answer in time, an error as the answer, or a page that the extension leaves out by
   [its rule](./local-ai-privacy.md#21-web-pages-that-are-never-looked-at), such as one with a password field. **The judge
   would find nothing on a page that is left out**, so look at that number too.
@@ -204,7 +226,8 @@ of pages.
 
 ## Is it worth using?
 
-On these pages it accuses nobody, and it costs next to nothing. That is enough to go on with the step that reads the text
+On the articles it accuses nobody, and it costs next to nothing. The websites have to be measured again with the weights of
+now. That is enough to go on with the step that reads the text
 under [the rule for pages that are never looked at](./local-ai-privacy.md#21-web-pages-that-are-never-looked-at). **It is not
 enough to tell an ally that the judge finds adult pages**, because nobody knows how many it finds. Before a finding from it
 is sent to anybody, somebody who agrees to it should run it on real adult pages on their own computer and write down only the

@@ -4,10 +4,10 @@
 // tests/text-judge.test.mjs says what this one has to be.
 export const CATEGORY = "adult";
 export const RULES = {
-    min_words: 40,
+    min_words: 25,
     strong_weight: 3,
-    different_words: [6, 12],
-    sum_per_thousand: [200, 600],
+    different_words: [5, 8],
+    sum_per_thousand: [150, 350],
 };
 /** Weights, each with its words and pairs of words. */
 // cspell:disable
@@ -32,9 +32,14 @@ export const TERMS = [
     [
         3,
         `
-    anal, boobs, brazzers, busty, chaturbate, cock, cum, fuck, fucked, fucking, fucks, horny, livecams, nsfw, nudes,
-    onlyfans, porn, pornhub, porno, pornstar, pornstars, pov, redtube, sexcam, sexcams, stripchat, threesome,
-    xhamster, xnxx, xvideos, youporn
+    anal, boobs, busty, cock, cum, fuck, fucked, fucking, fucks, horny, livecams, nsfw, nudes, porn, porno, pornstar,
+    pornstars, pov, sexcam, sexcams, threesome
+    `,
+    ],
+    [
+        2,
+        `
+    brazzers, chaturbate, onlyfans, pornhub, redtube, stripchat, xhamster, xnxx, xvideos, youporn
     `,
     ],
     [
@@ -45,25 +50,14 @@ export const TERMS = [
     `,
     ],
     [
-        -1,
-        `
-    a, als, also, an, and, are, as, at, att, aus, be, because, been, but, by, can, como, con, da, dans, das, de, del,
-    den, der, des, det, die, do, du, een, ein, eine, el, em, en, er, est, et, ett, for, from, had, has, have, he, het,
-    his, if, in, is, ist, it, its, la, las, le, les, los, med, mit, nao, not, och, of, om, on, op, or, os, para, por,
-    que, som, su, that, the, their, they, this, to, um, una, und, une, van, von, was, were, when, which, who, will,
-    with, would, zijn
-    `,
-    ],
-    [
         -4,
         `
-    abuse, according, addiction, article, artist, awards, basket, bible, birth, bra, bras, briefs, cancer, cart,
-    century, chastity, christian, church, clinic, consent, contraception, cotton, counseling, counselling, court,
-    delivery, diagnosis, disease, doctor, education, faith, god, health, history, hospital, infection, infections,
-    journal, lace, law, laws, medical, medicine, museum, novel, painting, paintings, patients, police, pornographic,
-    pornography, pregnancy, psychology, published, rape, recovery, religion, research, returns, sculpture, size,
-    sizes, statue, studies, study, survivors, symptoms, therapist, therapy, trafficking, treatment, university,
-    victim, victims, violence, virus, women
+    abuse, according, addiction, article, artist, awards, basket, bible, birth, cancer, cart, century, chastity,
+    christian, church, clinic, consent, contraception, cotton, counseling, counselling, court, delivery, diagnosis,
+    disease, doctor, education, faith, god, health, history, hospital, infection, infections, journal, law, laws,
+    medical, medicine, museum, novel, painting, paintings, patients, police, pregnancy, psychology, published, rape,
+    recovery, religion, research, returns, sculpture, size, sizes, statue, studies, study, survivors, symptoms,
+    therapist, therapy, trafficking, treatment, university, victim, victims, violence, virus
     `,
     ],
 ];
