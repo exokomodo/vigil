@@ -466,7 +466,8 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
 - With `--usage-account` or `VIGIL_USAGE_ACCOUNT`, a local socket with today's time by category
   (`usage_today.rs`). It answers that account and root, and refuses the others. `vigil-daemon usage-today` prints the
   answer as text or JSON: the time in each category since local midnight, what is left of each daily limit, whether the
-  firewall rules were in force at the last check, and the last heartbeat that the server confirmed. It names no app,
+  firewall rules were in force at the last check, the last heartbeat that the server confirmed, and a running pause.
+  Rules that were missing, reports that the server has not confirmed for an hour, and not knowing either of them come first, and then the pause. It names no app,
   but shows the ID of a limit as the ally wrote it. Time without use, time for which the foreground could not be read,
   and time without a record, as when the computer was off or asleep or the daemon did not run, are numbers of their own.
   What is left of a limit takes the [unmeasured time](#what-is-left-of-a-daily-limit) into account. Without an answer from the last two minutes the command fails and prints no

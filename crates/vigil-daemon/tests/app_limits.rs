@@ -544,7 +544,7 @@ async fn a_limit_on_browsers_counts_where_only_the_extension_says_that_one_is_in
         }
         let today = agent.usage_today(UTC, UPTIME + 75, T0 + 75).expect("today");
         assert_eq!(today.budgets[0].used_secs, used, "{target}");
-        let lines = render_usage_lines(&today, T0 + 75);
+        let lines = render_usage_lines(&today, T0 + 75, UTC);
         let left = if used.is_some() { "0 min" } else { "unknown" };
         let line = format!("Limit games: {left} left of 1 min");
         assert!(lines.contains(&line), "{lines:?}");
@@ -575,7 +575,7 @@ async fn what_is_left_of_a_budget_is_a_bound_after_time_that_nobody_measured() {
     agent.note_start(Some(0), 0, T0);
     let line = |agent: &mut DaemonAgent, uptime, now| {
         let today = agent.usage_today(UTC, uptime, now).expect("today");
-        let lines = render_usage_lines(&today, now);
+        let lines = render_usage_lines(&today, now, UTC);
         let line = lines.into_iter().find(|line| line.starts_with("Limit"));
         line.expect("the limit")
     };

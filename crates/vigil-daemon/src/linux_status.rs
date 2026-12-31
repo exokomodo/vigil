@@ -10,7 +10,6 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use vigil_core::usage::local_day;
 use vigil_core::{
     CategoryListState, CategoryReport, EnforcementConfig, PolicyBundle, UnnamedConnections,
 };
@@ -20,7 +19,7 @@ use crate::state::{
     uncounted_release,
 };
 use crate::status::saved_policy;
-use crate::usage_today::duration;
+use crate::usage_today::{duration, end_in_words};
 
 /// Added to twice the time between two heartbeats, before the last one counts as late. A failed one is tried again within
 /// this time.
@@ -414,17 +413,7 @@ impl Findings {
         let PauseState::Until(until) = self.pause() else {
             return None;
         };
-        let time = self.utc_offset_min.and_then(|offset| {
-            let day = match local_day(until, offset) - local_day(self.now, offset) {
-                0 => "",
-                1 => "tomorrow at ",
-                _ => return None,
-            };
-            let minute = i64::try_from(until / 60).ok()? + i64::from(offset);
-            let (hour, minute) = (minute.div_euclid(60).rem_euclid(24), minute.rem_euclid(60));
-            Some(format!("until {day}{hour:02}:{minute:02}"))
-        });
-        Some(time.unwrap_or_else(|| format!("for another {}", duration(until - self.now))))
+        Some(end_in_words(until, self.now, self.utc_offset_min))
     }
 
     /// Whether nothing that this account sees says that the computer is set up now. A computer that is looks the same if

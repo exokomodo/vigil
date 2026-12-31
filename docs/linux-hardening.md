@@ -557,7 +557,9 @@ The user can see how today's screen time is split up without waiting for the wee
 
 The daemon refuses other accounts except root. On a shared computer the numbers cover everybody who sat at it. They are by category and [name no app](./architecture/platforms.md#linux). With the [connected extension](#exceptions-in-the-browser-extension), time on a well-known website counts for what the website is for, such as video, here and in the weekly report. Neither names the website. In a Wayland session the daemon needs [help from the session](#screen-time-in-a-wayland-session).
 
-**A ring in the desktop bar.** `vigil-daemon usage-today --svg ring` prints a small picture, and `--svg chart` a larger one with the hours and minutes of each category and what is used of each limit. Any bar that runs a command and shows an image can use them. The ring has six colors, clockwise from the top: browsers, social and messaging, video and audio, games, work and learning, and the rest. The striped slice is unknown time. In the chart, the striped part of a limit's bar is time that was not measured and may count toward it. An exclamation mark in the middle means that the firewall rules were not in force at the last check, or that the server has not confirmed a report for an hour. A question mark means that the daemon gave no numbers.
+**A ring in the desktop bar.** `vigil-daemon usage-today --svg ring` prints a small picture, and `--svg chart` a larger one with the hours and minutes of each category and what is used and left of each daily limit. Any bar that runs a command and shows an image can use them. The ring has six colors, clockwise from the top: browsers, social and messaging, video and audio, games, work and learning, and the rest. The striped slice is unknown time. In the chart, the striped part of a limit's bar is time that was not measured and may count toward it. An exclamation mark in the middle means that the firewall rules were not in force at the last check, or that the server has not confirmed a report for an hour. A question mark means that the daemon gave no numbers.
+
+What is wrong comes first, in the chart, in the text and in the numbers beside the pointer: filter rules that were missing or changed at the last check, and reports that the server has not confirmed for an hour. If that is not known, it says so. Below it is a running pause, with its end. "Reporting goes on" stands there only while the server confirms reports.
 
 For Waybar, save this as `~/.config/waybar/vigil.sh` and make it executable with `chmod +x`:
 
@@ -586,7 +588,7 @@ Then add `"image#vigil"` to one of the lists of modules in `~/.config/waybar/con
 }
 ```
 
-To have the total beside the ring, add a module `"custom/vigil"` with `"exec": "vigil-daemon usage-today 2>&1 | head -n 1"` and the same `interval`.
+To have the total beside the ring, add a module `"custom/vigil"` with `"exec": "vigil-daemon usage-today 2>&1 | grep -E '^(Measured today|error)'"` and the same `interval`. It shows the total only, so keep the ring with its exclamation mark beside it.
 
 Taking the ring out of the bar again changes nothing about filtering or reporting.
 
