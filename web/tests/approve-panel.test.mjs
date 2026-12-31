@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 
-import { approvePanel, pauseToSign } from "../dist/approve-panel.js";
+import { approvePanel, pauseToSign, takeFile } from "../dist/approve-panel.js";
 
 /** As much of an element as the panel uses. */
 class StandInElement {
@@ -148,12 +148,59 @@ test("a file that does not fit is refused, and one with a key is dropped without
   await choose("  ");
   const key = randomBytes(32).toString("base64url");
   await choose(key);
-  await approve();
+  assert.equal(grant.value, "");
   assert.deepEqual(calls.map(([name]) => name), ["status", "status", "status", "status"]);
   assert.match(calls[0][1], /Choose the file with the signed pause/);
   assert.match(calls[1][1], /another device/);
   assert.match(calls[2][1], /not a signed pause/);
   assert.match(calls[3][1], /private key/);
   assert.ok(!calls.some(([, message]) => message.includes(key)));
-  assert.equal(grant.value, "");
+});
+
+test("a pasted pause approves the request too, and its box is not folded away", async (t) => {
+  const { panel, calls, approve, grant } = await panelFor(t, PAUSE);
+  assert.equal(panel.all("details")[0].all("textarea").length, 0);
+  assert.match(panel.textContent, /What is in this box counts/);
+  const envelope = signedPause();
+  grant.value = JSON.stringify(envelope);
+  grant.fire("input");
+  await approve();
+  assert.deepEqual(JSON.parse(calls[0][2].body), { approve: true, grant_envelope: envelope });
+});
+
+test("of a file and a pasted text the later one counts, and the other is gone", async () => {
+  const file = new StandInElement("input");
+  const box = new StandInElement("textarea");
+  const said = [];
+  const words = { unreadable: "unreadable", private_key: "a private key" };
+  const taken = takeFile(file, box, words, { setStatus: (...message) => said.push(message) });
+  const choose = (text) => {
+    file.value = "chosen.json";
+    file.files = [{ size: text.length, text: async () => text }];
+    file.fire("change");
+  };
+  const paste = (text) => {
+    box.value = text;
+    box.fire("input");
+  };
+  paste("{pasted}");
+  choose("{chosen}");
+  await taken.ready();
+  assert.equal(box.value, "{chosen}");
+  paste("{pasted again}");
+  assert.deepEqual([box.value, file.value], ["{pasted again}", ""]);
+  // A file that is still being read does not replace what came after it.
+  choose("{slow}");
+  paste("{newest}");
+  await taken.ready();
+  assert.equal(box.value, "{newest}");
+  assert.deepEqual(said, []);
+
+  const key = randomBytes(32).toString("base64url");
+  paste(key);
+  assert.deepEqual([box.value, file.value], ["", ""]);
+  choose(key);
+  await taken.ready();
+  assert.deepEqual([box.value, file.value], ["", ""]);
+  assert.deepEqual(said, [["a private key", true], ["a private key", true]]);
 });

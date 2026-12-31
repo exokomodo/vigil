@@ -431,12 +431,14 @@ enter the key. The page has the same content security policy as the one for the 
 ### Page for signing a pause
 
 `/pause-sign` signs a [pause](#giving-a-pause) that a moderator chose in the console, or one that [somebody asked for](#answering-an-access-request). It shows what the pause does and exactly
-what is signed, takes the reason and the key, and gives back a file. The moderator chooses that file in the console or at the
-request, which check it like a pasted grant.
+what is signed, takes the reason and the key, and gives back the signed pause, to save as a file or to copy. The moderator chooses the
+file or pastes the text in the console or at the request, which check both like a pasted grant.
 
 - **The key stays in the browser.** The page has the content security policy of the [key setup page](#key-setup-page), sends and
   stores nothing, and needs HTTPS. A reason that looks like it has a key in it is removed and never signed, because
-  the reason is saved in the file.
+  the reason is part of what is signed.
+- **Only the signed text can be copied**, never the key. If the browser does not allow it, the page shows the text and selects it
+  (`web/src/copy-text.ts`). The pages for a release and for the key holders do the same.
 - **Whoever runs the server controls the page** and could change it to keep keys or to sign something else. That matters more
   here, because a pause is signed more often than rules. The console and the page for a request therefore offer the `vigilctl` command as well.
 - **The address has IDs only.** The page is opened with the ID of the device, the length, the ID of the moderator and
@@ -456,7 +458,7 @@ share.
 ### Page for signing a release
 
 `/release-sign` signs the [release of a device](./trust-and-keys.md#signing-a-release), so that a key holder needs no terminal.
-The console opens it from **Release a Device**. Each key holder signs on their own, and hands the saved file to the console.
+The console opens it from **Release a Device**. Each key holder signs on their own, and hands the signed release to the console, as the saved file or as the copied text.
 
 - **The first key holder** writes the reason on the page and signs a new release.
 - **Every other one** saves the waiting release in the console and chooses that file on the page. The page shows its reason,
@@ -771,8 +773,9 @@ it sends a pasted grant it checks that it fits the device and scope of the reque
 text that looks like a private key without sending or repeating it. It does not approve a request to unenroll.
 
 For a pause of 15 minutes, 30 minutes or an hour it first offers [the page that signs a pause](#page-for-signing-a-pause) and a
-field for the file that it saves. The command is folded below, for whoever has their key elsewhere or does not trust the
-page. A file is handled like a pasted grant (`web/src/approve-panel.ts`).
+field for the file that it saves, with a box to paste the text instead. The command is folded, for whoever has their key elsewhere or does not trust the
+page. The content of a file is put in that box, which is the only thing that is checked and sent, so the later of the two counts. A
+private key is taken out of it at once. The cards for a pause, a release and the key holders work the same way (`takeFile` in `web/src/approve-panel.ts`).
 
 Every action loads the dashboard again. A grant that was pasted and not sent yet stays while its request waits, and so do a
 pasted signature for a release or a change of who can release, the reason for declining a suggestion and a new name for a device
@@ -781,7 +784,7 @@ pasted signature for a release or a change of who can release, the reason for de
 #### Giving a pause
 
 Under **Pause a Device** a moderator gives a pause of 15 minutes, 30 minutes or an hour without a request. They sign it on
-[a page that cannot send their key](#page-for-signing-a-pause) and choose the file that it saved, or they run the command
+[a page that cannot send their key](#page-for-signing-a-pause) and choose the file that it saved or paste what it copied, or they run the command
 shown and paste what it prints. The console checks either one as it does for a request, and sends it to
 `POST /api/v1/mod/devices/{id}/grants`. Before that it asks for a confirmation, which has the end of the signed pause and
 the minutes left. It warns if a device may hear of it too late. The running approvals list only answered requests. The
@@ -802,7 +805,7 @@ set `--public-address`.
   name. After an answer it shows what the grant allowed and until when, which can be less than was asked,
   and [whether the device has it](#whether-the-device-has-the-grant).
 - **Answering is the same as in the console**, with the same route. Deny needs a confirmation. Approve needs a grant that
-  was signed with `vigilctl` on a computer and pasted into the page, or for a pause a file from
+  was signed with `vigilctl` on a computer and pasted into the page, or for a pause the file or the text from
   [the page that signs one](#page-for-signing-a-pause). The page for the request takes and stores no key, and asks
   `GET /api/v1/mod/key-checks` only for the ID of the moderator's own. A phone cannot approve a site yet (#270).
 - A `viewer` can read the request and gets no buttons.

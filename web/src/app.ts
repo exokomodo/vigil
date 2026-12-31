@@ -1279,7 +1279,7 @@ function renderRequests(
       panel.hidden = !panel.hidden;
       btn.setAttribute("aria-expanded", String(!panel.hidden));
       if (!panel.hidden) {
-        (panel.querySelector<HTMLElement>(":scope > label textarea") ?? panel).focus();
+        (panel.querySelector<HTMLElement>(":scope:not(:has(input)) > label textarea") ?? panel).focus();
       }
     });
   });

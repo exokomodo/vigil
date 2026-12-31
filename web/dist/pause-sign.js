@@ -1,9 +1,9 @@
 // The page on which an ally signs a pause that the console opened it for. It takes the signing key, so it may send
 // nothing: see signing-page.ts.
-import { saveLink, textEl } from "./elements.js";
+import { textEl } from "./elements.js";
 import { PAUSE_LENGTHS, REASON_PROBLEMS, pauseInAddress, pausePayload, reasonProblem, signPause, } from "./sign-pause.js";
 import { NOT_THE_KEY, keyAtFault, randomText, signingProblem } from "./signing.js";
-import { byId, startSigningPage } from "./signing-page.js";
+import { byId, offerSigned, startSigningPage } from "./signing-page.js";
 import { showProblem, showStatus } from "./status.js";
 /** How often the times on the page follow the clock. */
 const REFRESH_MS = 10_000;
@@ -14,7 +14,7 @@ const reason = byId("pause-sign-reason");
 const exactPause = byId("pause-sign-exact");
 const key = byId("pause-sign-key");
 const result = byId("pause-sign-result");
-const saveFile = byId("pause-sign-save");
+const handOver = byId("pause-sign-save");
 let asked = null;
 function say(message, isError = false) {
     showStatus(byId("pause-sign-status"), message, isError);
@@ -35,7 +35,7 @@ function showExact(payload) {
 /** Shows what would be signed now. What was signed before is no longer offered. */
 function show() {
     result.hidden = true;
-    saveFile.replaceChildren();
+    handOver.replaceChildren();
     steps.hidden = asked === null;
     if (!asked)
         return;
@@ -81,12 +81,12 @@ async function sign() {
         if (asked !== toSign || reason.value !== why)
             return;
         showExact(signed.payload_jcs);
-        saveFile.replaceChildren(saveLink("Save the Signed Pause", "vigil-pause.signed.json", signed));
+        offerSigned(handOver, "Save the Signed Pause", "vigil-pause.signed.json", signed);
         byId("pause-sign-until").textContent = time(now + toSign.seconds);
         byId("pause-sign-key-id").textContent = signed.moderator_key_id;
         key.value = "";
         result.hidden = false;
-        say("The pause is signed, and your key is no longer on this page. Now save it");
+        say("The pause is signed, and your key is no longer on this page. Now save or copy it");
         result.querySelector("h2")?.focus();
     }
     catch (err) {

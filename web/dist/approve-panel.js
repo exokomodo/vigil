@@ -2,7 +2,7 @@
 // they signed on a page.
 import { PAUSE_PROBLEMS, approveRequest, pastedGrantNote } from "./answer-request.js";
 import { button, textEl } from "./elements.js";
-import { readScope, signGrantCommand, wholeSiteName } from "./grant-text.js";
+import { holdsPrivateKey, readScope, signGrantCommand, wholeSiteName } from "./grant-text.js";
 import { askedName } from "./request-details.js";
 import { offeredLength, pausePage } from "./sign-pause.js";
 const CANNOT_GRANT = "This request asks for something that Vigil does not know how to grant, so it cannot be approved here.";
@@ -26,14 +26,27 @@ export function commandBox(command, page) {
     }));
     return box;
 }
-/** Puts a chosen file in the field for the signed message, where it is checked like a pasted one. */
-export function takeFile(file, signed, sayUnreadable) {
+/** Which of the two ways counts. It stands under the box. */
+const BOX_COUNTS = "What is in this box counts. A file that you choose replaces it, and is shown here.";
+/**
+ * A signed message comes as a file or as pasted text. Both end up in `signed`, the only field that is checked and sent, so
+ * the later one counts. A private key is taken out at once.
+ */
+export function takeFile(file, signed, words, page) {
     let reading = Promise.resolve();
     let latestRead = 0;
     function drop() {
         latestRead++;
         file.value = "";
         signed.value = "";
+    }
+    function put(text) {
+        if (holdsPrivateKey(text)) {
+            drop();
+            page.setStatus(words.private_key, true);
+            return;
+        }
+        signed.value = text;
     }
     async function readFile() {
         const read = ++latestRead;
@@ -53,13 +66,18 @@ export function takeFile(file, signed, sayUnreadable) {
             return;
         if (text.trim() === "") {
             drop();
-            sayUnreadable();
+            page.setStatus(words.unreadable, true);
             return;
         }
-        signed.value = text;
+        put(text);
     }
     file.addEventListener("change", () => {
         reading = readFile();
+    });
+    signed.addEventListener("input", () => {
+        latestRead++;
+        file.value = "";
+        put(signed.value);
     });
     return { drop, ready: () => reading };
 }
@@ -84,7 +102,7 @@ function pageStep({ device_id: deviceId }, seconds, moderatorId, keyId, onUnknow
         link.rel = "noopener";
         const start = textEl("p", "If you have it at hand on this device: ");
         start.append(link);
-        step.replaceChildren(start, textEl("p", "It opens in a new tab. Write the reason there, enter your key and save the file. Then come back and choose that file."));
+        step.replaceChildren(start, textEl("p", "It opens in a new tab. Write the reason there, enter your key, and save or copy the signed pause. Then come back and choose the file or paste the text."));
     });
     return step;
 }
@@ -104,6 +122,18 @@ function signingStep(asked, moderatorId, page) {
     }
     return step;
 }
+/** The note on which way counts, for the box above it. `id` is the ID of the request. */
+export function countsNote(box, id) {
+    const note = textEl("p", BOX_COUNTS, "muted field-note");
+    note.id = `counts-${id}`;
+    box.setAttribute("aria-describedby", note.id);
+    return note;
+}
+/** What to say about a file or a text that cannot be a signed pause. */
+export const PAUSE_REFUSED = {
+    unreadable: PAUSE_PROBLEMS.not_a_grant,
+    private_key: PAUSE_PROBLEMS.private_key,
+};
 /** `keyId` gives the ID of the moderator's own key, for the page that signs a pause. */
 export function approvePanel(asked, moderatorId, page, onClose, keyId) {
     const scope = readScope(asked.requested_scope);
@@ -127,7 +157,7 @@ export function approvePanel(asked, moderatorId, page, onClose, keyId) {
     grant.rows = 6;
     grant.autocomplete = "off";
     grant.spellcheck = false;
-    const label = textEl("label", "Signed grant");
+    const label = textEl("label", seconds === null ? "Signed grant" : "Or paste the signed pause");
     label.append(grant);
     // A live region has to be on the page before its text changes, or a screen reader may miss it.
     const note = textEl("p", "");
@@ -135,10 +165,11 @@ export function approvePanel(asked, moderatorId, page, onClose, keyId) {
     const showNote = () => {
         note.textContent = pastedGrantNote(asked, grant.value, Date.now() / 1000);
     };
-    grant.addEventListener("input", showNote);
     const steps = document.createElement("ol");
     steps.append(signingStep(asked, moderatorId, page), textEl("li", "Paste everything it prints below. It is a signed grant, not your key."));
-    const taken = seconds === null ? null : takeFile(file, grant, () => page.setStatus(PAUSE_PROBLEMS.not_a_grant, true));
+    const taken = seconds === null ? null : takeFile(file, grant, PAUSE_REFUSED, page);
+    // After `takeFile`, which may empty the box.
+    grant.addEventListener("input", showNote);
     file.addEventListener("change", () => void taken?.ready().then(showNote));
     const actions = textEl("div", "", "actions");
     actions.append(button("Approve With This Grant", async () => {
@@ -168,9 +199,9 @@ export function approvePanel(asked, moderatorId, page, onClose, keyId) {
     const fileField = textEl("label", "Signed pause that you saved");
     fileField.append(file);
     const own = textEl("details", "", "details-box");
-    own.append(textEl("summary", "Or sign with vigilctl on your own computer"), textEl("p", CONTROLS_PAGE), steps, label);
+    own.append(textEl("summary", "Or sign with vigilctl on your own computer"), textEl("p", CONTROLS_PAGE), steps);
     panel.append(textEl("p", "Only a pause signed with your key can approve this. Never paste the key here."), pageStep(asked, seconds, moderatorId, keyId, () => {
         own.open = true;
-    }), fileField, own, note, actions);
+    }), own, fileField, label, countsNote(grant, asked.id), note, actions);
     return panel;
 }

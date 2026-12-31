@@ -1,10 +1,10 @@
 // What the pages have in common on which one key holder after the other signs a message: the release of a device, and a
 // change of the people who can release it. They take the signing key, so they may send nothing: see signing-page.ts.
-import { saveLink, textEl } from "./elements.js";
+import { textEl } from "./elements.js";
 import { REASON_PROBLEMS, reasonProblem } from "./sign-pause.js";
 import { addSignature, messageEnd } from "./sign-release.js";
 import { NOT_THE_KEY, keyAtFault, randomText, signingProblem } from "./signing.js";
-import { byId, startSigningPage } from "./signing-page.js";
+import { byId, offerSigned, startSigningPage } from "./signing-page.js";
 import { showProblem, showStatus } from "./status.js";
 /** How often the times of a new message follow the clock. */
 const REFRESH_MS = 10_000;
@@ -29,7 +29,7 @@ export function startCosignPage(kind) {
     const exact = byId(`${prefix}-exact`);
     const key = byId(`${prefix}-key`);
     const result = byId(`${prefix}-result`);
-    const saveFile = byId(`${prefix}-save`);
+    const handOver = byId(`${prefix}-save`);
     let asked = null;
     /** The text of the chosen file, which is checked again before it is signed. */
     let waiting = null;
@@ -47,7 +47,7 @@ export function startCosignPage(kind) {
     /** What was signed is no longer offered once something on the page changes. */
     function dropResult() {
         result.hidden = true;
-        saveFile.replaceChildren();
+        handOver.replaceChildren();
     }
     function showNew() {
         if (asked && kind.isNew(asked))
@@ -167,7 +167,7 @@ export function startCosignPage(kind) {
                 return;
             const end = messageEnd(signed);
             showExact(signed.payload_jcs);
-            saveFile.replaceChildren(saveLink(words.saveLabel, words.fileName, signed));
+            offerSigned(handOver, words.saveLabel, words.fileName, signed);
             byId(`${prefix}-until`).textContent = end === null ? "an unknown time" : time(end);
             byId(`${prefix}-next`).textContent = kind.isNew(toSign) ? words.nextAfterNew : words.nextAfterWaiting;
             byId(`${prefix}-key-id`).textContent = toSign.keyId;

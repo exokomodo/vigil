@@ -32,7 +32,7 @@
         <div id="pause-sign-steps" class="form-stack" hidden>
           <div id="pause-sign-summary"></div>
           <p><strong>Blocking stops, and reporting goes on.</strong> During the pause the device opens blocked websites and apps, and limits on time do not apply. Its reports, alerts and the record go on. Then the device blocks again by itself. Nobody can end the pause sooner, and neither can you.</p>
-          <p class="muted field-note">This page knows only the ID of the device. The page that you came from says whose it is. Nothing is paused before you go back there and hand in the file.</p>
+          <p class="muted field-note">This page knows only the ID of the device. The page that you came from says whose it is. Nothing is paused before you go back there and hand it in.</p>
           <label>Reason
             <input id="pause-sign-reason" name="pause_reason" type="text" autocomplete="off" maxlength="200" required />
           </label>
@@ -54,11 +54,11 @@
     </section>
 
     <section id="pause-sign-result" class="card" hidden>
-      <h2 tabindex="-1">2. Save and give it</h2>
-      <p id="pause-sign-save"></p>
-      <p>This saves it as <code>vigil-pause.signed.json</code>, usually in your downloads.</p>
+      <h2 tabindex="-1">2. Save or copy, and give it</h2>
+      <div id="pause-sign-save"></div>
+      <p>The file is called <code>vigil-pause.signed.json</code> and is usually in your downloads. You need only one of the two, the file or the text.</p>
       <p>The time runs already. The pause ends <strong id="pause-sign-until"></strong>.</p>
-      <p>Now go back to the tab that you came from and choose the file that you saved. Then press <strong>Give This Pause</strong> under Pause a Device, or <strong>Approve With This Grant</strong> at a request. The device does not pause before that.</p>
+      <p>Now go back to the tab that you came from, and choose the file or paste the text there. Then press <strong>Give This Pause</strong> under Pause a Device, or <strong>Approve With This Grant</strong> at a request. The device does not pause before that.</p>
       <p class="muted">Signed with the key <code id="pause-sign-key-id" class="key-text"></code></p>
     </section>
   </main>
