@@ -669,7 +669,7 @@ signed twice: once as a heartbeat payload and once as a device request.
 | `health_flags` | DNS proxy, network filter, owner/MDM, clock, and local AI state |
 | `counters_since_last` | `dns_queries_total`, `dns_blocked`, `sni_blocked`, `bypass_attempts_blocked` |
 | `events` | Tamper and audit events since the last heartbeat |
-| `usage` | Optional: [time spent in apps](#usage), and limit events. The Linux daemon and the Android app send it |
+| `usage` | Optional: [time spent in apps](#usage), and limit events. The daemon on Linux and macOS and the Android app send it |
 | `one_use_grants` | Optional: [whether grants for one use were used](#uses-of-grants). The Linux daemon and the Android app send it |
 | `solo_exit` | Optional: [how far the latest exit of a person who leaves alone is](#what-a-heartbeat-says-about-an-exit). The Linux daemon would send it, but nobody can start an exit yet |
 
@@ -1022,8 +1022,8 @@ This has effects that are not faults:
 `crates/vigil-core/src/usage.rs` defines and checks it, and `usage_collect.rs` builds it. The
 Linux daemon sends it, with time in apps only from X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions ([platforms](./platforms.md#linux)). In other
 sessions it sends the time that a connected browser extension knows of, by category, with the app ID `web-browser`. The
-[Android app](./platforms.md#android) sends time in apps too. iOS, macOS
-and Windows do not send any (#32, #33), no client sends a website (#38). The Linux daemon also sends
+[Android app](./platforms.md#android) sends time in apps too, and so does the daemon [on a Mac](./platforms.md#time-in-apps-on-a-mac) while the menu bar app
+runs. iOS and Windows do not send any (#32, #33), no client sends a website (#38). The Linux daemon also sends
 two events about [app limits](#app-limits) and curfews. Both name the app and its category, not the limit. For use of websites they name the category only. For
 a browser that only its extension reported the app is `web-browser`:
 

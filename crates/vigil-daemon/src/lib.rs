@@ -26,7 +26,7 @@
 //! - The compiled list behind the policy's denied categories (`category_list`);
 //! - The check whether people on the device can become root (`health`);
 //! - The socket over which a Wayland session says what is in front (`session_link`), and how it finds out (`wayland`,
-//!   `desktop_front`, `session_bus`);
+//!   `desktop_front`, `session_bus`), and what a Mac says in its place (`mac_front`);
 //! - Loading the firewall rules of the saved policy before the network is set up (`saved_rules`);
 //! - Setting up a Linux computer with the file from the console (`set_up`);
 //! - The exit of a person who leaves alone, and the clock that counts it (`solo_exit`). Nobody can start one yet;
@@ -82,6 +82,8 @@ pub mod learning_week;
 pub mod limit_watch;
 pub mod linux_status;
 pub mod mac_dns;
+#[cfg(unix)]
+pub mod mac_front;
 pub mod macos;
 #[cfg(target_os = "linux")]
 pub mod notice_link;

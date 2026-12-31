@@ -3407,6 +3407,9 @@ fn foreground_read(sample: Option<&ForegroundSample>, look: Option<&Look>) -> Fo
         ForegroundRead::NoApp
     } else if front.is_some_and(|front| front.order.is_some()) {
         ForegroundRead::App
+    } else if cfg!(target_os = "macos") {
+        // It is known there, but it is no proof that an app could be closed, and `NoApp` is none either.
+        ForegroundRead::NoApp
     } else {
         ForegroundRead::No
     }

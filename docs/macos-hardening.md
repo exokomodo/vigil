@@ -205,6 +205,8 @@ cd shims/apple && swift build --product vigil-menubar
 
 When running live (`vigil-daemon run --status-file /var/db/vigil/status.json --portal-url ...`), the daemon persists fresh `MacosStatusReport` snapshots cleanly for `vigil-menubar --status-file /var/db/vigil/status.json`.
 
+The menu bar app also tells the daemon which app is in front, so that [time in apps](./architecture/platforms.md#time-in-apps-on-a-mac) can be measured. It needs no permission for that. It has to run in the account of the Protected User. Nothing starts it at login, so add it in that account under *System Settings → General → Login Items*. While it does not run, the time counts as not measured. The daemon needs the socket that the generated `LaunchDaemon` names, so install the new one if you installed an earlier version.
+
 ---
 
 ## 6. Clean Unenrollment

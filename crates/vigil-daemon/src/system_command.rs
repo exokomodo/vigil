@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 /// How long a program may take. The daemon has to end within a few seconds after it was told to.
 const LIMIT: Duration = Duration::from_secs(2);
 
+/// The most that is read of what a program says. Some of it comes from other programs.
+const MAX_BYTES: u64 = 4 * 1024 * 1024;
+
 /// What a program said.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Said {
@@ -26,7 +29,7 @@ pub trait Commands: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if the program cannot be started or does not end in time.
+    /// Returns an error if the program cannot be started, does not end in time or says too much.
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<Said>;
 }
 
@@ -69,20 +72,25 @@ fn run_within(limit: Duration, program: &str, args: &[&str], input: &str) -> io:
     };
     let text = |reader: Option<thread::JoinHandle<Vec<u8>>>| {
         let bytes = reader.and_then(|reader| reader.join().ok());
-        String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
+        let bytes = bytes.unwrap_or_default();
+        // The beginning alone could pass for all of it.
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     };
     Ok(Said {
         success: status.success(),
-        stdout: text(stdout),
-        stderr: text(stderr),
+        stdout: text(stdout)?,
+        stderr: text(stderr)?,
     })
 }
 
-fn read_beside(mut from: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
+fn read_beside(from: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
         // What was read until an error is still of use, and the status of the program counts.
-        let _ = from.read_to_end(&mut bytes);
+        let _ = from.take(MAX_BYTES + 1).read_to_end(&mut bytes);
         bytes
     })
 }
@@ -99,6 +107,16 @@ mod tests {
         assert!(!said.success);
         assert_eq!(said.stdout, "text");
         assert_eq!(said.stderr, "problem\n");
+    }
+
+    #[test]
+    fn refuses_what_is_too_long_to_read_whole() {
+        let script = "head -c 5000000 /dev/zero";
+        let err = run_within(Duration::from_secs(20), "/bin/sh", &["-c", script], "");
+        assert_eq!(
+            err.expect_err("too long").kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]

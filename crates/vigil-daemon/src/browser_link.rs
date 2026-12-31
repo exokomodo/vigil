@@ -318,15 +318,18 @@ mod socket {
                 }
             }
             per_account.retain(|_, open| *open > 0);
-            let accepted = accepted.and_then(|(stream, _)| Ok((stream.peer_cred()?, stream)));
-            let (peer, stream) = match accepted {
-                Ok(accepted) => accepted,
+            let stream = match accepted {
+                Ok((stream, _)) => stream,
                 Err(err) => {
                     // Often too many open files, which passes.
                     tracing::warn!(error = %err, "could not accept a connection");
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     continue;
                 }
+            };
+            // macOS does not say who it was once they have hung up. That must not hold up the others.
+            let Ok(peer) = stream.peer_cred() else {
+                continue;
             };
             let account = peer.uid();
             let of_account = per_account.get(&account).copied().unwrap_or(0);
@@ -632,7 +635,7 @@ mod socket {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) use socket::serve_each;
 #[cfg(unix)]
 pub use socket::{listen, serve};

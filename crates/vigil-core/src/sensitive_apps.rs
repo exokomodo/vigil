@@ -22,6 +22,12 @@ pub const BASELINE_PASSWORD_MANAGERS: &[&str] = &[
     "ch.protonmail.pass",
     "io.enpass.",
     "com.strongboxsafe.",
+    // On a Mac.
+    "me.proton.pass",
+    "in.sinew.enpass-desktop",
+    "com.lastpass.",
+    "com.markmcguill.strongbox",
+    "com.hicknhacksoftware.macpass",
 ];
 
 /// Hardcoded non-overridable baseline banking & finance identifiers.

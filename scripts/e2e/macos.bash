@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs vigil-daemon as the LaunchDaemon that it generates, under the launchd of this Mac, with a real vigil-server. Checks
-# that it never holds up a restart, that it comes back as the same device, that nothing hangs on the menu bar app, and that
-# a policy blocks with pf and the DNS settings of macOS until a release restores both.
+# that it never holds up a restart, that it comes back as the same device, that nothing hangs on the menu bar app, that
+# a policy blocks with pf and the DNS settings of macOS until a release restores both, and that time in an app is measured.
 #
 #   scripts/e2e/macos.bash <directory with the three binaries> <vigil-menubar>
 #
@@ -37,6 +37,7 @@ settings=/etc/vigil/daemon.env
 state=/var/db/vigil
 logs=/var/log/vigil
 
+! pgrep -xq Calculator || refuse "Quit Calculator first. This test opens and ends it."
 for path in "${plist}" "${program}" /etc/vigil "${state}" "${logs}"; do
   [[ ! -e ${path} && ! -L ${path} ]] || refuse "Vigil is or was installed here: there is ${path}. This test would remove it."
 done
@@ -109,8 +110,19 @@ clean_up() {
       scutil --dns
       dns_settings
       tail -n 25 "${work}"/*.log
+      echo "Usage and time use at the server:"
+      api "mod/users/${user:-}/usage"
+      echo
+      api "mod/users/${user:-}/time-use"
+      echo
+      echo "In front, and what macOS says of the screen:"
+      lsappinfo info -only bundleid "$(lsappinfo front)"
+      ioreg -a -n Root -d 1 | grep -A 1 -E 'OnConsole|UserIDKey|ScreenIsLocked'
+      ioreg -a -r -c IOHIDSystem -d 1 | grep -A 1 HIDIdleTime
+      pmset -g assertions | grep 'PreventUserIdleDisplaySleep  '
     } >&2
   fi
+  pkill -x Calculator
   sudo launchctl bootout "${service}" 2>/dev/null
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     launchctl print "${service}" >/dev/null 2>&1 || break
@@ -480,6 +492,38 @@ all_go_to_vigil || fail "the DNS servers did not outlive the daemon"
 wait_for "it reports again after it was killed" 60 heartbeat_after "${seq}"
 system_finds www.example.com || fail "an allowed name is not found after the start"
 is_same_device
+
+# --- Time in apps ---
+
+# What the server has for the app that this test opens, and for how long it knows that nobody could tell.
+calculator_time() {
+  api "mod/users/${user}/usage" |
+    jq '[.apps[] | select(.app_id == "com.apple.calculator") | .foreground_seconds] | add // 0'
+}
+time_not_measured() { api "mod/users/${user}/time-use" | jq '[.days[].unread_seconds // 0] | add // 0'; }
+# Opened again each time, because another window may come up.
+calculator_counts() {
+  open -a Calculator
+  (($(calculator_time) >= 30))
+}
+is_not_measured() { (($(time_not_measured) >= missing + 30)); }
+
+step "Measure the time in an app"
+# Nobody types here, so without this the Mac would count as left alone. A video that plays does the same.
+caffeinate -d &
+"${menubar}" --daemon-bin "${program}" >menubar.log 2>&1 &
+pid=$!
+wait_for "the server has 30 s for Calculator, under its bundle ID" 100 calculator_counts
+
+step "Say that the time is not measured once the menu bar app is gone"
+quits_when_asked "while it says which app is in front"
+used=$(calculator_time)
+missing=$(time_not_measured)
+wait_for "30 s more count as not measured, with Calculator still in front" 100 is_not_measured
+more=$(($(calculator_time) - used))
+# The last word of the app counts for 20 s, and the daemon looks every 15 s.
+((more <= 45)) || fail "${more} s more count for Calculator, although nobody said that it was in front"
+ok "only ${more} s more count for Calculator"
 
 step "Release the Mac"
 vigilctl sign-release --device-id "${device_id}" --holders-version 1 --reason "end-to-end test" \

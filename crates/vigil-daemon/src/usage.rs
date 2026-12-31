@@ -4,11 +4,12 @@
 //! contents of the window. On Linux this works
 //! for an X11 session at `seat0` whose X server lets the daemon's user connect, for example after
 //! `xhost +si:localuser:_vigil`, and for a Wayland session that reports what is in front ([`SessionReports`]).
-//! Anything else counts as unknown.
+//! On a Mac, [`crate::mac_front`] does this. Anything else counts as unknown.
 //! Whether an X11 session is idle is checked against the last input that the X server saw.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+#[cfg(not(target_os = "macos"))]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -450,7 +451,11 @@ fn no_input_for_a_while(since_input: Option<Duration>) -> Option<bool> {
     since_input.map(|since| since >= MIN_IDLE)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use crate::mac_front::run;
+
 /// The standard output of a command that succeeded within a few seconds. A byte that is not text is replaced.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn run(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new("timeout")
         .arg("5")
@@ -522,8 +527,8 @@ fn app_id_from_name(name: &str) -> Option<AppId> {
     AppId::try_from(app_id_text(name)).ok()
 }
 
-/// The app ID of a process called `name`. Something is in front, whatever it is called, so there always is one.
-fn app_of_process_name(name: &str) -> AppId {
+/// The app ID of a process called `name`, or of an app with that bundle ID on a Mac. Something is in front, whatever it is called, so there always is one.
+pub(crate) fn app_of_process_name(name: &str) -> AppId {
     let unnamed = || AppId::try_from(UNNAMED_APP_ID.to_owned()).expect("a constant app ID");
     app_id_from_name(name).unwrap_or_else(unnamed)
 }
