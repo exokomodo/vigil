@@ -328,11 +328,21 @@ jobs:
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
-      - name: Set up Java
+      # Keeps what Gradle downloads, and Gradle itself in an entry of its own. Only a run on main that passed writes them,
+      # because an entry for each branch would push out other caches. The next job downloads nothing that this one does not.
+      - name: Set up Java and the Gradle cache
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
+          cache-path: ~/.gradle/caches/modules-2
+          cache-dependency-path: |
+            shims/android/*.gradle.kts
+            shims/android/app/*.gradle.kts
+            shims/android/gradle/wrapper/gradle-wrapper.properties
+          cache-jdk: false
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
       # The runner image comes with sdkmanager, but not always with these versions: compileSdk
       # in app/build.gradle.kts, and the build tools that the Android Gradle plugin asks for.
@@ -371,11 +381,20 @@ jobs:
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
-      - name: Set up Java
+      # Reads the cache of the job above, with the same settings, and never writes it.
+      - name: Set up Java and the Gradle cache
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
+          cache-path: ~/.gradle/caches/modules-2
+          cache-dependency-path: |
+            shims/android/*.gradle.kts
+            shims/android/app/*.gradle.kts
+            shims/android/gradle/wrapper/gradle-wrapper.properties
+          cache-jdk: false
+          cache-read-only: true
 
       # As in the job above, and the emulator with the Android that scripts/e2e/android.bash starts.
       - name: Install Android SDK packages
