@@ -1,15 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution). -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/page"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:fitsSystemWindows="true">
 
     <LinearLayout
+        android:id="@+id/content"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:padding="24dp">
+
+        <TextView
+            android:id="@+id/sent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="16dp"
+            android:accessibilityLiveRegion="polite"
+            android:text="@string/ask_sent"
+            android:textStyle="bold"
+            android:visibility="gone" />
 
         <TextView
             android:layout_width="match_parent"
@@ -58,6 +70,10 @@
                     style="@style/AskLabel"
                     android:labelFor="@+id/address"
                     android:text="@string/ask_address" />
+
+                <TextView
+                    android:id="@+id/address_error"
+                    style="@style/AskError" />
 
                 <EditText
                     android:id="@id/address"
@@ -119,6 +135,10 @@
                 android:labelFor="@+id/reason"
                 android:text="@string/ask_reason" />
 
+            <TextView
+                android:id="@+id/reason_error"
+                style="@style/AskError" />
+
             <EditText
                 android:id="@id/reason"
                 android:layout_width="match_parent"
@@ -143,11 +163,7 @@
 
         <TextView
             android:id="@+id/said"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:accessibilityLiveRegion="polite"
-            android:textStyle="bold" />
+            style="@style/AskError" />
 
         <LinearLayout
             android:id="@+id/waiting"
@@ -157,8 +173,8 @@
             android:visibility="gone">
 
             <TextView
-                style="@style/AskHeading"
-                android:text="@string/ask_waiting_title" />
+                android:id="@+id/waiting_title"
+                style="@style/AskHeading" />
 
             <TextView
                 android:id="@+id/waiting_state"
@@ -178,31 +194,39 @@
                 android:id="@+id/drop"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
                 android:text="@string/ask_waiting_drop" />
         </LinearLayout>
 
-        <TextView
-            style="@style/AskHeading"
-            android:text="@string/ask_list_title" />
-
-        <TextView
-            android:id="@+id/list_state"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:accessibilityLiveRegion="polite" />
-
         <LinearLayout
-            android:id="@+id/list"
+            android:id="@+id/requests"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical" />
+            android:orientation="vertical">
 
-        <Button
-            android:id="@+id/refresh"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="@string/ask_list_refresh" />
+            <TextView
+                style="@style/AskHeading"
+                android:text="@string/ask_list_title" />
+
+            <TextView
+                android:id="@+id/list_state"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:accessibilityLiveRegion="polite" />
+
+            <LinearLayout
+                android:id="@+id/list"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+
+            <Button
+                android:id="@+id/refresh"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="@string/ask_list_refresh" />
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>

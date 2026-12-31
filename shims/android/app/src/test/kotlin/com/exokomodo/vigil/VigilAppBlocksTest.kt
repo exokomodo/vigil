@@ -140,6 +140,8 @@ class VigilAppBlocksTest {
         run()
         assertFalse(phone.isOpen(GAME))
         assertEquals(listOf(VigilBudgetText.ENDS_SOON, VigilBudgetText.USED_UP), notices)
+        // Only a closed app can be asked for.
+        assertEquals(listOf(false, true), notices.map { it?.isClosed })
         assertEquals(null, budgetsIn)
         restart()
         run()

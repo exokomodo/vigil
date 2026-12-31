@@ -18,6 +18,8 @@ internal class VigilRequestsShown(
     val listed: List<JSONObject>?,
     /** Whether the server listed them when it was asked last. */
     val isCurrent: Boolean,
+    /** Whether one has reached the server since [VigilRequests.forgetArrival]. One that was dropped has not. */
+    val hasArrived: Boolean,
 )
 
 internal class VigilWaitingRequest(
@@ -63,6 +65,9 @@ internal class VigilRequests(
     /** Whether a try is under way. What is on disk says "no answer" during that time. */
     private var isSending = false
 
+    /** Whether to say that a request reached the server. In memory only. */
+    private var hasArrived = false
+
     /** Whether there is a request that the server does not have yet, and that takes the place of a new one. */
     fun isWaiting(): Boolean = synchronized(lock) { waiting() != null }
 
@@ -83,6 +88,7 @@ internal class VigilRequests(
         synchronized(lock) {
             check(waiting() == null) { "another request waits" }
             keep(JSONObject().put("request", request))
+            hasArrived = false
         }
     }
 
@@ -105,9 +111,9 @@ internal class VigilRequests(
                 if (byItself && !waits.optBoolean("try_again", true)) return
                 var unknownSince: Long? = null
                 if (waits.has(FIRST_TRY)) {
-                    val hasArrived = lookFor(waits)
-                    if (hasArrived == true) return keep(JSONObject())
-                    if (hasArrived == null) {
+                    val isThere = lookFor(waits)
+                    if (isThere == true) return arrive()
+                    if (isThere == null) {
                         // It could reach the ally twice. The user can decide to risk that.
                         if (byItself) return
                         unknownSince = waits.getLong(FIRST_TRY)
@@ -160,7 +166,7 @@ internal class VigilRequests(
             keep(next)
             return
         }
-        keep(JSONObject())
+        arrive()
         val sent = runCatching { withoutReason(JSONObject(answer?.body.orEmpty())) }.getOrNull()
         synchronized(lock) {
             // Shown at once, also if the server cannot be asked right after this.
@@ -171,6 +177,15 @@ internal class VigilRequests(
         sent?.stringOrNull("id")?.let { await(awaited() + it) }
         refresh()
     }
+
+    /** The server has what waited, so this phone does not keep it any longer. */
+    private fun arrive() = synchronized(lock) {
+        keep(JSONObject())
+        hasArrived = true
+    }
+
+    /** The user saw that it arrived, or was not there to wait for it. */
+    fun forgetArrival() = synchronized(lock) { hasArrived = false }
 
     /** Drop the request that the server does not have, if there is one. The reason goes with it. */
     fun discard() {
@@ -240,7 +255,7 @@ internal class VigilRequests(
                 null
             }
         }
-        return VigilRequestsShown(waits, shown, current && shown != null)
+        return VigilRequestsShown(waits, shown, current && shown != null, synchronized(lock) { hasArrived })
     }
 
     /** Whether the server has the request that got no answer, or `null` if it does not say. */

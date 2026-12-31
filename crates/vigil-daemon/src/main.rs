@@ -1778,14 +1778,15 @@ async fn print_usage_today(
             return Err(reason);
         }
     };
+    let offset = local_utc_offset();
     match picture {
-        Some(PictureKind::Ring) => print!("{}", render_ring(&today, now)),
-        Some(PictureKind::Chart) => print!("{}", render_chart(&today, now)),
+        Some(PictureKind::Ring) => print!("{}", render_ring(&today, now, offset)),
+        Some(PictureKind::Chart) => print!("{}", render_chart(&today, now, offset)),
         None if json => {
             let json = serde_json::to_string(&today).map_err(|e| e.to_string())?;
             println!("{json}");
         }
-        None => println!("{}", render_usage_lines(&today, now).join("\n")),
+        None => println!("{}", render_usage_lines(&today, now, offset).join("\n")),
     }
     Ok(())
 }

@@ -467,7 +467,8 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
 - With `--usage-account` or `VIGIL_USAGE_ACCOUNT`, a local socket with today's time by category
   (`usage_today.rs`). It answers that account and root, and refuses the others. `vigil-daemon usage-today` prints the
   answer as text or JSON: the time in each category since local midnight, what is left of each daily limit, whether the
-  firewall rules were in force at the last check, and the last heartbeat that the server confirmed. It names no app,
+  firewall rules were in force at the last check, the last heartbeat that the server confirmed, and a running pause.
+  Rules that were missing, reports that the server has not confirmed for an hour, and not knowing either of them come first, and then the pause. It names no app,
   but shows the ID of a limit as the ally wrote it. Time without use, time for which the foreground could not be read,
   and time without a record, as when the computer was off or asleep or the daemon did not run, are numbers of their own.
   What is left of a limit takes the [unmeasured time](#what-is-left-of-a-daily-limit) into account. Without an answer from the last two minutes the command fails and prints no
@@ -1730,7 +1731,8 @@ Before each heartbeat the app also counts the users and profiles that exist anyw
 ### Blocked apps on Android
 
 A phone with Device Owner suspends the apps that the policy blocks, for as long as it does. The icon stays, in grey. Instead of
-opening the app, Android 16 says "Blocked by work policy" and to ask the IT admin. That is the ally here. Nothing in it is deleted, and it sends no notifications. Which apps these are is
+opening the app, Android says "Blocked by work policy" (seen on 14 and 16). Below that, Android 14 showed the words that Vigil sets: that Vigil blocks this, and that
+the user can open Vigil and ask the ally. Android has one such text for everything, so a setting that Vigil locked shows it too. Nothing in the app is deleted, and it sends no notifications. Which apps these are is
 decided in `crates/vigil-core/src/app_blocks.rs`:
 
 | In the policy | Blocks | Reported as |
@@ -1818,7 +1820,8 @@ only tells the user. `AppLimit::reached` decides, as on Linux, by the seconds th
   no such app could be seen at the last look, one that is opened with little time left can go on up to 30 seconds longer. The timer stands still while the phone
   sleeps, so it wakes nothing.
 - **Notices.** The user is told five minutes before the end and at the end, once each a day for each limit, if the app can be seen.
-  The notification does not name the app. What was not saved in the app can be lost when it closes.
+  The notification does not name the app. What was not saved in the app can be lost when it closes. A tap opens the page to
+  [ask the ally](#asking-the-ally-on-android), with "An app that Vigil closed" chosen if the app is closed by then.
 - **A new day begins only by time that the server confirmed** since the app started, as [on
   Linux](#app-limits-before-the-server-confirms-the-time). Until then the counters of the saved day go on. An app whose time was used up
   stays closed after a start without a network, and one with time left stays open. So a normal start closes nothing.
@@ -1885,6 +1888,8 @@ filter, for a time and with a reason. Rust (`access_request.rs`) checks and make
 - **A request that could not be sent stays on the phone**, also after a restart. The page says why, and it goes out with a later
   heartbeat. If there was no answer, the phone first looks whether the server has the request, so that the ally does not get it
   twice. A request that the server refuses stays until the user sends it again or drops it. Only one can wait.
+- **The page says "Sent" at its top once the server has the request**, until the user leaves the page or the ally answers. A dropped
+  request is never called sent. The page asks before it drops one, and says that the ally still sees it if it did arrive.
 - **The reason is on the phone only until the server has it**, in `request.json`. Neither the reason nor what was asked for goes into
   the log or an event. The list of requests is in memory only. `awaited-answers.json` holds the IDs of those that wait for an answer.
 - **The apps to choose from are those that Vigil closed on this phone.** An app with [blocked hours](#blocked-hours-on-android)

@@ -280,6 +280,8 @@ for (const [name, readable] of Object.entries({ dist, source })) {
       severityBadgeHtml("WARN"),
       '<span class="badge badge-warn" title="WARN">Warning</span>'
     );
+    // The triage list has the same colour for it.
+    assert.equal(severityBadgeHtml("INFO"), '<span class="badge badge-info" title="INFO">Info</span>');
     assert.equal(
       moodBadgeHtml("strong"),
       '<span class="badge badge-ok">Strong</span>'

@@ -66,7 +66,7 @@ export function timeUseNotesHtml(week, format, escape, label) {
     parts.push(uncategorizedAppsHtml(week, format, escape));
     parts.push(signedLimitsHtml(week.signed_limits, escape, label));
     const s = week.silence;
-    parts.push(`<p>Silent periods: ${s.gap_count} silent periods, ${format(s.silent_sec)} silent, ${format(s.server_down_sec)} while the server was down, ${s.sequence_gap_count} with skipped heartbeats.</p>`);
+    parts.push(`<p>Silent periods: ${s.gap_count} silent ${s.gap_count === 1 ? "period" : "periods"}, ${format(s.silent_sec)} silent, ${format(s.server_down_sec)} while the server was down, ${s.sequence_gap_count} with skipped heartbeats.</p>`);
     const p = week.pauses;
     const unreadable = p.unreadable_count > 0
         ? ` There may be more: this server could not read ${p.unreadable_count} of the grants and offline codes.`

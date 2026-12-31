@@ -197,7 +197,7 @@ const STATE_LABELS: Record<string, [string, string]> = {
 };
 
 const SEVERITY_LABELS: Record<string, [string, string]> = {
-  INFO: ["Info", "badge-ok"],
+  INFO: ["Info", "badge-info"],
   WARN: ["Warning", "badge-warn"],
   HIGH_TAMPER: ["High tamper", "badge-bad"],
   CRITICAL_DEADMAN: ["Device silent", "badge-bad"],
