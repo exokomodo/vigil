@@ -148,6 +148,19 @@ class VigilStatusTest {
         assertEquals(VigilProtection.entries.size, VigilProtection.entries.map { it.text }.toSet().size)
     }
 
+    @Test
+    fun `the filter can be tried again whenever it is set up and does not work`() {
+        val states = listOf(VigilFilterState.STARTING, VigilFilterState.STUCK, VigilFilterState.NO_RULES)
+        assertEquals(states, VigilFilterState.entries.filter { it.canTryAgain })
+    }
+
+    @Test
+    fun `a tap that did not help does not say for ever that Vigil is trying`() {
+        assertEquals(R.string.filter_trying, triedTextOf(0))
+        assertEquals(R.string.filter_trying, triedTextOf(4_999))
+        assertEquals(R.string.filter_tried, triedTextOf(5_000))
+    }
+
     private fun settings(key: String, name: String) =
         VigilProvisioningExtras("https://vigil.example.test", "token", key, "TIER_2_HARDENED", moderatorName = name)
 
