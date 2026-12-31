@@ -46,7 +46,7 @@ import { releaseKeysHtml } from "./release-keys.js";
 import { runningPausesHtml } from "./running-pauses.js";
 import { serverRequest } from "./server-request.js";
 import { setupSoloExits } from "./solo-exits.js";
-import { showStatus } from "./status.js";
+import { keepResultsInView, showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
 import { markSetUpAgain, setUpAgainFormHtml, setUpAgainHtml, } from "./set-up-again.js";
 import { describeSignInChange } from "./sign-in-changes.js";
@@ -176,8 +176,11 @@ function forgetModeratorSession(token) {
     // Some sections say nothing about a session that is over. The one that failed can add what it did not do.
     setStatus("Your session has ended. Sign in again.", true);
 }
-function setViewStatus(view, msg, isError = false) {
-    showStatus(byId(`${view}-status`), msg, isError);
+const keepInView = keepResultsInView(VIEWS.map((view) => byId(`${view}-status`)));
+function setViewStatus(view, msg, isError = false, isResult = true) {
+    const banner = byId(`${view}-status`);
+    showStatus(banner, msg, isError);
+    keepInView(banner, isResult);
 }
 function setStatus(msg, isError = false) {
     setViewStatus("mod", msg, isError);
@@ -315,7 +318,7 @@ function forgetNotesOfOthers(moderatorId) {
 async function loadDashboard(notice) {
     const token = sessionToken;
     if (token !== null)
-        setStatus(LOADING_DASHBOARD);
+        setViewStatus("mod", LOADING_DASHBOARD, false, false);
     try {
         const data = await apiFetch("/api/v1/mod/dashboard");
         if (sessionToken !== token)
@@ -371,7 +374,7 @@ async function loadDashboard(notice) {
         void heldPasscodes.load(data.moderator_id, users, distinct);
         void soloExits.show(data.moderator_id, users, distinct);
         renderGaps("mod", data.digests ?? [], distinct, userRoles(users));
-        setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
+        setViewStatus("mod", notice ?? `Connected as moderator ${data.moderator_id}`, false, notice !== undefined);
     }
     catch (err) {
         if (sessionToken === token)
@@ -1281,7 +1284,7 @@ async function fetchUserSummary(userId, notice) {
             return;
         renderUserSummary(summary);
         void loadUserTimeUse(userId, thisLoad);
-        setUserStatus(notice ?? `Loaded transparent accountability summary for ${summary.display_name}`);
+        setViewStatus("user", notice ?? `Loaded transparent accountability summary for ${summary.display_name}`, false, notice !== undefined);
     }
     catch (err) {
         if (thisLoad !== latestUserLoad)
@@ -1318,7 +1321,7 @@ async function restoreUserView(requestedUser) {
             await handleUserSummary();
         return;
     }
-    setUserStatus("Loading your summary");
+    setViewStatus("user", "Loading your summary", false, false);
     try {
         const { user_id } = await userFetch("/api/v1/user/session");
         if (userToken !== token)
@@ -1571,7 +1574,7 @@ window.addEventListener("DOMContentLoaded", () => {
     // The dashboard and the summary use the plain words, so they come after them.
     const choicesLoaded = loadBlockChoices();
     if (sessionToken) {
-        setStatus(LOADING_DASHBOARD);
+        setViewStatus("mod", LOADING_DASHBOARD, false, false);
         void choicesLoaded.then(() => loadDashboard());
     }
     const params = new URLSearchParams(window.location.search);

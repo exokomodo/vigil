@@ -96,7 +96,7 @@ import { type ReleaseKeys, releaseKeysHtml } from "./release-keys.js";
 import { type RunningPauses, runningPausesHtml } from "./running-pauses.js";
 import { serverRequest } from "./server-request.js";
 import { setupSoloExits } from "./solo-exits.js";
-import { showStatus } from "./status.js";
+import { keepResultsInView, showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
 import {
   markSetUpAgain,
@@ -473,8 +473,12 @@ function forgetModeratorSession(token: string): void {
   setStatus("Your session has ended. Sign in again.", true);
 }
 
-function setViewStatus(view: View, msg: string, isError = false): void {
-  showStatus(byId<HTMLDivElement>(`${view}-status`), msg, isError);
+const keepInView = keepResultsInView(VIEWS.map((view) => byId<HTMLDivElement>(`${view}-status`)));
+
+function setViewStatus(view: View, msg: string, isError = false, isResult = true): void {
+  const banner = byId<HTMLDivElement>(`${view}-status`);
+  showStatus(banner, msg, isError);
+  keepInView(banner, isResult);
 }
 
 function setStatus(msg: string, isError = false): void {
@@ -621,7 +625,7 @@ function forgetNotesOfOthers(moderatorId: string): void {
 
 async function loadDashboard(notice?: string): Promise<void> {
   const token = sessionToken;
-  if (token !== null) setStatus(LOADING_DASHBOARD);
+  if (token !== null) setViewStatus("mod", LOADING_DASHBOARD, false, false);
   try {
     const data = await apiFetch<DashboardResponse>("/api/v1/mod/dashboard");
     if (sessionToken !== token) return;
@@ -698,7 +702,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     void heldPasscodes.load(data.moderator_id, users, distinct);
     void soloExits.show(data.moderator_id, users, distinct);
     renderGaps("mod", data.digests ?? [], distinct, userRoles(users));
-    setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
+    setViewStatus("mod", notice ?? `Connected as moderator ${data.moderator_id}`, false, notice !== undefined);
   } catch (err) {
     if (sessionToken === token) renderModeratorUnavailable();
     // Somebody signed in while this was on its way, so it says nothing about what they see.
@@ -1758,8 +1762,11 @@ async function fetchUserSummary(userId: string, notice?: string): Promise<void> 
     if (thisLoad !== latestUserLoad) return;
     renderUserSummary(summary);
     void loadUserTimeUse(userId, thisLoad);
-    setUserStatus(
-      notice ?? `Loaded transparent accountability summary for ${summary.display_name}`
+    setViewStatus(
+      "user",
+      notice ?? `Loaded transparent accountability summary for ${summary.display_name}`,
+      false,
+      notice !== undefined
     );
   } catch (err) {
     if (thisLoad !== latestUserLoad) return;
@@ -1795,7 +1802,7 @@ async function restoreUserView(requestedUser: string | null): Promise<void> {
     if (requestedUser) await handleUserSummary();
     return;
   }
-  setUserStatus("Loading your summary");
+  setViewStatus("user", "Loading your summary", false, false);
   try {
     const { user_id } = await userFetch<{ user_id: string }>("/api/v1/user/session");
     if (userToken !== token) return;
@@ -2072,7 +2079,7 @@ window.addEventListener("DOMContentLoaded", () => {
   // The dashboard and the summary use the plain words, so they come after them.
   const choicesLoaded = loadBlockChoices();
   if (sessionToken) {
-    setStatus(LOADING_DASHBOARD);
+    setViewStatus("mod", LOADING_DASHBOARD, false, false);
     void choicesLoaded.then(() => loadDashboard());
   }
 
