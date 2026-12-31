@@ -98,7 +98,7 @@ function mutedRow(columns, text) {
     return `<tr><td colspan="${columns}" class="muted">${escapeHtml(text)}</td></tr>`;
 }
 function topNumberHtml({ value, notes }) {
-    return escapeHtml(value) + notes.map((note) => `<br/><span class="kpi-label">${escapeHtml(note)}</span>`).join("");
+    return escapeHtml(value) + notes.map((note) => ` <span class="kpi-label">${escapeHtml(note)}</span>`).join("");
 }
 function releaseBadge(device, keys, html = releaseKeysHtml) {
     const known = keys.find((k) => k.device_id === device.id);

@@ -453,6 +453,12 @@ code {
   .kpi-value { font-size: 1.5rem; }
 }
 
+/* "Unknown" fits on one line on the narrowest phones. */
+@media (max-width: 22.5rem) {
+  .kpi-card { padding-inline: 0.75rem; }
+  .kpi-value { font-size: 1.375rem; }
+}
+
 /* In a narrow window, each value of a device has the name of its column beside it, and nothing scrolls sideways. */
 @media (max-width: 60rem) {
   .device-table, .device-table tbody, .device-table tr, .device-table th, .device-table td { display: block; }
