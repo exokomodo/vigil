@@ -15,7 +15,6 @@ function hide() {
 function hidePictures(on) {
     root?.toggleAttribute("data-vigil-hide-pictures", on);
 }
-/** Says at the bottom of the page why its pictures are hidden. The styles and scripts of the page do not reach it. */
 /**
  * The look of the console, in light and dark. The page may refuse a style element, so these are copies of the roles in
  * `web/dist/styles.css`. A test compares them.
@@ -28,6 +27,7 @@ const NOTICE_COLORS = {
 };
 /** It shows only while the browser draws an outline, which is while the keyboard is there. */
 const NOTICE_FOCUS = { "outline-color": NOTICE_COLORS["--color-focus"], "outline-width": "3px" };
+/** Says at the bottom of the page why its pictures are hidden. The styles and scripts of the page do not reach it. */
 function showNotice({ title, text }) {
     if (!root)
         return;
