@@ -5,8 +5,13 @@
 package com.exokomodo.vigil
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.PendingIntent
+import android.app.TaskStackBuilder
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
 import android.text.format.DateUtils
@@ -18,10 +23,20 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import java.io.IOException
 import org.json.JSONObject
+
+private const val FOR_AN_APP = "for_an_app"
+
+/** Opens the page from a notification. With [forAnApp], the one that asks for an app that Vigil closed is chosen. */
+internal fun askPage(app: Context, forAnApp: Boolean = false): PendingIntent =
+    TaskStackBuilder.create(app)
+        .addNextIntentWithParentStack(Intent(app, VigilAskActivity::class.java).putExtra(FOR_AN_APP, forAnApp))
+        // Android tells two of them apart by this number, and not by what is in them.
+        .getPendingIntent(if (forAnApp) 1 else 0, PendingIntent.FLAG_IMMUTABLE)
 
 /**
  * Asks, and shows how things stand. Nothing here opens anything.
@@ -33,6 +48,15 @@ class VigilAskActivity : Activity() {
 
     /** The apps in the list to choose from, in its order. */
     private var apps: List<String> = emptyList()
+
+    /** Whether Vigil could say which apps it keeps closed. */
+    private var areAppsKnown = false
+
+    /** Whether Android made this page anew, for example because the phone was turned. */
+    private var isMadeAnew = false
+
+    /** The question whether to drop a request, while it is open. */
+    private var question: AlertDialog? = null
 
     /** When to ask the server again, in milliseconds since the start of the phone. */
     private var askServerAt = 0L
@@ -49,14 +73,22 @@ class VigilAskActivity : Activity() {
         requests = VigilHeartbeatReceiver.requests(this)
         what().setOnCheckedChangeListener { _, _ ->
             // What was wrong before may be about a field that is gone now.
-            setNewText(R.id.said, "")
+            clearErrors()
             showParts()
         }
         findViewById<Button>(R.id.send).setOnClickListener { ask() }
         findViewById<Button>(R.id.again).setOnClickListener { send(byItself = false) }
-        findViewById<Button>(R.id.drop).setOnClickListener { inBackground { requests.discard() } }
+        findViewById<Button>(R.id.drop).setOnClickListener { askToDrop() }
         findViewById<Button>(R.id.refresh).setOnClickListener { askServer() }
         showParts()
+        isMadeAnew = savedInstanceState != null
+        if (!isMadeAnew && intent.getBooleanExtra(FOR_AN_APP, false)) what().check(R.id.what_app)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!isMadeAnew) requests.forgetArrival()
+        isMadeAnew = false
     }
 
     override fun onResume() {
@@ -73,6 +105,7 @@ class VigilAskActivity : Activity() {
     override fun onPause() {
         VigilAnswerNotice.isPageOpen = false
         window.decorView.removeCallbacks(showNow)
+        question?.dismiss()
         super.onPause()
     }
 
@@ -98,11 +131,41 @@ class VigilAskActivity : Activity() {
         if (requests.sendWaiting(byItself)) VigilHeartbeatReceiver.runNow(this)
     }
 
+    private fun askToDrop() {
+        question = AlertDialog.Builder(this)
+            .setTitle(R.string.ask_drop_title)
+            .setMessage(R.string.ask_drop_text)
+            .setNegativeButton(R.string.ask_drop_keep, null)
+            .setPositiveButton(R.string.ask_drop_yes) { _, _ -> drop() }
+            .show()
+    }
+
+    private fun drop() {
+        // It can take seconds, because it waits for what is asked of the server now.
+        enableWaiting(false)
+        inBackground {
+            requests.discard()
+            runOnUiThread {
+                enableWaiting(true)
+                showRequests()
+            }
+        }
+    }
+
+    private fun enableWaiting(enabled: Boolean) {
+        findViewById<View>(R.id.again).isEnabled = enabled
+        findViewById<View>(R.id.drop).isEnabled = enabled
+    }
+
     private fun inBackground(task: () -> Unit) {
         VigilHeartbeatReceiver.asks.execute(task)
     }
 
     private fun what(): RadioGroup = findViewById(R.id.what)
+
+    private fun address(): EditText = findViewById(R.id.address)
+
+    private fun reason(): EditText = findViewById(R.id.reason)
 
     /** Only the fields for what is chosen, and only the times that it can last. */
     private fun showParts() {
@@ -127,6 +190,7 @@ class VigilAskActivity : Activity() {
     }
 
     private fun showApps(named: List<Pair<String, String>>, isKnown: Boolean) {
+        areAppsKnown = isKnown
         val spinner = findViewById<Spinner>(R.id.app)
         val names = named.map { it.first }
         if (names != apps) {
@@ -137,8 +201,10 @@ class VigilAskActivity : Activity() {
         }
         show(R.id.app, names.isNotEmpty())
         show(R.id.no_app, names.isEmpty())
-        setNewText(R.id.no_app, getString(if (isKnown) R.string.ask_no_app else R.string.ask_apps_unknown))
+        setNewText(R.id.no_app, getString(noApp()))
     }
+
+    private fun noApp(): Int = if (areAppsKnown) R.string.ask_no_app else R.string.ask_apps_unknown
 
     private fun fill(spinner: Spinner, items: List<String>) {
         spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, items).apply {
@@ -147,34 +213,61 @@ class VigilAskActivity : Activity() {
     }
 
     private fun ask() {
+        clearErrors()
         val askedFor = when (what().checkedRadioButtonId) {
             R.id.what_pause -> JSONObject().put("kind", "pause")
             R.id.what_app -> {
                 val app = apps.getOrNull(findViewById<Spinner>(R.id.app).selectedItemPosition)
-                    ?: return setNewText(R.id.said, getString(R.string.ask_no_app))
+                    ?: return sayError(noApp())
                 JSONObject().put("kind", "app").put("name", app)
             }
             else -> JSONObject()
                 .put("kind", "site")
-                .put("address", findViewById<EditText>(R.id.address).text.toString())
+                .put("address", address().text.toString())
                 .put("whole_site", findViewById<CheckBox>(R.id.whole_site).isChecked)
         }
         val secs = resources.getIntArray(R.array.ask_seconds)[findViewById<Spinner>(R.id.time).selectedItemPosition]
-        val reason = findViewById<EditText>(R.id.reason)
-        val said = try {
-            requests.ask(askedFor, secs.toLong(), reason.text.toString())
-            reason.text.clear()
-            findViewById<EditText>(R.id.address).text.clear()
+        try {
+            requests.ask(askedFor, secs.toLong(), reason().text.toString())
+            reason().text.clear()
+            address().text.clear()
             findViewById<CheckBox>(R.id.whole_site).isChecked = false
             send(byItself = false)
-            R.string.ask_saved
         } catch (refusal: VigilRefusal) {
-            ERRORS[refusal.code] ?: R.string.ask_error_other
+            sayError(ERRORS[refusal.code] ?: R.string.ask_error_other)
         } catch (_: IOException) {
-            R.string.ask_error_other
+            sayError(R.string.ask_error_other)
         }
-        setNewText(R.id.said, getString(said))
         showRequests()
+    }
+
+    /**
+     * Above the field that has to change, or below the button if there is none. Either way it is scrolled to.
+     *
+     * Not with `setError`: its bubble covers what is below the field, and with large text it does not show at all.
+     */
+    private fun sayError(text: Int) {
+        val (place, field) = when (text) {
+            R.string.ask_error_no_reason, R.string.ask_error_reason_too_long, R.string.ask_error_key_in_reason ->
+                R.id.reason_error to reason()
+            R.string.ask_error_not_a_website, R.string.ask_error_shared_domain -> R.id.address_error to address()
+            else -> R.id.said to null
+        }
+        show(place, true)
+        setNewText(place, getString(text))
+        field?.requestFocus()
+        val said = findViewById<TextView>(place)
+        // Once it has its new height.
+        said.post {
+            said.requestRectangleOnScreen(Rect(0, 0, said.width, said.height + (field?.height ?: 0)), true)
+        }
+    }
+
+    private fun clearErrors() {
+        for (place in listOf(R.id.address_error, R.id.reason_error, R.id.said)) {
+            setNewText(place, "")
+            show(place, false)
+        }
     }
 
     private fun showRequests() {
@@ -183,15 +276,40 @@ class VigilAskActivity : Activity() {
         show(R.id.form, waiting == null)
         show(R.id.waiting, waiting != null)
         if (waiting != null) {
-            val text = if (waiting.result == null) R.string.ask_waiting_sending else WAITING[waiting.result]
+            val isSending = waiting.result == null
+            val title = when (waiting.result) {
+                null -> R.string.ask_waiting_sending_title
+                "no_answer" -> R.string.ask_waiting_unknown_title
+                else -> R.string.ask_waiting_title
+            }
+            setNewText(R.id.waiting_title, getString(title))
+            val text = if (isSending) R.string.ask_waiting_sending else WAITING[waiting.result]
             setNewText(R.id.waiting_state, getString(text ?: R.string.ask_waiting_refused))
-            show(R.id.again, waiting.result != null && waiting.result != VigilRequests.UNREADABLE)
-            show(R.id.drop, waiting.result != null)
+            show(R.id.again, !isSending && waiting.result != VigilRequests.UNREADABLE)
+            show(R.id.drop, !isSending)
         }
-        // "Sending" is over once the request is with the server, or once the page says why it is not.
-        val saidSending = findViewById<TextView>(R.id.said).text.toString() == getString(R.string.ask_saved)
-        if (saidSending && (waiting == null || waiting.result != null)) setNewText(R.id.said, "")
         showList(shown)
+        showArrival(shown)
+    }
+
+    /** At the top, until the page is left or the ally has answered. The list of requests goes there too. */
+    private fun showArrival(shown: VigilRequestsShown) {
+        val awaitsAnswer = shown.listed.orEmpty().any { it.getString("state") == "waiting" }
+        if (awaitsAnswer) moveListUp()
+        val isSaid = shown.waiting == null && shown.hasArrived && (awaitsAnswer || !shown.isCurrent)
+        val isNew = isSaid && findViewById<View>(R.id.sent).visibility != View.VISIBLE
+        show(R.id.sent, isSaid)
+        if (isNew) findViewById<ScrollView>(R.id.page).scrollTo(0, 0)
+    }
+
+    /** It stays there also after the answer, or the answer would jump away from who reads it. Never while somebody types. */
+    private fun moveListUp() {
+        val content = findViewById<LinearLayout>(R.id.content)
+        val form = findViewById<View>(R.id.form)
+        val part = findViewById<View>(R.id.requests)
+        if (content.indexOfChild(part) < content.indexOfChild(form) || form.hasFocus()) return
+        content.removeView(part)
+        content.addView(part, content.indexOfChild(form))
     }
 
     private fun showList(shown: VigilRequestsShown) {
@@ -200,7 +318,7 @@ class VigilAskActivity : Activity() {
             shown.isCurrent && listed?.isEmpty() == true -> R.string.ask_list_none
             shown.isCurrent -> null
             !wasAsked -> R.string.ask_list_looking
-            listed == null -> R.string.ask_list_unknown
+            listed.isNullOrEmpty() -> R.string.ask_list_unknown
             else -> R.string.ask_list_old
         }
         setNewText(R.id.list_state, state?.let(::getString).orEmpty())

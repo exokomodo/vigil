@@ -2,6 +2,8 @@
 <!-- Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution). -->
 <resources>
     <string name="vigil_device_admin_description">Filters this phone and closes apps by the rules from your ally, keeps the filter and its settings locked, and tells your ally if a lock is missing.</string>
+    <string name="support_short">Vigil blocks this, because of your ally\'s rules or to keep its filter on. If you need an app that it closed, open Vigil and ask your ally.</string>
+    <string name="support_long">This phone follows the rules from your ally. Vigil closes the apps that they block, and locks the settings that could turn it off. If you need an app, a website or a pause, open Vigil and tap “Ask your ally for something”.</string>
     <string name="accessibility_summary">Tells your ally when settings that protect Vigil are opened</string>
     <string name="accessibility_description">Vigil looks only at which app a window belongs to and what kind of window it is. It does not read what is in the window.\n\nThis is how it notices when somebody opens Android\'s pages for device admins or accessibility, or starts to remove an app. It then tells your ally which of these was opened. It sends nothing about other windows.\n\nIf you turn this off, your ally is told. The filter keeps running.</string>
     <string name="status_title">Status</string>
@@ -82,14 +84,16 @@
     <string name="ask_reason">Why do you need it?</string>
     <string name="ask_reason_note">Your ally reads this. This phone keeps it only until your Vigil server has it.</string>
     <string name="ask_send">Send to your ally</string>
-    <string name="ask_saved">Sending. You see below how it goes.</string>
+    <string name="ask_sent">Sent. Your ally has been asked. You see the answer here, and get a notification if this page is closed.</string>
     <string name="ask_error_no_reason">Write why you need it, so that your ally can decide. Nothing was sent.</string>
     <string name="ask_error_reason_too_long">Your reason is too long. Use at most 2,000 characters. Nothing was sent.</string>
     <string name="ask_error_key_in_reason">Your reason holds a signing key. Take it out: nobody but its owner should ever have it. Nothing was sent.</string>
     <string name="ask_error_not_a_website">That is not the address of a website. Write it like example.com. Nothing was sent.</string>
     <string name="ask_error_shared_domain">Anybody can have a site under this name. Ask for the exact name instead, without everything under it. Nothing was sent.</string>
-    <string name="ask_error_other">This could not be asked. Nothing was sent.</string>
+    <string name="ask_error_other">This could not be asked. Nothing was sent. Try again. If it fails again, call your ally.</string>
     <string name="ask_waiting_title">Not sent yet</string>
+    <string name="ask_waiting_sending_title">Sending</string>
+    <string name="ask_waiting_unknown_title">Not known whether it arrived</string>
     <string name="ask_waiting_sending">Your request is being sent.</string>
     <string name="ask_waiting_not_reached">Your request was not sent, because your Vigil server could not be reached. This phone keeps it and tries again by itself.</string>
     <string name="ask_waiting_no_answer">Your Vigil server gave no answer, so it is not known whether your request arrived. This phone checks that before it tries again.</string>
@@ -98,6 +102,10 @@
     <string name="ask_waiting_unreadable">A request that was not sent yet can no longer be read. Drop it and write it again.</string>
     <string name="ask_waiting_again">Try to send it now</string>
     <string name="ask_waiting_drop">Drop this request</string>
+    <string name="ask_drop_title">Drop this request?</string>
+    <string name="ask_drop_text">What you wrote is deleted. If it did arrive, your ally still sees it.</string>
+    <string name="ask_drop_keep">Keep it</string>
+    <string name="ask_drop_yes">Drop it</string>
     <string name="ask_list_title">Your requests for this phone</string>
     <string name="ask_list_looking">Asking your Vigil server…</string>
     <string name="ask_list_none">You have not asked for anything yet.</string>
@@ -112,12 +120,12 @@
     <string name="budget_soon">Minutes left today for an app on the screen: %1$d</string>
     <string name="budget_soon_text">When they are used up, the app closes until tomorrow. Save your work before then.</string>
     <string name="budget_used_up">The time for an app on the screen is used up for today</string>
-    <string name="budget_used_up_text">The app is closed until tomorrow, unless your ally opens it.</string>
+    <string name="budget_used_up_text">The app is closed until tomorrow, unless your ally opens it. Tap to ask your ally.</string>
     <string name="opens_last">An app was opened for the last time today</string>
     <string name="opens_last_text">Once you leave it, it closes until tomorrow. If you come back within a minute, it is still open.</string>
     <string name="opens_used_up">An app was opened too often today</string>
     <string name="opens_too_soon">An app needs a longer break. Minutes left: %1$d</string>
-    <string name="opens_too_soon_text">The app opens again after that. Your ally can open it sooner.</string>
+    <string name="opens_too_soon_text">The app opens again after that. Your ally can open it sooner. Tap to ask your ally.</string>
     <string name="budget_only_told">Vigil only tells you. This limit does not close the app.</string>
     <string name="answer_channel">Answers from your ally</string>
     <string name="answer_yes">Your ally said yes</string>
@@ -132,7 +140,7 @@
     <string name="ask_state_expired">Nobody answered in time. You can ask again.</string>
     <string name="ask_state_over">Your ally said yes. The time is over.</string>
     <string name="ask_state_missing">Your Vigil server says that your ally said yes, but this phone does not have the approval. Nothing is open until it does.</string>
-    <string name="ask_state_unknown">Not known. This phone cannot tell how it stands.</string>
+    <string name="ask_state_unknown">Not known. This phone cannot tell how it stands. Ask your ally.</string>
     <string name="ask_state_approved">Approved until %1$s.</string>
     <string name="ask_state_begins">Approved from %1$s until %2$s.</string>
     <string name="ask_state_one_use">Approved for one use, at most one hour. The use begins when you open it, until %1$s.</string>
@@ -141,7 +149,7 @@
     <string name="code_title">Use a code</string>
     <string name="code_explanation">This works without internet. Call your ally and read the letters and digits below to them. They give you a code that opens the filter for a limited time. The code says for how long.\n\nVigil keeps reporting during that time, and your ally is told that you used a code. If you restart the phone, the filter closes again.</string>
     <string name="code_read_out">Read this to your ally</string>
-    <string name="code_no_challenge">Not available. Vigil could not make the letters and digits to read out.</string>
+    <string name="code_no_challenge">Not available. Vigil could not make the letters and digits to read out. Restart the phone and open this page again. If that does not help, tell your ally.</string>
     <string name="code_label">The code from your ally</string>
     <string name="code_use">Use the code</string>
     <string name="code_open">A code opened the filter. It closes again in %1$s.</string>
@@ -150,7 +158,7 @@
     <string name="code_missing">Type the code that your ally gave you.</string>
     <string name="code_wrong">This is not the code for the letters and digits above. Nothing was opened. Go through both again with your ally.</string>
     <string name="code_wait">There were too many wrong codes. You can try again in %1$s.</string>
-    <string name="code_start_unknown">Android does not say when this phone was started, so Vigil would not know when to close the filter again. Nothing was opened.</string>
+    <string name="code_start_unknown">Android does not say when this phone was started, so Vigil would not know when to close the filter again. Nothing was opened. Restart the phone and try again. If that does not help, tell your ally.</string>
     <string name="code_not_checked">Vigil could not check this code. Nothing was opened. Try again.</string>
     <string-array name="ask_times">
         <item>15 minutes</item>

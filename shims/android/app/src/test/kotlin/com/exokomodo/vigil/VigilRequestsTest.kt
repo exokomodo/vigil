@@ -388,6 +388,48 @@ class VigilRequestsTest {
     }
 
     @Test
+    fun `a request is called sent once the server has it, and never because it was dropped`() {
+        server.next += { VigilReply.NotConnected("test") }
+        askAndSend()
+        assertFalse(requests.shown().hasArrived)
+        requests.discard()
+        assertNull(requests.shown().waiting)
+        assertFalse(requests.shown().hasArrived)
+
+        askAndSend()
+        assertTrue(requests.shown().hasArrived)
+        requests.forgetArrival()
+        assertFalse(requests.shown().hasArrived)
+
+        // It arrived, only the answer was lost, and the phone finds it on the list later.
+        server.next += {
+            server.send("", REQUESTS_PATH, emptyMap(), sent().last().body.toString().toByteArray())
+            VigilReply.NoAnswer("test")
+        }
+        askAndSend()
+        assertFalse(requests.shown().hasArrived)
+        requests.sendWaiting(byItself = true)
+        assertTrue(requests.shown().hasArrived)
+
+        // The next one has not arrived only because the last one did.
+        ask()
+        assertFalse(requests.shown().hasArrived)
+    }
+
+    @Test
+    fun `a request that arrived without an answer is still listed after the user dropped it`() {
+        server.next += {
+            server.send("", REQUESTS_PATH, emptyMap(), sent().last().body.toString().toByteArray())
+            VigilReply.NoAnswer("test")
+        }
+        askAndSend()
+        requests.discard()
+        requests.refresh()
+        assertEquals("waiting", state().getString("state"))
+        assertTrue(requests.isAwaiting())
+    }
+
+    @Test
     fun `a damaged file is shown as lost and can be dropped`() {
         file.writeText("not json")
         assertEquals(VigilRequests.UNREADABLE, requests.shown().waiting?.result)

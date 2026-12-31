@@ -12,16 +12,21 @@ import android.content.Context
 import org.json.JSONObject
 
 /** What a notification says about a limit. */
-internal enum class VigilBudgetText(val title: Int, val text: Int) {
+internal enum class VigilBudgetText(
+    val title: Int,
+    val text: Int,
+    /** Whether the app is closed now, so that the ally can be asked for it. */
+    val isClosed: Boolean = false,
+) {
     ENDS_SOON(R.string.budget_soon, R.string.budget_soon_text),
     ENDS_SOON_ONLY_TOLD(R.string.budget_soon, R.string.budget_only_told),
-    USED_UP(R.string.budget_used_up, R.string.budget_used_up_text),
+    USED_UP(R.string.budget_used_up, R.string.budget_used_up_text, isClosed = true),
     USED_UP_ONLY_TOLD(R.string.budget_used_up, R.string.budget_only_told),
     LAST_OPEN(R.string.opens_last, R.string.opens_last_text),
     LAST_OPEN_ONLY_TOLD(R.string.opens_last, R.string.budget_only_told),
-    TOO_MANY_OPENS(R.string.opens_used_up, R.string.budget_used_up_text),
+    TOO_MANY_OPENS(R.string.opens_used_up, R.string.budget_used_up_text, isClosed = true),
     TOO_MANY_OPENS_ONLY_TOLD(R.string.opens_used_up, R.string.budget_only_told),
-    TOO_SOON(R.string.opens_too_soon, R.string.opens_too_soon_text),
+    TOO_SOON(R.string.opens_too_soon, R.string.opens_too_soon_text, isClosed = true),
     TOO_SOON_ONLY_TOLD(R.string.opens_too_soon, R.string.budget_only_told),
 }
 
@@ -60,6 +65,7 @@ internal object VigilBudgetNotice {
                 .setContentTitle(app.getString(said.title, minutes))
                 .setContentText(text)
                 .setStyle(Notification.BigTextStyle().bigText(text))
+                .setContentIntent(askPage(app, forAnApp = said.isClosed))
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setAutoCancel(true)
                 .build(),
