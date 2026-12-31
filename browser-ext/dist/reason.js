@@ -76,12 +76,12 @@ export function describeRule(reason, detail) {
 /** The notice for a page at `host`. */
 export function describeHiddenPictures(host, reason) {
     const why = {
-        unknown: `${host} is not on the list of known websites, and your ally has not approved it.`,
+        unknown: `Your ally has not approved ${host}, and it is not on the list of known websites.`,
         list_missing: "Vigil has no list of known websites to look in, so it hides pictures wherever your ally has not approved the website.",
         daemon_silent: "Vigil on this computer did not say whether this website is known. It may not be running, or it needs an update.",
     };
     const how = reason === "daemon_silent"
         ? "Load the page again in a minute. If this stays, tell your ally."
-        : `To see the pictures, ask your ally to approve ${host} in Vigil. Load the page again once they have.`;
-    return { title: "Vigil hides the pictures on this website", text: [why[reason], `${how} Text and links still work.`] };
+        : `To see the pictures, ask your ally to approve ${reason === "unknown" ? "it" : host}, then load the page again.`;
+    return { title: "Vigil hides the pictures on this website.", text: `${why[reason]} ${how} Text and links still work.` };
 }

@@ -3,36 +3,13 @@
 // Razor-thin macOS menu bar companion (`vigil-menubar`).
 // Delegates 100% of posture evaluation, policy status, and remediation guidance
 // to `vigil-daemon status --json` with zero duplicated filtering or crypto logic.
-// `FrontReporter.swift` tells the daemon which app is in front.
+// The words are in `Sources/VigilMenuText`. `FrontReporter.swift` tells the daemon which app is in front.
 
 import Foundation
 #if canImport(AppKit)
 import AppKit
 #endif
-
-struct MacosPostureDTO: Codable {
-    let filter_extension_active: Bool
-    let dns_proxy_extension_active: Bool
-    let mdm_profile_installed: Bool
-    let icloud_private_relay_disabled: Bool
-    let automatic_date_time_locked: Bool
-    let browser_doh_policies_intact: Bool
-    let xpc_bridge_healthy: Bool
-    let daemon_pid: UInt32
-}
-
-struct MacosStatusReportDTO: Codable {
-    let platform: String
-    let tier: String
-    let posture: MacosPostureDTO
-    let overall_healthy: Bool
-    let summary: String
-    let issues: [String]
-    let next_steps: [String]
-    let checked_at: UInt64
-    let portal_url: String?
-    let policy_version: UInt64?
-}
+import VigilMenuText
 
 struct LaunchOptions {
     var once: Bool = false
@@ -40,6 +17,8 @@ struct LaunchOptions {
     var portalUrl: String?
     var statusFile: String?
     var foregroundSocket: String?
+    /// For `scripts/e2e/macos.bash`: choose the menu item to quit right after the start, as a person does.
+    var chooseQuit: Bool = false
 }
 
 func parseArgs(_ args: [String]) -> LaunchOptions {
@@ -50,6 +29,8 @@ func parseArgs(_ args: [String]) -> LaunchOptions {
         switch arg {
         case "--once":
             opts.once = true
+        case "--choose-quit":
+            opts.chooseQuit = true
         case "--daemon-bin":
             if i + 1 < args.count {
                 opts.daemonBin = args[i + 1]
@@ -157,49 +138,28 @@ func fetchDaemonStatus(options: LaunchOptions) -> Result<MacosStatusReportDTO, E
     }
 }
 
-func formatOnceOutput(_ report: MacosStatusReportDTO) -> String {
-    var lines: [String] = [
-        "Vigil Status: \(report.summary)",
-        "Platform: \(report.platform) | Tier: \(report.tier) | Healthy: \(report.overall_healthy)",
-    ]
-    if let portal = report.portal_url {
-        lines.append("Portal: \(portal)")
-    }
-    if let version = report.policy_version {
-        lines.append("Policy Version: v\(version)")
-    }
-    if !report.issues.isEmpty {
-        lines.append("Issues:")
-        for issue in report.issues {
-            lines.append("  - \(issue)")
-        }
-    }
-    if !report.next_steps.isEmpty {
-        lines.append("Next Steps:")
-        for step in report.next_steps {
-            lines.append("  - \(step)")
-        }
-    }
-    return lines.joined(separator: "\n")
-}
-
 #if canImport(AppKit)
 final class MenuBarController: NSObject {
     private let options: LaunchOptions
     private let statusItem: NSStatusItem
-    private var latestPortalURL: String
+    private var consoleURL: URL?
+    private var text = MenuText(.checking)
+    private var statusWindow: NSWindow?
+    private var statusTextView: NSTextView?
     private var refreshTimer: Timer?
 
     init(options: LaunchOptions) {
         self.options = options
-        self.latestPortalURL = options.portalUrl ?? "http://127.0.0.1:8080/?tab=user"
+        self.consoleURL = consoleAddress(options.portalUrl)
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
-        statusItem.button?.title = "Vigil"
-        buildMenu(report: nil, errorMessage: "Checking local posture...")
+        show(.checking)
         refreshStatus()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
             self?.refreshStatus()
+        }
+        if options.chooseQuit {
+            perform(#selector(askThenQuit), with: nil, afterDelay: 0)
         }
     }
 
@@ -211,91 +171,123 @@ final class MenuBarController: NSObject {
                 guard let self else { return }
                 switch result {
                 case .success(let report):
-                    if let portal = opts.portalUrl ?? report.portal_url {
-                        self.latestPortalURL = portal
+                    if let address = consoleAddress(opts.portalUrl ?? report.portal_url) {
+                        self.consoleURL = address
                     }
-                    self.buildMenu(report: report, errorMessage: nil)
+                    self.show(.answered(report))
                 case .failure(let err):
-                    self.buildMenu(report: nil, errorMessage: err.localizedDescription)
+                    self.show(.noAnswer(detail: err.localizedDescription))
                 }
             }
         }
     }
 
-    @objc func openPortal() {
-        guard let url = URL(string: latestPortalURL) else { return }
-        NSWorkspace.shared.open(url)
+    @objc func openConsole() {
+        guard let consoleURL else { return }
+        NSWorkspace.shared.open(consoleURL)
     }
 
-    @objc func quitApp() {
-        NSApplication.shared.terminate(nil)
+    /// Only the menu item calls this. A restart, a shutdown and a sign-out ask the app itself to end. They never come through
+    /// here, and nothing may ask or delay them: do not move this into `applicationShouldTerminate`.
+    @objc func askThenQuit() {
+        // The question is open already.
+        guard NSApp.modalWindow == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = QuitQuestion.title
+        alert.informativeText = QuitQuestion.text
+        alert.addButton(withTitle: QuitQuestion.keep)
+        alert.addButton(withTitle: QuitQuestion.quit)
+        // Otherwise macOS refuses a restart or a sign-out for as long as the question is open.
+        alert.window.preventsApplicationTerminationWhenModal = false
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertSecondButtonReturn {
+            NSApp.terminate(nil)
+        }
     }
 
-    private func buildMenu(report: MacosStatusReportDTO?, errorMessage: String?) {
+    @objc func showStatusWindow() {
+        let window = statusWindow ?? makeStatusWindow()
+        statusWindow = window
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeStatusWindow() -> NSWindow {
+        // A panel, because Escape closes one.
+        let window = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 400),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Vigil"
+        window.isReleasedWhenClosed = false
+        window.hidesOnDeactivate = false
+        window.contentMinSize = NSSize(width: 320, height: 200)
+        let scrollView = NSTextView.scrollableTextView()
+        if let textView = scrollView.documentView as? NSTextView {
+            textView.isEditable = false
+            textView.isSelectable = true
+            textView.isRichText = false
+            textView.textContainerInset = NSSize(width: 12, height: 12)
+            textView.setAccessibilityLabel("Status of Vigil")
+            statusTextView = textView
+            fillStatusWindow()
+            window.initialFirstResponder = textView
+        }
+        window.contentView = scrollView
+        window.center()
+        return window
+    }
+
+    /// Leaves a text that did not change alone, so that a selection in it stays.
+    private func fillStatusWindow() {
+        guard let statusTextView, statusTextView.string != text.windowText else { return }
+        statusTextView.string = text.windowText
+        statusTextView.font = .systemFont(ofSize: NSFont.systemFontSize)
+        statusTextView.textColor = .textColor
+    }
+
+    private func show(_ state: MenuState) {
+        text = MenuText(state)
+        statusItem.button?.title = text.title
+        statusItem.button?.setAccessibilityLabel(text.spokenTitle)
+        fillStatusWindow()
+
         let menu = NSMenu()
-
-        if let report {
-            statusItem.button?.title = report.overall_healthy ? "Vigil ✓" : "Vigil !"
-            let header = NSMenuItem(title: report.summary, action: nil, keyEquivalent: "")
-            header.isEnabled = false
-            menu.addItem(header)
-
-            let tierItem = NSMenuItem(title: "Protection Tier: \(report.tier)", action: nil, keyEquivalent: "")
-            tierItem.isEnabled = false
-            menu.addItem(tierItem)
-
-            if !report.next_steps.isEmpty {
-                menu.addItem(NSMenuItem.separator())
-                let stepsHeader = NSMenuItem(title: "Next Steps:", action: nil, keyEquivalent: "")
-                stepsHeader.isEnabled = false
-                menu.addItem(stepsHeader)
-                for step in report.next_steps.prefix(4) {
-                    let stepItem = NSMenuItem(title: "  • \(step)", action: nil, keyEquivalent: "")
-                    stepItem.isEnabled = false
-                    menu.addItem(stepItem)
-                }
-            }
+        // An item without an action is disabled. The window has the same line for the keyboard and for VoiceOver.
+        menu.addItem(NSMenuItem(title: text.statusLine, action: nil, keyEquivalent: ""))
+        menu.addItem(item(text.windowItem, #selector(showStatusWindow), key: "i"))
+        menu.addItem(NSMenuItem.separator())
+        if consoleURL == nil {
+            menu.addItem(NSMenuItem(title: "Vigil console: address not known", action: nil, keyEquivalent: ""))
         } else {
-            statusItem.button?.title = "Vigil ?"
-            let errItem = NSMenuItem(
-                title: errorMessage ?? "Unable to query vigil-daemon",
-                action: nil,
-                keyEquivalent: ""
-            )
-            errItem.isEnabled = false
-            menu.addItem(errItem)
+            menu.addItem(item("Open the Vigil Console", #selector(openConsole), key: "p"))
         }
-
+        menu.addItem(item("Check Again", #selector(refreshStatus), key: "r"))
         menu.addItem(NSMenuItem.separator())
-
-        let portalItem = NSMenuItem(
-            title: "Open Accountability Portal",
-            action: #selector(openPortal),
-            keyEquivalent: "p"
-        )
-        portalItem.target = self
-        menu.addItem(portalItem)
-
-        let refreshItem = NSMenuItem(
-            title: "Refresh Status",
-            action: #selector(refreshStatus),
-            keyEquivalent: "r"
-        )
-        refreshItem.target = self
-        menu.addItem(refreshItem)
-
-        menu.addItem(NSMenuItem.separator())
-
-        let quitItem = NSMenuItem(
-            title: "Quit Menu Bar Companion",
-            action: #selector(quitApp),
-            keyEquivalent: "q"
-        )
-        quitItem.target = self
-        menu.addItem(quitItem)
-
+        menu.addItem(item("Quit Vigil's Menu…", #selector(askThenQuit), key: "q"))
         statusItem.menu = menu
     }
+
+    private func item(_ title: String, _ action: Selector, key: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        return item
+    }
+}
+
+/// The app shows no menus of its own at the top of the screen, but the keys to copy and to close work only through one.
+func makeKeyboardMenu() -> NSMenu {
+    let commands = NSMenu()
+    commands.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    commands.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    commands.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    let holder = NSMenuItem()
+    holder.submenu = commands
+    let menu = NSMenu()
+    menu.addItem(holder)
+    return menu
 }
 #endif
 
@@ -313,6 +305,7 @@ if launchOptions.once {
     #if canImport(AppKit)
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
+    app.mainMenu = makeKeyboardMenu()
     let controller = MenuBarController(options: launchOptions)
     let reporter = FrontReporter(socketPath: launchOptions.foregroundSocket ?? defaultForegroundSocket)
     withExtendedLifetime((controller, reporter)) {

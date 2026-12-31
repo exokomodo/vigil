@@ -203,9 +203,9 @@ cd shims/apple && swift build --product vigil-menubar
 ./shims/apple/.build/debug/vigil-menubar --daemon-bin /usr/local/bin/vigil-daemon --portal-url "https://vigil.example.test/?tab=user&user_id=usr_123"
 ```
 
-When running live (`vigil-daemon run --status-file /var/db/vigil/status.json --portal-url ...`), the daemon persists fresh `MacosStatusReport` snapshots cleanly for `vigil-menubar --status-file /var/db/vigil/status.json`.
+When running live (`vigil-daemon run --status-file /var/db/vigil/status.json --portal-url ...`), the daemon persists fresh `MacosStatusReport` snapshots cleanly for `vigil-menubar --status-file /var/db/vigil/status.json`. The menu opens the console only if it knows its address, from `--portal-url` of either program.
 
-The menu bar app also tells the daemon which app is in front, so that [time in apps](./architecture/platforms.md#time-in-apps-on-a-mac) can be measured. It needs no permission for that. It has to run in the account of the Protected User. Nothing starts it at login, so add it in that account under *System Settings → General → Login Items*. While it does not run, the time counts as not measured. The daemon needs the socket that the generated `LaunchDaemon` names, so install the new one if you installed an earlier version.
+The menu bar app also tells the daemon which app is in front, so that [time in apps](./architecture/platforms.md#time-in-apps-on-a-mac) can be measured. It needs no permission for that. It has to run in the account of the Protected User. Nothing starts it at login, so add it in that account under *System Settings → General → Login Items*. While it does not run, the time counts as not measured, which it says when somebody chooses to quit it in its menu. The daemon needs the socket that the generated `LaunchDaemon` names, so install the new one if you installed an earlier version.
 
 ---
 

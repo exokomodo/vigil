@@ -2120,14 +2120,7 @@ fn print_macos_status(
         .or(report.operational.last_heartbeat_ack_at);
     report.operational.set_last_heartbeat_ack(acked, unix_now());
     if let Some(kept) = uncounted_release(state_dir) {
-        report.issues.push(format!(
-            "Vigil has ended on this device, but the server did not count the release. Your ally sees the device as \
-             tampered with. Its key and state are in {}",
-            kept.display()
-        ));
-        report
-            .next_steps
-            .push("Tell your ally that the device was released.".to_owned());
+        report.ended_without_counted_release(&kept);
     }
     report.operational.service_state = probe_service_state();
     report.operational.dns_proxy_addr = Some(dns_addr);

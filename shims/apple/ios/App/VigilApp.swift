@@ -26,14 +26,16 @@ struct StatusView: View {
                     Text("Vigil does not protect this device yet.")
                         .font(.headline)
                     Text("This app is unfinished. It has no rules and sends no reports. Nobody is told if you delete it.")
+                    Text("You do not have to do anything here. Ask your ally how this device is covered until the app is finished.")
                 }
-                Section("What this app can read") {
+                Section("For developers: what this app can read") {
                     ForEach(readings + [.screenTime(screenTime.authorizationStatus)]) { reading in
                         VStack(alignment: .leading) {
                             Text(reading.name)
                             Text(reading.value)
                                 .foregroundStyle(.secondary)
                         }
+                        .accessibilityElement(children: .combine)
                     }
                 }
             }

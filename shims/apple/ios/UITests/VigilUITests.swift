@@ -10,10 +10,19 @@ final class VigilUITests: XCTestCase {
         app.launch()
 
         XCTAssertTrue(app.staticTexts["Vigil does not protect this device yet."].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.staticTexts[
+            "You do not have to do anything here. Ask your ally how this device is covered until the app is finished."
+        ].exists)
         // Only Rust can give this answer, so it also shows that the library runs.
-        XCTAssertTrue(app.staticTexts["Answers, but has no rules"].waitForExistence(timeout: 60))
-        // The app group, then the keychain group.
-        XCTAssertTrue(app.staticTexts["Reachable"].exists)
-        XCTAssertTrue(app.staticTexts["Reachable, and empty"].exists)
+        XCTAssertTrue(reading("Rule checker", "Answers, but has no rules", in: app).waitForExistence(timeout: 60))
+        XCTAssertTrue(reading("Storage shared with the extensions", "Reachable", in: app).exists)
+        XCTAssertTrue(reading("Keychain shared with the extensions", "Reachable, and empty", in: app).exists)
+    }
+
+    /// The one element that VoiceOver reads for a reading, with its name and its value.
+    private func reading(_ name: String, _ value: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", name, value))
+            .firstMatch
     }
 }

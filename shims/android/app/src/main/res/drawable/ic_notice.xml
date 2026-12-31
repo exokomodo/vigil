@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution). -->
+<!-- The bars of web/dist/favicon.svg in one colour. Android shows no other in a notification -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+    <path
+        android:fillColor="#ffffff"
+        android:pathData="M3,3h15v26h-15z" />
+    <path
+        android:fillColor="#ffffff"
+        android:pathData="M21,3h8v11h-8z" />
+    <path
+        android:fillColor="#ffffff"
+        android:pathData="M21,17h8v12h-8z" />
+</vector>

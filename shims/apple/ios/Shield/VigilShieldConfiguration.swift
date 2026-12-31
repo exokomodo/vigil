@@ -11,7 +11,13 @@ final class VigilShieldConfiguration: ShieldConfigurationDataSource {
     private var shield: ShieldConfiguration {
         ShieldConfiguration(
             title: ShieldConfiguration.Label(text: "Blocked by Vigil", color: .label),
-            subtitle: ShieldConfiguration.Label(text: "Vigil's rules block this on this device.", color: .secondaryLabel)
+            subtitle: ShieldConfiguration.Label(
+                text: "Your ally's rules block this. To ask for it, talk to your ally.",
+                color: .secondaryLabel
+            ),
+            // Without an extension that handles it, the button closes the app or the page.
+            primaryButtonLabel: ShieldConfiguration.Label(text: "Close", color: .systemBackground),
+            primaryButtonBackgroundColor: .label
         )
     }
 
