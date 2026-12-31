@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution). -->
 <resources>
-    <string name="vigil_device_admin_description">Enforces Vigil Tier 2 Device Owner Always-On VPN lockdown, Private DNS lock, and tamper accountability.</string>
+    <string name="vigil_device_admin_description">Filters this phone and closes apps by the rules from your ally, keeps the filter and its settings locked, and tells your ally if a lock is missing.</string>
+    <string name="accessibility_summary">Tells your ally when settings that protect Vigil are opened</string>
+    <string name="accessibility_description">Vigil looks only at which app a window belongs to and what kind of window it is. It does not read what is in the window.\n\nThis is how it notices when somebody opens Android\'s pages for device admins or accessibility, or starts to remove an app. It then tells your ally which of these was opened. It sends nothing about other windows.\n\nIf you turn this off, your ally is told. The filter keeps running.</string>
     <string name="status_title">Status</string>
     <string name="status_protected">Protected. The filter and all of Vigil\'s locks are in place.</string>
     <string name="status_not_protected">Not protected. A part of Vigil is missing.</string>
