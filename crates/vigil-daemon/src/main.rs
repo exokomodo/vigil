@@ -39,6 +39,7 @@ use vigil_daemon::macos::protection_tier_label;
 #[cfg(target_os = "linux")]
 use vigil_daemon::notice_link::{self, serve_notices};
 use vigil_daemon::notices::{DEFAULT_NOTICE_SOCKET, NoticeFor};
+#[cfg(target_os = "linux")]
 use vigil_daemon::saved_rules::{SavedRules, load_saved_rules};
 #[cfg(target_os = "linux")]
 use vigil_daemon::session_link::{self, receive_sessions};
@@ -1474,6 +1475,7 @@ fn says_yes(question: &str) -> Result<bool, String> {
 }
 
 /// Put the rules of the saved policy in force, as the daemon does when it starts.
+#[cfg(target_os = "linux")]
 fn load_rules(state_dir: &Path) -> Result<ExitCode, String> {
     let loaded = load_saved_rules(
         state_dir,
@@ -1494,6 +1496,11 @@ fn load_rules(state_dir: &Path) -> Result<ExitCode, String> {
         SavedRules::NoPolicy => tracing::info!("the device has no policy yet"),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn load_rules(_: &Path) -> Result<ExitCode, String> {
+    Err("load-rules works on Linux only".to_owned())
 }
 
 /// Restore the settings below `root` if the device was released or its person left alone, and say what became of each.
