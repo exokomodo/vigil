@@ -78,7 +78,10 @@ async function openWhenAllowed(browser, url, timeout) {
     async () => {
       const tab = await browser.open(url);
       // The extension keeps a page hidden until it has decided. Any other address is the block page or an error page.
-      const state = `document.readyState !== "complete" || location.href === "about:blank" ? null
+      // Firefox shows its error page at the address that was asked for, and never calls it complete. A tab ends up
+      // there if the daemon refused the name just before the approval came, and the extension judged it just after.
+      const state = `document.documentURI.startsWith("about:neterror") ? "other"
+        : document.readyState !== "complete" || location.href === "about:blank" ? null
         : location.href !== ${JSON.stringify(url)} ? "other"
         : document.querySelector("#page")?.checkVisibility({ visibilityProperty: true }) ? "open" : null`;
       return (await until("a page or the block page", () => tab.eval(state))) === "open";
