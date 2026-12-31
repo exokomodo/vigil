@@ -25,6 +25,7 @@ import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { type Organization, setupOrganization } from "./organization.js";
 import { type InvitedAlly, type OwnAlly, ownAlliesHtml, setupModerators, waitingAlliesHtml } from "./moderators.js";
 import { setupAllyInvitations, setupOwnInvitations } from "./ally-invitations.js";
+import { setupParts } from "./parts.js";
 import { setupPauseDevice } from "./pause-device.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
 import { setupPasswords } from "./password.js";
@@ -450,6 +451,7 @@ function forgetUserSession(token: string): void {
   askAccess.clear();
   askAppTime.clear();
   ownSuggestions.clear();
+  parts.user.clear();
   showSessionControls();
 }
 
@@ -464,7 +466,7 @@ function forgetModeratorSession(token: string): void {
   notedUser.innerHTML = `<option value="">Sign in to load users…</option>`;
   emptyView(byId("panel-mod"));
   renderModeratorUnavailable();
-  byId<HTMLDivElement>("allies-awaiting").replaceChildren();
+  renderWaitingAllies([]);
   byId<HTMLParagraphElement>("mod-log-checkpoint").textContent = "Sign in to get a checkpoint.";
   publishRules.clear();
   limitsEditor.clear();
@@ -484,6 +486,8 @@ function forgetModeratorSession(token: string): void {
   suggestionAnswers.clear();
   requestWork.clear();
   deviceWork.clear();
+  placeAddPerson(true);
+  parts.mod.clear();
   showSessionControls();
 }
 
@@ -498,9 +502,14 @@ function endedInAnotherTab(view: View): void {
   }
 }
 
+const parts: Record<View, ReturnType<typeof setupParts>> = {
+  mod: setupParts(byId("panel-mod")),
+  user: setupParts(byId("panel-user")),
+};
 const keepInView = keepResultsInView(VIEWS.map((view) => byId<HTMLDivElement>(`${view}-status`)));
 
 function setViewStatus(view: View, msg: string, isError = false, isResult = true): void {
+  if (isResult) parts[view].result(isError);
   const banner = byId<HTMLDivElement>(`${view}-status`);
   showStatus(banner, msg, isError);
   keepInView(banner, isResult);
@@ -673,7 +682,8 @@ async function loadDashboard(notice?: string): Promise<void> {
       (id) => userNames.get(id) ?? id,
       deviceLabels(data.devices)
     );
-    byId<HTMLDivElement>("allies-awaiting").innerHTML = waitingAlliesHtml(users);
+    renderWaitingAllies(users);
+    placeAddPerson(users.length > 0);
     populateModeratorUsers(users, data.digests ?? []);
     syncOfflineRoleControls(users);
     deviceWork.take();
@@ -728,14 +738,44 @@ async function loadDashboard(notice?: string): Promise<void> {
     void heldPasscodes.load(data.moderator_id, users, distinct);
     void soloExits.show(data.moderator_id, users, distinct);
     renderGaps("mod", data.digests ?? [], distinct, userRoles(users));
+    parts.mod.show();
     setViewStatus("mod", notice ?? `Connected as moderator ${data.moderator_id}`, false, notice !== undefined);
   } catch (err) {
-    if (sessionToken === token) renderModeratorUnavailable();
+    if (sessionToken === token) {
+      renderModeratorUnavailable();
+      if (token !== null) parts.mod.show();
+    }
     // Somebody signed in while this was on its way, so it says nothing about what they see.
     else if (sessionToken !== null) return;
     const failure = reportFailure("load_dashboard", err);
     setStatus(notice ? `${notice}. ${failure}` : failure, true);
   }
+}
+
+function renderWaitingAllies(users: UserSummaryItem[]): void {
+  const box = byId<HTMLDivElement>("allies-awaiting");
+  box.innerHTML = waitingAlliesHtml(users);
+  box.hidden = box.innerHTML === "";
+}
+
+/**
+ * An ally who has nobody yet starts with adding somebody. Once it stands first it stays there for the session, because the
+ * next step, the device, is in the same card.
+ */
+function placeAddPerson(hasPeople: boolean): void {
+  const card = byId<HTMLDivElement>("add-person");
+  // Moving it again would take the focus out of its form.
+  if (!hasPeople && card.closest(".part")) byId<HTMLDivElement>("mod-sign-in").after(card);
+  else if (sessionToken === null) byId<HTMLDetailsElement>("mod-part-devices").querySelector("summary")?.after(card);
+}
+
+// The person is chosen far from the sections in closed parts that are about them.
+function showSelectedPerson(user: UserSummaryItem | undefined): void {
+  document.querySelectorAll<HTMLElement>(".for-person").forEach((line) => {
+    line.hidden = user === undefined;
+    const name = line.querySelector("[data-person]");
+    if (name) name.textContent = user ? `This is about ${user.display_name || user.id}.` : "";
+  });
 }
 
 async function loadLastBackup(): Promise<void> {
@@ -768,7 +808,7 @@ function renderModeratorUnavailable(): void {
   moderatorDevices = [];
   moderatorEntriesDeleted = undefined;
   syncOfflineRoleControls([]);
-  syncSelectedUserRole(undefined);
+  syncSelectedUser(undefined);
   publishRules.showUnavailable();
   limitsEditor.showUnavailable();
   promptsEditor.showUnavailable();
@@ -821,6 +861,7 @@ function renderModeratorUnavailable(): void {
     "Could not load tamper events."
   );
   renderSignInChanges("mod", undefined);
+  byId<HTMLParagraphElement>("mod-log-checkpoint").textContent = "Could not load a checkpoint.";
   renderGapsUnknown("mod");
 }
 
@@ -837,7 +878,9 @@ function syncOfflineRoleControls(users: UserSummaryItem[]): void {
   byId<HTMLButtonElement>("offline-submit-btn").disabled = viewerOnly;
 }
 
-function syncSelectedUserRole(role: string | undefined): void {
+function syncSelectedUser(user: UserSummaryItem | undefined): void {
+  showSelectedPerson(user);
+  const role = user?.role;
   const note = byId<HTMLParagraphElement>("mod-user-role");
   if (role === undefined) {
     note.hidden = true;
@@ -868,7 +911,7 @@ function populateModeratorUsers(
   const previous = select.value || noteAbout;
   if (!users) {
     select.innerHTML = `<option value="">Could not load protected users</option>`;
-    syncSelectedUserRole(undefined);
+    syncSelectedUser(undefined);
     renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), undefined);
     void loadModeratorTimeUse("");
     void loadModeratorKeyHolders("");
@@ -881,7 +924,7 @@ function populateModeratorUsers(
   }
   if (users.length === 0) {
     select.innerHTML = `<option value="">No assigned protected users yet</option>`;
-    syncSelectedUserRole(undefined);
+    syncSelectedUser(undefined);
     byId<HTMLDivElement>("mod-checkins-list").innerHTML = mutedText("No check-ins, because nobody is assigned to you yet.");
     void loadModeratorTimeUse("");
     void loadModeratorKeyHolders("");
@@ -903,7 +946,7 @@ function populateModeratorUsers(
   }
   const selectedId = select.value;
   const selectedUser = users.find((u) => u.id === selectedId);
-  syncSelectedUserRole(selectedUser?.role);
+  syncSelectedUser(selectedUser);
   const selectedDigest = digests.find((d) => d.user_id === selectedId);
   renderCheckIns(
     byId<HTMLDivElement>("mod-checkins-list"),
@@ -1725,6 +1768,8 @@ function showSessionControls(): void {
     sessionToken !== null
   );
   noAccount.hidden = sessionToken !== null;
+  byId<HTMLDivElement>("mod-sign-in").hidden = sessionToken !== null;
+  byId<HTMLDivElement>("user-sign-in").hidden = userToken !== null;
   passwords.showFor(sessionToken !== null);
   syncUserSession(
     {
@@ -1815,6 +1860,7 @@ async function fetchUserSummary(userId: string, notice?: string): Promise<void> 
     );
     if (thisLoad !== latestUserLoad) return;
     renderUserSummary(summary);
+    parts.user.show();
     void loadUserTimeUse(userId, thisLoad);
     setViewStatus(
       "user",
@@ -1825,6 +1871,7 @@ async function fetchUserSummary(userId: string, notice?: string): Promise<void> 
   } catch (err) {
     if (thisLoad !== latestUserLoad) return;
     renderUserUnavailable();
+    if (userToken !== null) parts.user.show();
     throw err;
   }
 }
@@ -1874,6 +1921,7 @@ async function restoreUserView(requestedUser: string | null): Promise<void> {
       setUserStatus(USER_SESSION_ENDED, true);
     } else if (userToken === token) {
       renderUserUnavailable();
+      parts.user.show();
       setUserStatus(reportFailure("user_summary", err), true);
     }
   }
@@ -2086,7 +2134,7 @@ window.addEventListener("DOMContentLoaded", () => {
   byId<HTMLSelectElement>("mod-checkin-user").addEventListener("change", (e) => {
     const target = e.currentTarget as HTMLSelectElement;
     const selected = moderatorUsers.find((u) => u.id === target.value);
-    syncSelectedUserRole(selected?.role);
+    syncSelectedUser(selected);
     void loadModeratorCheckIns(target.value);
     void loadModeratorTimeUse(target.value);
     void loadModeratorKeyHolders(target.value);

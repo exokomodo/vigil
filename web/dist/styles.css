@@ -140,7 +140,7 @@ a { color: inherit; }
   gap: 0.25rem;
   min-width: 0;
 }
-.kpi-grid + .kpi-note { margin-block: -0.75rem 1.5rem; }
+.kpi-note { margin-block: -0.75rem 1.5rem; }
 .kpi-card:first-child { background: var(--color-highlight); color: var(--color-highlight-text); }
 
 .kpi-label {
@@ -432,6 +432,14 @@ td > .actions { margin-top: 0.5rem; }
 .saved-note { margin: 0.75rem 0 0; font-weight: 600; }
 #mod-review-list { margin-block-start: 1.5rem; }
 #user-copy-ask, #user-copy-result { margin-block-start: 1rem; }
+
+.part-question { margin-block: 2.25rem 1rem; }
+.part { margin-block-end: 1.5rem; }
+.part > summary { padding: 0.9rem 1.25rem; background: var(--color-bg-raised); border: var(--rule) solid var(--color-rule); cursor: pointer; overflow-wrap: anywhere; }
+.part[open] > summary { margin-block-end: 1.5rem; }
+.part > summary h2 { display: inline; }
+.part-names, .part-mark { display: block; margin-block-start: 0.35rem; }
+.part-mark .badge { overflow-wrap: anywhere; }
 
 .muted { color: var(--color-text-secondary); font-size: 0.9375rem; }
 code {

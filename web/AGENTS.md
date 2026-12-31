@@ -80,6 +80,10 @@ before you add anything, and reuse what is there.
   of the window, or goes to it where it is too tall to stay. Pass `isResult` as `false` for news that answers no action.
   On the pages of their own, `showProblem` there puts why a form was refused beside the field or the button, and announces it
   once. The tabs follow the ARIA tab pattern, so keep the roles and the arrow keys.
+- **A closed part hides no warning.** What somebody looks for every day is always open. The rest is in `<details class="part">`,
+  and `web/src/parts.ts` repeats in the line of a part what its sections show as a warning, as unknown or as not loaded. It reads
+  the `badge-warn`, `badge-bad` and `banner-error` classes and the words "unknown", "not known", "not loaded" and "could not load",
+  so use those, and draw only into elements with an ID. A warning opens its part, unless the card is a list of the past, with `data-past`.
 - **Times, durations, IDs and event details go through `web/src/readable.ts`.** It shows a time in the reader's time
   zone with the UTC timestamp in the title, and a name before the ID. Event details become labelled fields. A key
   without a label of its own is still shown, and so is the original text when the fields cannot repeat it exactly.

@@ -24,6 +24,7 @@ import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { setupOrganization } from "./organization.js";
 import { ownAlliesHtml, setupModerators, waitingAlliesHtml } from "./moderators.js";
 import { setupAllyInvitations, setupOwnInvitations } from "./ally-invitations.js";
+import { setupParts } from "./parts.js";
 import { setupPauseDevice } from "./pause-device.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { setupPasswords } from "./password.js";
@@ -158,6 +159,7 @@ function forgetUserSession(token) {
     askAccess.clear();
     askAppTime.clear();
     ownSuggestions.clear();
+    parts.user.clear();
     showSessionControls();
 }
 // The user's view does the same. What was pasted or typed for the session goes with it.
@@ -171,7 +173,7 @@ function forgetModeratorSession(token) {
     notedUser.innerHTML = `<option value="">Sign in to load users…</option>`;
     emptyView(byId("panel-mod"));
     renderModeratorUnavailable();
-    byId("allies-awaiting").replaceChildren();
+    renderWaitingAllies([]);
     byId("mod-log-checkpoint").textContent = "Sign in to get a checkpoint.";
     publishRules.clear();
     limitsEditor.clear();
@@ -191,6 +193,8 @@ function forgetModeratorSession(token) {
     suggestionAnswers.clear();
     requestWork.clear();
     deviceWork.clear();
+    placeAddPerson(true);
+    parts.mod.clear();
     showSessionControls();
 }
 /** Another tab signed out, or found out that the session is over. */
@@ -204,8 +208,14 @@ function endedInAnotherTab(view) {
         setUserStatus(USER_SESSION_ENDED, true);
     }
 }
+const parts = {
+    mod: setupParts(byId("panel-mod")),
+    user: setupParts(byId("panel-user")),
+};
 const keepInView = keepResultsInView(VIEWS.map((view) => byId(`${view}-status`)));
 function setViewStatus(view, msg, isError = false, isResult = true) {
+    if (isResult)
+        parts[view].result(isError);
     const banner = byId(`${view}-status`);
     showStatus(banner, msg, isError);
     keepInView(banner, isResult);
@@ -364,7 +374,8 @@ async function loadDashboard(notice) {
         const owners = new Map(data.devices.map((d) => [d.id, userNames.get(d.user_id) ?? d.user_id]));
         renderTriage(byId("triage-list"), data.triage, data.devices, triageDeviceHtml, (item) => owners.get(item.device_id) ?? "Somebody unknown");
         byId("rules-to-renew").innerHTML = renewalsHtml(data.rules_to_renew, (id) => userNames.get(id) ?? id, deviceLabels(data.devices));
-        byId("allies-awaiting").innerHTML = waitingAlliesHtml(users);
+        renderWaitingAllies(users);
+        placeAddPerson(users.length > 0);
         populateModeratorUsers(users, data.digests ?? []);
         syncOfflineRoleControls(users);
         deviceWork.take();
@@ -403,17 +414,47 @@ async function loadDashboard(notice) {
         void heldPasscodes.load(data.moderator_id, users, distinct);
         void soloExits.show(data.moderator_id, users, distinct);
         renderGaps("mod", data.digests ?? [], distinct, userRoles(users));
+        parts.mod.show();
         setViewStatus("mod", notice ?? `Connected as moderator ${data.moderator_id}`, false, notice !== undefined);
     }
     catch (err) {
-        if (sessionToken === token)
+        if (sessionToken === token) {
             renderModeratorUnavailable();
+            if (token !== null)
+                parts.mod.show();
+        }
         // Somebody signed in while this was on its way, so it says nothing about what they see.
         else if (sessionToken !== null)
             return;
         const failure = reportFailure("load_dashboard", err);
         setStatus(notice ? `${notice}. ${failure}` : failure, true);
     }
+}
+function renderWaitingAllies(users) {
+    const box = byId("allies-awaiting");
+    box.innerHTML = waitingAlliesHtml(users);
+    box.hidden = box.innerHTML === "";
+}
+/**
+ * An ally who has nobody yet starts with adding somebody. Once it stands first it stays there for the session, because the
+ * next step, the device, is in the same card.
+ */
+function placeAddPerson(hasPeople) {
+    const card = byId("add-person");
+    // Moving it again would take the focus out of its form.
+    if (!hasPeople && card.closest(".part"))
+        byId("mod-sign-in").after(card);
+    else if (sessionToken === null)
+        byId("mod-part-devices").querySelector("summary")?.after(card);
+}
+// The person is chosen far from the sections in closed parts that are about them.
+function showSelectedPerson(user) {
+    document.querySelectorAll(".for-person").forEach((line) => {
+        line.hidden = user === undefined;
+        const name = line.querySelector("[data-person]");
+        if (name)
+            name.textContent = user ? `This is about ${user.display_name || user.id}.` : "";
+    });
 }
 async function loadLastBackup() {
     const load = ++latestBackupLoad;
@@ -444,7 +485,7 @@ function renderModeratorUnavailable() {
     moderatorDevices = [];
     moderatorEntriesDeleted = undefined;
     syncOfflineRoleControls([]);
-    syncSelectedUserRole(undefined);
+    syncSelectedUser(undefined);
     publishRules.showUnavailable();
     limitsEditor.showUnavailable();
     promptsEditor.showUnavailable();
@@ -489,6 +530,7 @@ function renderModeratorUnavailable() {
     byId("approvals-list").innerHTML = mutedText("Could not load approvals, so it is unknown whether the devices have them.");
     byId("events-tbody").innerHTML = mutedRow(5, "Could not load tamper events.");
     renderSignInChanges("mod", undefined);
+    byId("mod-log-checkpoint").textContent = "Could not load a checkpoint.";
     renderGapsUnknown("mod");
 }
 function userRoles(users) {
@@ -502,7 +544,9 @@ function syncOfflineRoleControls(users) {
     byId("offline-action").disabled = viewerOnly;
     byId("offline-submit-btn").disabled = viewerOnly;
 }
-function syncSelectedUserRole(role) {
+function syncSelectedUser(user) {
+    showSelectedPerson(user);
+    const role = user?.role;
     const note = byId("mod-user-role");
     if (role === undefined) {
         note.hidden = true;
@@ -529,7 +573,7 @@ function populateModeratorUsers(users, digests) {
     const previous = select.value || noteAbout;
     if (!users) {
         select.innerHTML = `<option value="">Could not load protected users</option>`;
-        syncSelectedUserRole(undefined);
+        syncSelectedUser(undefined);
         renderCheckIns(byId("mod-checkins-list"), undefined);
         void loadModeratorTimeUse("");
         void loadModeratorKeyHolders("");
@@ -542,7 +586,7 @@ function populateModeratorUsers(users, digests) {
     }
     if (users.length === 0) {
         select.innerHTML = `<option value="">No assigned protected users yet</option>`;
-        syncSelectedUserRole(undefined);
+        syncSelectedUser(undefined);
         byId("mod-checkins-list").innerHTML = mutedText("No check-ins, because nobody is assigned to you yet.");
         void loadModeratorTimeUse("");
         void loadModeratorKeyHolders("");
@@ -561,7 +605,7 @@ function populateModeratorUsers(users, digests) {
     }
     const selectedId = select.value;
     const selectedUser = users.find((u) => u.id === selectedId);
-    syncSelectedUserRole(selectedUser?.role);
+    syncSelectedUser(selectedUser);
     const selectedDigest = digests.find((d) => d.user_id === selectedId);
     renderCheckIns(byId("mod-checkins-list"), selectedDigest?.recent_check_ins, entriesDeletedOf(selectedId));
     void loadModeratorTimeUse(selectedId);
@@ -1261,6 +1305,8 @@ function showSessionControls() {
     const noAccount = byId("no-account");
     syncModeratorSession({ form: loginForm, password: loginPassword, session: modSession, next: noAccount }, loginForm, sessionToken !== null);
     noAccount.hidden = sessionToken !== null;
+    byId("mod-sign-in").hidden = sessionToken !== null;
+    byId("user-sign-in").hidden = userToken !== null;
     passwords.showFor(sessionToken !== null);
     syncUserSession({
         form: userLoginForm,
@@ -1346,6 +1392,7 @@ async function fetchUserSummary(userId, notice) {
         if (thisLoad !== latestUserLoad)
             return;
         renderUserSummary(summary);
+        parts.user.show();
         void loadUserTimeUse(userId, thisLoad);
         setViewStatus("user", notice ?? `Loaded transparent accountability summary for ${summary.display_name}`, false, notice !== undefined);
     }
@@ -1353,6 +1400,8 @@ async function fetchUserSummary(userId, notice) {
         if (thisLoad !== latestUserLoad)
             return;
         renderUserUnavailable();
+        if (userToken !== null)
+            parts.user.show();
         throw err;
     }
 }
@@ -1402,6 +1451,7 @@ async function restoreUserView(requestedUser) {
         }
         else if (userToken === token) {
             renderUserUnavailable();
+            parts.user.show();
             setUserStatus(reportFailure("user_summary", err), true);
         }
     }
@@ -1604,7 +1654,7 @@ window.addEventListener("DOMContentLoaded", () => {
     byId("mod-checkin-user").addEventListener("change", (e) => {
         const target = e.currentTarget;
         const selected = moderatorUsers.find((u) => u.id === target.value);
-        syncSelectedUserRole(selected?.role);
+        syncSelectedUser(selected);
         void loadModeratorCheckIns(target.value);
         void loadModeratorTimeUse(target.value);
         void loadModeratorKeyHolders(target.value);
