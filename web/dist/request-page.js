@@ -82,7 +82,9 @@ function askedForCard(opened) {
     reach.append(textEl("span", asked.label, `badge ${asked.tone}`), ` ${asked.reach}`);
     const fields = textEl("dl", "", "request-fields");
     fields.append(row("Who asks", textEl("bdi", opened.user_name)), row("Device", textEl("bdi", opened.device_name)), row("For how long", document.createTextNode(formatDuration(opened.request.requested_ttl_s))), row("Why", textEl("bdi", opened.request.user_reason, "request-reason")), row("Asked", timeEl(opened.request.created_at)));
-    card.append(textEl("h2", "They ask for"), what, reach, fields);
+    const heading = textEl("h2", "They ask for");
+    heading.tabIndex = -1;
+    card.append(heading, what, reach, fields);
     return card;
 }
 const answerPage = {
@@ -127,8 +129,9 @@ function answerCard(opened) {
     card.append(actions, panel);
     return card;
 }
-// `done` and `failed` say what the answer led to. They stay on the page when loading fails after it.
-async function load({ done, failed } = {}) {
+// `done` and `failed` say what the answer led to. They stay on the page when loading fails after it. After an answer and
+// after signing in, the control with the focus is gone, so the focus goes to the request.
+async function load({ done, failed, signedIn } = {}) {
     const thisLoad = ++latestLoad;
     if (requestId === null) {
         details.replaceChildren();
@@ -140,6 +143,8 @@ async function load({ done, failed } = {}) {
         if (thisLoad !== latestLoad)
             return;
         details.replaceChildren(askedForCard(opened), answerCard(opened));
+        if (done || failed || signedIn)
+            details.querySelector("h2")?.focus();
         if (failed) {
             setStatus(failed, true);
         }
@@ -178,7 +183,7 @@ async function signIn() {
         return;
     }
     showSession();
-    await load();
+    await load({ signedIn: true });
 }
 // The session ends on the server first. If that fails, the token still works, so the page keeps it.
 async function signOut() {

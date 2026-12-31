@@ -11,7 +11,7 @@ import { statusLines } from "./operator-status.js";
 import { localTime } from "./readable.js";
 import { serverRequest } from "./server-request.js";
 import { syncModeratorSession } from "./session-forms.js";
-import { showStatus } from "./status.js";
+import { showProblem, showStatus } from "./status.js";
 // Kept for this tab only.
 const TOKEN_KEY = "vigil_operator_token";
 let sessionToken = sessionStorage.getItem(TOKEN_KEY);
@@ -44,6 +44,12 @@ const created = byId("organization-created");
 const organizationLink = byId("organization-link");
 function setStatus(message, isError = false) {
     showStatus(banner, message, isError);
+}
+/** For a button that is not in a form. An error may be far above it. */
+function setStatusInView(message, isError = false) {
+    setStatus(message, isError);
+    if (isError)
+        banner.scrollIntoView({ block: "nearest" });
 }
 function forgetOrganizationLink() {
     created.hidden = true;
@@ -84,7 +90,8 @@ function show(status) {
         return row;
     }));
 }
-function showModerators(accounts) {
+// `changedId` is the moderator whose button was pressed. Its place is taken by a new one, which gets the focus.
+function showModerators(accounts, changedId) {
     firstModerator.hidden = accounts.length > 0;
     if (accounts.length === 0) {
         moderators.replaceChildren(textEl("p", "Nobody has an account as a moderator.", "muted"));
@@ -98,8 +105,8 @@ function showModerators(accounts) {
         const change = button(account.sign_in_on ? "Turn Off" : "Turn On", () => switchSignIn(account, {
             request: (path, init) => serverRequest(path, init ?? {}, sessionToken),
             confirm: (question) => window.confirm(question),
-            setStatus,
-            reload: loadModerators,
+            setStatus: setStatusInView,
+            reload: () => loadModerators(account.moderator_id),
             failed: endedSession,
         }));
         // The buttons look alike, so each says whose it is to somebody who cannot see the row.
@@ -110,18 +117,20 @@ function showModerators(accounts) {
         row.append(who, actions);
         return row;
     }));
+    const changed = accounts.findIndex((account) => account.moderator_id === changedId);
+    moderators.querySelectorAll("button")[changed]?.focus();
 }
 function endedSession(err) {
     if (err instanceof HttpError && err.status === 401)
         setSession(null);
 }
-async function loadModerators() {
+async function loadModerators(changedId) {
     const token = sessionToken;
     try {
         const answer = await serverRequest("/api/v1/operator/moderators", {}, token);
         if (sessionToken !== token)
             return false;
-        showModerators(answer.moderators);
+        showModerators(answer.moderators, changedId);
         return true;
     }
     catch (err) {
@@ -139,7 +148,7 @@ async function loadModerators() {
 const invitationsPage = {
     request: (path, init) => serverRequest(path, init ?? {}, sessionToken),
     confirm: (question) => window.confirm(question),
-    setStatus,
+    setStatus: setStatusInView,
     reload: loadInvitations,
     failed: endedSession,
 };
@@ -188,18 +197,22 @@ function linkOf(invitation) {
     return invitationLink(invitation.public_address ?? location.origin, invitation.secret);
 }
 // The link is shown once. The server has only a hash of its secret.
-async function makeInvitation(organizationId) {
+async function makeInvitation(organizationId, failed) {
     const token = sessionToken;
     forgetLink();
+    let failure = null;
+    let isOld = false;
     const made = await invite(organizationId, {
         ...invitationsPage,
         // An answer to the last session says nothing in this one.
-        setStatus: (message, isError) => {
-            if (sessionToken === token)
-                setStatus(message, isError);
+        setStatus: (message) => {
+            if (!isOld)
+                failed(message, failure);
         },
         failed: (err) => {
-            if (sessionToken === token)
+            failure = err;
+            isOld = sessionToken !== token;
+            if (!isOld)
                 endedSession(err);
         },
     });
@@ -232,14 +245,14 @@ async function load() {
         fields.replaceChildren();
         if (err instanceof HttpError && err.status === 401)
             setSession(null);
-        setStatus(reportFailure("load_server_status", err), true);
+        setStatusInView(reportFailure("load_server_status", err), true);
     }
 }
 async function signIn() {
     const typed = password.value;
     if (looksLikeVigilKey(typed)) {
         password.value = "";
-        setStatus("That is a signing key, not your password. It was not sent.", true);
+        showProblem(banner, form, "That is a signing key, not your password. It was not sent.", password);
         return;
     }
     await signInAs(nameInput.value.trim(), typed);
@@ -250,7 +263,7 @@ async function signInAs(name, typed) {
         setSession(token);
     }
     catch (err) {
-        setStatus(reportFailure("operator_sign_in", err), true);
+        showProblem(banner, form, reportFailure("operator_sign_in", err));
         return;
     }
     await load();
@@ -266,7 +279,7 @@ async function setUp() {
     };
     const name = await createOperator(entered, {
         request: (path, init) => serverRequest(path, init, null),
-        setStatus,
+        setStatus: (message, _isError, field) => showProblem(banner, setupForm, message, field && input(field)),
     });
     for (const field of ["token", "name", "password", "repeated"]) {
         if (looksLikeVigilKey(input(field).value))
@@ -301,7 +314,7 @@ async function addOrganization() {
             return;
         if (err instanceof HttpError && err.status === 401)
             setSession(null);
-        setStatus(reportFailure("add_organization", err), true);
+        showProblem(banner, organizationForm, reportFailure("add_organization", err));
     }
 }
 // The session ends on the server first. If that fails, the token still works, so the page keeps it.
@@ -311,7 +324,7 @@ async function signOut() {
     }
     catch (err) {
         if (!(err instanceof HttpError && err.status === 401)) {
-            setStatus(reportFailure("sign_out", err), true);
+            setStatusInView(reportFailure("sign_out", err), true);
             return;
         }
     }
@@ -334,7 +347,11 @@ inviteForm.addEventListener("submit", (ev) => {
     if (inviting)
         return;
     inviting = true;
-    void makeInvitation(inviteOrganization.value).finally(() => {
+    void makeInvitation(inviteOrganization.value, (message, err) => {
+        // The server knows no organization with this ID.
+        const isUnknown = err instanceof HttpError && err.status === 404;
+        showProblem(banner, inviteForm, message, isUnknown ? inviteOrganization : null);
+    }).finally(() => {
         inviting = false;
     });
 });
@@ -342,7 +359,7 @@ byId("first-invitation").addEventListener("click", () => {
     if (inviting)
         return;
     inviting = true;
-    void makeInvitation("").finally(() => {
+    void makeInvitation("", (message) => setStatusInView(message, true)).finally(() => {
         inviting = false;
     });
 });

@@ -13,7 +13,8 @@ export interface NewOperator {
 
 export interface SetupPage {
   request: <T>(path: string, init: RequestInit) => Promise<T>;
-  setStatus: (message: string, isError?: boolean) => void;
+  /** `field` is the one to correct, if the fault is in one. */
+  setStatus: (message: string, isError?: boolean, field?: keyof NewOperator) => void;
 }
 
 const SIGNING_KEY = "That is a signing key, which has no place here. It was not sent.";
@@ -24,14 +25,17 @@ const NOT_A_TOKEN =
 const BAD_NAME = "The name has 1 to 64 letters, digits, dots, hyphens or underscores, without spaces.";
 const BAD_PASSWORD = `The password needs at least ${SHORTEST_PASSWORD} characters, and it cannot be the name.`;
 
-function problemWith({ token, name, password, repeated }: NewOperator): string | null {
-  if ([token, name, password, repeated].some(looksLikeVigilKey)) return SIGNING_KEY;
-  if (!/^[\x21-\x7e]{32,}$/.test(token)) return NOT_A_TOKEN;
-  if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) return BAD_NAME;
-  if ([...password].length < SHORTEST_PASSWORD || password.trim().toLowerCase() === name.toLowerCase()) {
-    return BAD_PASSWORD;
+function problemWith(entered: NewOperator): { message: string; field: keyof NewOperator } | null {
+  const { token, name, password, repeated } = entered;
+  for (const field of ["token", "name", "password", "repeated"] as const) {
+    if (looksLikeVigilKey(entered[field])) return { message: SIGNING_KEY, field };
   }
-  return password === repeated ? null : OTHER_PASSWORD;
+  if (!/^[\x21-\x7e]{32,}$/.test(token)) return { message: NOT_A_TOKEN, field: "token" };
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) return { message: BAD_NAME, field: "name" };
+  if ([...password].length < SHORTEST_PASSWORD || password.trim().toLowerCase() === name.toLowerCase()) {
+    return { message: BAD_PASSWORD, field: "password" };
+  }
+  return password === repeated ? null : { message: OTHER_PASSWORD, field: "password" };
 }
 
 /** Creates the account. Returns the name that signs in to it, or null if there is no account. */
@@ -40,7 +44,7 @@ export async function createOperator(entered: NewOperator, page: SetupPage): Pro
   const name = entered.name.trim();
   const problem = problemWith({ ...entered, token, name });
   if (problem !== null) {
-    page.setStatus(problem, true);
+    page.setStatus(problem.message, true, problem.field);
     return null;
   }
   try {

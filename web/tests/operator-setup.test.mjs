@@ -19,7 +19,7 @@ function page(failure) {
       if (failure) throw failure;
       return { operator_id: "opr_1" };
     },
-    setStatus: (message, isError = false) => said.push([message, isError]),
+    setStatus: (message, isError = false, field) => said.push([message, isError, field]),
   };
 }
 
@@ -42,26 +42,28 @@ test("a signing key is never sent, whichever field it is in", async () => {
     assert.deepEqual(p.calls, [], field);
     assert.match(p.said[0][0], /signing key/);
     assert.ok(p.said[0][1]);
+    assert.equal(p.said[0][2], field);
   }
 });
 
 test("what cannot work is refused before anything is sent", async () => {
-  for (const [change, words] of [
-    [{ token: "t".repeat(31) }, /setup token/],
-    [{ token: `${TOKEN} ${TOKEN}` }, /without spaces/],
-    [{ token: `${TOKEN}é` }, /setup token/],
-    [{ name: " " }, /The name has/],
-    [{ name: "robin@example.org" }, /The name has/],
-    [{ name: "n".repeat(65) }, /The name has/],
-    [{ password: "a".repeat(14), repeated: "a".repeat(14) }, /at least 15/],
-    [{ name: "robin-the-operator", password: "Robin-The-Operator", repeated: "Robin-The-Operator" }, /cannot be the name/],
-    [{ repeated: `${PASSWORD} ` }, /not the same/],
+  for (const [change, words, field] of [
+    [{ token: "t".repeat(31) }, /setup token/, "token"],
+    [{ token: `${TOKEN} ${TOKEN}` }, /without spaces/, "token"],
+    [{ token: `${TOKEN}é` }, /setup token/, "token"],
+    [{ name: " " }, /The name has/, "name"],
+    [{ name: "robin@example.org" }, /The name has/, "name"],
+    [{ name: "n".repeat(65) }, /The name has/, "name"],
+    [{ password: "a".repeat(14), repeated: "a".repeat(14) }, /at least 15/, "password"],
+    [{ name: "robin-the-operator", password: "Robin-The-Operator", repeated: "Robin-The-Operator" }, /cannot be the name/, "password"],
+    [{ repeated: `${PASSWORD} ` }, /not the same/, "password"],
   ]) {
     const p = page();
     assert.equal(await createOperator({ ...NEW, ...change }, p), null);
     assert.deepEqual(p.calls, []);
     assert.match(p.said[0][0], words);
     assert.ok(p.said[0][1]);
+    assert.equal(p.said[0][2], field);
   }
 });
 

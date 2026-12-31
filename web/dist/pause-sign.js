@@ -2,9 +2,9 @@
 // nothing: see signing-page.ts.
 import { saveLink, textEl } from "./elements.js";
 import { PAUSE_LENGTHS, REASON_PROBLEMS, pauseInAddress, pausePayload, reasonProblem, signPause, } from "./sign-pause.js";
-import { randomText, signingProblem } from "./signing.js";
+import { NOT_THE_KEY, keyAtFault, randomText, signingProblem } from "./signing.js";
 import { byId, startSigningPage } from "./signing-page.js";
-import { showStatus } from "./status.js";
+import { showProblem, showStatus } from "./status.js";
 /** How often the times on the page follow the clock. */
 const REFRESH_MS = 10_000;
 const form = byId("pause-sign-form");
@@ -18,6 +18,10 @@ const saveFile = byId("pause-sign-save");
 let asked = null;
 function say(message, isError = false) {
     showStatus(byId("pause-sign-status"), message, isError);
+}
+/** Says why nothing was signed, beside the field at fault. */
+function refuse(message, field = null) {
+    showProblem(byId("pause-sign-status"), form, message, field);
 }
 function nowSecs() {
     return Math.floor(Date.now() / 1000);
@@ -43,7 +47,7 @@ function show() {
 function readReason() {
     if (reasonProblem(reason.value) === "holds_key") {
         reason.value = "";
-        say(REASON_PROBLEMS.holds_key, true);
+        refuse(REASON_PROBLEMS.holds_key, reason);
     }
     show();
 }
@@ -63,15 +67,14 @@ async function sign() {
         return;
     const problem = reasonProblem(why);
     if (problem !== null) {
-        say(REASON_PROBLEMS[problem], true);
-        reason.focus();
+        refuse(REASON_PROBLEMS[problem], reason);
         return;
     }
     try {
         const now = nowSecs();
         const signed = await signPause(toSign, why, now, randomText(), key.value);
         if (!signed) {
-            say("This is not the key of the ally who opened this page from their console, so nothing was signed.", true);
+            refuse(NOT_THE_KEY, key);
             return;
         }
         // Something on the page changed while this was signed.
@@ -87,7 +90,7 @@ async function sign() {
         result.querySelector("h2")?.focus();
     }
     catch (err) {
-        say(signingProblem(err, "vigilctl sign-grant"), true);
+        refuse(signingProblem(err, "vigilctl sign-grant"), keyAtFault(err, key));
     }
 }
 reason.addEventListener("input", readReason);

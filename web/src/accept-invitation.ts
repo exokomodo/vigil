@@ -22,7 +22,8 @@ export function secretIn(hash: string): string | null {
 
 export interface InvitationPage {
   request: <T>(path: string, init: RequestInit) => Promise<T>;
-  setStatus: (message: string, isError?: boolean) => void;
+  /** `field` is the one to correct, if the fault is in one. */
+  setStatus: (message: string, isError?: boolean, field?: keyof NewAccount) => void;
   /** Hears of a refused request, because one refusal means that the link does not work any more. */
   failed: (err: unknown) => void;
 }
@@ -46,7 +47,7 @@ export async function acceptInvitation(
   const account = trimmed(entered);
   const problem = problemWith(account);
   if (problem !== null) {
-    page.setStatus(problem, true);
+    page.setStatus(problem.message, true, problem.field);
     return null;
   }
   try {
