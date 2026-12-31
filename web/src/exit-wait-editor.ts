@@ -1,7 +1,7 @@
 // The form with which an ally chooses how many days a person waits before they can leave Vigil alone. It changes the signed
 // rules in the ally's own file, which they sign again themselves.
 
-import { textEl } from "./elements.js";
+import { problemLine, textEl } from "./elements.js";
 import { NOT_VALID, PROBLEM, USUAL_DAYS, exitWaitText, readExitWait, readTypedDays, withExitWait } from "./exit-wait.js";
 import { nextVersion } from "./limit-rules.js";
 import type { PublishConsole } from "./publish-rules.js";
@@ -19,7 +19,7 @@ function find<T extends HTMLElement>(id: string): T {
 export function setupExitWaitEditor(page: Pick<PublishConsole, "request" | "setStatus">) {
   const form = find<HTMLFormElement>("exit-wait-form");
   const days = find<HTMLInputElement>("exit-wait-days");
-  const problemBox = find<HTMLParagraphElement>("exit-wait-problem");
+  const showProblem = problemLine(find<HTMLParagraphElement>("exit-wait-problem"));
 
   let opened: { rules: OpenedRules; before: number } | null = null;
 
@@ -39,22 +39,21 @@ export function setupExitWaitEditor(page: Pick<PublishConsole, "request" | "setS
     close: () => {
       opened = null;
       form.hidden = true;
-      problemBox.textContent = "";
+      showProblem("");
     },
   });
 
   async function submit(): Promise<void> {
     if (opened === null) return;
-    problemBox.textContent = "";
+    showProblem("");
     file.forgetReview();
     const chosen = readTypedDays(days.value);
     if (chosen === undefined) {
-      problemBox.textContent = PROBLEM;
-      days.focus();
+      showProblem(PROBLEM, days);
       return;
     }
     if (chosen === opened.before) {
-      problemBox.textContent = NOT_CHANGED;
+      showProblem(NOT_CHANGED);
       return;
     }
     await file.review(nextVersion(withExitWait(opened.rules.policy, chosen)));
@@ -62,7 +61,7 @@ export function setupExitWaitEditor(page: Pick<PublishConsole, "request" | "setS
 
   // A problem or a comparison about other days than those in the form would mislead.
   form.addEventListener("input", () => {
-    problemBox.textContent = "";
+    showProblem("");
     file.forgetReview();
   });
   return { form, submit, show: file.show, showUnavailable: file.showUnavailable, clear: file.clear };

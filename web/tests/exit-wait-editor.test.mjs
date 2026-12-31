@@ -60,7 +60,13 @@ class StandInElement {
   addEventListener(type, listener) {
     this.listeners[type] = listener;
   }
-  setAttribute() {}
+  attributes = {};
+  setAttribute(name, value) {
+    this.attributes[name] = value;
+  }
+  removeAttribute(name) {
+    delete this.attributes[name];
+  }
   focus() {
     StandInElement.focused = this;
   }
@@ -113,6 +119,7 @@ test("the form changes only the wait, and only to 14 to 30 days", async (t) => {
     await form.submit();
     assert.match(problem(), /from 14 to 30/);
     assert.equal(StandInElement.focused, byId("exit-wait-days"));
+    assert.equal(byId("exit-wait-days").attributes["aria-invalid"], "true");
   }
   assert.deepEqual(sent, []);
 

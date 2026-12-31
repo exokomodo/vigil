@@ -4,12 +4,12 @@
 import { readKeys } from "./add-device.js";
 import { commandBox, KEY_STAYS, takeFile } from "./approve-panel.js";
 import { sendCosigned, signPanel } from "./cosign-panel.js";
-import { textEl } from "./elements.js";
+import { markField, textEl } from "./elements.js";
 import { askChangeProblem, CHANGE, changeLines, changeQuestion, changeState, checkCosignedChange, checkNewChange, COSIGN_CHANGE_COMMAND, handInNote, keyIds, newSetProblem, personWith, SAVED_CHANGE_NAME, signHoldersCommand, } from "./holders-text.js";
 import { keepWork } from "./kept-work.js";
 import { canModeratorAct, deviceLabels, isSetupClosed, localTime } from "./readable.js";
 import { askerOf, releasesToShow, signableUntil, signedBy, } from "./release-text.js";
-import { changeEffects, changePage, compareSets, LEAST_SIGNATURES, readChange, } from "./sign-holders.js";
+import { changeEffects, changePage, compareSets, LEAST_SIGNATURES, readChange, setProblem, } from "./sign-holders.js";
 const PROBLEMS = {
     empty: "Choose the file with the signed change first, or paste the signed text.",
     private_key: "That looks like a private key, not a signed change. It was not sent, and it was removed from this page. Your key does not belong here.",
@@ -32,7 +32,7 @@ const NO_PAGE = "The page for signing cannot be opened for this change. Sign wit
 /** Sends a checked change after the moderator confirmed it. Returns whether it was accepted. */
 export function sendChange(checked, path, question, action, page) {
     if ("problem" in checked) {
-        page.setStatus(PROBLEMS[checked.problem], true);
+        page.setStatus(PROBLEMS[checked.problem], true, "signed_change");
         return Promise.resolve(checked.problem);
     }
     return sendCosigned(checked.envelope, path, question, action, SENT, page);
@@ -189,10 +189,18 @@ export function setupChangeHolders(page) {
         signSteps.hidden = true;
         asked = null;
     }
-    function showSetProblem(text) {
+    function showSetProblem(text, next) {
         setProblemLine.textContent = text;
+        const wrong = setProblem(next);
+        markField(threshold, setProblemLine, wrong === "bad_threshold");
+        markField(added, setProblemLine, wrong === "not_a_key" || wrong === "twice");
         signSteps.hidden = true;
         asked = null;
+    }
+    function clearSetProblem() {
+        setProblemLine.textContent = "";
+        markField(threshold, setProblemLine, false);
+        markField(added, setProblemLine, false);
     }
     /** Reads what is ticked and written, and shows what it would change. */
     async function showSet() {
@@ -211,7 +219,7 @@ export function setupChangeHolders(page) {
             return;
         const wrong = newSetProblem(now, next, facts);
         if (wrong !== null) {
-            showSetProblem(wrong);
+            showSetProblem(wrong, next);
             return;
         }
         asked = {
@@ -222,7 +230,7 @@ export function setupChangeHolders(page) {
             present: { ...now, version: keys.version },
             next,
         };
-        setProblemLine.textContent = "";
+        clearSetProblem();
         const note = handInNote(compareSets(now.keys, next.keys).added, facts);
         summary.replaceChildren(keyList(now, next, facts), ...effectLines(now, next, facts), ...(note === null ? [] : [textEl("p", note)]));
         showLink(asked);
@@ -365,7 +373,7 @@ export function setupChangeHolders(page) {
         const device = devices.find((d) => d.id === deviceSelect.value);
         const toSign = asked;
         if (!device || !toSign || signSteps.hidden) {
-            page.setStatus("Choose a device, and what should change, first.", true);
+            page.setStatus("Choose a device, and what should change, first.", true, device ? undefined : "device");
             return;
         }
         const choice = latestChoice;

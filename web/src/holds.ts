@@ -34,7 +34,7 @@ interface PrivateHold {
 
 export interface HoldConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
-  setStatus: (message: string, isError?: boolean) => void;
+  setStatus: (message: string, isError?: boolean, field?: string) => void;
   confirm: (question: string) => boolean;
 }
 
@@ -297,7 +297,7 @@ export function setupOwnHolds(page: HoldConsole) {
   async function open(): Promise<void> {
     const code = typed.value.trim();
     if (!code) {
-      page.setStatus(CODE_MISSING, true);
+      page.setStatus(CODE_MISSING, true, "hold_code");
       return;
     }
     await post("/private", { code, action: "show" }, (answer) => {

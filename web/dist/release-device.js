@@ -41,7 +41,7 @@ export function signQuestion(device, person, reason, isLast, isManaged = false) 
 /** Sends a checked release after the moderator confirmed it. Returns whether it was accepted. */
 export function sendRelease(checked, path, question, action, page) {
     if ("problem" in checked) {
-        page.setStatus(PROBLEMS[checked.problem], true);
+        page.setStatus(PROBLEMS[checked.problem], true, "signed_release");
         return Promise.resolve(checked.problem);
     }
     return sendCosigned(checked.envelope, path, question, action, SENT, page);
@@ -300,7 +300,7 @@ export function setupReleaseDevice(page) {
         await taken.ready();
         const device = devices.find((d) => d.id === deviceSelect.value);
         if (!device || steps.hidden) {
-            page.setStatus("Choose a device that you can release first.", true);
+            page.setStatus("Choose a device that you can release first.", true, "device");
             return;
         }
         const choice = latestChoice;

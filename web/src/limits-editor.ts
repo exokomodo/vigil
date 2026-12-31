@@ -1,7 +1,7 @@
 // Edits the time limits in the signed rules that an ally keeps on their own computer. `rules-file.ts` reads the file and
 // gives back one to sign.
 
-import { button, textEl } from "./elements.js";
+import { button, problemLine, textEl } from "./elements.js";
 import {
   APP_CATEGORIES,
   BOUNDS,
@@ -69,7 +69,8 @@ export function setupLimitsEditor(page: Pick<PublishConsole, "request" | "setSta
   const opens = find<HTMLInputElement>("limit-opens");
   const rest = find<HTMLInputElement>("limit-break");
   const mode = find<HTMLSelectElement>("limit-mode");
-  const problemBox = find<HTMLParagraphElement>("limit-problem");
+  const showProblem = problemLine(find<HTMLParagraphElement>("limit-problem"));
+  const fields = { id, apps, minutes, opens, rest };
 
   let opened: OpenedRules | null = null;
   // The limits in the file, and with what was changed here.
@@ -204,7 +205,7 @@ export function setupLimitsEditor(page: Pick<PublishConsole, "request" | "setSta
     rows = [];
     hoursBox.replaceChildren();
     typed.hours.forEach(addHours);
-    problemBox.textContent = "";
+    showProblem("");
     form.hidden = false;
     (limit === null ? id : minutes).focus();
   }
@@ -230,7 +231,7 @@ export function setupLimitsEditor(page: Pick<PublishConsole, "request" | "setSta
     const old = editing;
     const read = readTyped(typedNow(), limits.filter((other) => other !== old), old ?? undefined);
     if ("problem" in read) {
-      problemBox.textContent = read.problem;
+      showProblem(read.problem, read.field && fields[read.field]);
       return;
     }
     const saved = read.limit;
@@ -246,7 +247,7 @@ export function setupLimitsEditor(page: Pick<PublishConsole, "request" | "setSta
 
   find<HTMLButtonElement>("limit-add-hours").addEventListener("click", () => {
     if (rows.length >= BOUNDS.windows) {
-      problemBox.textContent = `A limit can have at most ${BOUNDS.windows} rows of blocked hours.`;
+      showProblem(`A limit can have at most ${BOUNDS.windows} rows of blocked hours.`);
       return;
     }
     addHours({ days: [], from: "", to: "" }).querySelector("input")?.focus();

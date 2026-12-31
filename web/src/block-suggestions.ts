@@ -22,7 +22,7 @@ export interface BlockSuggestion {
 
 export interface SuggestConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
-  setStatus: (message: string, isError?: boolean) => void;
+  setStatus: (message: string, isError?: boolean, field?: string) => void;
 }
 
 interface Person {
@@ -175,7 +175,7 @@ export async function suggestBlock(
   page: SuggestConsole
 ): Promise<{ sent: boolean; text: string }> {
   if (!choiceId) {
-    page.setStatus(NOTHING_CHOSEN, true);
+    page.setStatus(NOTHING_CHOSEN, true, "choice");
     return { sent: false, text: NOTHING_CHOSEN };
   }
   try {
@@ -315,9 +315,9 @@ export function setupOwnSuggestions(page: SuggestConsole) {
     result.hidden = true;
     const answer = await suggestBlock(sender, choice.value, note.value, page);
     if (userId !== sender) return;
-    result.textContent = answer.sent ? `${answer.text}.` : answer.text;
-    result.hidden = false;
     if (!answer.sent) return;
+    result.textContent = `${answer.text}.`;
+    result.hidden = false;
     form.reset();
     await show(sender, entriesDeleted);
   }

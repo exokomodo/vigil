@@ -45,7 +45,7 @@ export interface Trends {
 
 export interface TrendsPage {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
-  setStatus: (message: string, isError?: boolean) => void;
+  setStatus: (message: string, isError?: boolean, field?: string) => void;
 }
 
 /** A day of a week, or a whole week among others. */
@@ -431,7 +431,7 @@ export function setupTrends(page: TrendsPage) {
     }
     const daily = Number(minutes.value);
     if (!Number.isInteger(daily) || daily < 1 || daily > 1440) {
-      page.setStatus("Write the minutes as a whole number from 1 to 1440, which is a whole day.", true);
+      page.setStatus("Write the minutes as a whole number from 1 to 1440, which is a whole day.", true, "goal_minutes");
       return;
     }
     try {

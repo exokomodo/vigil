@@ -6,7 +6,7 @@ import { readKeys } from "./add-device.js";
 import type { AnswerConsole } from "./answer-request.js";
 import { commandBox, KEY_STAYS, type RefusedWords, takeFile } from "./approve-panel.js";
 import { type SentNotices, sendCosigned, signPanel } from "./cosign-panel.js";
-import { textEl } from "./elements.js";
+import { markField, textEl } from "./elements.js";
 import {
   askChangeProblem,
   CHANGE,
@@ -47,6 +47,7 @@ import {
   type HolderSet,
   LEAST_SIGNATURES,
   readChange,
+  setProblem,
 } from "./sign-holders.js";
 
 type Device = ReleasableDevice & DeviceState;
@@ -92,7 +93,7 @@ export function sendChange(
   page: AnswerConsole
 ): Promise<ChangeProblem | "cancelled" | "failed" | "sent"> {
   if ("problem" in checked) {
-    page.setStatus(PROBLEMS[checked.problem], true);
+    page.setStatus(PROBLEMS[checked.problem], true, "signed_change");
     return Promise.resolve(checked.problem);
   }
   return sendCosigned(checked.envelope, path, question, action, SENT, page);
@@ -282,10 +283,19 @@ export function setupChangeHolders(page: AnswerConsole) {
     asked = null;
   }
 
-  function showSetProblem(text: string): void {
+  function showSetProblem(text: string, next: HolderSet): void {
     setProblemLine.textContent = text;
+    const wrong = setProblem(next);
+    markField(threshold, setProblemLine, wrong === "bad_threshold");
+    markField(added, setProblemLine, wrong === "not_a_key" || wrong === "twice");
     signSteps.hidden = true;
     asked = null;
+  }
+
+  function clearSetProblem(): void {
+    setProblemLine.textContent = "";
+    markField(threshold, setProblemLine, false);
+    markField(added, setProblemLine, false);
   }
 
   /** Reads what is ticked and written, and shows what it would change. */
@@ -303,7 +313,7 @@ export function setupChangeHolders(page: AnswerConsole) {
     if (choice !== latestChoice || !facts) return;
     const wrong = newSetProblem(now, next, facts);
     if (wrong !== null) {
-      showSetProblem(wrong);
+      showSetProblem(wrong, next);
       return;
     }
     asked = {
@@ -314,7 +324,7 @@ export function setupChangeHolders(page: AnswerConsole) {
       present: { ...now, version: keys.version },
       next,
     };
-    setProblemLine.textContent = "";
+    clearSetProblem();
     const note = handInNote(compareSets(now.keys, next.keys).added, facts);
     summary.replaceChildren(
       keyList(now, next, facts),
@@ -484,7 +494,7 @@ export function setupChangeHolders(page: AnswerConsole) {
     const device = devices.find((d) => d.id === deviceSelect.value);
     const toSign = asked;
     if (!device || !toSign || signSteps.hidden) {
-      page.setStatus("Choose a device, and what should change, first.", true);
+      page.setStatus("Choose a device, and what should change, first.", true, device ? undefined : "device");
       return;
     }
     const choice = latestChoice;

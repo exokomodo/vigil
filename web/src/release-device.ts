@@ -99,7 +99,7 @@ export function sendRelease(
   page: AnswerConsole
 ): Promise<ReleaseProblem | "cancelled" | "failed" | "sent"> {
   if ("problem" in checked) {
-    page.setStatus(PROBLEMS[checked.problem], true);
+    page.setStatus(PROBLEMS[checked.problem], true, "signed_release");
     return Promise.resolve(checked.problem);
   }
   return sendCosigned(checked.envelope, path, question, action, SENT, page);
@@ -410,7 +410,7 @@ export function setupReleaseDevice(page: AnswerConsole) {
     await taken.ready();
     const device = devices.find((d) => d.id === deviceSelect.value);
     if (!device || steps.hidden) {
-      page.setStatus("Choose a device that you can release first.", true);
+      page.setStatus("Choose a device that you can release first.", true, "device");
       return;
     }
     const choice = latestChoice;

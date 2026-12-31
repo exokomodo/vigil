@@ -76,7 +76,7 @@ export async function sendPause(
   // The length and the reason are not compared: the moderator may have changed them in the command.
   const checked = checkGrant(pasted, pauseOf(deviceId, 0, ""), nowSecs);
   if ("problem" in checked) {
-    page.setStatus(PROBLEMS[checked.problem], true);
+    page.setStatus(PROBLEMS[checked.problem], true, "signed_pause");
     return checked.problem;
   }
   if (!page.confirm(pauseQuestion(device, person, checked.expiresAt, nowSecs))) return "cancelled";
@@ -213,7 +213,7 @@ export function setupPauseDevice(page: AnswerConsole) {
     await taken.ready();
     const device = chosen();
     if (!device) {
-      page.setStatus("Choose a device first.", true);
+      page.setStatus("Choose a device first.", true, "device");
       return;
     }
     const label = deviceLabels(devices)(device.id);

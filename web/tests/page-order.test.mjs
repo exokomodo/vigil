@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from "node:fs";
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const page = read("../dist/index.html");
 const views = page.split("<section ").slice(1);
-const headings = (view) => Array.from(view.matchAll(/<h2>([^<]+)<\/h2>/g), ([, name]) => name.replaceAll("&amp;", "&"));
+const headings = (view) => Array.from(view.matchAll(/<h2(?: id="[\w-]+" tabindex="-1")?>([^<]+)<\/h2>/g), ([, name]) => name.replaceAll("&amp;", "&"));
 
 function assertOrder(view, expected) {
   assert.deepEqual(headings(view).filter((name) => expected.includes(name)), expected);
@@ -52,7 +52,7 @@ test("a section that a text names is on the page, whatever stands above or below
     "Releases",
     "Changes",
   ];
-  for (const name of names) assert.match(page, new RegExp(`<h[23]>${name}</h[23]>`), name);
+  for (const name of names) assert.match(page, new RegExp(`<h[23][^>]*>${name}</h[23]>`), name);
   const scripts = readdirSync(new URL("../src/", import.meta.url)).map((file) => read(`../src/${file}`));
   for (const text of [page, ...scripts]) assert.doesNotMatch(text, /Sign in above|publish (them )?below/);
 });

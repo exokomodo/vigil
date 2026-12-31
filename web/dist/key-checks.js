@@ -92,7 +92,7 @@ export async function answerKeyCheck(text, page) {
     const signature = text.trim();
     if (!/^[A-Za-z0-9_-]{86}$/.test(signature)) {
         const isKey = holdsPrivateKey(text);
-        page.setStatus(isKey ? PRIVATE_KEY : NOT_A_SIGNATURE, true);
+        page.setStatus(isKey ? PRIVATE_KEY : NOT_A_SIGNATURE, true, "key_signature");
         return isKey ? "private_key" : "refused";
     }
     try {

@@ -16,6 +16,7 @@ export function readProof(typed) {
 }
 // The server checks the length as well. The second field catches a typing mistake, which would lock the
 // moderator out.
+const NOT_THE_SAME = "The two new passwords are not the same.";
 export function newPasswordProblem(password, repeated) {
     if (looksLikeVigilKey(password)) {
         return "That is a signing key. Choose a password instead. Nothing was sent.";
@@ -23,7 +24,11 @@ export function newPasswordProblem(password, repeated) {
     if ([...password].length < FEWEST_CHARACTERS) {
         return `The new password needs at least ${FEWEST_CHARACTERS} characters.`;
     }
-    return password === repeated ? null : "The two new passwords are not the same.";
+    return password === repeated ? null : NOT_THE_SAME;
+}
+/** The name of the field that such a problem is about. */
+function fieldOf(problem) {
+    return problem === NOT_THE_SAME ? "new_password_again" : "new_password";
 }
 export function signRecoveryCommand(challenge) {
     if (!/^vigil_recovery_v1_[A-Za-z0-9_-]+$/.test(challenge))
@@ -68,7 +73,7 @@ export function setupPasswords(page) {
     async function change() {
         const problem = newPasswordProblem(value("password-new"), value("password-repeat"));
         if (problem) {
-            page.setStatus(problem, true);
+            page.setStatus(problem, true, fieldOf(problem));
             return;
         }
         try {
@@ -123,13 +128,13 @@ export function setupPasswords(page) {
         const proof = readProof(typed.value);
         if (proof.kind === "neither") {
             typed.value = "";
-            page.setStatus("That is neither a signature nor a recovery code, so it was not sent. Never paste your signing key here.", true);
+            page.setStatus("That is neither a signature nor a recovery code, so it was not sent. Never paste your signing key here.", true, "recovery_proof");
             return;
         }
         const newPassword = value("recover-new");
         const problem = newPasswordProblem(newPassword, value("recover-repeat"));
         if (problem) {
-            page.setStatus(problem, true);
+            page.setStatus(problem, true, fieldOf(problem));
             return;
         }
         const email = recoverEmail.value.trim();

@@ -49,6 +49,21 @@ const CATEGORY = "category:";
 export type Fields = Record<string, unknown>;
 type Problem = keyof typeof PROBLEMS;
 
+/** A field that a limit can be refused for. */
+export type LimitField = "id" | "apps" | "minutes" | "opens" | "rest";
+
+// What is wrong with a row of blocked hours, or with several fields at once, is not the fault of one field.
+const FIELD_OF: Partial<Record<Problem, LimitField>> = {
+  id: "id",
+  same_id: "id",
+  app_count: "apps",
+  app: "apps",
+  same_app: "apps",
+  minutes: "minutes",
+  opens: "opens",
+  break: "rest",
+};
+
 /** A limit that this page can edit. It can have settings that this page does not know. */
 export type Limit = AppLimit & Fields;
 
@@ -224,13 +239,20 @@ function setOrDrop(limit: Fields, key: string, value: unknown, isSet = value !==
   else delete limit[key];
 }
 
+export interface RefusedLimit {
+  problem: string;
+  field?: LimitField;
+}
+
+const refuse = (problem: Problem): RefusedLimit => ({ problem: PROBLEMS[problem], field: FIELD_OF[problem] });
+
 /** The limit that somebody typed, or why it is refused. `old` is the one it replaces, whose other settings stay. */
-export function readTyped(typed: TypedLimit, others: Limit[], old?: Limit): { limit: Limit } | { problem: string } {
+export function readTyped(typed: TypedLimit, others: Limit[], old?: Limit): { limit: Limit } | RefusedLimit {
   const names = typed.apps.split(/[\n,]/).map((app) => app.trim()).filter(Boolean);
-  if ([typed.id, ...names].some(looksLikeVigilKey)) return { problem: PROBLEMS.key };
+  if ([typed.id, ...names].some(looksLikeVigilKey)) return refuse("key");
   const wanted = [...typed.categories.map((name) => CATEGORY + name), ...names];
   // `vigil-core` allows an app twice. It is most likely a mistake. Devices ignore upper and lower case in names of apps.
-  if (new Set(wanted.map((app) => app.toLowerCase())).size !== wanted.length) return { problem: PROBLEMS.same_app };
+  if (new Set(wanted.map((app) => app.toLowerCase())).size !== wanted.length) return refuse("same_app");
   const kept = (old?.apps ?? []).filter((app) => wanted.includes(app));
   const limit: Fields = {
     ...old,
@@ -249,8 +271,8 @@ export function readTyped(typed: TypedLimit, others: Limit[], old?: Limit): { li
   setOrDrop(limit, "max_opens_per_day", typedNumber(typed.opensADay));
   setOrDrop(limit, "cool_down_minutes", typedNumber(typed.breakMinutes));
   setOrDrop(limit, "include_websites", true, typed.countsWebsites);
-  if (!isLimit(limit)) return { problem: PROBLEMS[limitProblem(limit) ?? "id"] };
-  return others.some(({ id }) => id === limit.id) ? { problem: PROBLEMS.same_id } : { limit };
+  if (!isLimit(limit)) return refuse(limitProblem(limit) ?? "id");
+  return others.some(({ id }) => id === limit.id) ? refuse("same_id") : { limit };
 }
 
 /** What Vigil on Linux does not measure of a limit, because it does not know which apps are of these kinds. */

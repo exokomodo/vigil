@@ -1,6 +1,6 @@
 // The form with which an ally chooses how many days a person waits before they can leave Vigil alone. It changes the signed
 // rules in the ally's own file, which they sign again themselves.
-import { textEl } from "./elements.js";
+import { problemLine, textEl } from "./elements.js";
 import { NOT_VALID, PROBLEM, USUAL_DAYS, exitWaitText, readExitWait, readTypedDays, withExitWait } from "./exit-wait.js";
 import { nextVersion } from "./limit-rules.js";
 import { setupRulesFile } from "./rules-file.js";
@@ -15,7 +15,7 @@ function find(id) {
 export function setupExitWaitEditor(page) {
     const form = find("exit-wait-form");
     const days = find("exit-wait-days");
-    const problemBox = find("exit-wait-problem");
+    const showProblem = problemLine(find("exit-wait-problem"));
     let opened = null;
     const file = setupRulesFile("exit-wait", page, {
         open: (rules) => {
@@ -34,29 +34,28 @@ export function setupExitWaitEditor(page) {
         close: () => {
             opened = null;
             form.hidden = true;
-            problemBox.textContent = "";
+            showProblem("");
         },
     });
     async function submit() {
         if (opened === null)
             return;
-        problemBox.textContent = "";
+        showProblem("");
         file.forgetReview();
         const chosen = readTypedDays(days.value);
         if (chosen === undefined) {
-            problemBox.textContent = PROBLEM;
-            days.focus();
+            showProblem(PROBLEM, days);
             return;
         }
         if (chosen === opened.before) {
-            problemBox.textContent = NOT_CHANGED;
+            showProblem(NOT_CHANGED);
             return;
         }
         await file.review(nextVersion(withExitWait(opened.rules.policy, chosen)));
     }
     // A problem or a comparison about other days than those in the form would mislead.
     form.addEventListener("input", () => {
-        problemBox.textContent = "";
+        showProblem("");
         file.forgetReview();
     });
     return { form, submit, show: file.show, showUnavailable: file.showUnavailable, clear: file.clear };

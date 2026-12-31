@@ -50,7 +50,7 @@ import { runningPausesHtml } from "./running-pauses.js";
 import { healthyDevices, lowestLabel, lowestOf } from "./top-numbers.js";
 import { serverRequest } from "./server-request.js";
 import { setupSoloExits } from "./solo-exits.js";
-import { keepResultsInView, showStatus } from "./status.js";
+import { keepResultsInView, showProblem, showStatus } from "./status.js";
 import { emptyView, onSessionGone, syncModeratorSession, syncUserSession } from "./session-forms.js";
 import { markSetUpAgain, setUpAgainFormHtml, setUpAgainHtml, } from "./set-up-again.js";
 import { describeSignInChange } from "./sign-in-changes.js";
@@ -160,6 +160,7 @@ function forgetUserSession(token) {
     askAppTime.clear();
     ownSuggestions.clear();
     parts.user.clear();
+    showSections("user", false);
     showSessionControls();
 }
 // The user's view does the same. What was pasted or typed for the session goes with it.
@@ -195,6 +196,7 @@ function forgetModeratorSession(token) {
     deviceWork.clear();
     placeAddPerson(true);
     parts.mod.clear();
+    showSections("mod", false);
     showSessionControls();
 }
 /** Another tab signed out, or found out that the session is over. */
@@ -213,18 +215,46 @@ const parts = {
     user: setupParts(byId("panel-user")),
 };
 const keepInView = keepResultsInView(VIEWS.map((view) => byId(`${view}-status`)));
-function setViewStatus(view, msg, isError = false, isResult = true) {
-    if (isResult)
-        parts[view].result(isError);
-    const banner = byId(`${view}-status`);
+const bannerOf = (view) => byId(`${view}-status`);
+/** For what no form is to blame for, such as a section that did not load. */
+function showInBanner(view, msg, isError = false, isResult = true) {
+    const banner = bannerOf(view);
     showStatus(banner, msg, isError);
     keepInView(banner, isResult);
 }
-function setStatus(msg, isError = false) {
-    setViewStatus("mod", msg, isError);
+/** The refusal that stands beside a form, while its handler still runs. */
+const refusals = {};
+/** Says what came of an action. If a form failed, that stands in the form, beside the field with the name `field`. */
+function setViewStatus(view, msg, isError = false, isResult = true, field) {
+    delete refusals[view];
+    const cause = isResult ? parts[view].result(isError) : null;
+    if (!isError || !(cause instanceof HTMLFormElement) || cause.offsetParent === null) {
+        showInBanner(view, msg, isError, isResult);
+        return;
+    }
+    const wrong = field === undefined ? null : cause.elements.namedItem(field);
+    const line = showProblem(bannerOf(view), cause, msg, wrong instanceof HTMLElement ? wrong : null);
+    keepInView(bannerOf(view), false);
+    if (line)
+        refusals[view] = { line, message: msg };
 }
-function setUserStatus(msg, isError = false) {
-    setViewStatus("user", msg, isError);
+/** The page could not be loaded, also after a form that did what it should. */
+function showLoadFailure(view, msg) {
+    parts[view].result(true);
+    showInBanner(view, msg, true);
+}
+/** A form can close or be emptied after it failed, and take the line with it. What it said then goes to the banner. */
+function keepRefusal(view) {
+    const refusal = refusals[view];
+    delete refusals[view];
+    if (refusal && refusal.line.offsetParent === null)
+        showInBanner(view, refusal.message, true);
+}
+function setStatus(msg, isError = false, field) {
+    setViewStatus("mod", msg, isError, true, field);
+}
+function setUserStatus(msg, isError = false, field) {
+    setViewStatus("user", msg, isError, true, field);
 }
 const requestWork = keepWork(byId("requests-list"));
 const deviceWork = keepWork(byId("devices-tbody"));
@@ -285,7 +315,7 @@ const askConsole = {
             await fetchUserSummary(userId, notice);
         }
         catch (err) {
-            setUserStatus(`${notice}. ${reportFailure("user_summary", err)}`, true);
+            showLoadFailure("user", `${notice}. ${reportFailure("user_summary", err)}`);
         }
     },
 };
@@ -427,7 +457,7 @@ async function loadDashboard(notice) {
         else if (sessionToken !== null)
             return;
         const failure = reportFailure("load_dashboard", err);
-        setStatus(notice ? `${notice}. ${failure}` : failure, true);
+        showLoadFailure("mod", notice ? `${notice}. ${failure}` : failure);
     }
 }
 function renderWaitingAllies(users) {
@@ -638,7 +668,7 @@ async function loadModeratorKeyHolders(userId) {
         if (thisLoad !== latestModKeyHolders)
             return;
         renderKeyHolders("mod", undefined, KEY_HOLDERS_UNKNOWN);
-        setStatus(reportFailure("load_key_holders", err), true);
+        showInBanner("mod", reportFailure("load_key_holders", err), true);
     }
 }
 // A week of time use, or `undefined` when it is unknown, with the reason.
@@ -670,7 +700,7 @@ async function loadModeratorTimeUse(userId) {
         if (thisLoad !== latestModTimeUse)
             return;
         renderTimeUse("mod", undefined, "The week of time use is unknown, because it could not be loaded.");
-        setStatus(reportFailure("mod_time_use", err), true);
+        showInBanner("mod", reportFailure("mod_time_use", err), true);
     }
 }
 async function loadModeratorCheckIns(userId) {
@@ -682,7 +712,7 @@ async function loadModeratorCheckIns(userId) {
     }
     catch (err) {
         renderCheckIns(byId("mod-checkins-list"), undefined);
-        setStatus(reportFailure("load_check_ins", err), true);
+        showInBanner("mod", reportFailure("load_check_ins", err), true);
     }
 }
 function emptyTriageText(devices) {
@@ -1300,13 +1330,22 @@ function renderUserUnavailable() {
     byId("user-log-checkpoint").textContent = "Could not load a checkpoint.";
     byId("user-portal-output").textContent = "Could not load the summary.";
 }
+// Without a session, a view has nothing but its sign-in card. While somebody is signed in, everything stays, also when it could
+// not be loaded, so that a failure never looks like being signed out.
+function showSections(view, isShown) {
+    byId(`panel-${view}`).toggleAttribute("data-signed-out", !isShown);
+}
 function showSessionControls() {
     const modSession = byId("mod-session");
     const noAccount = byId("no-account");
     syncModeratorSession({ form: loginForm, password: loginPassword, session: modSession, next: noAccount }, loginForm, sessionToken !== null);
     noAccount.hidden = sessionToken !== null;
-    byId("mod-sign-in").hidden = sessionToken !== null;
-    byId("user-sign-in").hidden = userToken !== null;
+    for (const [view, token] of [["mod", sessionToken], ["user", userToken]]) {
+        byId(`${view}-sign-in`).hidden = token !== null;
+        byId(`${view}-session-line`).hidden = token === null;
+        if (token !== null)
+            showSections(view, true);
+    }
     passwords.showFor(sessionToken !== null);
     syncUserSession({
         form: userLoginForm,
@@ -1349,7 +1388,7 @@ async function handleLogin() {
     const password = loginPassword.value;
     if (looksLikeVigilKey(password)) {
         loginPassword.value = "";
-        setStatus("That is a signing key, not your password. It was not sent.", true);
+        setStatus("That is a signing key, not your password. It was not sent.", true, "password");
         return;
     }
     try {
@@ -1392,6 +1431,7 @@ async function fetchUserSummary(userId, notice) {
         if (thisLoad !== latestUserLoad)
             return;
         renderUserSummary(summary);
+        showSections("user", true);
         parts.user.show();
         void loadUserTimeUse(userId, thisLoad);
         setViewStatus("user", notice ?? `Loaded transparent accountability summary for ${summary.display_name}`, false, notice !== undefined);
@@ -1416,7 +1456,7 @@ async function loadUserTimeUse(userId, thisLoad) {
         if (thisLoad !== latestUserLoad)
             return;
         renderTimeUse("user", undefined, "Your week of time use is unknown, because it could not be loaded.");
-        setUserStatus(reportFailure("user_time_use", err), true);
+        showInBanner("user", reportFailure("user_time_use", err), true);
     }
 }
 // The server says whose session it is, so no ID is stored that could belong to someone else.
@@ -1460,7 +1500,7 @@ async function handleUserLogin() {
     const codeEl = byId("user-login-code");
     if (looksLikeVigilKey(codeEl.value)) {
         codeEl.value = "";
-        setUserStatus("That is a signing key, not a sign-in code. It was not sent.", true);
+        setUserStatus("That is a signing key, not a sign-in code. It was not sent.", true, "login_code");
         return;
     }
     try {
@@ -1515,7 +1555,7 @@ async function handleModCheckIn() {
     const noteEl = byId("mod-checkin-note");
     const note = noteEl.value.trim();
     if (!userId) {
-        setStatus("Select a protected user before sending a note", true);
+        setStatus("Select a protected user before sending a note", true, "user");
         return;
     }
     try {
@@ -1560,7 +1600,7 @@ async function handleUserCheckIn() {
         await fetchUserSummary(userId, "Saved your daily accountability check-in");
     }
     catch (err) {
-        setUserStatus(`Your check-in was saved. ${reportFailure("user_summary", err)}`, true);
+        showLoadFailure("user", `Your check-in was saved. ${reportFailure("user_summary", err)}`);
     }
 }
 function activateTab(target) {
@@ -1608,6 +1648,9 @@ function onSubmit(form, handler) {
         pending = true;
         void handler().finally(() => {
             pending = false;
+            const view = VIEWS.find((name) => byId(`panel-${name}`).contains(form));
+            if (view)
+                keepRefusal(view);
         });
     });
 }

@@ -97,7 +97,7 @@ export interface RulesComparisons {
 
 export interface PublishConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
-  setStatus: (message: string, isError?: boolean) => void;
+  setStatus: (message: string, isError?: boolean, field?: string) => void;
   // Loads the dashboard and shows the notice once it is loaded, so the result stays visible.
   reload: (notice: string) => Promise<void>;
 }
@@ -575,18 +575,23 @@ export function setupPublishRules(page: PublishConsole) {
     const knownSites = knownSitesFile.files?.[0] ?? null;
     let rules: Rules | { problem: string };
     let problem: string | null;
+    let field = "rules";
     try {
       rules = await readChosen();
-      problem =
-        "problem" in rules
-          ? rules.problem
-          : ((await listProblem(rules, list, listOnServer)) ?? (await knownSitesProblem(rules, knownSites)));
+      problem = "problem" in rules ? rules.problem : await listProblem(rules, list, listOnServer);
+      if (!("problem" in rules)) {
+        if (problem !== null) field = "list";
+        else {
+          problem = await knownSitesProblem(rules, knownSites);
+          field = "known-sites";
+        }
+      }
     } catch {
       page.setStatus("A file could not be read, so nothing was sent. Choose the files again.", true);
       return;
     }
     if ("problem" in rules || problem !== null) {
-      page.setStatus(problem ?? NOT_RULES, true);
+      page.setStatus(problem ?? NOT_RULES, true, field);
       return;
     }
     submitButton.disabled = true;

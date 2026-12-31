@@ -186,7 +186,7 @@ export function setupSiteForm(page) {
         const thisCheck = latestCheck;
         const count = typed.value.split(/[\n,]/).filter((entry) => entry.trim()).length;
         if (count === 0 || count > MOST_SITES) {
-            page.setStatus(count === 0 ? NOTHING_TYPED : TOO_MANY, true);
+            page.setStatus(count === 0 ? NOTHING_TYPED : TOO_MANY, true, "sites");
             return;
         }
         try {

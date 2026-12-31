@@ -35,7 +35,7 @@ export interface DeletionConsole {
   request: Request;
   /** Without any session. */
   requestSignedOut: Request;
-  setStatus: (message: string, isError?: boolean) => void;
+  setStatus: (message: string, isError?: boolean, field?: string) => void;
 }
 
 /** The random ID of a deletion that waits. It is all that is left to ask with once the session is gone. */
@@ -136,7 +136,7 @@ export function setupDeleteRecord(page: DeletionConsole) {
   const pathOf = (user: string): string => `/api/v1/user/${encodeURIComponent(user)}/deletion`;
 
   function closeFlow(): void {
-    typed.value = "";
+    form.reset();
     form.hidden = true;
     flow.replaceChildren();
   }
@@ -317,7 +317,7 @@ export function setupDeleteRecord(page: DeletionConsole) {
 
   async function confirm(): Promise<void> {
     if (typed.value.trim().toLowerCase() !== CONFIRM_WORD) {
-      page.setStatus(WRONG_WORD, true);
+      page.setStatus(WRONG_WORD, true, "confirm_word");
       return;
     }
     await send(

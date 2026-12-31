@@ -2,7 +2,7 @@
 // Each kind has a region of its own, because changing the role of one is not announced reliably.
 
 export function showStatus(banner: HTMLElement, message: string, isError: boolean): void {
-  clearProblem?.();
+  clearProblem.get(banner)?.();
   banner.className = `banner ${isError ? "banner-error" : "banner-ok"}`;
   region(banner, "status").textContent = isError ? "" : message;
   region(banner, "alert").textContent = isError ? message : "";
@@ -60,53 +60,60 @@ export function keepResultsInView(banners: HTMLElement[]): (banner: HTMLElement,
   };
 }
 
-/** Takes the problem that `showProblem` shows off the page. There is one at a time. */
-let clearProblem: (() => void) | null = null;
+/** Takes the problem that `showProblem` shows off the page. There is one at a time for each banner. */
+const clearProblem = new WeakMap<HTMLElement, () => void>();
 
 /**
  * Shows why a form was refused where the reader is: below the field to correct, which gets the focus, or above the button if
- * no field is at fault. It goes away when the reader corrects it, and with the next message.
+ * no field is at fault. It goes away when the reader corrects it, and with the next message. Returns the line, or `null` if the
+ * form is not on the screen and the banner says it.
  */
 export function showProblem(
   banner: HTMLElement,
   form: HTMLFormElement,
   message: string,
   field: HTMLElement | null = null
-): void {
+): HTMLElement | null {
   if (form.offsetParent === null) {
     // The form went away with the failure, such as when a session has ended.
     showStatus(banner, message, true);
     banner.scrollIntoView({ block: "nearest" });
-    return;
+    return null;
   }
   showStatus(banner, "", true);
   // The words are on the page once, and the banner may be far above what is on the screen.
   banner.className = "visually-hidden";
   const problem = document.createElement("p");
-  problem.id = `${form.id}-problem`;
+  // A row of a table has a form without an ID.
+  problem.id = `${form.id || "form"}-problem`;
   problem.className = "form-problem";
   problem.textContent = message;
   const alert = region(banner, "alert");
+  // A field can have a text that explains it. It keeps that.
+  const help = field?.getAttribute("aria-describedby") ?? null;
   const clear = (): void => {
-    if (clearProblem !== clear) return;
-    clearProblem = null;
+    if (clearProblem.get(banner) !== clear) return;
+    clearProblem.delete(banner);
     problem.remove();
     alert.textContent = "";
     field?.removeAttribute("aria-invalid");
-    field?.removeAttribute("aria-describedby");
+    if (help === null) field?.removeAttribute("aria-describedby");
+    else field?.setAttribute("aria-describedby", help);
   };
-  clearProblem = clear;
+  clearProblem.set(banner, clear);
   // A screen reader reads a field out with its description when the focus moves there, so the live region would say it twice.
   if (!field || document.activeElement === field) alert.textContent = message;
   if (field) {
     (field.closest("label") ?? field).after(problem);
     field.setAttribute("aria-invalid", "true");
-    field.setAttribute("aria-describedby", problem.id);
+    field.setAttribute("aria-describedby", help === null ? problem.id : `${problem.id} ${help}`);
     field.focus();
   } else {
-    form.querySelector('[type="submit"]')?.before(problem);
+    const submit = form.querySelector('[type="submit"]');
+    (submit?.closest(".actions") ?? submit)?.before(problem);
   }
   problem.scrollIntoView({ block: "nearest" });
   (field ?? form).addEventListener("input", clear, { once: true });
-  form.addEventListener("submit", clear, { once: true });
+  for (const type of ["submit", "reset"]) form.addEventListener(type, clear, { once: true });
+  return problem;
 }

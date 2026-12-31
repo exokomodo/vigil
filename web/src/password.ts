@@ -8,7 +8,7 @@ export interface PasswordConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
   // Sends no session.
   publicRequest: <T>(path: string, init?: RequestInit) => Promise<T>;
-  setStatus: (message: string, isError?: boolean) => void;
+  setStatus: (message: string, isError?: boolean, field?: string) => void;
   reload: (notice?: string) => Promise<void>;
 }
 
@@ -30,6 +30,8 @@ export function readProof(typed: string): Proof {
 
 // The server checks the length as well. The second field catches a typing mistake, which would lock the
 // moderator out.
+const NOT_THE_SAME = "The two new passwords are not the same.";
+
 export function newPasswordProblem(password: string, repeated: string): string | null {
   if (looksLikeVigilKey(password)) {
     return "That is a signing key. Choose a password instead. Nothing was sent.";
@@ -37,7 +39,12 @@ export function newPasswordProblem(password: string, repeated: string): string |
   if ([...password].length < FEWEST_CHARACTERS) {
     return `The new password needs at least ${FEWEST_CHARACTERS} characters.`;
   }
-  return password === repeated ? null : "The two new passwords are not the same.";
+  return password === repeated ? null : NOT_THE_SAME;
+}
+
+/** The name of the field that such a problem is about. */
+function fieldOf(problem: string): string {
+  return problem === NOT_THE_SAME ? "new_password_again" : "new_password";
 }
 
 export function signRecoveryCommand(challenge: string): string | null {
@@ -86,7 +93,7 @@ export function setupPasswords(page: PasswordConsole) {
   async function change(): Promise<void> {
     const problem = newPasswordProblem(value("password-new"), value("password-repeat"));
     if (problem) {
-      page.setStatus(problem, true);
+      page.setStatus(problem, true, fieldOf(problem));
       return;
     }
     try {
@@ -155,14 +162,15 @@ export function setupPasswords(page: PasswordConsole) {
       typed.value = "";
       page.setStatus(
         "That is neither a signature nor a recovery code, so it was not sent. Never paste your signing key here.",
-        true
+        true,
+        "recovery_proof"
       );
       return;
     }
     const newPassword = value("recover-new");
     const problem = newPasswordProblem(newPassword, value("recover-repeat"));
     if (problem) {
-      page.setStatus(problem, true);
+      page.setStatus(problem, true, fieldOf(problem));
       return;
     }
     const email = recoverEmail.value.trim();

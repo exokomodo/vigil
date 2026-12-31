@@ -55,7 +55,7 @@ export interface OwnSummary {
 
 export interface AskConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
-  setStatus: (message: string, isError?: boolean) => void;
+  setStatus: (message: string, isError?: boolean, field?: string) => void;
   // Loads the summary and shows the notice once it is loaded, so the result stays visible.
   reload: (userId: string, notice: string) => Promise<void>;
 }
@@ -193,6 +193,8 @@ export interface AskedRequest {
   asked: Record<string, unknown>;
   /** What is wrong with that, or null. */
   wrong: string | null;
+  /** The name of the field that `wrong` is about. */
+  wrongField: string;
 }
 
 function wrongReason(reason: string): string | null {
@@ -203,14 +205,14 @@ function wrongReason(reason: string): string | null {
 /** Checks a request, sends it and says what became of it. */
 export async function sendRequest(
   userId: string,
-  { deviceId, seconds, reason: typed, asked, wrong }: AskedRequest,
+  { deviceId, seconds, reason: typed, asked, wrong, wrongField }: AskedRequest,
   action: "ask_access" | "ask_app_time",
   page: AskConsole
 ): Promise<AskResult> {
   const reason = typed.trim();
   const problem = deviceId ? (wrong ?? wrongReason(reason)) : NO_DEVICE;
   if (problem !== null) {
-    page.setStatus(problem, true);
+    page.setStatus(problem, true, !deviceId ? "device" : wrong !== null ? wrongField : "reason");
     return { sent: false, text: problem };
   }
   let created: OwnRequest;
@@ -233,7 +235,7 @@ export async function askForAccess(userId: string, ask: Ask, page: AskConsole): 
   const domain = readDomain(ask.site);
   const asked = { domain, include_subdomains: ask.wholeSite };
   const wrong = domain === null ? NOT_A_SITE : null;
-  return sendRequest(userId, { deviceId, seconds, reason, asked, wrong }, "ask_access", page);
+  return sendRequest(userId, { deviceId, seconds, reason, asked, wrong, wrongField: "site" }, "ask_access", page);
 }
 
 function find<T extends HTMLElement>(id: string): T {
@@ -302,17 +304,13 @@ export function setupAskAccess(page: AskConsole) {
     );
     if (userId !== asker) return;
     if (answer.exactOnly) reach.value = "name";
-    if (answer.sent) {
-      site.value = "";
-      reach.value = "site";
-      reason.value = "";
-      result.textContent = `${answer.text}.`;
-      result.hidden = false;
-      await page.reload(asker, answer.text);
-      return;
-    }
-    result.textContent = answer.text;
+    if (!answer.sent) return;
+    site.value = "";
+    reach.value = "site";
+    reason.value = "";
+    result.textContent = `${answer.text}.`;
     result.hidden = false;
+    await page.reload(asker, answer.text);
   }
 
   return { form, show, showUnavailable, clear, submit };

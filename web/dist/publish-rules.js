@@ -432,19 +432,25 @@ export function setupPublishRules(page) {
         const knownSites = knownSitesFile.files?.[0] ?? null;
         let rules;
         let problem;
+        let field = "rules";
         try {
             rules = await readChosen();
-            problem =
-                "problem" in rules
-                    ? rules.problem
-                    : ((await listProblem(rules, list, listOnServer)) ?? (await knownSitesProblem(rules, knownSites)));
+            problem = "problem" in rules ? rules.problem : await listProblem(rules, list, listOnServer);
+            if (!("problem" in rules)) {
+                if (problem !== null)
+                    field = "list";
+                else {
+                    problem = await knownSitesProblem(rules, knownSites);
+                    field = "known-sites";
+                }
+            }
         }
         catch {
             page.setStatus("A file could not be read, so nothing was sent. Choose the files again.", true);
             return;
         }
         if ("problem" in rules || problem !== null) {
-            page.setStatus(problem ?? NOT_RULES, true);
+            page.setStatus(problem ?? NOT_RULES, true, field);
             return;
         }
         submitButton.disabled = true;

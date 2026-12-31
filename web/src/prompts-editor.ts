@@ -1,7 +1,7 @@
 // The form with which an ally chooses the prompts on the page for blocked searches. It changes the signed rules in the
 // ally's own file, which they sign again themselves.
 
-import { textEl } from "./elements.js";
+import { problemLine, textEl } from "./elements.js";
 import { nextVersion } from "./limit-rules.js";
 import {
   NOT_VALID,
@@ -37,7 +37,7 @@ export function setupPromptsEditor(page: Pick<PublishConsole, "request" | "setSt
   const steps = ["first", "second", "third", "later"].map((time) => find<HTMLSelectElement>(`prompts-${time}`));
   const windowMinutes = find<HTMLInputElement>("prompts-window");
   const delaySeconds = find<HTMLInputElement>("prompts-delay");
-  const problemBox = find<HTMLParagraphElement>("prompts-problem");
+  const showProblem = problemLine(find<HTMLParagraphElement>("prompts-problem"));
   const fields = { steps: steps[0], windowMinutes, delaySeconds };
 
   let opened: OpenedRules | null = null;
@@ -69,7 +69,7 @@ export function setupPromptsEditor(page: Pick<PublishConsole, "request" | "setSt
       opened = null;
       before = null;
       form.hidden = true;
-      problemBox.textContent = "";
+      showProblem("");
     },
   });
 
@@ -94,7 +94,7 @@ export function setupPromptsEditor(page: Pick<PublishConsole, "request" | "setSt
   // A problem or a comparison about other prompts than those in the form would mislead.
   function changed(): void {
     update();
-    problemBox.textContent = "";
+    showProblem("");
     file.forgetReview();
   }
 
@@ -106,20 +106,19 @@ export function setupPromptsEditor(page: Pick<PublishConsole, "request" | "setSt
       delaySeconds: delaySeconds.value,
     });
     if ("prompts" in read) return read.prompts;
-    problemBox.textContent = read.problem;
-    fields[read.field].focus();
+    showProblem(read.problem, fields[read.field]);
     return undefined;
   }
 
   async function submit(): Promise<void> {
     if (opened === null) return;
-    problemBox.textContent = "";
+    showProblem("");
     file.forgetReview();
     const chosen = readForm();
     if (chosen === undefined) return;
     // Taking the section out is a change of the file, even if it says what is usual.
     if (chosen === null ? before === null : isSame(chosen, before ?? USUAL)) {
-      problemBox.textContent = NOT_CHANGED;
+      showProblem(NOT_CHANGED);
       return;
     }
     await file.review(nextVersion(withPrompts(opened.policy, chosen)));

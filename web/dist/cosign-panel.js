@@ -35,7 +35,9 @@ export function signPanel({ requestId, envelope, address, noPage, compare, saveA
         link.href = address;
         link.target = "_blank";
         link.rel = "noopener";
-        open.append(link, " It opens in a new tab. Choose the saved file there and enter your signing key. The page cannot send your key anywhere.");
+        const actions = textEl("div", "", "actions");
+        actions.append(link);
+        open.append(actions, "It opens in a new tab. Choose the saved file there and enter your signing key. The page cannot send your key anywhere.");
     }
     const look = textEl("li", "");
     look.append(...compare);

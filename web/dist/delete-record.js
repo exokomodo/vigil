@@ -89,7 +89,7 @@ export function setupDeleteRecord(page) {
     let isBusy = false;
     const pathOf = (user) => `/api/v1/user/${encodeURIComponent(user)}/deletion`;
     function closeFlow() {
-        typed.value = "";
+        form.reset();
         form.hidden = true;
         flow.replaceChildren();
     }
@@ -215,7 +215,7 @@ export function setupDeleteRecord(page) {
     }
     async function confirm() {
         if (typed.value.trim().toLowerCase() !== CONFIRM_WORD) {
-            page.setStatus(WRONG_WORD, true);
+            page.setStatus(WRONG_WORD, true, "confirm_word");
             return;
         }
         await send("", { confirm: CONFIRM_WORD, no_court_case: true }, "Asked. Your allies can see it now. You can cancel for 14 days", "ask_deletion");
