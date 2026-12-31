@@ -1,11 +1,8 @@
 // What the cards in the console have in common in which one key holder after the other signs a message. Nothing here takes
 // a private key, and nothing is sent before the moderator confirms it.
-import { commandBox, KEY_STAYS } from "./approve-panel.js";
+import { commandBox, CONTROLS_PAGE, KEY_STAYS, takeFile } from "./approve-panel.js";
 import { button, textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
-/** Much more than a message with all its signatures has. */
-const LARGEST_MESSAGE = 64 * 1024;
-const CONTROLS_PAGE = "Whoever runs this server controls the page for signing, and could change it to keep your key. If you do not trust them, use this command instead.";
 /** Sends a signed message after the moderator confirmed it. */
 export async function sendCosigned(envelope, path, question, action, notices, page) {
     if (!page.confirm(question))
@@ -21,43 +18,6 @@ export async function sendCosigned(envelope, path, question, action, notices, pa
     const isAsked = action === "ask_release" || action === "ask_holders";
     await page.reload(answer.quorum?.status === "approved" ? notices.complete : isAsked ? notices.asked : notices.signed);
     return "sent";
-}
-/** Puts a chosen file in the field for the signed message, where it is checked like a pasted one. */
-export function takeFile(file, signed, sayUnreadable) {
-    let reading = Promise.resolve();
-    let latestRead = 0;
-    function drop() {
-        latestRead++;
-        file.value = "";
-        signed.value = "";
-    }
-    async function readFile() {
-        const read = ++latestRead;
-        signed.value = "";
-        const chosen = file.files?.[0];
-        if (!chosen)
-            return;
-        let text = "";
-        try {
-            if (chosen.size <= LARGEST_MESSAGE)
-                text = await chosen.text();
-        }
-        catch {
-            // It is refused below like any other file without a message.
-        }
-        if (read !== latestRead)
-            return;
-        if (text.trim() === "") {
-            drop();
-            sayUnreadable();
-            return;
-        }
-        signed.value = text;
-    }
-    file.addEventListener("change", () => {
-        reading = readFile();
-    });
-    return { drop, ready: () => reading };
 }
 /** The steps in which somebody adds their signature to a message that waits. `submit` returns what became of it. */
 export function signPanel({ requestId, envelope, address, noPage, compare, saveAs, command, noun, region, unreadable }, submit, page) {

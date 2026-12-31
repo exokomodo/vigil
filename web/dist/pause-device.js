@@ -1,7 +1,7 @@
 // The card with which a moderator pauses blocking on a device without waiting for a request. They sign on a page that
 // cannot send their key, or with vigilctl as for a request. Nothing here takes a private key, and nothing is sent before
 // they confirm it.
-import { GRANT_PROBLEMS } from "./answer-request.js";
+import { PAUSE_PROBLEMS } from "./answer-request.js";
 import { commandBox, KEY_STAYS } from "./approve-panel.js";
 import { textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
@@ -9,9 +9,7 @@ import { checkGrant, signGrantCommand, textForCommand } from "./grant-text.js";
 import { PAUSE_LENGTHS, offeredLength, pausePage } from "./sign-pause.js";
 import { canModeratorAct, deviceLabels, isSetupClosed, localTime } from "./readable.js";
 const PROBLEMS = {
-    ...GRANT_PROBLEMS,
-    empty: "Choose the file with the signed pause first, or paste what vigilctl printed.",
-    not_a_grant: "That is not a signed pause, so nothing was sent. Choose the file that you saved after signing, or copy everything that vigilctl printed, from { to }.",
+    ...PAUSE_PROBLEMS,
     other_device: "That pause is for another device, so nothing was sent. Sign one for the device that is chosen here.",
     other_scope: "That is signed, but it is not a pause, so nothing was sent. Sign a pause for the device that is chosen here.",
     expired: "That pause is over already, so nothing was sent. Sign a new one and give it right away.",

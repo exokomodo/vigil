@@ -2,15 +2,10 @@
 // a private key, and nothing is sent before the moderator confirms it.
 
 import type { AnswerConsole } from "./answer-request.js";
-import { commandBox, KEY_STAYS } from "./approve-panel.js";
+import { commandBox, CONTROLS_PAGE, KEY_STAYS, takeFile } from "./approve-panel.js";
 import { button, textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import type { CosignedEnvelope } from "./sign-release.js";
-
-/** Much more than a message with all its signatures has. */
-const LARGEST_MESSAGE = 64 * 1024;
-const CONTROLS_PAGE =
-  "Whoever runs this server controls the page for signing, and could change it to keep your key. If you do not trust them, use this command instead.";
 
 /** What to say after the server took a signature. */
 export interface SentNotices {
@@ -42,40 +37,6 @@ export async function sendCosigned(
     answer.quorum?.status === "approved" ? notices.complete : isAsked ? notices.asked : notices.signed
   );
   return "sent";
-}
-
-/** Puts a chosen file in the field for the signed message, where it is checked like a pasted one. */
-export function takeFile(file: HTMLInputElement, signed: HTMLTextAreaElement, sayUnreadable: () => void) {
-  let reading: Promise<void> = Promise.resolve();
-  let latestRead = 0;
-  function drop(): void {
-    latestRead++;
-    file.value = "";
-    signed.value = "";
-  }
-  async function readFile(): Promise<void> {
-    const read = ++latestRead;
-    signed.value = "";
-    const chosen = file.files?.[0];
-    if (!chosen) return;
-    let text = "";
-    try {
-      if (chosen.size <= LARGEST_MESSAGE) text = await chosen.text();
-    } catch {
-      // It is refused below like any other file without a message.
-    }
-    if (read !== latestRead) return;
-    if (text.trim() === "") {
-      drop();
-      sayUnreadable();
-      return;
-    }
-    signed.value = text;
-  }
-  file.addEventListener("change", () => {
-    reading = readFile();
-  });
-  return { drop, ready: () => reading };
 }
 
 export interface MessageToSign {
