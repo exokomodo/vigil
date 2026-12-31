@@ -85,7 +85,8 @@ export class TinyElement {
 
 function parseInto(root, html) {
   let at = root;
-  for (const [token, tag] of html.replace(/<!--.*?-->/gs, "").matchAll(/<\/?([a-zA-Z][\w-]*)[^>]*>|[^<]+/g)) {
+  for (const [token, tag] of html.matchAll(/<!--.*?-->|<\/?([a-zA-Z][\w-]*)[^>]*>|[^<]+/gs)) {
+    if (token.startsWith("<!--")) continue;
     if (!tag) {
       at.childNodes.push({ nodeType: 3, textContent: decode(token) });
     } else if (token.startsWith("</")) {
