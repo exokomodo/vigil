@@ -128,7 +128,7 @@ p { margin: 0; text-wrap: pretty; }
 .cells > * { background: var(--color-bg); min-width: 0; }
 .pad { padding: clamp(1.25rem, 3.5vw, 2.25rem); }
 
-header.top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding-block: var(--space-3); }
+header.top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding-block: var(--space-3); }
 
 .mark { display: inline-flex; align-items: center; gap: 0.6rem; font-size: 1.5rem; font-weight: 700; letter-spacing: -0.01em; text-transform: lowercase; text-decoration: none; }
 .mark svg { flex-shrink: 0; width: 1.5rem; height: 1.5rem; }
@@ -195,10 +195,10 @@ section { padding-block-start: var(--space-6); }
 .head { display: grid; gap: var(--space-2); margin-block-end: var(--space-5); }
 .head .label { display: inline-flex; align-items: center; gap: 0.6rem; }
 .head .label::before { content: ""; flex-shrink: 0; width: 0.75rem; height: 0.75rem; background: var(--color-rule); }
-.intro { max-width: 40rem; color: var(--color-text-secondary); }
+.intro { max-width: 36rem; color: var(--color-text-secondary); }
 
 .two { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
-.stack { display: grid; align-content: start; gap: var(--space-2); }
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--space-2); }
 .stack > p { color: var(--color-text-secondary); }
 
 .tag { justify-self: start; padding: 0.3rem 0.6rem; border: var(--rule-thin) solid var(--color-rule); background: var(--color-bg-raised); font-family: var(--font-mono); font-size: 0.75rem; line-height: 1.4; letter-spacing: 0.05em; text-transform: uppercase; }
@@ -229,10 +229,10 @@ section { padding-block-start: var(--space-6); }
 .finding { padding-inline-start: 0.9rem; border-inline-start: var(--rule) solid var(--color-alarm-solid); font-size: 1rem; line-height: 1.45; }
 .finding em { font-style: normal; font-weight: 700; color: var(--color-alarm-text); }
 
-.cells > .week { background: var(--color-bg-raised); font-family: var(--font-mono); font-size: 0.875rem; }
+.cells > .week { margin: 0; background: var(--color-bg-raised); font-family: var(--font-mono); font-size: 0.875rem; }
 .week-title { display: flex; justify-content: space-between; gap: var(--space-2); color: var(--color-text-secondary); }
 .week ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
-.week li { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) 4rem; align-items: center; gap: 0.75rem; }
+.week ol li { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) 4rem; align-items: center; gap: 0.75rem; }
 .week .rows { display: flex; gap: var(--rule-thin); height: 1.4rem; }
 .week .rows span { width: calc(var(--h) / 12 * 100%); border: var(--rule-thin) solid var(--color-rule); }
 .week .tot { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -256,7 +256,7 @@ ol.steps li::before { content: counter(s); font-size: 1.5rem; font-weight: 700; 
 .tiers { margin: 0; grid-template-columns: minmax(0, 1fr); }
 .tiers div { display: grid; grid-template-columns: minmax(9rem, 15rem) minmax(0, 1fr); gap: 0.25rem var(--space-4); align-items: baseline; padding: clamp(1rem, 2.5vw, 1.5rem) clamp(1.25rem, 3.5vw, 2.25rem); }
 .tiers dt { font-size: 1.375rem; font-weight: 700; line-height: 1.2; }
-.tiers dd { margin: 0; color: var(--color-text-secondary); }
+.tiers dd { max-width: 36rem; margin: 0; color: var(--color-text-secondary); }
 .tiers b { color: var(--color-text); font-weight: 700; }
 
 .facts { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.75rem; color: var(--color-text-secondary); }
@@ -291,9 +291,9 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
 
 @media (hover: hover) {
   nav.links a:hover { background: var(--color-action-solid); color: var(--color-action-text); }
-  .btn:hover { box-shadow: 5px 5px 0 var(--color-rule); }
-  .btn.primary:hover { background: var(--color-action-solid-hover); box-shadow: 5px 5px 0 var(--color-highlight); }
-  .close .btn:hover { box-shadow: 5px 5px 0 var(--color-highlight); }
+  .btn:hover { background: var(--color-highlight); }
+  .btn.primary:hover { background: var(--color-action-solid-hover); }
+  .close .btn:hover, .close .btn.primary:hover { background: var(--color-highlight); color: var(--color-text); }
 }
 
 @media (min-width: 60rem) {
@@ -324,8 +324,8 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
   <nav class="links" aria-label="Sections">
     <a href="#ideas">How it works</a>
     <a href="#two-keys">Turning it off</a>
-    <a href="#self-host">Self-host</a>
-    <a href="#status">Status</a>
+    <a class="keep" href="#self-host">Self-host</a>
+    <a class="keep" href="#status">Status</a>
     <a class="keep" href="https://github.com/exokomodo/vigil">GitHub</a>
   </nav>
 </header>
@@ -375,7 +375,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
           <li><i style="background:var(--color-bg-raised)"></i>Idle, still checking in</li>
           <li><i style="background:var(--color-alarm-solid)"></i>Dark</li>
         </ul>
-        <figcaption class="fine" id="day-cap">Illustration, with a check-in every 5 minutes and an alert after 30 minutes of silence. Those alerts work today on Linux. The breakdown by activity, and a lasting record of when each silence ended, are in development.</figcaption>
+        <figcaption class="fine" id="day-cap">Illustration, with a check-in every 5 minutes and an alert after 30 minutes of silence. The alerts and the lasting record work today on Linux. The breakdown by activity works there in part: Vigil shows hours per day, not a timeline, and can sort only some apps so far.</figcaption>
       </figure>
     </div>
   </div>
@@ -385,7 +385,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
       <div class="head">
         <p class="label">What makes it different</p>
         <h2>Built to understand what’s on the screen, and to notice what’s missing.</h2>
-        <p class="intro">A tool that only watches a list of web addresses can mistake no data for no problem. Vigil is designed around two ideas that close that gap. Most of this section describes where it is going, not what it does today.</p>
+        <p class="intro">A tool that only watches a list of web addresses can mistake no data for no problem. Vigil is designed around two ideas that close that gap. Most of this section describes where it is going. Each part says what works today.</p>
       </div>
       <div class="cells two">
         <article class="stack pad">
@@ -401,11 +401,12 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
             <p class="wire">leaves the device: <em>22:14 · search · sexual intent · high confidence</em></p>
           </div>
           <p>Only that label will leave the device, never the screenshot or the words you typed.</p>
-          <span class="tag">In development</span>
+          <p>Today the browser extension does a small part of this. A blocked search for adult content, gambling or alcohol opens a page with kinder words, a message to copy and places to get help. Where the extension is connected to Vigil on Linux, the page also has a button that asks your ally to get in touch.</p>
+          <span class="tag">In development · the page for blocked searches works today</span>
         </article>
         <article class="stack pad">
           <h3>Several witnesses, compared</h3>
-          <p>No single signal should be trusted alone. Vigil will line up what each one says about the same stretch of time and report where they disagree, with the evidence side by side.</p>
+          <p>No single signal should be trusted alone. Vigil lines up what several of them say about the same stretch of time and records where they disagree, with the evidence side by side.</p>
           <div class="mock" aria-hidden="true">
             <dl class="evidence">
               <div><dt>Phone unlocked</dt><dd>2h 04m</dd></div>
@@ -416,7 +417,8 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
             <p class="finding"><em>These don’t add up.</em> Two hours of use the filter never saw. Flagged for your ally.</p>
           </div>
           <p>A switched-off filter, a deleted app, or a second route to the internet should show up as a contradiction instead of a clean report.</p>
-          <span class="tag">In development · check-in alerts work today on Linux</span>
+          <p>Today Vigil compares the time in apps on a Linux computer with its lookups and its check-ins. You and your ally see what it finds in the console, but it sends no alert of its own. Phone unlocks and battery, as in this example, are planned.</p>
+          <span class="tag">Works in part on Linux · more signals in development</span>
         </article>
       </div>
     </div>
@@ -432,21 +434,27 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
         <div class="stack pad">
           <p>“Did you look at porn?” is one question. The Tuesday that vanished into seven hours of scrolling is another, and it deserves a conversation too.</p>
           <p>Vigil is being built to report time by category across every enrolled device, with limits you can set on any app or category, so you and your ally can talk about the week you really had.</p>
-          <span class="tag">In development</span>
+          <p>Today it does this for Linux computers with a common desktop, some of which need an extra setup step. It can sort browsers, well-known social and video apps, and a few other kinds. Other apps are listed without a category, and time that it could not measure is shown as such.</p>
+          <span class="tag">Works in part on Linux · other platforms in development</span>
         </div>
-        <div class="week stack pad" aria-label="Example weekly report">
+        <figure class="week stack pad" aria-label="Example weekly report">
           <div class="week-title"><span>Example week</span><span>hours on screen</span></div>
+          <ul class="legend">
+            <li><i style="background:var(--color-cat-work)"></i>Work</li>
+            <li><i style="background:var(--color-cat-social)"></i>Social</li>
+            <li><i style="background:var(--color-cat-other)"></i>Other</li>
+          </ul>
           <ol>
-            <li><span>Mon</span><span class="rows"><span style="--h:7.5;background:var(--color-cat-work)"></span><span style="--h:1.2;background:var(--color-cat-social)"></span><span style="--h:0.8;background:var(--color-cat-other)"></span></span><span class="tot">9h 30m</span></li>
-            <li class="flag"><span>Tue</span><span class="rows"><span style="--h:3.1;background:var(--color-cat-work)"></span><span style="--h:7.2;background:var(--color-cat-social)"></span><span style="--h:1;background:var(--color-cat-other)"></span></span><span class="tot">11h 18m</span></li>
-            <li><span>Wed</span><span class="rows"><span style="--h:7.8;background:var(--color-cat-work)"></span><span style="--h:0.9;background:var(--color-cat-social)"></span><span style="--h:1.1;background:var(--color-cat-other)"></span></span><span class="tot">9h 48m</span></li>
-            <li><span>Thu</span><span class="rows"><span style="--h:8.1;background:var(--color-cat-work)"></span><span style="--h:1.4;background:var(--color-cat-social)"></span><span style="--h:0.5;background:var(--color-cat-other)"></span></span><span class="tot">10h 00m</span></li>
-            <li><span>Fri</span><span class="rows"><span style="--h:6.2;background:var(--color-cat-work)"></span><span style="--h:1.8;background:var(--color-cat-social)"></span><span style="--h:2;background:var(--color-cat-other)"></span></span><span class="tot">10h 00m</span></li>
-            <li><span>Sat</span><span class="rows"><span style="--h:0.5;background:var(--color-cat-work)"></span><span style="--h:2.1;background:var(--color-cat-social)"></span><span style="--h:3.2;background:var(--color-cat-other)"></span></span><span class="tot">5h 48m</span></li>
-            <li><span>Sun</span><span class="rows"><span style="--h:1;background:var(--color-cat-social)"></span><span style="--h:1.6;background:var(--color-cat-other)"></span></span><span class="tot">2h 36m</span></li>
+            <li><span>Mon</span><span class="rows" role="img" aria-label="Work 7h 30m, social 1h 12m, other 48m"><span style="--h:7.5;background:var(--color-cat-work)"></span><span style="--h:1.2;background:var(--color-cat-social)"></span><span style="--h:0.8;background:var(--color-cat-other)"></span></span><span class="tot">9h 30m</span></li>
+            <li class="flag"><span>Tue</span><span class="rows" role="img" aria-label="Work 3h 6m, social 7h 12m, other 1h"><span style="--h:3.1;background:var(--color-cat-work)"></span><span style="--h:7.2;background:var(--color-cat-social)"></span><span style="--h:1;background:var(--color-cat-other)"></span></span><span class="tot">11h 18m</span></li>
+            <li><span>Wed</span><span class="rows" role="img" aria-label="Work 7h 48m, social 54m, other 1h 6m"><span style="--h:7.8;background:var(--color-cat-work)"></span><span style="--h:0.9;background:var(--color-cat-social)"></span><span style="--h:1.1;background:var(--color-cat-other)"></span></span><span class="tot">9h 48m</span></li>
+            <li><span>Thu</span><span class="rows" role="img" aria-label="Work 8h 6m, social 1h 24m, other 30m"><span style="--h:8.1;background:var(--color-cat-work)"></span><span style="--h:1.4;background:var(--color-cat-social)"></span><span style="--h:0.5;background:var(--color-cat-other)"></span></span><span class="tot">10h 00m</span></li>
+            <li><span>Fri</span><span class="rows" role="img" aria-label="Work 6h 12m, social 1h 48m, other 2h"><span style="--h:6.2;background:var(--color-cat-work)"></span><span style="--h:1.8;background:var(--color-cat-social)"></span><span style="--h:2;background:var(--color-cat-other)"></span></span><span class="tot">10h 00m</span></li>
+            <li><span>Sat</span><span class="rows" role="img" aria-label="Work 30m, social 2h 6m, other 3h 12m"><span style="--h:0.5;background:var(--color-cat-work)"></span><span style="--h:2.1;background:var(--color-cat-social)"></span><span style="--h:3.2;background:var(--color-cat-other)"></span></span><span class="tot">5h 48m</span></li>
+            <li><span>Sun</span><span class="rows" role="img" aria-label="Social 1h, other 1h 36m"><span style="--h:1;background:var(--color-cat-social)"></span><span style="--h:1.6;background:var(--color-cat-other)"></span></span><span class="tot">2h 36m</span></li>
           </ol>
           <p class="callout">Nothing blocked this week. <b>Tuesday: 7h 12m social.</b> Worth a conversation.</p>
-        </div>
+        </figure>
       </div>
     </div>
   </section>
@@ -466,7 +474,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
             <li>The device checks both signatures itself, and the server logs who gave them.</li>
           </ol>
           <p>A device that trusts only one person stays protected, but nobody can release it until a second person is added.</p>
-          <span class="tag">Works on Linux · the phone apps cannot release a device yet</span>
+          <span class="tag">Works on Linux · tried on Android in an emulator only · not on iPhone yet</span>
         </div>
         <div class="keys stack pad" aria-hidden="true">
           <div class="key">
@@ -496,10 +504,10 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
       </div>
       <dl class="cells tiers">
         <div><dt>Linux</dt><dd><b>Works today.</b> A DNS filter, firewall rules that are checked and repaired, and signed check-ins. It protects best when the person using the computer has no administrator rights.</dd></div>
-        <div><dt>Browser extension</dt><dd><b>Works today, on its own.</b> Blocks pages by address and search term in Chromium browsers and Firefox. It takes its settings from managed browser policy. From your ally’s signed rules it takes only whether image and video search are off, on Linux. It does not report to the server.</dd></div>
-        <div><dt>macOS</dt><dd><b>In development.</b> Filtering works in tests on a Mac, and nobody has used it yet. The status check and the menu bar app work.</dd></div>
+        <div><dt>Browser extension</dt><dd><b>Works today.</b> Blocks pages by address and search term in Chromium browsers and Firefox. An administrator has to install it by hand and set it up in each browser. On its own it reports to nobody. Connected to Vigil on Linux, it also follows some of your ally’s signed rules. If those rules ask for it, your ally hears that a search for adult content or for a way around the filter was blocked, or a page that labels itself as adult. That report never has the words or the website.</dd></div>
+        <div><dt>macOS</dt><dd><b>In development.</b> Filtering and measuring the time in apps work in tests on a Mac, and nobody has used them yet. The status check and the menu bar app work.</dd></div>
         <div><dt>Windows</dt><dd><b>In development.</b> Vigil can work out the firewall rules but cannot apply them yet, so nothing is filtered.</dd></div>
-        <div><dt>Android</dt><dd><b>In development.</b> Parts of a Device Owner and VPN client exist, but no app you can use yet.</dd></div>
+        <div><dt>Android</dt><dd><b>In development.</b> An app that filters and checks in works in an emulator. Nobody has tried it on a phone, and there is no download yet.</dd></div>
         <div><dt>iPhone and iPad</dt><dd><b>In development.</b> Parts of a Screen Time and filtering client exist, but no app you can use yet. The server’s device management for supervised devices is incomplete.</dd></div>
       </dl>
     </div>
@@ -524,7 +532,9 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
           </ul>
         </div>
         <div class="term stack pad">
-<pre tabindex="0" aria-label="Quickstart commands"><span class="c"># build and start the server</span>
+          <p class="hosted"><b>Setting this up for a group?</b> Follow the <a href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md">setup guide</a>. It covers installation, HTTPS, accounts and the first rules. You need a Linux computer that stays on, a domain name, and someone who can paste commands into a terminal. Then the <a href="https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md">Linux guide</a> shows how to protect each computer. The setup was tried on test systems. We know of no group that has used it yet.</p>
+          <p class="fine"><b>To look at the code on your own computer.</b> These commands start a server for you alone. They do not protect a device.</p>
+<pre tabindex="0" role="region" aria-label="Commands to look at the code"><span class="c"># build and start the server</span>
 <span class="p">$ </span>git clone https://github.com/exokomodo/vigil
 <span class="p">$ </span>cd vigil
 <span class="p">$ </span>cargo run -p vigil-server
@@ -533,7 +543,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
 <span class="p">$ </span>cargo run -p vigil-cli -- keygen \
     --out moderator.key.json --pub-out moderator.pub
 
-<span class="c"># start from a ready-made profile</span>
+<span class="c"># write rules from a ready-made profile, for a made-up person</span>
 <span class="p">$ </span>cargo run -p vigil-cli -- init-policy \
     --profile standard --user-id usr_123 \
     --out policy.toml</pre>
@@ -556,25 +566,29 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
           <h3><i aria-hidden="true"></i>Working today</h3>
           <ul>
             <li>Rules signed by your ally. A Linux device checks the signature itself and refuses older versions</li>
-            <li>DNS filtering on Linux: allowed and blocked sites, and enforced SafeSearch</li>
+            <li>DNS filtering on Linux: allowed and blocked sites, categories such as adult sites once the rules name a list, and enforced SafeSearch</li>
             <li>Linux firewall rules against common ways around the filter, checked and repaired at each check-in</li>
             <li>Alerts when a Linux device stops checking in, after 30 minutes to 4 hours in the ready-made profiles</li>
+            <li>A lasting record of every silent period, with its length and what the device’s reports say about the cause</li>
+            <li>A journal that a Linux device keeps while it cannot reach the server, and sends afterwards</li>
+            <li>Findings where signals from a Linux device disagree, with the evidence</li>
             <li>Reports from Linux of firewall changes, clock changes, restarts, and lookups of known encrypted DNS services</li>
             <li>Linux devices that let go only after two signatures</li>
+            <li>On Linux, in part: time by app and category, with a weekly summary in the console and, if your ally turns it on, in their alerts</li>
+            <li>On Linux, in part: app limits and curfews, for apps that the rules name and for well-known browsers, social and video apps. Strict limits and curfews can close an app</li>
             <li>A summary in the web console, with streaks and check-ins between you and your ally</li>
-            <li>A browser extension that blocks pages by address and search term. On Linux, if your rules ask for it, your ally hears of blocked searches for adult content and of pages that label themselves as adult, without the words or the website</li>
+            <li>A browser extension that blocks pages by address and search term. On Linux, if your rules ask for it, your ally hears of blocked searches for adult content or for ways around the filter, and of pages that label themselves as adult, without the words or the website</li>
           </ul>
         </div>
         <div class="stack pad next">
           <h3><i aria-hidden="true"></i>In development</h3>
           <ul>
             <li>Complete clients for macOS, Windows, Android, iPhone and iPad</li>
-            <li>Blocking by category, app limits, and curfews</li>
+            <li>Blocking by category, time use, app limits, and curfews on platforms other than Linux</li>
             <li>On-device understanding of screen content, with interruptions in the moment</li>
-            <li>Cross-checking signals against each other and showing the evidence</li>
-            <li>Time-use reporting by app and category, and digests sent on a schedule</li>
-            <li>A permanent ledger of every silent period, with its length and cause</li>
-            <li>A full activity journal that catches up after a device has been offline</li>
+            <li>More signals to compare, such as phone unlocks and battery</li>
+            <li>Categories for more apps</li>
+            <li>A journal on iPhone, iPad and Windows that catches up after a device has been offline</li>
             <li>End-to-end encryption, so that whoever runs the server cannot read your data</li>
             <li>A paid hosted option for groups that don’t want to run a server</li>
           </ul>
@@ -588,7 +602,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
       <h2>Keep watch with someone.</h2>
       <p>Run it for yourself and one friend, or for a whole congregation.</p>
       <div class="actions">
-        <a class="btn primary" href="https://github.com/exokomodo/vigil#vigilctl--control-plane-quickstart">Start with the quickstart</a>
+        <a class="btn primary" href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md">Read the setup guide</a>
         <a class="btn" href="https://github.com/exokomodo/vigil/issues">Ask a question</a>
       </div>
     </div>
