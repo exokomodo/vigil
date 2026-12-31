@@ -102,7 +102,9 @@ async fn the_named_account_gets_the_time_by_category() {
     assert_eq!(json["unknown_secs"], 15);
     let text = usage_today(&socket, &[]).await;
     let text = String::from_utf8(text.stdout).expect("text");
-    assert!(text.starts_with("Measured today: 0 min\n"), "{text}");
+    // Nothing confirms the firewall rules here, and that comes first.
+    assert!(text.starts_with("Protection unknown. "), "{text}");
+    assert!(text.contains("\nMeasured today: 0 min\n"), "{text}");
     for output in [json.to_string(), text] {
         for app in ["firefox", "keepassxc"] {
             assert!(!output.contains(app), "{output}");

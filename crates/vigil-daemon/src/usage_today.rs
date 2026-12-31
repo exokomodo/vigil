@@ -24,6 +24,10 @@ const MAX_AGE_SECS: u64 = 120;
 /// saves at the first look after five minutes.
 pub(crate) const MAX_UNSAVED_SECS: u64 = 5 * 60 + 30;
 
+/// A server that confirmed nothing for this long may not get the reports. Heartbeats are at most 15 minutes apart
+/// unless an administrator changed that.
+pub(crate) const REPORTS_LATE_SECS: u64 = 3_600;
+
 /// Time in the apps of one category.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CategoryTime {
@@ -301,44 +305,133 @@ pub(crate) fn duration(secs: u64) -> String {
     }
 }
 
-/// The lines that `vigil-daemon usage-today` prints at `now`.
+/// The end of something that runs at `now`, such as `until 14:35`, or how long it still runs if the local time is not
+/// known or the end is further away than tomorrow.
+pub(crate) fn end_in_words(until: u64, now: u64, utc_offset_min: Option<i32>) -> String {
+    let time = utc_offset_min.and_then(|offset| {
+        let day = match local_day(until, offset) - local_day(now, offset) {
+            0 => "",
+            1 => "tomorrow at ",
+            _ => return None,
+        };
+        let minute = i64::try_from(until / 60).ok()? + i64::from(offset);
+        let (hour, minute) = (minute.div_euclid(60).rem_euclid(24), minute.rem_euclid(60));
+        Some(format!("until {day}{hour:02}:{minute:02}"))
+    });
+    time.unwrap_or_else(|| format!("for another {}", duration(until.saturating_sub(now))))
+}
+
+/// How long ago the server confirmed a report, or `None` if that is not known. A time after `now` says nothing.
+fn report_age(today: &UsageToday, now: u64) -> Option<u64> {
+    now.checked_sub(today.last_heartbeat_ack_at?)
+}
+
+/// Whether the server confirmed a report lately. Not knowing is not enough.
+fn reports_arrive(today: &UsageToday, now: u64) -> bool {
+    report_age(today, now).is_some_and(|age| age <= REPORTS_LATE_SECS)
+}
+
+/// What does not show at `now` that the rules are in force and the reports arrive, the most serious first. It is empty
+/// only if both are confirmed.
+pub(crate) fn troubles(today: &UsageToday, now: u64) -> Vec<String> {
+    let firewall = match today.firewall_enforced {
+        Some(true) => None,
+        Some(false) => Some(
+            "Not protected. The filter's rules were missing or changed at the last check. Tell your ally."
+                .to_owned(),
+        ),
+        None => Some(
+            "Protection unknown. Nothing confirms that the filter's rules are in force. If this stays, tell your ally."
+                .to_owned(),
+        ),
+    };
+    let reports = (!reports_arrive(today, now)).then(|| {
+        let last = report_age(today, now).map_or_else(
+            || "It is unknown when the server last confirmed one".to_owned(),
+            |age| format!("The server last confirmed one {} ago", duration(age)),
+        );
+        format!("Reports may not arrive. {last}. If this stays, tell your ally.")
+    });
+    firewall.into_iter().chain(reports).collect()
+}
+
+/// The pause at `now`. An end that is over is one that nobody has noted yet, or this clock is wrong.
+const fn pause_at(today: &UsageToday, now: u64) -> PauseState {
+    match today.pause {
+        PauseState::Until(until) if until <= now => PauseState::Unknown,
+        pause => pause,
+    }
+}
+
+/// Until when an ally paused the filter, if a pause runs at `now`. That reporting goes on is said only while the server
+/// confirms reports.
+pub(crate) fn running_pause(
+    today: &UsageToday,
+    now: u64,
+    utc_offset_min: Option<i32>,
+) -> Option<String> {
+    let PauseState::Until(until) = pause_at(today, now) else {
+        return None;
+    };
+    let end = end_in_words(until, now, utc_offset_min);
+    let reporting = if reports_arrive(today, now) {
+        " Reporting goes on."
+    } else {
+        ""
+    };
+    Some(format!("The filter is paused {end}.{reporting}"))
+}
+
+/// What is left to say about today after the numbers: how much of the day has none, and what is in order or not known.
+/// What [`troubles`] and [`running_pause`] say is not repeated.
+pub(crate) fn more_lines(today: &UsageToday, now: u64) -> Vec<String> {
+    let mut lines = vec![
+        format!("Not in use: {}", duration(today.idle_secs)),
+        format!(
+            "No record, as when the computer is off: {}",
+            duration(today.no_record_secs)
+        ),
+    ];
+    if pause_at(today, now) == PauseState::Unknown {
+        lines.push("Pause: unknown".to_owned());
+    }
+    if today.firewall_enforced == Some(true) {
+        lines.push("Firewall: rules in force".to_owned());
+    }
+    if let Some(age) = report_age(today, now).filter(|_| reports_arrive(today, now)) {
+        lines.push(format!(
+            "Last report that the server confirmed: {} ago",
+            duration(age)
+        ));
+    }
+    lines
+}
+
+/// The lines that `vigil-daemon usage-today` prints at `now`, what is wrong first. Local time is `utc_offset_min` ahead
+/// of UTC, if that is known.
 #[must_use]
-pub fn render_usage_lines(today: &UsageToday, now: u64) -> Vec<String> {
-    let mut lines = vec![format!("Measured today: {}", duration(today.total_secs))];
+pub fn render_usage_lines(
+    today: &UsageToday,
+    now: u64,
+    utc_offset_min: Option<i32>,
+) -> Vec<String> {
+    let mut lines = troubles(today, now);
+    lines.extend(running_pause(today, now, utc_offset_min));
+    lines.push(format!("Measured today: {}", duration(today.total_secs)));
     lines.extend(
         today
             .categories
             .iter()
             .map(|time| format!("  {}: {}", time.category.as_str(), duration(time.seconds))),
     );
-    lines.push(format!("Not in use: {}", duration(today.idle_secs)));
     lines.push(format!("Unknown: {}", duration(today.unknown_secs)));
-    lines.push(format!(
-        "No record, as when the computer is off: {}",
-        duration(today.no_record_secs)
-    ));
     lines.extend(today.budgets.iter().map(|budget| {
         let (left, why) = budget.left();
         let whole = duration(budget.budget_secs);
         let why = why.map_or_else(String::new, |why| format!(" ({why})"));
         format!("Limit {}: {left} of {whole}{why}", budget.id)
     }));
-    let firewall = match today.firewall_enforced {
-        Some(true) => "rules in force",
-        Some(false) => "rules missing or changed",
-        None => "unknown",
-    };
-    lines.push(format!("Firewall: {firewall}"));
-    let heartbeat = today
-        .last_heartbeat_ack_at
-        .and_then(|at| now.checked_sub(at));
-    lines.push(match heartbeat {
-        Some(age) => format!(
-            "Last report that the server confirmed: {} ago",
-            duration(age)
-        ),
-        None => "Last report that the server confirmed: unknown".to_owned(),
-    });
+    lines.extend(more_lines(today, now));
     lines
 }
 
@@ -571,7 +664,7 @@ mod tests {
                 budgets: vec![budget],
                 ..today()
             };
-            let lines = render_usage_lines(&today, NOW);
+            let lines = render_usage_lines(&today, NOW, Some(0));
             assert!(
                 lines.contains(&format!("Limit games: {line}")),
                 "{line}: {lines:?}"
@@ -652,15 +745,16 @@ mod tests {
     #[test]
     fn the_lines_name_what_was_not_measured() {
         assert_eq!(
-            render_usage_lines(&today(), NOW),
+            render_usage_lines(&today(), NOW, Some(0)),
             [
                 "Measured today: 1 h 06 min",
                 "  browsers: 1 h 05 min",
                 "  finance: 1 min",
-                "Not in use: 20 min",
                 "Unknown: 10 min",
-                "No record, as when the computer is off: 8 h 00 min",
                 "Limit games: 0 min left of 30 min",
+                "Not in use: 20 min",
+                "No record, as when the computer is off: 8 h 00 min",
+                "Pause: unknown",
                 "Firewall: rules in force",
                 "Last report that the server confirmed: 1 min ago",
             ]
@@ -671,15 +765,70 @@ mod tests {
             ..today()
         };
         unsure.budgets = vec![budget(None, 600, true)];
-        let lines = render_usage_lines(&unsure, NOW);
+        let lines = render_usage_lines(&unsure, NOW, Some(0));
+        assert!(lines.contains(&"Limit games: unknown left of 30 min".to_owned()));
         assert_eq!(
-            lines[lines.len() - 3..],
+            lines[..2],
             [
-                "Limit games: unknown left of 30 min",
-                "Firewall: unknown",
-                "Last report that the server confirmed: unknown"
+                "Protection unknown. Nothing confirms that the filter's rules are in force. If this stays, tell your ally.",
+                "Reports may not arrive. It is unknown when the server last confirmed one. If this stays, tell your ally.",
             ]
         );
+    }
+
+    #[test]
+    fn what_is_wrong_comes_first() {
+        let wrong = UsageToday {
+            firewall_enforced: Some(false),
+            last_heartbeat_ack_at: Some(NOW - 18_000),
+            ..today()
+        };
+        let lines = render_usage_lines(&wrong, NOW, None);
+        assert_eq!(
+            lines[..3],
+            [
+                "Not protected. The filter's rules were missing or changed at the last check. Tell your ally.",
+                "Reports may not arrive. The server last confirmed one 5 h 00 min ago. If this stays, tell your ally.",
+                "Measured today: 1 h 06 min",
+            ]
+        );
+        assert!(!lines.iter().any(|line| line.starts_with("Firewall:")));
+        assert_eq!(troubles(&today(), NOW), [""; 0]);
+    }
+
+    #[test]
+    fn a_pause_is_shown_and_reporting_goes_on_only_if_the_server_confirms_it() {
+        let first = |pause, last_heartbeat_ack_at, offset| {
+            let today = UsageToday {
+                last_heartbeat_ack_at,
+                pause,
+                ..today()
+            };
+            let mut lines = render_usage_lines(&today, NOW, offset);
+            lines.retain(|line| line.contains("aus"));
+            lines
+        };
+        // NOW is 12:00 UTC.
+        let pause = PauseState::Until(NOW + 13_200);
+        let confirmed = Some(NOW - 60);
+        assert_eq!(
+            first(pause, confirmed, Some(0)),
+            ["The filter is paused until 15:40. Reporting goes on."]
+        );
+        assert_eq!(
+            first(pause, confirmed, None),
+            ["The filter is paused for another 3 h 40 min. Reporting goes on."]
+        );
+        for unconfirmed in [None, Some(NOW - REPORTS_LATE_SECS - 1), Some(NOW + 1)] {
+            assert_eq!(
+                first(pause, unconfirmed, Some(0)),
+                ["The filter is paused until 15:40."]
+            );
+        }
+        assert_eq!(first(PauseState::None, confirmed, Some(0)), [""; 0]);
+        for unknown in [PauseState::Unknown, PauseState::Until(NOW)] {
+            assert_eq!(first(unknown, confirmed, Some(0)), ["Pause: unknown"]);
+        }
     }
 
     #[test]

@@ -8,11 +8,9 @@ use std::fmt::Write as _;
 
 use vigil_core::AppCategory;
 
-use crate::usage_today::{UsageToday, duration, render_usage_lines};
-
-/// A server that confirmed nothing for this long may not get the reports. Heartbeats are at most 15 minutes apart
-/// unless an administrator changed that.
-const REPORTS_LATE_SECS: u64 = 3_600;
+use crate::usage_today::{
+    BudgetToday, UsageToday, duration, more_lines, render_usage_lines, running_pause, troubles,
+};
 
 const GREY: &str = "#8a8a8a";
 const SURFACE: &str = "#191919";
@@ -29,8 +27,13 @@ const CHART_WIDTH: u32 = 560;
 const ROW: u32 = 28;
 const BARS_AT: u32 = 170;
 const BARS_WIDTH: u32 = 270;
-/// Longer names of limits are cut off, so that they stay beside their bars.
-const MAX_NAME_CHARS: usize = 20;
+/// Left and right of everything.
+const MARGIN: u32 = 24;
+/// Between two lines of the same text.
+const LINE: u32 = 20;
+/// The bar of a limit is below its name, and leaves room for the words beside it.
+const LIMIT_BAR_WIDTH: u32 = 170;
+const BESIDE_LIMIT_BAR: u32 = MARGIN + LIMIT_BAR_WIDTH + 12;
 
 /// What the ring tells apart. Each has one color and one place, also on days without some of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,12 +106,40 @@ fn escaped(text: &str) -> String {
     safe
 }
 
-/// Whether `today` shows at `now` that the rules are in force and the reports arrive. Not knowing is not enough.
-fn protection_confirmed(today: &UsageToday, now: u64) -> bool {
-    let age = today
-        .last_heartbeat_ack_at
-        .and_then(|at| now.checked_sub(at));
-    today.firewall_enforced == Some(true) && age.is_some_and(|age| age <= REPORTS_LATE_SECS)
+/// About how wide `c` is, as a part of the size of the text. Nobody knows here which font draws it, so this is that of a
+/// wide one.
+const fn em(c: char) -> f64 {
+    match c {
+        ' ' | '.' | ',' | '-' | '(' | ')' | 'f' | 'i' | 'j' | 'l' | 't' | 'I' | '\'' | '!' => 0.4,
+        'm' | 'w' | 'M' | 'W' | 'O' | 'Q' => 1.0,
+        'A'..='Z' => 0.8,
+        ' '..='~' => 0.64,
+        _ => 1.0,
+    }
+}
+
+/// `text` in lines that are at most `room` wide, in parts of the size of the text. It breaks after a space, `-` or `_`,
+/// and within a word that is too long. Nothing is left out.
+fn wrapped(text: &str, room: f64) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut width = 0.0;
+    let mut can_break_at = None;
+    for c in text.chars() {
+        if c != ' ' && !line.is_empty() && width + em(c) > room {
+            let rest = line.split_off(can_break_at.take().unwrap_or(line.len()));
+            lines.push(line.trim_end().to_owned());
+            line = rest;
+            width = line.chars().map(em).sum();
+        }
+        line.push(c);
+        width += em(c);
+        if matches!(c, ' ' | '-' | '_') {
+            can_break_at = Some(line.len());
+        }
+    }
+    lines.push(line);
+    lines
 }
 
 /// The start of a picture, with what it says in words and the pattern for unknown time.
@@ -136,7 +167,7 @@ fn mark(svg: &mut String, character: char) {
 /// middle says that protection is not confirmed at `now`.
 #[must_use]
 #[allow(clippy::cast_precision_loss)] // A day has 86,400 seconds.
-pub fn render_ring(today: &UsageToday, now: u64) -> String {
+pub fn render_ring(today: &UsageToday, now: u64, utc_offset_min: Option<i32>) -> String {
     let mut slices: Vec<(&str, u64)> = Group::ALL
         .iter()
         .map(|group| {
@@ -151,7 +182,8 @@ pub fn render_ring(today: &UsageToday, now: u64) -> String {
     slices.retain(|(_, seconds)| *seconds > 0);
     let whole: u64 = slices.iter().map(|(_, seconds)| seconds).sum();
 
-    let mut svg = open(32, 32, &render_usage_lines(today, now).join("\n"));
+    let words = render_usage_lines(today, now, utc_offset_min).join("\n");
+    let mut svg = open(32, 32, &words);
     if slices.is_empty() {
         let _ = writeln!(
             svg,
@@ -172,7 +204,7 @@ pub fn render_ring(today: &UsageToday, now: u64) -> String {
         );
         from += share;
     }
-    if !protection_confirmed(today, now) {
+    if !troubles(today, now).is_empty() {
         mark(&mut svg, '!');
     }
     svg.push_str("</svg>\n");
@@ -201,23 +233,32 @@ struct Rows {
 
 impl Rows {
     fn text(&mut self, x: u32, size: u32, color: &str, text: &str) {
+        self.styled(x, size, color, "", text);
+    }
+
+    fn styled(&mut self, x: u32, size: u32, color: &str, style: &str, text: &str) {
         let _ = writeln!(
             self.svg,
-            "<text x=\"{x}\" y=\"{}\" font-size=\"{size}\" fill=\"{color}\">{}</text>",
+            "<text x=\"{x}\" y=\"{}\" font-size=\"{size}\" fill=\"{color}\"{style}>{}</text>",
             self.y + 14,
             escaped(text)
         );
     }
 
-    fn bar(&mut self, color: &str, width: f64) {
-        self.bar_from(0.0, color, width);
+    /// `text` from `x` to the right margin, in as many lines as it needs.
+    fn paragraph(&mut self, x: u32, style: &str, text: &str) {
+        // Bold letters are wider.
+        let size = if style.is_empty() { 14.0 } else { 15.5 };
+        for line in wrapped(text, f64::from(CHART_WIDTH - MARGIN - x) / size) {
+            self.styled(x, 14, TEXT, style, &line);
+            self.next(LINE);
+        }
     }
 
-    fn bar_from(&mut self, start: f64, color: &str, width: f64) {
+    fn bar(&mut self, x: f64, color: &str, width: f64) {
         let _ = writeln!(
             self.svg,
-            "<rect x=\"{:.1}\" y=\"{}\" width=\"{width:.1}\" height=\"14\" rx=\"3\" fill=\"{color}\"/>",
-            f64::from(BARS_AT) + start,
+            "<rect x=\"{x:.1}\" y=\"{}\" width=\"{width:.1}\" height=\"14\" rx=\"3\" fill=\"{color}\"/>",
             self.y + 2
         );
     }
@@ -228,98 +269,136 @@ impl Rows {
 
     fn heading(&mut self, text: &str) {
         self.next(12);
-        self.text(24, 13, QUIET_TEXT, text);
+        self.text(MARGIN, 13, QUIET_TEXT, text);
         self.next(ROW);
+    }
+
+    /// The time in one category, or the unknown time.
+    fn time(&mut self, name: &str, color: &str, seconds: u64, longest: u64) {
+        self.text(MARGIN, 14, TEXT, name);
+        let width = bar_width(seconds, longest, BARS_WIDTH);
+        self.bar(f64::from(BARS_AT), color, width);
+        let beside = BARS_AT + BARS_WIDTH + 12;
+        self.text(beside, 14, TEXT, &duration(seconds));
+        self.next(ROW);
+    }
+
+    /// The whole name of a limit, and below it a bar with what is used and the same in words.
+    fn limit(&mut self, budget: &BudgetToday) {
+        self.paragraph(MARGIN, "", &budget.id);
+        let (start, whole) = (f64::from(MARGIN), f64::from(LIMIT_BAR_WIDTH));
+        self.bar(start, "#3a3a3a", whole);
+        let part = |secs| bar_width(secs, budget.budget_secs, LIMIT_BAR_WIDTH);
+        let used = match budget.used_at_least_secs.or(budget.used_secs) {
+            Some(0) | None => 0.0,
+            Some(used) => part(used),
+        };
+        if budget.used_secs.is_none() {
+            // The part of the budget that may be used as well: all of it if nothing is known.
+            let unsure = match budget.used_at_least_secs {
+                Some(_) => part(budget.not_measured_secs),
+                None => whole,
+            };
+            self.bar(start + used, "url(#unknown)", unsure.min(whole - used));
+        }
+        if used > 0.0 {
+            self.bar(start, QUIET_TEXT, used);
+        }
+        for sentence in limit_in_words(budget) {
+            self.paragraph(BESIDE_LIMIT_BAR, "", &sentence);
+        }
+        self.next(12);
     }
 }
 
-/// How much of the room for bars `part` of `whole` takes.
+/// How much of the room for a bar `part` of `whole` takes.
 #[allow(clippy::cast_precision_loss)] // As above.
-fn bar_width(part: u64, whole: u64) -> f64 {
+fn bar_width(part: u64, whole: u64, room: u32) -> f64 {
     let share = part.min(whole) as f64 / whole.max(1) as f64;
-    (share * f64::from(BARS_WIDTH)).max(2.0)
+    (share * f64::from(room)).max(2.0)
 }
 
-/// Bars with the time of each category and what is used of each limit, and below them what the ring leaves out.
+/// What is used of a limit and what is left, which is exact, a bound or unknown. The two add up to the budget, so a
+/// minute that has begun counts as used.
+fn limit_in_words(budget: &BudgetToday) -> Vec<String> {
+    let whole = duration(budget.budget_secs);
+    let Some(used) = budget.used_secs.or(budget.used_at_least_secs) else {
+        return vec![format!("Unknown how much of {whole} is left")];
+    };
+    if budget.used_secs.is_some() && used >= budget.budget_secs {
+        return vec![format!("Used up ({whole})")];
+    }
+    let left_secs = budget.budget_secs.saturating_sub(used);
+    if budget.used_secs.is_some() && left_secs < 60 {
+        return vec![format!("Less than 1 min of {whole} left")];
+    }
+    let used = duration(used.next_multiple_of(60));
+    let used = match used.strip_suffix(" min") {
+        Some(minutes) if budget.budget_secs < 3_600 => minutes,
+        _ => &used,
+    };
+    let (left, why) = budget.left();
+    match why {
+        Some(why) => vec![
+            format!("At least {used} of {whole} used,"),
+            left,
+            format!("({why})"),
+        ],
+        None => vec![format!("{used} of {whole} used, {left}")],
+    }
+}
+
+/// What is wrong, then bars with the time of each category and what is used of each limit, and below them what the ring
+/// leaves out.
 #[must_use]
-pub fn render_chart(today: &UsageToday, now: u64) -> String {
-    let beside_bars = BARS_AT + BARS_WIDTH + 12;
+pub fn render_chart(today: &UsageToday, now: u64, utc_offset_min: Option<i32>) -> String {
     let mut rows = Rows {
         svg: String::new(),
         y: 20,
     };
+    for trouble in troubles(today, now) {
+        let bold = " font-weight=\"bold\"";
+        rows.styled(MARGIN, 14, TEXT, bold, "!");
+        rows.paragraph(MARGIN + 16, bold, &trouble);
+        rows.next(8);
+    }
+    if let Some(pause) = running_pause(today, now, utc_offset_min) {
+        rows.paragraph(MARGIN, "", &pause);
+        rows.next(8);
+    }
+    if rows.y > 20 {
+        rows.next(12);
+    }
     let title = format!("Measured today: {}", duration(today.total_secs));
-    rows.text(24, 20, TEXT, &title);
+    rows.text(MARGIN, 20, TEXT, &title);
     rows.next(ROW + 12);
 
     let longest = today.categories.iter().map(|time| time.seconds);
     let longest = longest.chain([today.unknown_secs]).max().unwrap_or(0);
     for time in &today.categories {
-        rows.text(24, 14, TEXT, time.category.as_str());
-        rows.bar(
-            Group::of(time.category).color(),
-            bar_width(time.seconds, longest),
-        );
-        rows.text(beside_bars, 14, TEXT, &duration(time.seconds));
-        rows.next(ROW);
+        let color = Group::of(time.category).color();
+        rows.time(time.category.as_str(), color, time.seconds, longest);
     }
     if today.unknown_secs > 0 {
-        rows.text(24, 14, TEXT, "unknown");
-        rows.bar("url(#unknown)", bar_width(today.unknown_secs, longest));
-        rows.text(beside_bars, 14, TEXT, &duration(today.unknown_secs));
-        rows.next(ROW);
+        rows.time("unknown", "url(#unknown)", today.unknown_secs, longest);
     }
 
     if !today.budgets.is_empty() {
-        rows.heading("Used of each daily limit");
+        rows.heading("Daily limits");
     }
     for budget in &today.budgets {
-        let mut name: String = budget.id.chars().take(MAX_NAME_CHARS).collect();
-        if name.len() < budget.id.len() {
-            name.push('…');
-        }
-        rows.text(24, 14, TEXT, &name);
-        rows.bar("#3a3a3a", f64::from(BARS_WIDTH));
-        let used = match budget.used_at_least_secs.or(budget.used_secs) {
-            Some(0) | None => 0.0,
-            Some(used) => bar_width(used, budget.budget_secs),
-        };
-        if budget.used_secs.is_none() {
-            // The part of the budget that may be used as well: all of it if nothing is known.
-            let unsure = match budget.used_at_least_secs {
-                Some(_) => bar_width(budget.not_measured_secs, budget.budget_secs),
-                None => f64::from(BARS_WIDTH),
-            };
-            let room = f64::from(BARS_WIDTH) - used;
-            rows.bar_from(used, "url(#unknown)", unsure.min(room));
-        }
-        if used > 0.0 {
-            rows.bar(QUIET_TEXT, used);
-        }
-        let (left, why) = budget.left();
-        if let Some(why) = why {
-            // Too long for the room beside the bar.
-            rows.next(ROW - 8);
-            rows.text(BARS_AT, 12, TEXT, &format!("{left} ({why})"));
-        } else {
-            rows.text(beside_bars, 14, TEXT, &left);
-        }
-        rows.next(ROW);
+        rows.limit(budget);
     }
 
     rows.heading("More about today");
-    let lines = render_usage_lines(today, now);
-    let state = ["Not in use:", "No record,", "Firewall:", "Last report"];
-    for line in lines
-        .iter()
-        .filter(|line| state.iter().any(|start| line.starts_with(start)))
-    {
-        rows.text(24, 14, TEXT, line);
+    for line in more_lines(today, now) {
+        rows.text(MARGIN, 14, TEXT, &line);
         rows.next(ROW - 4);
     }
 
     let height = rows.y + 16;
-    let mut svg = open(CHART_WIDTH, height, &lines.join("\n"));
+    let words = render_usage_lines(today, now, utc_offset_min).join("\n");
+    let mut svg = open(CHART_WIDTH, height, &words);
     let _ = writeln!(
         svg,
         "<rect width=\"{CHART_WIDTH}\" height=\"{height}\" fill=\"{SURFACE}\"/>\n<g font-family=\"sans-serif\">"
@@ -333,7 +412,7 @@ pub fn render_chart(today: &UsageToday, now: u64) -> String {
 mod tests {
     use super::*;
     use crate::state::PauseState;
-    use crate::usage_today::{BudgetToday, CategoryTime};
+    use crate::usage_today::{CategoryTime, REPORTS_LATE_SECS};
 
     const NOW: u64 = 1_798_200_000;
 
@@ -371,19 +450,21 @@ mod tests {
         };
         let mut unsure = today();
         unsure.budgets = vec![budget(Some(3_600), 1_800)];
-        let svg = render_chart(&unsure, NOW);
-        assert!(svg.contains(">at most 1 h 00 min left (30 min not measured)<"));
-        assert!(!svg.contains(">1 h 00 min left<"));
-        assert!(striped(&svg).contains("x=\"305.0\""), "{svg}");
-        assert!(striped(&svg).contains("width=\"67.5\""), "{svg}");
+        let svg = render_chart(&unsure, NOW, Some(0));
+        assert!(svg.contains(">At least 1 h 00 min of 2 h 00 min used,<"));
+        assert!(svg.contains(">at most 1 h 00 min left<"));
+        assert!(svg.contains(">(30 min not measured)<"));
+        assert!(!svg.contains(">1 h 00 min left<") && !svg.contains("used, 1 h 00 min left<"));
+        assert!(striped(&svg).contains("x=\"109.0\""), "{svg}");
+        assert!(striped(&svg).contains("width=\"42.5\""), "{svg}");
 
         // It does not go past the end of the budget.
         unsure.budgets = vec![budget(Some(3_600), 80_000)];
-        assert!(striped(&render_chart(&unsure, NOW)).contains("width=\"135.0\""));
+        assert!(striped(&render_chart(&unsure, NOW, Some(0))).contains("width=\"85.0\""));
         unsure.budgets = vec![budget(None, 1_800)];
-        let svg = render_chart(&unsure, NOW);
-        assert!(svg.contains(">unknown left<"));
-        assert!(striped(&svg).contains("width=\"270.0\""), "{svg}");
+        let svg = render_chart(&unsure, NOW, Some(0));
+        assert!(svg.contains(">Unknown how much of 2 h 00 min is left<"));
+        assert!(striped(&svg).contains("width=\"170.0\""), "{svg}");
     }
 
     /// The color and length of each slice, as parts of the ring.
@@ -410,7 +491,7 @@ mod tests {
 
     #[test]
     fn the_ring_has_a_slice_for_each_group_and_for_unknown_time() {
-        let svg = render_ring(&today(), NOW);
+        let svg = render_ring(&today(), NOW, Some(0));
         let slices = slices(&svg);
         let expected = [
             (Group::Social.color(), 1.0 / 3.0),
@@ -432,19 +513,19 @@ mod tests {
             total_secs: 0,
             ..today()
         };
-        let found = slices(&render_ring(&unknown, NOW));
+        let found = slices(&render_ring(&unknown, NOW, Some(0)));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, "url(#unknown)");
         let nothing = UsageToday {
             unknown_secs: 0,
             ..unknown
         };
-        assert_eq!(slices(&render_ring(&nothing, NOW)), []);
+        assert_eq!(slices(&render_ring(&nothing, NOW, Some(0))), []);
     }
 
     #[test]
     fn protection_that_is_not_confirmed_is_marked() {
-        let marked = |today: &UsageToday| render_ring(today, NOW).contains(">!</text>");
+        let marked = |today: &UsageToday| render_ring(today, NOW, Some(0)).contains(">!</text>");
         assert!(!marked(&today()));
         for firewall_enforced in [Some(false), None] {
             assert!(marked(&UsageToday {
@@ -474,7 +555,7 @@ mod tests {
 
     #[test]
     fn the_chart_has_every_number_and_escapes_what_the_ally_wrote() {
-        let svg = render_chart(&today(), NOW);
+        let svg = render_chart(&today(), NOW, Some(0));
         for text in [
             ">Measured today: 2 h 30 min<",
             ">games<",
@@ -482,8 +563,9 @@ mod tests {
             ">social<",
             ">messaging<",
             ">unknown<",
-            ">games &lt;&amp;&gt; more\u{fffd} that…<",
-            ">30 min left<",
+            ">games &lt;&amp;&gt; more\u{fffd} that has a long name<",
+            ">1 h 30 min of 2 h 00 min used, 30 min left<",
+            ">Pause: unknown<",
             ">Not in use: 10 min<",
             ">No record, as when the computer is off: 1 h 00 min<",
             ">Firewall: rules in force<",
@@ -492,5 +574,81 @@ mod tests {
             assert!(svg.contains(text), "{text} is not in {svg}");
         }
         assert!(!svg.contains("<&>"));
+    }
+    #[test]
+    fn a_limit_says_what_is_used_and_what_is_left() {
+        for (budget_secs, counted, not_measured, words) in [
+            (1_800, Some(1_200), 0, "20 of 30 min used, 10 min left"),
+            (1_800, Some(0), 0, "0 of 30 min used, 30 min left"),
+            // The minute that has begun is not left any more.
+            (1_800, Some(1_210), 0, "21 of 30 min used, 9 min left"),
+            (1_800, Some(1_790), 0, "Less than 1 min of 30 min left"),
+            (1_800, Some(1_800), 0, "Used up (30 min)"),
+            // More of it changes nothing then.
+            (1_800, Some(1_800), 600, "Used up (30 min)"),
+            (
+                1_800,
+                Some(1_790),
+                600,
+                "At least 30 of 30 min used, at most 0 min left (10 min not measured)",
+            ),
+            (
+                3_600,
+                Some(600),
+                0,
+                "10 min of 1 h 00 min used, 50 min left",
+            ),
+            (3_600, None, 0, "Unknown how much of 1 h 00 min is left"),
+        ] {
+            let id = "games".to_owned();
+            let budget = BudgetToday::new(id, budget_secs, counted, not_measured, true);
+            assert_eq!(limit_in_words(&budget).join(" "), words);
+        }
+    }
+
+    #[test]
+    fn a_long_name_is_wrapped_and_whole() {
+        for name in [
+            "no-video-on-weekdays-before-dinner-and-homework-for-everybody-ok",
+            &"W".repeat(64),
+        ] {
+            let lines = wrapped(name, 36.0);
+            assert!(lines.len() > 1);
+            assert_eq!(lines.concat(), name);
+            for line in &lines {
+                assert!(line.chars().map(em).sum::<f64>() <= 36.0, "{line}");
+            }
+            let mut long = today();
+            long.budgets[0].id = name.to_owned();
+            let svg = render_chart(&long, NOW, Some(0));
+            assert!(lines.iter().all(|line| svg.contains(&format!(">{line}<"))));
+        }
+        assert_eq!(wrapped("one two", 2.5), ["one", "two"]);
+        assert_eq!(wrapped("", 2.5), [""]);
+    }
+
+    #[test]
+    fn the_chart_begins_with_what_is_wrong_and_a_pause() {
+        let position = |svg: &str, text: &str| svg.split_once("<g ").expect("rows").1.find(text);
+        let fine = render_chart(&today(), NOW, Some(0));
+        assert_eq!(position(&fine, ">!</text>"), None);
+        let svg = render_chart(
+            &UsageToday {
+                firewall_enforced: Some(false),
+                last_heartbeat_ack_at: Some(NOW - 18_000),
+                pause: PauseState::Until(NOW + 900),
+                ..today()
+            },
+            NOW,
+            Some(0),
+        );
+        let places = [
+            " font-weight=\"bold\">Not protected. ",
+            " font-weight=\"bold\">Reports may not arrive. ",
+            ">The filter is paused until ",
+            ">Measured today: ",
+        ]
+        .map(|text| position(&svg, text).expect(text));
+        assert!(places.is_sorted(), "{svg}");
     }
 }
