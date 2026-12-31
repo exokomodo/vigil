@@ -24,7 +24,7 @@ export type CheckedSite = { site: string } | { problem: string };
 
 export interface SitesConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
-  setStatus: (message: string, isError?: boolean) => void;
+  setStatus: (message: string, isError?: boolean, field?: string) => void;
 }
 
 export interface Checked {
@@ -240,7 +240,7 @@ export function setupSiteForm(page: SitesConsole) {
     const thisCheck = latestCheck;
     const count = typed.value.split(/[\n,]/).filter((entry) => entry.trim()).length;
     if (count === 0 || count > MOST_SITES) {
-      page.setStatus(count === 0 ? NOTHING_TYPED : TOO_MANY, true);
+      page.setStatus(count === 0 ? NOTHING_TYPED : TOO_MANY, true, "sites");
       return;
     }
     try {

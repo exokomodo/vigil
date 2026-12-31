@@ -13,7 +13,7 @@ function ownPathOf(userId) {
 export async function inviteAlly(person, name, role, page) {
     const invitedName = name.trim();
     if (!person || invitedName === "") {
-        page.setStatus("Choose for whom the invitation is, and enter the name of the one you invite.", true);
+        page.setStatus("Choose for whom the invitation is, and enter the name of the one you invite.", true, person ? "invited_name" : "invite_person");
         return null;
     }
     try {
@@ -31,7 +31,7 @@ export async function inviteAlly(person, name, role, page) {
 export async function inviteForMyself(userId, name, page) {
     const invitedName = name.trim();
     if (userId === null || invitedName === "") {
-        page.setStatus("Sign in with a code from your ally, and enter the name of the one you invite.", true);
+        page.setStatus("Sign in with a code from your ally, and enter the name of the one you invite.", true, "own_invited_name");
         return null;
     }
     try {
@@ -166,9 +166,9 @@ export function setupAllyInvitations(page) {
         const startedIn = session;
         return {
             ...page,
-            setStatus: (message, isError) => {
+            setStatus: (message, isError, field) => {
                 if (startedIn === session)
-                    page.setStatus(message, isError);
+                    page.setStatus(message, isError, field);
             },
         };
     }

@@ -10,7 +10,7 @@ export interface NamedDevice {
 
 export interface RenamePage {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
-  setStatus: (message: string, isError?: boolean) => void;
+  setStatus: (message: string, isError?: boolean, field?: string) => void;
   // Loads the dashboard and shows the notice once it is loaded, so the result stays visible.
   reload: (notice: string) => Promise<void>;
 }
@@ -64,7 +64,7 @@ export function renameFormHtml(device: NamedDevice, role: string | undefined, la
 export async function renameDevice(device: NamedDevice, text: string, page: RenamePage): Promise<void> {
   const name = readDeviceName(text);
   if (name === null) {
-    page.setStatus(NOT_A_DEVICE_NAME, true);
+    page.setStatus(NOT_A_DEVICE_NAME, true, "device_name");
     return;
   }
   try {

@@ -124,7 +124,7 @@ export function setupDeleteAccount(page) {
     }
     async function ask() {
         if (!noCase.checked) {
-            page.setStatus("If there is a court case or an investigation, or you are not sure, delete nothing and ask a lawyer.", true);
+            page.setStatus("If there is a court case or an investigation, or you are not sure, delete nothing and ask a lawyer.", true, "no_court_case");
             return;
         }
         const current = password.value;

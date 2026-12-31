@@ -16,7 +16,7 @@ export interface AlertChannel {
 
 export interface AlertsConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
-  setStatus: (message: string, isError?: boolean) => void;
+  setStatus: (message: string, isError?: boolean, field?: string) => void;
 }
 
 /** What the reader needs to subscribe on their phone. The topic is a secret. */
@@ -166,7 +166,7 @@ export async function addPhoneAlerts(
 ): Promise<Subscription | null> {
   const server = readServer(address);
   if (server === null) {
-    page.setStatus(NOT_A_SERVER, true);
+    page.setStatus(NOT_A_SERVER, true, "ntfy_server");
     return null;
   }
   const topic = createTopic();
@@ -210,7 +210,7 @@ export async function sendEmailCode(address: string, minSeverity: string, page: 
     if (sent === true) {
       page.setStatus("A code was sent. Enter it below to start the alerts");
     } else {
-      page.setStatus("The email could not be sent. Check the address, or try again later.", true);
+      page.setStatus("The email could not be sent. Check the address, or try again later.", true, "alert_email");
     }
     return sent === true;
   } catch (err) {
@@ -223,7 +223,7 @@ export async function sendEmailCode(address: string, minSeverity: string, page: 
 /** Whether the alerts by email are set up. */
 export async function confirmEmail(code: string, page: AlertsConsole): Promise<boolean> {
   if (looksLikeVigilKey(code)) {
-    page.setStatus("That is a signing key, not the code from the email. It was not sent.", true);
+    page.setStatus("That is a signing key, not the code from the email. It was not sent.", true, "email_code");
     return false;
   }
   try {
@@ -317,8 +317,8 @@ export function setupAlertChannels(page: AlertsConsole) {
           throw err;
         }
       },
-      setStatus: (message, isError) => {
-        if (started === session) page.setStatus(message, isError);
+      setStatus: (message, isError, field) => {
+        if (started === session) page.setStatus(message, isError, field);
       },
     };
   }

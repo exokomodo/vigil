@@ -105,11 +105,11 @@ function wrongReason(reason) {
     return looksLikeVigilKey(reason) ? KEY_IN_REASON : null;
 }
 /** Checks a request, sends it and says what became of it. */
-export async function sendRequest(userId, { deviceId, seconds, reason: typed, asked, wrong }, action, page) {
+export async function sendRequest(userId, { deviceId, seconds, reason: typed, asked, wrong, wrongField }, action, page) {
     const reason = typed.trim();
     const problem = deviceId ? (wrong ?? wrongReason(reason)) : NO_DEVICE;
     if (problem !== null) {
-        page.setStatus(problem, true);
+        page.setStatus(problem, true, !deviceId ? "device" : wrong !== null ? wrongField : "reason");
         return { sent: false, text: problem };
     }
     let created;
@@ -132,7 +132,7 @@ export async function askForAccess(userId, ask, page) {
     const domain = readDomain(ask.site);
     const asked = { domain, include_subdomains: ask.wholeSite };
     const wrong = domain === null ? NOT_A_SITE : null;
-    return sendRequest(userId, { deviceId, seconds, reason, asked, wrong }, "ask_access", page);
+    return sendRequest(userId, { deviceId, seconds, reason, asked, wrong, wrongField: "site" }, "ask_access", page);
 }
 function find(id) {
     const el = document.getElementById(id);
@@ -190,17 +190,14 @@ export function setupAskAccess(page) {
             return;
         if (answer.exactOnly)
             reach.value = "name";
-        if (answer.sent) {
-            site.value = "";
-            reach.value = "site";
-            reason.value = "";
-            result.textContent = `${answer.text}.`;
-            result.hidden = false;
-            await page.reload(asker, answer.text);
+        if (!answer.sent)
             return;
-        }
-        result.textContent = answer.text;
+        site.value = "";
+        reach.value = "site";
+        reason.value = "";
+        result.textContent = `${answer.text}.`;
         result.hidden = false;
+        await page.reload(asker, answer.text);
     }
     return { form, show, showUnavailable, clear, submit };
 }

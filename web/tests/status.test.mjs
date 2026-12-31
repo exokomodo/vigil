@@ -70,6 +70,7 @@ function fakeElement(log, id) {
     scrollIntoView() {
       log.push(["seen", this.id]);
     },
+    getAttribute: (key) => attributes[key] ?? null,
     setAttribute: (key, value) => (attributes[key] = value),
     removeAttribute: (key) => delete attributes[key],
     addEventListener: (type, listener) => listeners.push([type, listener]),
@@ -169,10 +170,29 @@ for (const [name, { showStatus, staysInView, keepResultsInView, showProblem }] o
     assert.deepEqual(shown(banner), ["banner banner-ok", "Done", ""]);
   });
 
+  test(`${name}: a field keeps the text that explains it`, (t) => {
+    const { field, form } = fakeForm(t);
+    field.setAttribute("aria-describedby", "help");
+    showProblem(fakeBanner(), form, "Too short", field);
+    assert.equal(field.attributes["aria-describedby"], "form-problem help");
+    form.fire("reset");
+    assert.deepEqual(field.attributes, { "aria-describedby": "help" });
+  });
+
+  test(`${name}: news in one view leaves the problem in the other`, (t) => {
+    const { log, field, form } = fakeForm(t);
+    showProblem(fakeBanner(), form, "Too short", field);
+    const steps = log.length;
+    showStatus(fakeBanner(), "Loaded", false);
+    assert.equal(log.length, steps);
+    assert.equal(field.attributes["aria-invalid"], "true");
+  });
+
   test(`${name}: what cleared the last problem leaves the next one alone`, (t) => {
     const { log, field, form } = fakeForm(t);
-    showProblem(fakeBanner(), form, "First");
-    showProblem(fakeBanner(), form, "Second", field);
+    const banner = fakeBanner();
+    showProblem(banner, form, "First");
+    showProblem(banner, form, "Second", field);
     const steps = log.length;
     form.fire("input");
     assert.equal(log.length, steps);

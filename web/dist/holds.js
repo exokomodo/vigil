@@ -246,7 +246,7 @@ export function setupOwnHolds(page) {
     async function open() {
         const code = typed.value.trim();
         if (!code) {
-            page.setStatus(CODE_MISSING, true);
+            page.setStatus(CODE_MISSING, true, "hold_code");
             return;
         }
         await post("/private", { code, action: "show" }, (answer) => {

@@ -45,7 +45,7 @@ export function renameFormHtml(device, role, label = device.name) {
 export async function renameDevice(device, text, page) {
     const name = readDeviceName(text);
     if (name === null) {
-        page.setStatus(NOT_A_DEVICE_NAME, true);
+        page.setStatus(NOT_A_DEVICE_NAME, true, "device_name");
         return;
     }
     try {

@@ -139,16 +139,23 @@ export function setupParts(view: HTMLElement) {
     },
     true
   );
-  view.addEventListener("submit", (ev) => {
-    acted = ev.target instanceof Element ? ev.target : null;
-  });
+  // Before the form's own listener, which can refuse what was typed at once.
+  view.addEventListener(
+    "submit",
+    (ev) => {
+      acted = ev.target instanceof Element ? ev.target : null;
+    },
+    true
+  );
 
   update();
   return {
-    /** A result is about to be shown. */
-    result(isError: boolean): void {
-      if (isError && acted?.isConnected) openAround(acted);
+    /** A result is about to be shown. Returns the button or form that it answers, if the reader pressed one. */
+    result(isError: boolean): Element | null {
+      const cause = acted;
       acted = null;
+      if (isError && cause?.isConnected) openAround(cause);
+      return cause;
     },
     /** The sections show what the server said, or that it said nothing. */
     show(): void {

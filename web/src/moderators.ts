@@ -7,7 +7,7 @@ import { canModeratorAct, escapeHtml, localTime, namedHtml, roleBadgeHtml, roleL
 export interface ModeratorsConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
   confirm: (question: string) => boolean;
-  setStatus: (message: string, isError?: boolean) => void;
+  setStatus: (message: string, isError?: boolean, field?: string) => void;
   // Loads the dashboard and shows the notice once it is loaded, so the result stays visible.
   reload: (notice: string) => Promise<void>;
 }
@@ -46,7 +46,7 @@ export async function giveRole(
 ): Promise<boolean> {
   const id = moderatorId.trim();
   if (!person || !/^mod_[A-Za-z0-9_-]+$/.test(id)) {
-    page.setStatus(NO_ID, true);
+    page.setStatus(NO_ID, true, person ? "role_moderator" : "role_person");
     return false;
   }
   const current = assigned.find(({ moderator_id }) => moderator_id === id);
@@ -238,8 +238,8 @@ export function setupModerators(page: ModeratorsConsole) {
     const startedIn = session;
     return {
       ...page,
-      setStatus: (message, isError) => {
-        if (startedIn === session) page.setStatus(message, isError);
+      setStatus: (message, isError, field) => {
+        if (startedIn === session) page.setStatus(message, isError, field);
       },
       reload: async (notice) => {
         if (startedIn === session) await page.reload(notice);

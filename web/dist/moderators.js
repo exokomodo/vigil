@@ -18,7 +18,7 @@ function questionAbout(current, role, person) {
 export async function giveRole(person, moderatorId, role, assigned, page) {
     const id = moderatorId.trim();
     if (!person || !/^mod_[A-Za-z0-9_-]+$/.test(id)) {
-        page.setStatus(NO_ID, true);
+        page.setStatus(NO_ID, true, person ? "role_moderator" : "role_person");
         return false;
     }
     const current = assigned.find(({ moderator_id }) => moderator_id === id);
@@ -164,9 +164,9 @@ export function setupModerators(page) {
         const startedIn = session;
         return {
             ...page,
-            setStatus: (message, isError) => {
+            setStatus: (message, isError, field) => {
                 if (startedIn === session)
-                    page.setStatus(message, isError);
+                    page.setStatus(message, isError, field);
             },
             reload: async (notice) => {
                 if (startedIn === session)

@@ -116,7 +116,7 @@ export function publishSteps(choice) {
 }
 export async function suggestBlock(userId, choiceId, note, page) {
     if (!choiceId) {
-        page.setStatus(NOTHING_CHOSEN, true);
+        page.setStatus(NOTHING_CHOSEN, true, "choice");
         return { sent: false, text: NOTHING_CHOSEN };
     }
     try {
@@ -247,10 +247,10 @@ export function setupOwnSuggestions(page) {
         const answer = await suggestBlock(sender, choice.value, note.value, page);
         if (userId !== sender)
             return;
-        result.textContent = answer.sent ? `${answer.text}.` : answer.text;
-        result.hidden = false;
         if (!answer.sent)
             return;
+        result.textContent = `${answer.text}.`;
+        result.hidden = false;
         form.reset();
         await show(sender, entriesDeleted);
     }

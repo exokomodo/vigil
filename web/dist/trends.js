@@ -347,7 +347,7 @@ export function setupTrends(page) {
         }
         const daily = Number(minutes.value);
         if (!Number.isInteger(daily) || daily < 1 || daily > 1440) {
-            page.setStatus("Write the minutes as a whole number from 1 to 1440, which is a whole day.", true);
+            page.setStatus("Write the minutes as a whole number from 1 to 1440, which is a whole day.", true, "goal_minutes");
             return;
         }
         try {

@@ -1,6 +1,6 @@
 // Edits the time limits in the signed rules that an ally keeps on their own computer. `rules-file.ts` reads the file and
 // gives back one to sign.
-import { button, textEl } from "./elements.js";
+import { button, problemLine, textEl } from "./elements.js";
 import { APP_CATEGORIES, BOUNDS, TOO_MANY, WEEK, canonical, nextVersion, notMeasured, readLimits, readTyped, typedLimit, withLimits, } from "./limit-rules.js";
 import { setupRulesFile } from "./rules-file.js";
 import { limitText } from "./time-use.js";
@@ -47,7 +47,8 @@ export function setupLimitsEditor(page) {
     const opens = find("limit-opens");
     const rest = find("limit-break");
     const mode = find("limit-mode");
-    const problemBox = find("limit-problem");
+    const showProblem = problemLine(find("limit-problem"));
+    const fields = { id, apps, minutes, opens, rest };
     let opened = null;
     // The limits in the file, and with what was changed here.
     let before = [];
@@ -160,7 +161,7 @@ export function setupLimitsEditor(page) {
         rows = [];
         hoursBox.replaceChildren();
         typed.hours.forEach(addHours);
-        problemBox.textContent = "";
+        showProblem("");
         form.hidden = false;
         (limit === null ? id : minutes).focus();
     }
@@ -184,7 +185,7 @@ export function setupLimitsEditor(page) {
         const old = editing;
         const read = readTyped(typedNow(), limits.filter((other) => other !== old), old ?? undefined);
         if ("problem" in read) {
-            problemBox.textContent = read.problem;
+            showProblem(read.problem, read.field && fields[read.field]);
             return;
         }
         const saved = read.limit;
@@ -199,7 +200,7 @@ export function setupLimitsEditor(page) {
     }
     find("limit-add-hours").addEventListener("click", () => {
         if (rows.length >= BOUNDS.windows) {
-            problemBox.textContent = `A limit can have at most ${BOUNDS.windows} rows of blocked hours.`;
+            showProblem(`A limit can have at most ${BOUNDS.windows} rows of blocked hours.`);
             return;
         }
         addHours({ days: [], from: "", to: "" }).querySelector("input")?.focus();

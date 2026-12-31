@@ -30,7 +30,7 @@ export function readKeys(text) {
 export async function addPerson(name, page) {
     const displayName = name.trim();
     if (displayName === "" || [...displayName].length > LONGEST_NAME) {
-        page.setStatus(NO_NAME, true);
+        page.setStatus(NO_NAME, true, "person_name");
         return false;
     }
     try {
@@ -56,19 +56,20 @@ export async function prepareDevice(userId, nameText, ownKeyText, otherKeysText,
     const others = readKeys(otherKeysText);
     let problem = null;
     if (!usableOrigin(origin))
-        problem = NOT_ENCRYPTED;
+        problem = [NOT_ENCRYPTED];
     else if (!userId)
-        problem = NO_PERSON;
+        problem = [NO_PERSON, "person"];
     else if (name === null)
-        problem = NOT_A_DEVICE_NAME;
+        problem = [NOT_A_DEVICE_NAME, "device_name"];
     else if (ownKey === undefined || more.length > 0)
-        problem = NOT_A_KEY;
+        problem = [NOT_A_KEY, "public_key"];
     else if (others === null)
-        problem = NOT_OTHER_KEYS;
+        problem = [NOT_OTHER_KEYS, "other_public_keys"];
     else if (new Set([ownKey, ...others]).size !== others.length + 1)
-        problem = SAME_KEY;
+        problem = [SAME_KEY, "other_public_keys"];
     if (problem !== null || name === null || ownKey === undefined || others === null) {
-        page.setStatus(problem ?? NOT_A_KEY, true);
+        const [message, field] = problem ?? [NOT_A_KEY, "public_key"];
+        page.setStatus(message, true, field);
         return null;
     }
     let token;
@@ -83,7 +84,7 @@ export async function prepareDevice(userId, nameText, ownKeyText, otherKeysText,
         return null;
     }
     if (token.moderator_pk_b64 !== ownKey) {
-        page.setStatus(OTHER_KEY, true);
+        page.setStatus(OTHER_KEY, true, "public_key");
         return null;
     }
     // Anything else could add lines to the file, for example with another key.
@@ -217,9 +218,9 @@ export function setupAddDevice(page) {
         const startedIn = session;
         return {
             request: page.request,
-            setStatus: (message, isError) => {
+            setStatus: (message, isError, field) => {
                 if (startedIn === session)
-                    page.setStatus(message, isError);
+                    page.setStatus(message, isError, field);
             },
             reload: async (notice) => {
                 if (startedIn === session)

@@ -92,7 +92,13 @@ class StandInElement {
   addEventListener(type, listener) {
     this.listeners[type] = listener;
   }
-  setAttribute() {}
+  attributes = {};
+  setAttribute(name, value) {
+    this.attributes[name] = value;
+  }
+  removeAttribute(name) {
+    delete this.attributes[name];
+  }
   focus() {
     StandInElement.focused = this;
   }
@@ -164,6 +170,7 @@ test("the form changes the file and only offers what is as firm as the time befo
   await form.submit();
   assert.match(problem(), /from 10 to 300/);
   assert.equal(StandInElement.focused, byId("prompts-delay"));
+  assert.equal(byId("prompts-delay").attributes["aria-invalid"], "true");
   assert.deepEqual(sent, []);
 
   byId("prompts-delay").value = "20";

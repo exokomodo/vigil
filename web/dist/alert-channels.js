@@ -110,7 +110,7 @@ export function subscriptionHtml({ server, topic }) {
 export async function addPhoneAlerts(address, minSeverity, page) {
     const server = readServer(address);
     if (server === null) {
-        page.setStatus(NOT_A_SERVER, true);
+        page.setStatus(NOT_A_SERVER, true, "ntfy_server");
         return null;
     }
     const topic = createTopic();
@@ -155,7 +155,7 @@ export async function sendEmailCode(address, minSeverity, page) {
             page.setStatus("A code was sent. Enter it below to start the alerts");
         }
         else {
-            page.setStatus("The email could not be sent. Check the address, or try again later.", true);
+            page.setStatus("The email could not be sent. Check the address, or try again later.", true, "alert_email");
         }
         return sent === true;
     }
@@ -168,7 +168,7 @@ export async function sendEmailCode(address, minSeverity, page) {
 /** Whether the alerts by email are set up. */
 export async function confirmEmail(code, page) {
     if (looksLikeVigilKey(code)) {
-        page.setStatus("That is a signing key, not the code from the email. It was not sent.", true);
+        page.setStatus("That is a signing key, not the code from the email. It was not sent.", true, "email_code");
         return false;
     }
     try {
@@ -258,9 +258,9 @@ export function setupAlertChannels(page) {
                     throw err;
                 }
             },
-            setStatus: (message, isError) => {
+            setStatus: (message, isError, field) => {
                 if (started === session)
-                    page.setStatus(message, isError);
+                    page.setStatus(message, isError, field);
             },
         };
     }

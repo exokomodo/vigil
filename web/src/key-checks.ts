@@ -35,7 +35,7 @@ export interface KeyRequest {
 
 export interface KeyChecksConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
-  setStatus: (message: string, isError?: boolean) => void;
+  setStatus: (message: string, isError?: boolean, field?: string) => void;
 }
 
 const OWN = "/api/v1/mod/key-checks";
@@ -146,7 +146,7 @@ export async function answerKeyCheck(
   const signature = text.trim();
   if (!/^[A-Za-z0-9_-]{86}$/.test(signature)) {
     const isKey = holdsPrivateKey(text);
-    page.setStatus(isKey ? PRIVATE_KEY : NOT_A_SIGNATURE, true);
+    page.setStatus(isKey ? PRIVATE_KEY : NOT_A_SIGNATURE, true, "key_signature");
     return isKey ? "private_key" : "refused";
   }
   try {

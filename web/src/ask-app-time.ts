@@ -177,7 +177,7 @@ export function closedApps(summary: AppSummary): ClosedApps[] {
 export async function askForApp(userId: string, ask: AppAsk, page: AskConsole): Promise<AskResult> {
   const { deviceId, app, seconds, reason } = ask;
   const wrong = app ? null : NO_APP;
-  return sendRequest(userId, { deviceId, seconds, reason, asked: { app }, wrong }, "ask_app_time", page);
+  return sendRequest(userId, { deviceId, seconds, reason, asked: { app }, wrong, wrongField: "app" }, "ask_app_time", page);
 }
 
 function find<T extends HTMLElement>(id: string): T {
@@ -272,10 +272,11 @@ export function setupAskAppTime(page: AskConsole) {
       page
     );
     if (summary?.user_id !== asker) return;
-    if (answer.sent) reason.value = "";
-    result.textContent = answer.sent ? `${answer.text}.` : answer.text;
+    if (!answer.sent) return;
+    reason.value = "";
+    result.textContent = `${answer.text}.`;
     result.hidden = false;
-    if (answer.sent) await page.reload(asker, answer.text);
+    await page.reload(asker, answer.text);
   }
 
   device.addEventListener("change", showApps);

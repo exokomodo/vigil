@@ -9,7 +9,7 @@ import { askedName } from "./request-details.js";
 export interface AnswerConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
   confirm: (question: string) => boolean;
-  setStatus: (message: string, isError?: boolean) => void;
+  setStatus: (message: string, isError?: boolean, field?: string) => void;
   // Loads the dashboard and shows the notice once it is loaded, so the result stays visible.
   reload: (notice: string) => Promise<void>;
   // Words a failed answer, for a page on which the advice of the dashboard does not fit.

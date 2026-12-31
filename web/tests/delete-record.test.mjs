@@ -94,6 +94,7 @@ function page(t, answers) {
       else delete globalThis[name];
     }
   });
+  byId("user-delete-form").reset = () => (byId("user-delete-word").value = "");
   const asked = [];
   const said = [];
   const answerWith = (session) => async (path, init) => {

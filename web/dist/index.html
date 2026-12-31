@@ -23,10 +23,15 @@
 
   <main class="container">
     <!-- Moderator Console -->
-    <section id="panel-mod" role="tabpanel" aria-labelledby="tab-mod" tabindex="0" data-panel="mod">
+    <section id="panel-mod" role="tabpanel" aria-labelledby="tab-mod" tabindex="0" data-panel="mod" data-signed-out>
       <div id="mod-status" class="banner banner-info">
         <div role="status">Ready. Sign in as a Moderator or open the Transparent User View.</div>
         <div role="alert"></div>
+      </div>
+
+      <div id="mod-session-line" class="actions session-line" hidden>
+        <button id="refresh-btn" type="button" class="btn">Refresh Dashboard</button>
+        <button id="mod-logout-btn" type="button" class="btn">Sign Out</button>
       </div>
 
       <div id="mod-shorter-times" class="banner banner-info" hidden></div>
@@ -40,14 +45,14 @@
           <span id="mod-kpi-score-label" class="kpi-label">Protection Score</span>
           <strong id="mod-kpi-score" class="kpi-value">—</strong>
         </div>
-        <div class="kpi-card">
+        <a class="kpi-card" href="#protection">
           <span class="kpi-label">Healthy Devices</span>
           <strong id="mod-kpi-devices" class="kpi-value">—</strong>
-        </div>
-        <div class="kpi-card">
+        </a>
+        <a class="kpi-card" href="#requests">
           <span class="kpi-label">Pending Requests</span>
           <strong id="mod-kpi-requests" class="kpi-value">—</strong>
-        </div>
+        </a>
       </div>
 
       <div id="solo-exits" class="card" hidden>
@@ -84,7 +89,7 @@
       <h2 class="part-question">Does anyone need me?</h2>
 
       <div class="card">
-        <h2>Pending Temporary Access Requests</h2>
+        <h2 id="requests" tabindex="-1">Pending Temporary Access Requests</h2>
         <div id="requests-list"><p class="muted">Sign in to view pending requests.</p></div>
       </div>
 
@@ -99,7 +104,7 @@
       <h2 class="part-question">Is it working?</h2>
 
       <div class="card">
-        <h2>Is Protection Working?</h2>
+        <h2 id="protection" tabindex="-1">Is Protection Working?</h2>
         <p class="muted">Look here after a device joined. It is ready when all four checks say yes. They repeat what the device itself reported, and do not say which sites it blocks. That is under Enrolled Devices.</p>
         <div id="readiness-list" aria-live="polite"><p class="muted">Sign in to see whether protection works.</p></div>
         <p id="readiness-note" class="muted"></p>
@@ -853,8 +858,6 @@
             <p class="muted">You are signed in on this browser. Signing out everywhere also ends your sessions on other devices.</p>
             <p class="muted">The people you support can see on which days you opened their record, but not at what time.</p>
             <div class="actions">
-              <button id="refresh-btn" type="button" class="btn">Refresh Dashboard</button>
-              <button id="mod-logout-btn" type="button" class="btn">Sign Out</button>
               <button id="mod-logout-all-btn" type="button" class="btn">Sign Out Everywhere</button>
             </div>
             <details id="password-box" class="details-box user-id-box">
@@ -929,7 +932,7 @@
     </section>
 
     <!-- Transparent User View -->
-    <section id="panel-user" role="tabpanel" aria-labelledby="tab-user" tabindex="0" data-panel="user" hidden>
+    <section id="panel-user" role="tabpanel" aria-labelledby="tab-user" tabindex="0" data-panel="user" data-signed-out hidden>
       <div id="user-status" class="banner banner-info">
         <div role="status">Ready. Sign in with a code from your ally to see your summary.</div>
         <div role="alert"></div>
@@ -951,6 +954,11 @@
         </details>
       </div>
 
+      <div id="user-session-line" class="actions session-line" hidden>
+        <button id="user-refresh-btn" type="button" class="btn">Refresh Summary</button>
+        <button id="user-logout-btn" type="button" class="btn">Sign Out</button>
+      </div>
+
       <div id="user-shorter-times" class="banner banner-info" hidden></div>
 
       <div id="user-kpi-strip" class="kpi-grid" role="group" aria-label="Your accountability overview" aria-describedby="user-kpi-note">
@@ -962,14 +970,14 @@
           <span class="kpi-label">Protection Score</span>
           <strong id="user-protection-score" class="kpi-value">—</strong>
         </div>
-        <div class="kpi-card">
+        <a class="kpi-card" href="#user-devices">
           <span class="kpi-label">Healthy Devices</span>
           <strong id="user-active-devices" class="kpi-value">—</strong>
-        </div>
-        <div class="kpi-card">
+        </a>
+        <a class="kpi-card" href="#user-rules">
           <span class="kpi-label">Active Policy</span>
           <strong id="user-policy-version" class="kpi-value">—</strong>
-        </div>
+        </a>
       </div>
 
       <p class="muted kpi-note">No secret surveillance: you and your ally see the exact same rules, device health, streak, and check-ins.</p>
@@ -1008,7 +1016,7 @@
         </div>
 
         <div class="card">
-          <h2>Device Health &amp; Triage</h2>
+          <h2 id="user-devices" tabindex="-1">Device Health &amp; Triage</h2>
           <div id="user-triage-list"><p class="muted">Sign in to see plain-English device posture.</p></div>
           <div id="user-devices-list"></div>
         </div>
@@ -1177,7 +1185,7 @@
         </div>
 
         <div class="card" data-past>
-          <h2>What Changed in Your Rules</h2>
+          <h2 id="user-rules" tabindex="-1">What Changed in Your Rules</h2>
           <p class="muted">Every version of the rules that an ally published for you, newest first, with what it loosened and tightened. If something was loosened and you do not know why, ask them. The server made this comparison. Not every device enforces every setting.</p>
           <div id="user-rule-changes"><p class="muted">Sign in to see what changed in your rules.</p></div>
         </div>
@@ -1345,8 +1353,6 @@
           <div id="user-session" hidden>
             <p class="muted">You are signed in on this browser. Signing out everywhere also ends your sessions on other devices.</p>
             <div class="actions">
-              <button id="user-refresh-btn" type="button" class="btn">Refresh Summary</button>
-              <button id="user-logout-btn" type="button" class="btn">Sign Out</button>
               <button id="user-logout-all-btn" type="button" class="btn">Sign Out Everywhere</button>
             </div>
           </div>
