@@ -712,7 +712,9 @@ option, so that no app closes without a word on a computer where nobody set up a
 `vigil-daemon show-notices` runs in the session, as the user, asks every three seconds and shows each notice once, over the
 notifications of the desktop (`notice_link.rs`). An account gets only the notices about its own session, and only while that
 session is the last one seen in front. All others, root included, get an empty list. The answer holds a random ID, the kind of news, the name of
-the app, the seconds left, and whether the rules always close it. It does not name the limit. The log names neither the app nor the account. The desktop is asked
+the app, the seconds left, whether the rules always close it, and the address of the console. It does not name the limit.
+`show-notices` shows the name that the list of apps has for the app (`desktop_names.rs`), so "Firefox" and not
+`org.mozilla.firefox`. If no entry there is for it, or entries with different names could be, it shows the ID. The log names neither the app nor the account. The desktop is asked
 not to keep the notification, but some programs that show them, such as `mako`, keep it in their history.
 
 If the socket cannot be opened, notices count as not set up.
@@ -731,7 +733,9 @@ anything.
   [an exact count](#what-is-left-of-a-daily-limit), and only the app in front uses it up. There is none for an app that would not be closed.
 - **A message after Vigil closed an app** says that a rule applies and where to ask for more time. For an app that the rules
   always close it says that instead, and does not speak of time. The user can see it for a minute at most. It comes for an app that was opened while denied too, and can have
-  [a button](#asking-the-ally-after-an-app-was-closed).
+  [a button](#asking-the-ally-after-an-app-was-closed) to ask the ally. It has another button, "Open the console", where
+  buttons are drawn, and the address of the console elsewhere. The button opens the address with `xdg-open`, as the user.
+  If that fails, a second message gives the address.
 - `show-notices` skips a kind of news that it does not know, and shows the others.
 
 #### Asking the ally after an app was closed
@@ -757,7 +761,7 @@ Many programs that show notifications say that they have actions. Some then show
 the message for one. The button is therefore there only with the four that are known to draw it with its words. They are
 told apart by the name that they give themselves.
 
-| Shown by | Button |
+| Shown by | Buttons |
 | --- | --- |
 | GNOME, Cinnamon, KDE Plasma, Xfce | Yes |
 | `dunst` | No. A click anywhere on the message would send the request |
@@ -765,7 +769,8 @@ told apart by the name that they give themselves.
 | A shell made with Quickshell, and all others | No. Their name does not say whether there is a button |
 
 This was read in the source code of these programs. The button was pressed in the notification program of Xfce, in a
-container with a stand-in for the daemon, and in GNOME 48 in a virtual machine, where the request reached the ally.
+container with a stand-in for the daemon, and in GNOME 48 in a virtual machine, where the request reached the ally. "Open the console" was pressed in GNOME Shell 48
+in a container, with stand-ins for the daemon and for `xdg-open`.
 
 ### What is left of a daily limit
 

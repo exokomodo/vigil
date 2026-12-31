@@ -548,7 +548,7 @@ No route lists organizations or deletes one.
 `GET /api/v1/mod/organization` returns the `id` and `display_name` of the caller's own organization. The name is null
 for `org_default` while nobody has named it. Any moderator can change the name for all of them with `PATCH` and
 `{"display_name": …}`: 1 to 100 characters on one line. Two organizations can have the same name, so that a refusal does
-not say that there is another. The console shows the name under **Moderator Sign-In**, with the ID for an [invitation](#inviting-a-moderator), and `vigilctl organization show`
+not say that there is another. The console shows the name under **Your Account**, with the ID for an [invitation](#inviting-a-moderator), and `vigilctl organization show`
 and `rename` do the same from a terminal.
 
 All moderators of an organization see `ORGANIZATION_CREATED` and `ORGANIZATION_RENAMED` in the audit log. Neither has

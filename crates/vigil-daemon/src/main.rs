@@ -1410,7 +1410,7 @@ const LINUX_GUIDE: &str = "https://github.com/exokomodo/vigil/blob/main/docs/lin
 /// Set up this computer with the settings in `path`, if a person says that the keys are the right ones.
 #[cfg(target_os = "linux")]
 fn set_up(path: &Path) -> Result<ExitCode, String> {
-    use vigil_daemon::set_up::{Settings, SettingsFile, Setup, ThisComputer};
+    use vigil_daemon::set_up::{Settings, SettingsFile, Setup, ThisComputer, in_groups};
 
     let setup = Setup::new(
         Path::new("/"),
@@ -1429,9 +1429,11 @@ fn set_up(path: &Path) -> Result<ExitCode, String> {
     println!("This computer will join Vigil:\n");
     println!("  Server:                {}", settings.server_url());
     println!("  Name of this computer: {}", settings.device_name());
-    println!("  Key of the moderator:  {}", settings.moderator());
-    for key in settings.holders() {
-        println!("  Can help to release:   {key}");
+    println!("\n  Key 1, the key of your ally (moderator):");
+    println!("      {}", in_groups(settings.moderator()));
+    for (number, key) in (2..).zip(settings.holders()) {
+        println!("  Key {number}, can help to release this computer:");
+        println!("      {}", in_groups(key));
     }
     match settings.holders().len() {
         0 => println!(
@@ -1446,7 +1448,7 @@ fn set_up(path: &Path) -> Result<ExitCode, String> {
     }
     println!(
         "\nThe computer will trust these keys, and the file came from the server. So compare every key with the copy that \
-         its owner saved."
+         its owner saved, one group after the other. The spaces are only there to help you."
     );
     if !says_yes("Is every key the right one? Type yes to go on: ")? {
         return Err("nothing was changed".to_owned());
@@ -1725,7 +1727,12 @@ fn link_notices(
     }
     let (sender, notices) = watch::channel(Vec::new());
     let mut tasks = JoinSet::new();
-    tasks.spawn(serve_notices(listener.ok()?, notices, calls));
+    tasks.spawn(serve_notices(
+        listener.ok()?,
+        notices,
+        calls,
+        agent.console_address(),
+    ));
     agent.give_notices();
     Some((sender, tasks))
 }

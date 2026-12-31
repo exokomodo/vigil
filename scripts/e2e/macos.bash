@@ -439,7 +439,8 @@ ok "the DNS servers and the firewall are as before"
 for name in example.com example.net; do
   system_finds "${name}" || fail "this Mac does not find ${name}"
 done
-asks_directly 9.9.9.9 example.org +notcp || fail "9.9.9.9 does not answer over UDP, and Vigil needs it"
+# One lookup over UDP is one packet, which can get lost.
+wait_for "9.9.9.9 answers over UDP, which Vigil needs" 20 asks_directly 9.9.9.9 example.org +notcp
 asks_directly 9.9.9.9 example.org +tcp || fail "9.9.9.9 does not answer over TCP"
 connects 1.1.1.1 443 || fail "1.1.1.1 does not answer on port 443"
 ok "names are found, and anybody can use another resolver"
@@ -583,6 +584,7 @@ other_rules >pf-now
 diff pf-before pf-now || fail "the rules of others changed"
 ok "the firewall is as before"
 wait_for "macOS finds the name that was denied" 20 system_finds example.net
-asks_directly 9.9.9.9 example.org +notcp || fail "another resolver is still blocked"
+# A lost packet does not count here either. What is still blocked stays blocked.
+wait_for "another resolver can be asked again" 20 asks_directly 9.9.9.9 example.org +notcp
 connects 1.1.1.1 443 || fail "1.1.1.1 is still blocked"
 ok "nothing is blocked any more"

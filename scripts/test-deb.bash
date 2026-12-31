@@ -151,6 +151,8 @@ installed_version() { dpkg-query --show --showformat '${Version}' vigil-daemon; 
 licences=/usr/share/doc/vigil-daemon
 can_purge=yes
 said() { grep -qF -- "$1" /test/output || fail "the package did not say: $1"; }
+# The key in the file $1, as the setup shows it.
+in_groups() { sed 's/..../& /g; s/ $//' "$1"; }
 
 property() { systemctl show --property "$1" --value "${unit}"; }
 running() { systemctl --quiet is-active "${unit}"; }
@@ -514,7 +516,7 @@ EOF
     [[ -e ${name} ]] || cp setup.vigil "${name}"
     gio open "${name}"
     wait_for "opening ${name} starts the command" 30 grep -q 'ended with 1$' /test/window
-    grep -qF -- "$(cat moderator.pub)" /test/window && grep -qF 'nothing was changed' /test/window ||
+    grep -qF -- "$(in_groups moderator.pub)" /test/window && grep -qF 'nothing was changed' /test/window ||
       fail "the window did not ask about the keys"
   done
   rm 'setup (1).vigil' /usr/local/bin/xdg-terminal-exec
@@ -522,12 +524,14 @@ EOF
   ok "opening the file asks about the keys, and changes nothing by itself"
   # As a software centre and the list of apps start it.
   /usr/libexec/vigil-set-up-window </dev/null >/test/window || true
+  [[ $(head -n 1 /test/window) == 'This window is text only. Follow the steps.' ]] ||
+    fail "the window does not say first what it is"
   grep -qF 'Open the file with a double click' /test/window || fail "the window without a file does not say what is next"
   ! enabled || fail "the window without a file changed something"
   ok "without a file, the window says what to do next"
   vigil-daemon set-up setup.vigil <<<yes | tee /test/output
-  said "$(cat moderator.pub)"
-  said "$(cat second.pub)"
+  said "$(in_groups moderator.pub)"
+  said "$(in_groups second.pub)"
   ! grep -q enr_ /test/output || fail "it printed the token"
   [[ $(journalctl --no-pager --unit "${unit}") != *enr_* ]] || fail "the token is in the log"
   [[ ! -s setup.vigil ]] && ! grep -q '^VIGIL_ENROLLMENT_TOKEN=' "${settings}" || fail "the token was left"

@@ -70,6 +70,13 @@ async fn every_file_of_the_console_comes_from_this_server() {
         let found = paths.iter().position(|path| path == link);
         paths.remove(found.expect("the link is on the page once"));
     }
+    // A link within a page loads nothing, but what it leads to has to be there.
+    for page in pages {
+        for id in quoted_after(page, "href=\"#") {
+            assert!(page.contains(&format!(" id=\"{id}\"")), "#{id}");
+        }
+    }
+    paths.retain(|path| !path.starts_with('#'));
 
     let mut next = 0;
     while let Some(path) = paths.get(next).cloned() {

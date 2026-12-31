@@ -13,6 +13,7 @@ use vigil_core::{ModeratorKeypair, ServerKeypair};
 use vigil_daemon::enrolled_device::{self, DEVICE_RECORD};
 use vigil_daemon::set_up::{
     DAEMON_ENV, Finished, Settings, SettingsError, SettingsFile, Setup, SetupError, System,
+    in_groups,
 };
 use vigil_daemon::system_restore::RESOLV_CONF_BEFORE;
 
@@ -446,4 +447,14 @@ fn the_file_is_emptied_and_not_another_one_with_its_name() {
     assert!(SettingsFile::open(dir.path()).is_err(), "a directory");
     fs::write(&path, "x".repeat(20_000)).expect("write");
     assert!(SettingsFile::open(&path).is_err(), "too large");
+}
+
+#[test]
+fn a_key_is_shown_in_groups_of_four_and_nothing_of_it_is_left_out() {
+    let key = key();
+    let shown = in_groups(&key);
+    assert!(shown.split(' ').rev().skip(1).all(|group| group.len() == 4));
+    assert!(shown.replace(' ', "") == key, "the key was changed");
+    assert_eq!(in_groups("abcdefghij"), "abcd efgh ij");
+    assert_eq!(in_groups(""), "");
 }

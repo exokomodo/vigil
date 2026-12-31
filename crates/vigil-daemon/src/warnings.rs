@@ -181,7 +181,7 @@ mod tests {
     /// The seconds that each warning says are left at `now`.
     fn left(warnings: &Warnings, now: u64) -> Vec<u64> {
         let all: Vec<NoticeFor> = warnings.to_show(Some(PERSON)).collect();
-        let shown = notices_of(&all, PERSON, now).into_iter();
+        let shown = notices_of(&all, PERSON, now, None).into_iter();
         let left = shown.map(|notice| match notice.news {
             News::Ending { secs_left, .. } => secs_left,
             other => panic!("{other:?}"),
@@ -243,7 +243,7 @@ mod tests {
         warnings.take_back();
         warnings.follow(Vec::new(), TODAY, 2_500);
         let all: Vec<NoticeFor> = warnings.to_show(Some(PERSON)).collect();
-        let own: Vec<News> = notices_of(&all, PERSON, 2_500)
+        let own: Vec<News> = notices_of(&all, PERSON, 2_500, None)
             .into_iter()
             .map(|notice| notice.news)
             .collect();
@@ -253,12 +253,13 @@ mod tests {
                 app: app("game"),
                 asks_ally: false,
                 always: false,
+                console: None,
             }],
             "the last time"
         );
-        assert_eq!(notices_of(&all, 0, 2_500), []);
+        assert_eq!(notices_of(&all, 0, 2_500, None), []);
         assert_eq!(warnings.to_show(Some(PERSON + 1)).count(), 0);
         assert_eq!(warnings.to_show(None).count(), 0);
-        assert_eq!(notices_of(&all, PERSON, 2_000 + SHOWN_FOR), []);
+        assert_eq!(notices_of(&all, PERSON, 2_000 + SHOWN_FOR, None), []);
     }
 }

@@ -59,6 +59,8 @@ pub mod denied_apps;
 #[cfg(target_os = "linux")]
 pub mod desktop_front;
 #[cfg(target_os = "linux")]
+pub mod desktop_names;
+#[cfg(target_os = "linux")]
 mod dns_leftovers;
 pub mod dns_proxy;
 #[cfg(target_os = "linux")]
