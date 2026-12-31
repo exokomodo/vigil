@@ -7,7 +7,7 @@ guide describes more than this page, this page reflects what the code does today
 | Platform | State today |
 | --- | --- |
 | Linux | Working client: DNS proxy, `nftables`, heartbeats |
-| macOS | Network extension shims, posture checks and profile generators. No complete client |
+| macOS | [DNS and firewall blocking](#blocking-on-macos) by the daemon, heartbeats, posture checks and profile generators. Network extension shims without a client. Tried on a Mac in CI, and never on a person's own |
 | Windows | Rule compiler and policy templates. No native enforcement backend |
 | Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats, time in apps, policy sync, grants, answers to allowed DNS queries, and TCP connections and other UDP of the apps after a decision. Tried in an emulator, and never on a phone |
 | iOS and iPadOS | An app that protects nothing yet and says so, with Screen Time and packet tunnel shims, plus MDM on the server. No enrollment, heartbeat or policy sync |
@@ -20,7 +20,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Platform | Built | Tested | Not covered |
 | --- | --- | --- | --- |
 | Linux | Workspace, release binaries, Debian, Arch Linux and Fedora packages | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the packages in containers: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser, SELinux |
-| macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers, the daemon under `launchd`, quitting the menu bar app | Most Swift code, a loaded network extension, a restart of the whole Mac |
+| macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers, the daemon under `launchd`, blocking with `pf` and the DNS settings, a release, quitting the menu bar app | Most Swift code, a VPN, sleep, another network, the browser settings, a loaded network extension, a restart of the whole Mac |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server. The debug app [in an emulator](#the-android-app-in-an-emulator) with the real server | Release build, lint, a phone, setup from a QR code, gambling apps, grants for an app or for one use, a pause, a release, Android's own events about apps |
 | iOS and iPadOS | The app with its extensions and `libvigil_ffi.a`, for the simulator and for phones, not signed for a phone | The first screen of the app [in the simulator](#the-iphone-app-in-the-simulator), with one call into Rust | Any phone, the extensions, signing |
@@ -53,9 +53,13 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
   - After the process is killed or told to end, `launchd` starts it again, and it goes on as the same device.
   - The menu bar app quits when macOS asks it to, also while it waits for an answer of the daemon. After the app is forced to
     quit, the service goes on without a break.
+  - With a policy, macOS itself does not find a denied name and finds an allowed one. Direct DNS and known encrypted resolvers
+    are blocked, for root too, and other connections are not. Changed DNS servers, flushed rules, `pf` switched off and an
+    emptied main ruleset are put back and reported. A network service that is added later is covered. All of it stays while
+    the daemon is stopped or killed.
+  - A release gives every network service its earlier DNS servers back, and `pf` is as before.
 
-  It restarts no Mac: it stops and starts the service, as a restart does. It publishes no policy, because the daemon loads no
-  firewall rules [on macOS](#macos), so it says nothing about blocking. The generated install script and browser settings are not used.
+  It restarts no Mac: it stops and starts the service, as a restart does. The generated install script and browser settings are not used.
 - `make test/e2e/browser-ext` loads `browser-ext/` into a headless Chromium and a headless Firefox with managed
   settings: page loads, addresses changed with `history.pushState`, embedded frames, searches in
   addresses and forms, exceptions from a stand-in for the daemon, and the first page after the background script has stopped. It also runs the
@@ -372,7 +376,7 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
 | --- | --- | --- | --- |
 | `domains` | Yes | Yes | Yes |
 | `safesearch` | Yes, in DNS, without the switches for image and video search | Yes, in DNS, without those switches | Only [those switches](#browser-extension) and [hidden pictures on unknown sites](#hidden-pictures-on-unknown-sites), on Linux |
-| `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
+| `anti_bypass` | Yes, in DNS and `nftables`, on a Mac [in `pf`](#blocking-on-macos) | Yes, in DNS and connections | No |
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
 | `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions. [Enforced in part](#closing-apps-on-linux). [Websites](#linux) are measured in every session, and so are browsers taken together | Android: [named apps and gambling apps](#blocked-apps-on-android), at every hour or during blocked hours, with Device Owner. Apple: no | No |
@@ -1505,22 +1509,23 @@ cargo build --release -p vigil-daemon
 
 ## macOS
 
-**Enforcement.** Filtering is meant to run in a Network System Extension:
+**Enforcement today.** The daemon blocks with [the firewall and the DNS settings of macOS](#blocking-on-macos). That needs no
+app and no entitlement from Apple.
+
+**The goal.** Filtering is meant to run in a Network System Extension:
 
 - `VigilFilterDataProvider.swift` inspects connections and passes TLS and QUIC data to Rust.
 - `VigilDNSProxyProvider.swift` passes DNS queries and responses to Rust. A resolver has three seconds to
   answer. A query without an answer is dropped and written to the system log, with repeats counted.
 - `crates/vigil-core/src/mobileconfig.rs` generates the configuration profile that locks both in place.
 
-**What the daemon does.** These commands work: `vigil-daemon status`, `print-macos-templates` and
+**Commands.** These work beside `run`: `vigil-daemon status`, `print-macos-templates` and
 `macos-bundle`. The menu bar app in `shims/apple/Sources/VigilMenuBar` displays the output of `status`.
 
 **Known limits today.**
 
 - Nobody has tried the browser settings of `print-macos-templates` on a Mac. Those of Chrome and Firefox have every
   setting of the [Linux ones](#managed-policies-on-linux), which a test checks.
-- `vigil-daemon run` uses the `nftables` backend on every platform, so it cannot apply a policy on
-  macOS.
 - `MacosWatchdog` in `crates/vigil-daemon/src/macos.rs` detects removed extensions and profiles, but
   only tests use it.
 - `VigilXPCProtocol.swift` declares the link between daemon and extension. Nothing implements it, so the
@@ -1533,10 +1538,56 @@ cargo build --release -p vigil-daemon
 - The filter makes no exception for the daemon's own connections. The daemon has to hand over the policy it saved
   earlier, and nothing does that yet.
 - The filter does not examine inbound connections.
-- The generated `LaunchDaemon` starts `vigil-daemon run` with the settings in `/etc/vigil/daemon.env`. Because of the
-  first point above, it loads no firewall rules, and it reports that. It listens on port 53, because macOS itself uses the port
-  5353 that `run` has by default. Without `--dns-bind`, `run` therefore does not start on a Mac.
+- The generated `LaunchDaemon` starts `vigil-daemon run` with the settings in `/etc/vigil/daemon.env`. It listens on port 53,
+  because macOS itself uses the port 5353 that `run` has by default. Without `--dns-bind`, `run` therefore does not start on a
+  Mac.
+- After a release, `launchd` goes on starting the daemon, which finds no device and ends again. It changes nothing then. An
+  administrator has to [remove the service](../macos-hardening.md#6-clean-unenrollment).
+- App limits, denied apps, screen time and the search for browsers without Vigil's settings do nothing on a Mac.
 - The repository has no Xcode project, extension target or entitlements for macOS.
+
+### Blocking on macOS
+
+**DNS.** While there is a policy, the daemon sets `127.0.0.1` as the only DNS server of every network service, also of one
+that is switched off (`crates/vigil-daemon/src/mac_dns.rs`). macOS then asks the daemon's proxy, which decides as on Linux.
+
+- The earlier servers are saved in `/var/db/vigil/dns-before-vigil.json` before the first change, separately for each network
+  location. A later change does not replace them.
+- Every 15 seconds the daemon asks `scutil --dns` which resolvers macOS uses. If one is not Vigil, it looks at every service, and
+  sets back what was changed. It looks at all of them before each heartbeat too. A new service is covered in the same way.
+- A change is reported as `FIREWALL_RULE_TAMPER` with the target `DNS settings of macOS`. The first one after a heartbeat is
+  reported by itself, and the rest together. Names of services and addresses are never in a report or in the log.
+- The daemon cannot change the resolver of a VPN, or one from a file in `/etc/resolver`. It reports that some lookups do not
+  go to Vigil, and `dns_proxy_active` is false as long as that is so.
+- Nothing answers lookups while the daemon does not run, so names are not found then, as on Linux.
+
+**Firewall.** The rules are in an anchor of `pf` (`crates/vigil-daemon/src/pf.rs`):
+
+| Linux | macOS |
+| --- | --- |
+| Direct DNS, known DNS-over-HTTPS resolvers, QUIC, VPN and Tor ports | The same, from the same lists |
+| Loopback is exempt | The same |
+| The account `_vigil` is exempt | The daemon is root, as much else is. Only root with the group `_vigil` is exempt, and only for the upstream resolver and the port of the server |
+| Traffic for containers and virtual machines is in a chain of its own | The rules for outgoing packets cover what the Mac passes on. Nobody has tried that. Guests that are bridged onto the network are not covered |
+| Connections that no lookup explains are counted | `pf` has nothing for this, so the number is unknown |
+
+- The anchor is `com.apple/000.com.exokomodo.vigil`. The main ruleset of macOS evaluates every anchor below `com.apple`, in the
+  order of their names. So no file is changed, and an update of macOS that replaces `/etc/pf.conf` changes nothing about it.
+- If another program loaded a main ruleset that does not reach the anchor first, the daemon puts one line in front of it that
+  does. The other rules stay. It leaves a ruleset alone that `pfctl` does not list in full, and reports that its rules are not
+  in force.
+- `pf` is off on a new Mac. The daemon switches it on with `pfctl -E` and keeps the token in `/var/db/vigil/pf-token`, so that
+  `pf` stays on when another program does not need it any more. A release gives the token back.
+- Before each heartbeat the daemon compares the rules, the addresses, the main ruleset and the token with what they have to be,
+  loads them again if they differ, and reports that with the target `pf anchor of Vigil`.
+- Without the group `_vigil`, the rules would block the daemon's own lookups. It then loads none, and reports that.
+  `launchd` does not start the generated service at all if the group does not exist. The install script creates it.
+
+**After a release or a finished exit** the daemon itself restores both, because it is root. If a network service does not take its
+earlier servers, the proxy goes on answering without filtering, and the daemon tries again. A stop, a crash or an upgrade restores
+nothing. Whoever removes Vigil without a release has to [set the DNS servers by hand](../macos-hardening.md#without-a-release).
+
+The [protection tier](#protection-tiers) is the same as before. An administrator can undo all of this.
 
 **Build.** On a Mac with Swift:
 

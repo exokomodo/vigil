@@ -10,9 +10,11 @@ mod findings;
 mod list_delivery;
 mod release;
 mod solo_exit;
+mod system_dns;
 
 use self::connections::Connections;
 use self::list_delivery::ListDelivery;
+use self::system_dns::SystemDns;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -64,6 +66,7 @@ use crate::held_process::FrontProcess;
 use crate::journal::{Journal, MAX_JOURNAL_BYTES};
 use crate::learning_week::Gap;
 use crate::limit_watch::{ForegroundRead, LimitWatch, has_strict_rules, limit_that_denied};
+use crate::mac_dns::DnsSettingsError;
 use crate::notices::NoticeFor;
 use crate::outbox::{Batch, Outbox};
 use crate::site_requests::SiteRequests;
@@ -134,6 +137,10 @@ pub enum DaemonError {
     /// Firewall enforcement error.
     #[error("firewall error: {0}")]
     Firewall(#[from] FirewallError),
+
+    /// The DNS settings of the system could not be restored.
+    #[error("DNS settings: {0}")]
+    SystemDns(#[from] DnsSettingsError),
 
     /// Control-plane HTTP communication error. [`http_error`] makes one with its cause.
     #[error("control-plane HTTP error: {0}")]
@@ -357,6 +364,7 @@ pub struct DaemonAgent {
     answer_record: AnswerRecord,
     nft_config: NftablesConfig,
     firewall: FirewallWatchdog,
+    system_dns: SystemDns,
     dns_proxy: Arc<DnsProxy>,
     lists: ListFiles,
     list_delivery: ListDelivery,
@@ -837,6 +845,7 @@ impl DaemonAgent {
             clock,
             nft_config: opts.nft_config,
             firewall: FirewallWatchdog::new(firewall_backend),
+            system_dns: SystemDns::default(),
             dns_proxy: Arc::new(with_host_of_server(dns_proxy, &opts.server_url)),
             lists: ListFiles::new(opts.category_list),
             list_delivery: ListDelivery::default(),
@@ -1534,7 +1543,8 @@ impl DaemonAgent {
         let reported = self.report_categories()
             | self.report_limits()
             | self.report_denied_apps()
-            | self.look_at_connections_if_due(self.usage_sampled_at);
+            | self.look_at_connections_if_due(self.usage_sampled_at)
+            | self.look_at_system_dns(false);
         if self.collect_telemetry() || self.usage_unsaved || list_reported || reported {
             self.usage_unsaved = !self.save_at(self.usage_sampled_at);
         }
@@ -2517,7 +2527,7 @@ impl DaemonAgent {
             severity: TelemetrySeverity::HighTamper,
             kind: TamperEventKind::FirewallRuleTamper,
             metadata: serde_json::json!({
-                "target": "inet vigil",
+                "target": self.firewall.name(),
                 "reason": "The firewall rules could not be checked",
                 "error": err.to_string(),
             }),
@@ -2639,6 +2649,7 @@ impl DaemonAgent {
         let clock_health = self.check_clock(monotonic_secs, wall_unix_ts);
         let trusted_now = clock_health.trusted_now();
         let firewall_tamper_remediated = self.check_firewall(trusted_now, monotonic_secs);
+        self.look_at_system_dns(true);
         let health_flags = self.measure_health().await;
         let clock_was_unknown = !self.clock.is_confirmed();
         self.follow_exit(wall_unix_ts).await;
@@ -2979,7 +2990,9 @@ impl DaemonAgent {
         let rights_check = fresh.map(|(lack_root, _)| lack_root);
         let analysis = self.analysis_watch.state(self.wants_findings());
         HealthFlags {
-            dns_proxy_active: Some(self.dns_proxy.answers_queries().await),
+            dns_proxy_active: Some(
+                self.dns_proxy.answers_queries().await && self.system_dns.is_enforced(),
+            ),
             network_filter_active: Some(self.firewall_enforced()),
             device_owner_or_mdm_active: both_looks(people_lack_root(&self.etc), rights_check),
             // After a restart, the time is only what the wall clock says until the server confirms it.
@@ -3284,6 +3297,7 @@ impl DaemonAgent {
             }
         }
         self.end_enforcement()?;
+        self.restore_system_dns()?;
         self.forget_reported_release()
     }
 
@@ -3309,7 +3323,10 @@ impl DaemonAgent {
             ));
         }
         self.end_enforcement()?;
+        let restored = self.restore_system_dns();
         self.report_end(wall_unix_ts).await?;
+        // The proxy goes on answering until this worked, and passes every lookup on.
+        restored?;
         self.forget_reported_release()
     }
 

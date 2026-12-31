@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Runs vigil-daemon as the LaunchDaemon that it generates, under the launchd of this Mac, with a real vigil-server. Checks
-# that it never holds up a restart, that it comes back as the same device, and that nothing hangs on the menu bar app.
+# that it never holds up a restart, that it comes back as the same device, that nothing hangs on the menu bar app, and that
+# a policy blocks with pf and the DNS settings of macOS until a release restores both.
 #
 #   scripts/e2e/macos.bash <directory with the three binaries> <vigil-menubar>
 #
 # Run it as the person who is signed in at the screen, because the menu bar app needs one. It asks for sudo. launchd has
 # no namespaces, so this installs Vigil on this Mac and removes it at the end. It refuses to run where Vigil is installed.
 #
-# It publishes no policy. `vigil-daemon run` loads no firewall rules on a Mac, so nothing here is blocked or tested to be.
+# While the policy is in force, the lookups of the whole Mac go through Vigil to 9.9.9.9, and direct DNS, known resolvers
+# for DNS over HTTPS, QUIC and VPN ports are blocked. It keeps every other connection. At the end, also after a failure, the
+# DNS servers and pf are as before.
 #
 # macOS comes with bash 3.2, so this has to run there.
 set -euo pipefail
@@ -51,6 +54,44 @@ server_address=127.0.0.1
 
 work=$(mktemp -d)
 made_program_directory=
+made_group=
+anchor=com.apple/000.com.exokomodo.vigil
+
+# --- The network settings of this Mac ---
+
+network_services() { networksetup -listallnetworkservices | sed -e 1d -e 's/^\*//'; }
+# One line for each service: its name, a tab, and its DNS servers with spaces between them.
+dns_settings() {
+  local service servers
+  while IFS= read -r service; do
+    servers=$(networksetup -getdnsservers "${service}")
+    [[ ${servers} != "There aren't any"* ]] || servers=Empty
+    printf '%s\t%s\n' "${service}" "$(tr '\n' ' ' <<<"${servers}" | sed 's/ $//')"
+  done < <(network_services)
+}
+set_dns_as_before() {
+  local service servers
+  while IFS=$'\t' read -r service servers; do
+    # shellcheck disable=SC2086 # One argument for each server.
+    sudo networksetup -setdnsservers "${service}" ${servers}
+  done <"${work}/dns-before"
+}
+pf() { sudo pfctl "$@" 2>/dev/null; }
+pf_is_on() { [[ $(pf -s info) == *"Status: Enabled"* ]]; }
+pf_state() { if pf_is_on; then echo on; else echo off; fi; }
+# Everything that is loaded beside the rules of Vigil.
+other_rules() {
+  local kind
+  for kind in rules nat dummynet; do
+    echo "${kind}:"
+    pf -s "${kind}" || true
+  done
+}
+dns_settings >"${work}/dns-before"
+other_rules >"${work}/pf-before"
+pf_before=$(pf_state)
+printf 'Before: pf is %s, and %s network services\n' "${pf_before}" "$(wc -l <"${work}/dns-before")"
+
 clean_up() {
   local status=$? job path
   trap - EXIT
@@ -60,6 +101,13 @@ clean_up() {
       echo "FAILED. What launchd says, and the last lines of each log:"
       launchctl print "${service}"
       sudo sh -c "tail -n 40 ${logs}/*.log"
+      echo "pf and DNS:"
+      sudo pfctl -s info | head -n 3
+      sudo pfctl -s References
+      sudo pfctl -s rules
+      sudo pfctl -a "${anchor}" -s rules
+      scutil --dns
+      dns_settings
       tail -n 25 "${work}"/*.log
     } >&2
   fi
@@ -68,6 +116,20 @@ clean_up() {
     launchctl print "${service}" >/dev/null 2>&1 || break
     sleep 1
   done
+  if [[ $(dns_settings) != "$(cat "${work}/dns-before")" ]]; then
+    set_dns_as_before
+  fi
+  pf -a "${anchor}" -F rules
+  if sudo test -s "${state}/pf-token"; then
+    pf -X "$(sudo cat "${state}/pf-token")"
+  fi
+  # A test that failed in the middle can leave the main ruleset empty. This is what macOS does when it starts.
+  [[ $(other_rules) == "$(cat "${work}/pf-before")" ]] || pf -f /etc/pf.conf
+  if [[ $(dns_settings) != "$(cat "${work}/dns-before")" || -n $(pf -a "${anchor}" -s rules) || $(pf_state) != "${pf_before}" ]]; then
+    echo "This test could not restore the DNS servers or pf." >&2
+    status=1
+  fi
+  [[ -z ${made_group} ]] || sudo dseditgroup -o delete _vigil
   sudo rm -rf "${plist}" "${program}" /etc/vigil "${state}" "${logs}"
   [[ -z ${made_program_directory} ]] || sudo rmdir "$(dirname "${program}")"
   [[ ! -s ${work}/asked ]] || kill -KILL "$(cat "${work}/asked")" 2>/dev/null
@@ -182,7 +244,11 @@ if [[ ! -d $(dirname "${program}") ]]; then
   sudo install -d -m 755 -o root -g wheel "$(dirname "${program}")"
   made_program_directory=1
 fi
-# The directories that the generated install script makes.
+# The group and the directories that the generated install script makes.
+if ! dscl . -read /Groups/_vigil >/dev/null 2>&1; then
+  sudo dseditgroup -o create -r "Vigil daemon" _vigil
+  made_group=1
+fi
 sudo install -d -m 755 -o root -g wheel /etc/vigil "${state}" "${logs}"
 sudo install -m 755 -o root -g wheel "${bin}/vigil-daemon" "${program}"
 sudo install -m 600 -o root -g wheel daemon.env "${settings}"
@@ -284,3 +350,152 @@ wait "${pid}" 2>/dev/null || true
 sleep 5 # longer than launchd waits before it would start a service again
 [[ $(service_says state) == running && $(service_says pid) == "${service_pid}" ]] || fail "the service did not go on"
 ok "the service runs as before, and never stopped"
+
+# --- What a policy blocks ---
+
+# Look a name up as every program does, through the resolver of macOS.
+system_finds() { [[ $(dscacheutil -q host -a name "$1") == *ip_address:* ]]; }
+system_does_not_find() { ! system_finds "$1"; }
+# Ask a resolver directly, as somebody who goes around Vigil.
+asks_directly() { # <resolver> <name> <+tcp or +notcp> [command before it]
+  "${@:4}" dig "@$1" "$2" A "$3" +short +time=2 +tries=1 | grep -Eq '^[0-9.]+$'
+}
+direct_dns_is_blocked() { # <name> [command before it]
+  ! asks_directly 9.9.9.9 "$1" +notcp "${@:2}" && ! asks_directly 9.9.9.9 "$1" +tcp "${@:2}" &&
+    ! asks_directly 8.8.8.8 "$1" +notcp "${@:2}"
+}
+connects() { nc -z -w 3 "$1" "$2" >/dev/null 2>&1; }
+all_go_to_vigil() { dns_settings | awk -F '\t' '$2 != "127.0.0.1" { other = 1 } END { exit other }'; }
+rules_are_loaded() { [[ -n $(pf -a "${anchor}" -s rules) ]]; }
+# How often the server heard of a change of the firewall or of the DNS settings.
+tampering() { # <target>
+  api mod/events | jq --arg target "$1" \
+    '[.[] | select(.kind == "FIREWALL_RULE_TAMPER" and (.metadata_json | fromjson | .target) == $target)] | length'
+}
+has_more_tampering() { (($(tampering "$1") > $2)); }
+# Which also needs a clock that the server confirmed.
+is_healthy() { [[ $(device deadman_state) == healthy ]]; }
+
+step "Before there is a policy"
+[[ $(dns_settings) == "$(cat dns-before)" ]] || fail "the DNS servers changed without a policy"
+! rules_are_loaded || fail "there are firewall rules without a policy"
+ok "the DNS servers and the firewall are as before"
+# Without these, a network that is broken would look like a block.
+for name in example.com example.net; do
+  system_finds "${name}" || fail "this Mac does not find ${name}"
+done
+asks_directly 9.9.9.9 example.org +notcp || fail "9.9.9.9 does not answer over UDP, and Vigil needs it"
+asks_directly 9.9.9.9 example.org +tcp || fail "9.9.9.9 does not answer over TCP"
+connects 1.1.1.1 443 || fail "1.1.1.1 does not answer on port 443"
+ok "names are found, and anybody can use another resolver"
+
+step "Publish a policy"
+second=$(accept_invitation second@example.test Second second.pub)
+jq -n --arg m "${second}" --arg u "${user}" '{moderator_id: $m, user_id: $u, role: "quorum_cosigner"}' |
+  api mod/assignments -d @- >/dev/null
+second_token=$(curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg pw "${password}" '{email: "second@example.test", password: $pw}')" | jq -r .token)
+vigilctl init-policy --profile standard --user-id "${user}" --out policy.toml >/dev/null
+sed -i '' -e '/^\[domains\]/,/^\[/ s/^deny = \[\]/deny = ["example.net", "*.example.net"]/' \
+  -e 's/^heartbeat_interval_sec = .*/heartbeat_interval_sec = 3/' policy.toml
+[[ $(grep -cE '^deny = \["example.net"|^heartbeat_interval_sec = 3$' policy.toml) == 2 ]] ||
+  fail "the policy template changed, so this script has to"
+vigilctl sign-policy --policy policy.toml --key moderator.key --out policy.json >/dev/null
+[[ $(api mod/policies -d @policy.json | jq .policy.version) == 1 ]] || fail "the policy was not stored"
+# It would ask for it with a later heartbeat too.
+sudo launchctl kickstart -k "${service}"
+applies_policy() { [[ $(device active_policy_version) == 1 ]]; }
+wait_for "the device applies it" 60 applies_policy
+wait_for "every network service sends its lookups to Vigil" 40 all_go_to_vigil
+wait_for "it reports that lookups and firewall are as they have to be" 30 is_healthy
+pf -a "${anchor}" -s rules | sed 's/^/   | /'
+printf '   the daemon runs as: %s\n' "$(ps -o user=,group= -p "$(service_says pid)")"
+
+step "Enforce it"
+system_finds www.example.com || fail "an allowed name is not found"
+ok "macOS finds an allowed name"
+wait_for "macOS does not find a denied name" 10 system_does_not_find example.net
+system_does_not_find www.example.net || fail "macOS finds a name below a denied one"
+curl -fsS --max-time 15 -o /dev/null https://example.com || fail "a page of an allowed site does not open"
+! curl -fsS --max-time 10 -o /dev/null https://example.net 2>/dev/null || fail "a page of a denied site opens"
+ok "a page of an allowed site opens, and one of a denied site does not"
+direct_dns_is_blocked example.org || fail "somebody can ask another resolver"
+direct_dns_is_blocked example.org sudo || fail "a program of root can ask another resolver"
+ok "nobody can ask another resolver, and neither can root without the group of the daemon"
+! connects 1.1.1.1 443 || fail "a known resolver for DNS over HTTPS can be reached"
+! connects 1.1.1.1 853 || fail "DNS over TLS can be reached"
+connects example.com 443 || fail "an ordinary connection is blocked"
+ok "known encrypted resolvers cannot be reached, and other servers can"
+other_rules >pf-now
+diff pf-before pf-now || fail "the rules of others changed"
+ok "all other rules of pf are as before"
+
+step "Put back what somebody changes"
+service_name=$(network_services | head -n 1)
+before=$(tampering "DNS settings of macOS")
+sudo networksetup -setdnsservers "${service_name}" 8.8.8.8
+wait_for "the changed DNS server is Vigil again" 25 all_go_to_vigil
+wait_for "the server knows" 20 has_more_tampering "DNS settings of macOS" "${before}"
+before=$(tampering "pf anchor of Vigil")
+pf -a "${anchor}" -F rules
+wait_for "the flushed rules are back" 25 rules_are_loaded
+wait_for "the server knows" 20 has_more_tampering "pf anchor of Vigil" "${before}"
+before=$(tampering "pf anchor of Vigil")
+pf -d
+wait_for "pf is on again" 25 pf_is_on
+wait_for "the server knows" 20 has_more_tampering "pf anchor of Vigil" "${before}"
+before=$(tampering "pf anchor of Vigil")
+pf -F rules
+wait_for "the server knows that the main ruleset was emptied" 30 has_more_tampering "pf anchor of Vigil" "${before}"
+direct_dns_is_blocked example.org || fail "the repaired rules do not block"
+ok "the repaired rules block again"
+before=$(tampering "pf anchor of Vigil")
+pf -f /etc/pf.conf
+direct_dns_is_blocked example.org || fail "loading the rules of macOS again switched off those of Vigil"
+seq=$(device last_heartbeat_seq)
+wait_for "it reports again" 30 heartbeat_after "$((seq + 1))"
+[[ $(tampering "pf anchor of Vigil") == "${before}" ]] || fail "loading the rules of macOS again was taken for tampering"
+ok "the rules hold when macOS loads its own again"
+
+step "Cover a network service that is added later"
+added="Vigil test"
+hardware=$(networksetup -listnetworkserviceorder | sed -n 's/^(Hardware Port: \(.*\), Device: .*)$/\1/p' | head -n 1)
+sudo networksetup -createnetworkservice "${added}" "${hardware}"
+wait_for "it sends its lookups to Vigil too" 25 all_go_to_vigil
+sudo networksetup -removenetworkservice "${added}"
+
+step "Stay in force while the daemon is killed or stopped"
+stop_service "with a policy in force"
+all_go_to_vigil || fail "a stop restored the DNS servers"
+direct_dns_is_blocked example.org || fail "a stop removed the rules"
+ok "the rules and the DNS servers stay"
+seq=$(device last_heartbeat_seq)
+start_service
+wait_for "it reports again" 60 heartbeat_after "${seq}"
+pid=$(service_says pid)
+seq=$(device last_heartbeat_seq)
+sudo kill -KILL "${pid}"
+direct_dns_is_blocked example.org || fail "the rules did not outlive the daemon"
+all_go_to_vigil || fail "the DNS servers did not outlive the daemon"
+wait_for "it reports again after it was killed" 60 heartbeat_after "${seq}"
+system_finds www.example.com || fail "an allowed name is not found after the start"
+is_same_device
+
+step "Release the Mac"
+vigilctl sign-release --device-id "${device_id}" --holders-version 1 --reason "end-to-end test" \
+  --key moderator.key --out release.json >/dev/null
+request=$(jq '{envelope: .}' release.json | api "mod/devices/${device_id}/unenroll-quorum" -d @- | jq -r .quorum.id)
+vigilctl cosign --envelope release.json --key second.key --out release.both.json >/dev/null
+jq '{envelope: .}' release.both.json | token=${second_token} api "mod/quorum/${request}/approve" -d @- >/dev/null
+wait_for "the server knows of the release" 60 event CLEAN_UNENROLL
+dns_is_as_before() { [[ $(dns_settings) == "$(cat dns-before)" ]]; }
+wait_for "every network service has its earlier DNS servers" 30 dns_is_as_before
+! rules_are_loaded || fail "the firewall rules are still there"
+[[ $(pf_state) == "${pf_before}" ]] || fail "pf is not ${pf_before}, as it was before"
+other_rules >pf-now
+diff pf-before pf-now || fail "the rules of others changed"
+ok "the firewall is as before"
+wait_for "macOS finds the name that was denied" 20 system_finds example.net
+asks_directly 9.9.9.9 example.org +notcp || fail "another resolver is still blocked"
+connects 1.1.1.1 443 || fail "1.1.1.1 is still blocked"
+ok "nothing is blocked any more"

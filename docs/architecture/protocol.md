@@ -981,12 +981,12 @@ The server decides from `dns_proxy_active`, `network_filter_active` and `clock_v
 A client may leave a flag out. The heartbeat is accepted, and the flag is stored as left out and never filled in.
 Servers up to 0.2.0 refuse such a heartbeat because of its signature, so upgrade the server first.
 
-The Linux daemon measures each flag just before it sends the heartbeat:
+The daemon measures each flag just before it sends the heartbeat:
 
 | Flag | True when |
 | --- | --- |
-| `dns_proxy_active` | The proxy answered a query that the daemon sent to its address |
-| `network_filter_active` | The live `nftables` table [equals the expected one](./platforms.md#linux), after any repair |
+| `dns_proxy_active` | The proxy answered a query that the daemon sent to its address. On a Mac also only if [the system asks nobody else](./platforms.md#blocking-on-macos) |
+| `network_filter_active` | The live `nftables` table [equals the expected one](./platforms.md#linux), after any repair. On a Mac, [the same for `pf`](./platforms.md#blocking-on-macos) |
 | `device_owner_or_mdm_active` | No account of a person is in a group that leads to root, and no `sudo` rule names one. Left out if nobody was found and something could not be read. The [tier](./platforms.md#protection-tiers) follows from it |
 | `clock_verified` | The server confirmed the time since the daemon started, and `ClockGuard` found no tampering |
 

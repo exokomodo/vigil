@@ -138,6 +138,9 @@ As Moderator (`sudo`), install `vigil-daemon`, the hardened `LaunchDaemon` plist
 sudo install -d -m 0700 -o root -g wheel /var/db/vigil /var/log/vigil /etc/vigil
 sudo install -m 0755 target/release/vigil-daemon /usr/local/bin/vigil-daemon
 
+# The firewall lets the daemon through by this group. Never add a member. launchd does not start the daemon without it.
+sudo dseditgroup -o create -r "Vigil daemon" _vigil
+
 # Settings that the LaunchDaemon reads. Fill in the server address, the moderator key, the public keys of the other
 # people who can release this Mac (separated by commas), a name for this Mac between the quotes, and an enrollment token
 sudo install -m 0600 -o root -g wheel /dev/null /etc/vigil/daemon.env
@@ -148,6 +151,14 @@ printf 'VIGIL_SERVER_URL=\nVIGIL_MODERATOR_PK=\nVIGIL_RELEASE_HOLDERS=\nVIGIL_DE
 sudo chown root:wheel /Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist
 sudo chmod 0644 /Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist
+```
+
+Once the Mac has a policy, the daemon sends the lookups of every network service to itself and loads its firewall rules. [What it changes and what it cannot do](./architecture/platforms.md#blocking-on-macos) has the details. To see both:
+
+```sh
+scutil --dns | grep nameserver                                      # only 127.0.0.1
+sudo pfctl -a com.apple/000.com.exokomodo.vigil -s rules            # the rules
+sudo pfctl -s info | head -n 1                                      # Status: Enabled
 ```
 
 Install the managed browser policies into `/Library/Managed Preferences/` (root-owned `0644`) so browsers cannot bypass system DNS via built-in DoH or HTTP/3 QUIC:
@@ -200,12 +211,24 @@ When running live (`vigil-daemon run --status-file /var/db/vigil/status.json --p
 
 When enough key holders [signed a release](./architecture/trust-and-keys.md#release):
 
-1. `vigil-daemon` verifies every signature, logs `CLEAN_UNENROLL`, and tears down runtime state.
+1. `vigil-daemon` verifies every signature, logs `CLEAN_UNENROLL`, removes its firewall rules, and gives every network service its earlier DNS servers back.
 2. Moderator removes the `.mobileconfig` profile via MDM (or admin unlock) and unloads the `LaunchDaemon`:
 
 ```sh
 sudo launchctl bootout system /Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist
 ```
+
+### Without a Release
+
+If Vigil was removed or does not start any more, the Mac still sends its lookups to it, and finds no website. An administrator can set that right for each network service. `Empty` takes the servers that the network offers. The servers from before Vigil are in `/var/db/vigil/dns-before-vigil.json`, which only root can read:
+
+```sh
+networksetup -listallnetworkservices
+sudo networksetup -setdnsservers "Wi-Fi" Empty
+sudo pfctl -a com.apple/000.com.exokomodo.vigil -F rules
+```
+
+A restart clears the firewall rules as well. Your ally sees that the Mac went silent.
 
 ---
 
