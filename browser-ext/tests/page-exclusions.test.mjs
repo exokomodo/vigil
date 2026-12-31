@@ -77,7 +77,7 @@ test("a site whose name is kept out of reports about time is never looked at", (
   const names = [/SENSITIVE_DOMAINS[^{]*= \{([^}]*)\}/, /HELP_SITES[^(]*\(\[([^\]]*)\]/].flatMap((list) =>
     [...list.exec(usage)[1].matchAll(/^ +"([^"]+)"/gm)].map(([, name]) => name),
   );
-  assert.ok(names.length > 80);
+  assert.ok(names.length >= 50);
   for (const name of names) {
     const verdict = judgePage({ url: `https://www.${name}/a`, fields: [], frames: [] }, []);
     assert.match(verdict, /^(finance|health|password_manager|help)$/, name);

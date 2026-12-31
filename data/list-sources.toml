@@ -7,11 +7,13 @@
 schema_version = 1
 license = "CC0-1.0"
 
-# Places to get help. No list blocks them or a name below them, and they stay open while a device cannot use its
-# list. A name below them that looks like a DNS server is the exception. Open a site before you add it here: it has to
-# be that service, and not a search engine or a place where anybody can publish. Keep `browser-ext/src/usage.ts` equal.
+# Core crisis, abuse, and acute addiction helplines. No list blocks them or a name below them, and they stay open while
+# a device cannot use its list. A name below them that looks like a DNS server is the exception. Keep this list minimal:
+# open a site before adding it, and add only emergency or acute-recovery services, never general health portals,
+# editorial sites, or forums (allies can allow those per profile via `domains.allow`). Keep `browser-ext/src/usage.ts`
+# equal.
 help_sites = [
-    # Crisis and abuse
+    # Crisis, suicide prevention, and abuse
     "988lifeline.org",
     "childline.org.uk",
     "crisistextline.org",
@@ -24,61 +26,28 @@ help_sites = [
     "stopitnow.org",
     "thehotline.org",
     "thetrevorproject.org",
-    # Mental health and suicide
-    "afsp.org",
-    "nami.org",
-    # Eating disorders
+    # Eating disorder helplines
     "anad.org",
     "beateatingdisorders.org.uk",
     "butterfly.org.au",
-    "nationaleatingdisorders.org",
-    # Compulsive sexual behaviour
-    "covenanteyes.com",
-    "fightthenewdrug.org",
-    "nofap.com",
-    "pornaddictsanonymous.org",
-    "puredesire.org",
-    "s-anon.org",
+    # Compulsive sexual behaviour recovery
     "sa.org",
     "saa-recovery.org",
     "slaafws.org",
-    "xxxchurch.com",
-    "yourbrainonporn.com",
-    # Gambling
+    # Gambling helplines and self-exclusion
     "1800gambler.net",
-    "betblocker.org",
-    "gamban.com",
     "gambleaware.org",
     "gamblersanonymous.org",
     "gamblingtherapy.org",
     "gamcare.org.uk",
     "gamstop.co.uk",
     "ncpgambling.org",
-    # Debt
-    "debtorsanonymous.org",
-    "stepchange.org",
-    # Alcohol, drugs and recovery in general
+    # Alcohol and drugs helplines and recovery
     "aa.org",
-    "al-anon.org",
-    "celebraterecovery.com",
-    "harmreduction.org",
-    "marijuana-anonymous.org",
     "na.org",
-    "release.org.uk",
     "samhsa.gov",
     "smartrecovery.org",
     "talktofrank.com",
-    # Health and sex education
-    "amaze.org",
-    "bedsider.org",
-    "brook.org.uk",
-    "itgetsbetter.org",
-    "kidshealth.org",
-    "nhs.uk",
-    "ourbodiesourselves.org",
-    "plannedparenthood.org",
-    "scarleteen.com",
-    "sexetc.org",
 ]
 
 # Sites that these lists should not have. A list that blocks one is broken and is refused, unless its source names that

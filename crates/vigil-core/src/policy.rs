@@ -2018,7 +2018,14 @@ mod tests {
             ("chat.988Lifeline.org.", &open),
             ("not988lifeline.org", &blocked),
             ("988lifeline.org.lookalike.test", &blocked),
-            ("dns.gamban.com", &blocked),
+            ("dns.gamcare.org.uk", &blocked),
+            // Non-emergency health, sex-ed, editorial, and forum sites fail closed without a blocklist.
+            ("nofap.com", &blocked),
+            ("scarleteen.com", &blocked),
+            ("sexetc.org", &blocked),
+            ("plannedparenthood.org", &blocked),
+            ("nhs.uk", &blocked),
+            ("harmreduction.org", &blocked),
             ("aa.org", &Decision::Deny(DecisionReason::ExplicitDeny)),
         ] {
             let missing = evaluator.evaluate_domain_requiring_blocklist(domain, &[], None, clock);
@@ -2031,17 +2038,17 @@ mod tests {
         // A category that the client already knows still counts.
         assert!(
             evaluator
-                .evaluate_domain_requiring_blocklist("nami.org", &["adult"], None, clock)
+                .evaluate_domain_requiring_blocklist("rainn.org", &["adult"], None, clock)
                 .is_denied()
         );
 
         // What a place to get help leads to is open for it, and for nothing else.
         for (asked, target, expected) in [
-            ("nami.org", "edge.hosting.test", &open),
+            ("rainn.org", "edge.hosting.test", &open),
             ("undecided.test", "edge.hosting.test", &blocked),
-            ("undecided.test", "nami.org", &blocked),
+            ("undecided.test", "rainn.org", &blocked),
             (
-                "nami.org",
+                "rainn.org",
                 "aa.org",
                 &Decision::Deny(DecisionReason::ExplicitDeny),
             ),
@@ -2051,14 +2058,27 @@ mod tests {
             assert_eq!(decision, *expected, "{asked} to {target}");
         }
 
+        // An ally can still allow a non-helpline site explicitly via `domains.allow`.
+        let mut with_allow = policy.clone();
+        with_allow.domains.allow.push("nhs.uk".to_owned());
+        assert_eq!(
+            PolicyEvaluator::new(with_allow).evaluate_domain_requiring_blocklist(
+                "nhs.uk",
+                &[],
+                None,
+                clock
+            ),
+            Decision::Allow(DecisionReason::ExplicitAllow)
+        );
+
         // With its list, a policy decides as it says.
         let mut builder = crate::blocklist::BlocklistBuilder::new();
-        builder.add_rule("nami.org", "adult").expect("rule");
+        builder.add_rule("rainn.org", "adult").expect("rule");
         let bytes = builder.build().expect("build");
         let list = BlocklistRef::parse(&bytes).expect("parse");
         assert!(
             evaluator
-                .evaluate_domain_requiring_blocklist("nami.org", &[], Some(&list), clock)
+                .evaluate_domain_requiring_blocklist("rainn.org", &[], Some(&list), clock)
                 .is_denied()
         );
 
@@ -2066,7 +2086,7 @@ mod tests {
         policy.categories.list_bundle_sha256 = None;
         assert_eq!(
             PolicyEvaluator::new(policy).evaluate_domain_requiring_blocklist(
-                "nami.org",
+                "rainn.org",
                 &[],
                 None,
                 clock

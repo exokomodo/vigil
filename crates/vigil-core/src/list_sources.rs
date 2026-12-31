@@ -1203,19 +1203,22 @@ mod tests {
 
     #[test]
     fn places_to_get_help_stay_open_and_are_named() {
-        let (bytes, summaries) =
-            compile("bet.test\nother.test\nhelp.test\nwww.help.test\ndns.help.test\nnothelp.test\nclinic.nhs.uk")
-                .expect("compile");
+        let (bytes, summaries) = compile(
+            "bet.test\nother.test\nhelp.test\nwww.help.test\ndns.help.test\nnothelp.test\nchat.samaritans.org\nnofap.com\nclinic.nhs.uk",
+        )
+        .expect("compile");
         let list = BlocklistRef::parse(&bytes).expect("parse");
         assert_eq!(list.lookup_mask("help.test"), 0);
         assert_eq!(list.lookup_mask("www.help.test"), 0);
         assert_ne!(list.lookup_mask("dns.help.test"), 0);
         assert_ne!(list.lookup_mask("nothelp.test"), 0);
+        assert_ne!(list.lookup_mask("nofap.com"), 0);
+        assert_ne!(list.lookup_mask("clinic.nhs.uk"), 0);
         assert_eq!(
             summaries[0].help_sites_kept_open,
-            ["help.test", "www.help.test", "clinic.nhs.uk"]
+            ["help.test", "www.help.test", "chat.samaritans.org"]
         );
-        assert_eq!(list.lookup_mask("clinic.nhs.uk"), 0);
+        assert_eq!(list.lookup_mask("chat.samaritans.org"), 0);
         assert!(
             compile("bet.test\nb.test\norg.uk")
                 .expect_err("refuse")
@@ -1229,9 +1232,10 @@ mod tests {
         for help in [
             "988lifeline.org",
             "WWW.988Lifeline.org.",
-            "a.b.nhs.uk",
-            "harmreduction.org",
-            "nationaleatingdisorders.org",
+            "a.b.samhsa.gov",
+            "thehotline.org",
+            "rainn.org",
+            "beateatingdisorders.org.uk",
         ] {
             assert!(is_help_site(help), "{help}");
         }
@@ -1243,9 +1247,21 @@ mod tests {
             "988lifeline.org.example.test",
             "988lifeline.com",
             "988lifeline-org.test",
-            "dns.gamban.com",
-            "a.doh1.gamban.com",
-            "dot.gamban.com",
+            "dns.gamcare.org.uk",
+            "a.doh1.gamcare.org.uk",
+            "dot.gamcare.org.uk",
+            // Broad editorial, general-health, sex-ed, and forum sites are not hardcoded fail-open.
+            "nofap.com",
+            "scarleteen.com",
+            "sexetc.org",
+            "plannedparenthood.org",
+            "nhs.uk",
+            "a.b.nhs.uk",
+            "harmreduction.org",
+            "covenanteyes.com",
+            "nami.org",
+            "gamban.com",
+            "stepchange.org",
         ] {
             assert!(!is_help_site(other), "{other}");
         }
@@ -1256,24 +1272,30 @@ mod tests {
         let mut builder = BlocklistBuilder::new();
         for (rule, category) in [
             ("drugs.test", "drugs"),
-            ("harmreduction.org", "drugs"),
+            ("samhsa.gov", "drugs"),
             ("*.TalkToFrank.com", "drugs"),
-            ("notharmreduction.org", "drugs"),
-            ("dns.gamban.com", "drugs"),
-            ("nami.org", "health"),
+            ("notsamhsa.gov", "drugs"),
+            ("dns.gamcare.org.uk", "drugs"),
+            ("harmreduction.org", "drugs"),
+            ("rainn.org", "health"),
         ] {
             builder.add_rule(rule, category).expect("rule");
         }
         assert_eq!(
             keep_help_sites_open(&mut builder),
-            ["harmreduction.org", "nami.org", "talktofrank.com"]
+            ["rainn.org", "samhsa.gov", "talktofrank.com"]
         );
         let bytes = builder.build().expect("build");
         let list = BlocklistRef::parse(&bytes).expect("parse");
         // Nothing is left of `health`, so the list must not claim to have sites for it.
         assert_eq!(list.categories(), ["drugs"]);
         assert_eq!(list.lookup_mask("www.talktofrank.com"), 0);
-        for blocked in ["drugs.test", "notharmreduction.org", "dns.gamban.com"] {
+        for blocked in [
+            "drugs.test",
+            "notsamhsa.gov",
+            "dns.gamcare.org.uk",
+            "harmreduction.org",
+        ] {
             assert_ne!(list.lookup_mask(blocked), 0, "{blocked}");
         }
         assert_eq!(blocked_help_site(&list), None);

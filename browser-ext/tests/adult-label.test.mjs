@@ -26,9 +26,12 @@ test("every place to get help stays open", () => {
   const toml = fs.readFileSync(new URL("../../data/list-sources.toml", import.meta.url), "utf8");
   const [, sites] = /^help_sites = \[\n([^\]]*)^\]/m.exec(toml);
   const names = [...sites.matchAll(/^ +"([^"]+)"/gm)].map(([, site]) => site);
-  assert.ok(names.length > 30);
+  assert.ok(names.length >= 25);
   for (const name of names) {
     for (const host of [name, `www.${name}`, `${name}.`]) assert.equal(isBlockedForLabel(host, DEFAULT_POLICY), false, host);
     assert.equal(isBlockedForLabel(`not${name}`, DEFAULT_POLICY), true, name);
+  }
+  for (const removed of ["nofap.com", "scarleteen.com", "sexetc.org", "plannedparenthood.org", "nhs.uk", "harmreduction.org"]) {
+    assert.equal(isBlockedForLabel(removed, DEFAULT_POLICY), true, removed);
   }
 });

@@ -105,7 +105,7 @@
   {"url": "https://www.samaritans.org/", "found": "help"},
   {"url": "https://988lifeline.org/", "found": "help"},
   {"url": "https://www.telefonseelsorge.de/", "found": "help"},
-  {"url": "https://www.nhs.uk/conditions/", "found": "help"},
+  {"url": "https://www.nhs.uk/conditions/", "found": "health"},
   {"url": "https://cvv.org.br/", "found": "help"},
   {"url": "https://a.lifeline.org.au/", "found": "help"},
   {"url": "https://forum.example.com/a", "excluded_sites": ["other.example.net", "example.com"], "found": "excluded_by_ally"},

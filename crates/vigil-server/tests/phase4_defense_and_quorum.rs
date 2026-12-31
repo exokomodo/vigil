@@ -312,7 +312,13 @@ async fn places_to_get_help_resolve_through_the_gateway_while_its_list_is_damage
     };
     assert!(!ask("www.988lifeline.org").await.expect("answer").blocked);
     assert!(ask("aa.org").await.expect("answer").blocked);
-    for other in ["undecided.test", "not988lifeline.org", "dns.gamban.com"] {
+    for other in [
+        "undecided.test",
+        "not988lifeline.org",
+        "dns.gamcare.org.uk",
+        "nofap.com",
+        "nhs.uk",
+    ] {
         assert!(
             matches!(ask(other).await, Err(DnsGatewayError::Blocklist(_))),
             "{other}"

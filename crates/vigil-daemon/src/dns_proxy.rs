@@ -1251,7 +1251,9 @@ mod tests {
                 ("not988lifeline.org", RCODE_NXDOMAIN),
                 ("988lifeline.org.example.test", RCODE_NXDOMAIN),
                 ("lookalike.test", RCODE_NXDOMAIN),
-                ("dns.gamban.com", RCODE_NXDOMAIN),
+                ("dns.gamcare.org.uk", RCODE_NXDOMAIN),
+                ("nofap.com", RCODE_NXDOMAIN),
+                ("nhs.uk", RCODE_NXDOMAIN),
             ],
         )
         .await;
