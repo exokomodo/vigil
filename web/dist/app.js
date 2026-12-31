@@ -18,6 +18,7 @@ import { setupModeratorHolds, setupOwnHolds } from "./holds.js";
 import { setupDeleteAccount, setupLeavingAllies } from "./delete-account.js";
 import { forgetDeletion, setupDeleteRecord, setupModeratorDeletions } from "./delete-record.js";
 import { holdersHtml, setupKeyChecks } from "./key-checks.js";
+import { keepWork } from "./kept-work.js";
 import { lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { setupOrganization } from "./organization.js";
@@ -38,7 +39,7 @@ import { deletedEntriesHtml, deletedHeartbeatsHtml, deletedOfAllHtml, emptyListT
 import { setupExcludedSites, setupSiteForm } from "./excluded-sites.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
-import { browserCoverageHtml, canModeratorAct, checkInTimeHtml, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, lateReleaseHtml, eventKindHtml, formatDuration, hasLeftAlone, isSetupClosed, parsedDetails, appBlocksHtml, unlistedSitesHtml, hiddenPicturesHtml, limitEnforcementHtml, unnamedConnectionsHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
+import { askedHtml, browserCoverageHtml, canModeratorAct, checkInTimeHtml, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, lateReleaseHtml, eventKindHtml, formatDuration, hasLeftAlone, isSetupClosed, parsedDetails, appBlocksHtml, unlistedSitesHtml, hiddenPicturesHtml, limitEnforcementHtml, unnamedConnectionsHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
 import { setupChangeHolders } from "./change-holders.js";
 import { setupReleaseDevice } from "./release-device.js";
 import { releaseKeysHtml } from "./release-keys.js";
@@ -58,6 +59,8 @@ import { setupModeratorReviews, setupUserReviews } from "./weekly-reviews.js";
 let sessionToken = localStorage.getItem("vigil_mod_token");
 let userToken = localStorage.getItem("vigil_user_token");
 let signedInUserId = null;
+// Whose notes are on the page. It outlives the session, so that the same moderator finds them again.
+let notesOf = null;
 let latestUserLoad = 0;
 let moderatorUsers = [];
 let moderatorDevices = [];
@@ -111,7 +114,15 @@ function triageBadgeClass(severity) {
     return "badge badge-info";
 }
 async function apiFetch(path, init = {}, token = sessionToken) {
-    return serverRequest(path, init, token);
+    try {
+        return await serverRequest(path, init, token);
+    }
+    catch (err) {
+        if (err instanceof HttpError && err.status === 401 && token !== null && token === sessionToken) {
+            forgetModeratorSession(token);
+        }
+        throw err;
+    }
 }
 // Every request of the user view goes through here, so that nothing of a session stays once it has ended.
 async function userFetch(path, init = {}) {
@@ -137,6 +148,34 @@ function forgetUserSession(token) {
     renderUserUnavailable();
     showSessionControls();
 }
+// The user's view does the same. What was pasted or typed for the session goes with it.
+function forgetModeratorSession(token) {
+    sessionToken = null;
+    if (localStorage.getItem("vigil_mod_token") === token) {
+        localStorage.removeItem("vigil_mod_token");
+    }
+    renderModeratorUnavailable();
+    publishRules.clear();
+    limitsEditor.clear();
+    promptsEditor.clear();
+    exitWaitEditor.clear();
+    siteForm.clear();
+    pauseDevice.clear();
+    releaseDevice.clear();
+    changeHolders.clear();
+    addDevice.clear();
+    moderators.clear();
+    allyInvitations.clear();
+    alertChannels.clear();
+    keyChecks.clear();
+    soloExits.clear();
+    suggestionAnswers.clear();
+    requestWork.clear();
+    deviceWork.clear();
+    showSessionControls();
+    // Some sections say nothing about a session that is over. The one that failed can add what it did not do.
+    setStatus("Your session has ended. Sign in again.", true);
+}
 function setViewStatus(view, msg, isError = false) {
     showStatus(byId(`${view}-status`), msg, isError);
 }
@@ -146,6 +185,8 @@ function setStatus(msg, isError = false) {
 function setUserStatus(msg, isError = false) {
     setViewStatus("user", msg, isError);
 }
+const requestWork = keepWork(byId("requests-list"));
+const deviceWork = keepWork(byId("devices-tbody"));
 const answerConsole = {
     request: apiFetch,
     confirm: (question) => window.confirm(question),
@@ -262,10 +303,24 @@ const passwords = setupPasswords({
     setStatus,
     reload: loadDashboard,
 });
+const LOADING_DASHBOARD = "Loading your dashboard. Nothing below is current yet.";
+// Another moderator does not see what the last one wrote.
+function forgetNotesOfOthers(moderatorId) {
+    if (notesOf !== null && notesOf !== moderatorId) {
+        byId("mod-checkin-note").value = "";
+        byId("mod-review-note").value = "";
+    }
+    notesOf = moderatorId;
+}
 async function loadDashboard(notice) {
     const token = sessionToken;
+    if (token !== null)
+        setStatus(LOADING_DASHBOARD);
     try {
         const data = await apiFetch("/api/v1/mod/dashboard");
+        if (sessionToken !== token)
+            return;
+        forgetNotesOfOthers(data.moderator_id);
         const users = data.users ?? [];
         moderatorUsers = users;
         moderatorDevices = data.devices;
@@ -274,14 +329,19 @@ async function loadDashboard(notice) {
         // Everywhere but in the table of devices, which shows the whole ID.
         const distinct = withDistinctNames(data.devices);
         renderModeratorKpis(data);
-        renderTriage(byId("triage-list"), data.triage, data.devices);
         const userNames = new Map(users.map((user) => [user.id, user.display_name || user.id]));
+        const owners = new Map(data.devices.map((d) => [d.id, userNames.get(d.user_id) ?? d.user_id]));
+        renderTriage(byId("triage-list"), data.triage, data.devices, triageDeviceHtml, (item) => owners.get(item.device_id) ?? "Somebody unknown");
         byId("rules-to-renew").innerHTML = renewalsHtml(data.rules_to_renew, (id) => userNames.get(id) ?? id, deviceLabels(data.devices));
         byId("allies-awaiting").innerHTML = waitingAlliesHtml(users);
         populateModeratorUsers(users, data.digests ?? []);
         syncOfflineRoleControls(users);
+        deviceWork.take();
         renderDevices(data.devices, userRoles(users), data.release_keys ?? [], data.browser_coverage ?? [], data.category_coverage ?? [], data.limit_enforcement ?? [], data.unnamed_connections ?? [], data.device_enrollers ?? [], data.app_blocks ?? [], data.unlisted_sites ?? [], data.running_pauses);
-        renderRequests(data.pending_requests, distinct, users, data.moderator_id);
+        deviceWork.putBack();
+        requestWork.take();
+        renderRequests(data.pending_requests, distinct, users, owners, data.moderator_id);
+        requestWork.putBack();
         byId("approvals-list").innerHTML = runningApprovalsHtml(data.running_approvals, distinct, Date.now() / 1000);
         renderEvents(data);
         renderSignInChanges("mod", data.sign_in_changes);
@@ -314,50 +374,13 @@ async function loadDashboard(notice) {
         setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
     }
     catch (err) {
-        moderatorUsers = [];
-        moderatorDevices = [];
-        moderatorEntriesDeleted = undefined;
-        renderModeratorUnavailable();
-        syncOfflineRoleControls([]);
-        syncSelectedUserRole(undefined);
-        publishRules.showUnavailable();
-        limitsEditor.showUnavailable();
-        promptsEditor.showUnavailable();
-        exitWaitEditor.showUnavailable();
-        pauseDevice.showUnavailable();
-        releaseDevice.showUnavailable();
-        changeHolders.showUnavailable();
-        addDevice.showUnavailable();
-        moderators.showUnavailable();
-        allyInvitations.showUnavailable();
-        readiness.showUnavailable();
-        alertChannels.showUnavailable();
-        organization.clear();
-        keyChecks.showUnavailable();
-        heldPasscodes.showUnavailable();
-        soloExits.showUnavailable();
-        suggestionAnswers.showUnavailable();
-        if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
-            sessionToken = null;
-            publishRules.clear();
-            limitsEditor.clear();
-            promptsEditor.clear();
-            exitWaitEditor.clear();
-            siteForm.clear();
-            pauseDevice.clear();
-            releaseDevice.clear();
-            changeHolders.clear();
-            addDevice.clear();
-            moderators.clear();
-            allyInvitations.clear();
-            alertChannels.clear();
-            keyChecks.clear();
-            soloExits.clear();
-            showSessionControls();
-        }
+        if (sessionToken === token)
+            renderModeratorUnavailable();
+        // Somebody signed in while this was on its way, so it says nothing about what they see.
+        else if (sessionToken !== null)
+            return;
         const failure = reportFailure("load_dashboard", err);
         setStatus(notice ? `${notice}. ${failure}` : failure, true);
-        renderGapsUnknown("mod");
     }
 }
 async function loadLastBackup() {
@@ -382,6 +405,28 @@ function renderModeratorKpis(data) {
     byId("mod-kpi-requests").textContent = String(data.pending_requests.length);
 }
 function renderModeratorUnavailable() {
+    moderatorUsers = [];
+    moderatorDevices = [];
+    moderatorEntriesDeleted = undefined;
+    syncOfflineRoleControls([]);
+    syncSelectedUserRole(undefined);
+    publishRules.showUnavailable();
+    limitsEditor.showUnavailable();
+    promptsEditor.showUnavailable();
+    exitWaitEditor.showUnavailable();
+    pauseDevice.showUnavailable();
+    releaseDevice.showUnavailable();
+    changeHolders.showUnavailable();
+    addDevice.showUnavailable();
+    moderators.showUnavailable();
+    allyInvitations.showUnavailable();
+    readiness.showUnavailable();
+    alertChannels.showUnavailable();
+    organization.clear();
+    keyChecks.showUnavailable();
+    heldPasscodes.showUnavailable();
+    soloExits.showUnavailable();
+    suggestionAnswers.showUnavailable();
     for (const id of ["streak", "score", "devices", "requests"]) {
         byId(`mod-kpi-${id}`).textContent = UNKNOWN;
     }
@@ -402,11 +447,14 @@ function renderModeratorUnavailable() {
     modLeavingAllies.showUnavailable();
     renderKeyHolders("mod", undefined, KEY_HOLDERS_UNKNOWN);
     renderTimeUse("mod", undefined, "The week of time use is unknown, because the console could not load.");
+    deviceWork.take();
     byId("devices-tbody").innerHTML = mutedRow(6, "Could not load devices, so it is unknown whether one is paused.");
+    requestWork.take();
     byId("requests-list").innerHTML = mutedText("Could not load access requests.");
     byId("approvals-list").innerHTML = mutedText("Could not load approvals, so it is unknown whether the devices have them.");
     byId("events-tbody").innerHTML = mutedRow(5, "Could not load tamper events.");
     renderSignInChanges("mod", undefined);
+    renderGapsUnknown("mod");
 }
 function userRoles(users) {
     return new Map(users.map((u) => [u.id, u.role]));
@@ -568,7 +616,7 @@ function emptyTriageText(devices) {
 function triageDeviceHtml(item) {
     return `${escapeHtml(item.device_name)} (${escapeHtml(item.platform)}) · <code>${escapeHtml(item.device_id)}</code>`;
 }
-function renderTriage(container, items, devices, deviceHtml = triageDeviceHtml) {
+function renderTriage(container, items, devices, deviceHtml = triageDeviceHtml, personOf) {
     if (!items) {
         container.innerHTML = mutedText("Device health is unknown, because it could not be loaded.");
         return;
@@ -581,7 +629,7 @@ function renderTriage(container, items, devices, deviceHtml = triageDeviceHtml) 
         .map((item) => `
       <div class="triage-card">
         <div class="triage-head">
-          <strong>${escapeHtml(item.headline)}</strong>
+          <strong>${personOf ? `<bdi>${escapeHtml(personOf(item))}</bdi>: ` : ""}${escapeHtml(item.headline)}</strong>
           <span class="${triageBadgeClass(item.severity)}">${escapeHtml(item.severity.toUpperCase())}</span>
         </div>
         <p>${codeHtml(item.next_step)}</p>
@@ -735,7 +783,7 @@ function renderDevices(devices, roles, releaseKeys, coverage, categories, limits
 function deviceNames(devices) {
     return new Map(devices.map((d) => [d.id, d.name]));
 }
-function renderRequests(requests, devices, users, moderatorId) {
+function renderRequests(requests, devices, users, owners, moderatorId) {
     const names = deviceNames(devices);
     const deviceUsers = new Map(devices.map((d) => [d.id, d.user_id]));
     const roles = userRoles(users);
@@ -750,20 +798,21 @@ function renderRequests(requests, devices, users, moderatorId) {
         const role = userId === undefined ? undefined : roles.get(userId);
         const readOnly = role !== undefined && !canModeratorAct(role);
         const targetName = names.get(r.device_id) ?? r.device_id;
+        const person = owners.get(r.device_id);
+        const about = escapeHtml(`${r.requested_scope} for ${person ?? "somebody unknown"} on ${targetName}`);
         const panelId = `approve-panel-${index}`;
         const actions = readOnly
             ? `<span class="muted">Read-only viewer — an acting ally can answer this request.</span>`
             : `<div class="actions">
-          <button type="button" data-approve-id="${escapeHtml(r.id)}" data-panel-id="${panelId}" class="btn" aria-expanded="false" aria-controls="${panelId}" aria-label="Approve ${escapeHtml(r.requested_scope)} on ${escapeHtml(targetName)}">Approve</button>
-          <button type="button" data-deny-id="${escapeHtml(r.id)}" class="btn btn-danger" aria-label="Deny ${escapeHtml(r.requested_scope)} on ${escapeHtml(targetName)}">Deny</button>
+          <button type="button" data-approve-id="${escapeHtml(r.id)}" data-panel-id="${panelId}" class="btn" aria-expanded="false" aria-controls="${panelId}" aria-label="Approve ${about}">Approve</button>
+          <button type="button" data-deny-id="${escapeHtml(r.id)}" class="btn btn-danger" aria-label="Deny ${about}">Deny</button>
         </div>`;
         return `
       <div class="card-row">
         <div>
-          ${scopeHtml(r.requested_scope)}
-          <span class="muted">for ${formatDuration(r.requested_ttl_s)} on</span>
-          ${namedHtml(names.get(r.device_id), r.device_id)}
+          ${askedHtml(person, r.requested_scope, r.requested_ttl_s, names.get(r.device_id))}
           <p>${escapeHtml(r.user_reason)}</p>
+          <p class="muted"><code>${escapeHtml(r.requested_scope)}</code> · <code>${escapeHtml(r.device_id)}</code></p>
         </div>
         ${actions}
       </div>`;
@@ -782,6 +831,7 @@ function renderRequests(requests, devices, users, moderatorId) {
         if (btn.dataset.panelId) {
             panel.id = btn.dataset.panelId;
         }
+        panel.dataset.work = asked.id;
         panel.hidden = true;
         btn.closest(".card-row")?.append(panel);
         btn.addEventListener("click", () => {
@@ -1148,8 +1198,9 @@ function renderUserUnavailable() {
 }
 function showSessionControls() {
     const modSession = byId("mod-session");
-    syncModeratorSession({ form: loginForm, password: loginPassword, session: modSession }, loginForm, sessionToken !== null);
-    byId("no-account").hidden = sessionToken !== null;
+    const noAccount = byId("no-account");
+    syncModeratorSession({ form: loginForm, password: loginPassword, session: modSession, next: noAccount }, loginForm, sessionToken !== null);
+    noAccount.hidden = sessionToken !== null;
     passwords.showFor(sessionToken !== null);
     syncUserSession({
         form: userLoginForm,
@@ -1193,14 +1244,12 @@ async function handleLogin() {
         return;
     }
     try {
-        const res = await apiFetch("/api/v1/mod/login", {
-            method: "POST",
-            body: JSON.stringify({ email, password }),
-        });
+        // Without a token, because a wrong password is a 401 too and says nothing about a session.
+        const init = { method: "POST", body: JSON.stringify({ email, password }) };
+        const res = await apiFetch("/api/v1/mod/login", init, null);
         sessionToken = res.token;
         localStorage.setItem("vigil_mod_token", sessionToken);
         showSessionControls();
-        setStatus(`Signed in as ${res.moderator_id}`);
         await loadDashboard();
     }
     catch (err) {
@@ -1522,6 +1571,7 @@ window.addEventListener("DOMContentLoaded", () => {
     // The dashboard and the summary use the plain words, so they come after them.
     const choicesLoaded = loadBlockChoices();
     if (sessionToken) {
+        setStatus(LOADING_DASHBOARD);
         void choicesLoaded.then(() => loadDashboard());
     }
     const params = new URLSearchParams(window.location.search);

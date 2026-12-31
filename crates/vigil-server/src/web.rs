@@ -109,6 +109,7 @@ const FAVICON_SVG: &str = include_str!("../../../web/dist/favicon.svg");
 const FINDINGS_JS: &str = include_str!("../../../web/dist/findings.js");
 const PAUSES_JS: &str = include_str!("../../../web/dist/pauses.js");
 const DEVICE_ENROLLER_JS: &str = include_str!("../../../web/dist/device-enroller.js");
+const KEPT_WORK_JS: &str = include_str!("../../../web/dist/kept-work.js");
 const RECORD_VIEWS_JS: &str = include_str!("../../../web/dist/record-views.js");
 const TIME_USE_JS: &str = include_str!("../../../web/dist/time-use.js");
 const TRENDS_JS: &str = include_str!("../../../web/dist/trends.js");
@@ -468,6 +469,11 @@ pub async fn findings_js() -> Response {
 /// Serve the module that describes pauses and travel windows.
 pub async fn pauses_js() -> Response {
     script(PAUSES_JS)
+}
+
+/// Serve the module that keeps what was typed in a list while the list is drawn again.
+pub async fn kept_work_js() -> Response {
+    script(KEPT_WORK_JS)
 }
 
 /// Serve the module that says when moderators opened a user's record.

@@ -68,6 +68,15 @@ for (const [name, { syncModeratorSession, syncUserSession }] of Object.entries({
     assert.deepEqual(events.slice(1), [["reset"], ["before"]]);
   });
 
+  test(`${name}: the moderator form returns to its place, before what stood after it`, () => {
+    const { controls, events } = fakeModeratorControls();
+    const next = { before: (node) => events.push(["before next", node]) };
+    syncModeratorSession({ ...controls, next }, controls.form, true);
+    syncModeratorSession({ ...controls, next }, controls.form, false);
+    assert.deepEqual(events.slice(1), [["reset"], ["before next", controls.form]]);
+    assert.equal(controls.session.inserted, null);
+  });
+
   test(`${name}: signing in hides the user code form and manual ID box and clears the code`, () => {
     const { controls, codeInput, form, idBox, session } = fakeUserControls();
     syncUserSession(controls, true);

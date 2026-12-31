@@ -62,6 +62,7 @@ class StandInElement {
   value = "";
   children = [];
   listeners = {};
+  dataset = {};
   append(...children) {
     this.children.push(...children);
   }
@@ -72,6 +73,9 @@ class StandInElement {
     this.listeners[type] = listener;
   }
   setAttribute() {}
+  querySelectorAll() {
+    return [];
+  }
   /** Everything written in it, in the order in which it is shown. */
   shown() {
     return [this.innerHTML || this.textContent, ...this.children.map((child) => child.shown())].join("\n");

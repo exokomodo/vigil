@@ -4,6 +4,7 @@ import { askFirstHtml, choiceWithId, knownChoices } from "./block-choices.js";
 import { button, textEl } from "./elements.js";
 import { deletedEntriesHtml, emptyListText } from "./end-dates.js";
 import { reportFailure } from "./failure-messages.js";
+import { keepWork } from "./kept-work.js";
 import { canModeratorAct, escapeHtml, timeHtml } from "./readable.js";
 const STATUSES = {
     open: ["Waiting for an answer", "badge-info"],
@@ -258,6 +259,7 @@ export function setupOwnSuggestions(page) {
 /** What the people that a moderator supports suggested, with the steps to add it. */
 export function setupSuggestionAnswers(page) {
     const list = find("suggestions-list");
+    const work = keepWork(list);
     let latestLoad = 0;
     async function show(people, deleted) {
         const thisLoad = ++latestLoad;
@@ -265,18 +267,23 @@ export function setupSuggestionAnswers(page) {
             list.innerHTML = `<p class="muted">No assigned protected users yet.</p>`;
             return;
         }
+        let isWhole = true;
         const sections = await Promise.all(people.map(async (person) => {
             try {
                 return section(person, await page.request(moderatorPath(person.id)));
             }
             catch (err) {
+                isWhole = false;
                 return personSection(person, [
                     textEl("p", reportFailure("load_suggestions", err), "muted"),
                 ]);
             }
         }));
-        if (thisLoad === latestLoad)
+        if (thisLoad === latestLoad) {
+            work.take();
             list.replaceChildren(...sections);
+            work.putBack(isWhole);
+        }
         function section(person, suggestions) {
             const open = suggestions.filter(({ status }) => status === "open");
             const answered = suggestions.filter(({ status }) => status !== "open");
@@ -308,6 +315,7 @@ export function setupSuggestionAnswers(page) {
         }
         const panel = answerPanel(suggestion, person, reload);
         panel.id = `suggestion-panel-${suggestion.id}`;
+        panel.dataset.work = suggestion.id;
         panel.hidden = true;
         const toggle = button("Add or Decline", () => {
             panel.hidden = !panel.hidden;
@@ -366,7 +374,8 @@ export function setupSuggestionAnswers(page) {
     }
     function showUnavailable() {
         latestLoad++;
+        work.take();
         list.innerHTML = `<p class="muted">Not loaded, so it is unknown whether anybody suggested something.</p>`;
     }
-    return { show, showUnavailable };
+    return { show, showUnavailable, clear: work.clear };
 }
