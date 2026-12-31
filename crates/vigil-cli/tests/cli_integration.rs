@@ -2012,13 +2012,13 @@ fn a_list_of_ones_own_leaves_help_open_and_signing_warns_about_sites_denied_by_n
     let compile = ["compile-lists", "--input", &input, "--out", &list];
     fs::write(
         &input,
-        "drugs.test\nharmreduction.org\n*.talktofrank.com\nnottalktofrank.com\n",
+        "drugs.test\nsamhsa.gov\n*.talktofrank.com\nnottalktofrank.com\n",
     )
     .expect("write");
     let summary = json(&run(&compile).stdout);
     assert_eq!(
         summary["help_sites_kept_open"],
-        serde_json::json!(["harmreduction.org", "talktofrank.com"])
+        serde_json::json!(["samhsa.gov", "talktofrank.com"])
     );
     assert_eq!(summary["entry_count"], 2);
     let before = fs::read(&list).expect("list");
@@ -2035,9 +2035,13 @@ fn a_list_of_ones_own_leaves_help_open_and_signing_warns_about_sites_denied_by_n
         let output = run(&["sign-policy", "--policy", &policy_path, "--key", &key]);
         String::from_utf8(output.stderr).expect("utf8")
     };
-    let named = warning(serde_json::json!(["bets.test", "www.aa.org", "*.nami.org"]));
+    let named = warning(serde_json::json!([
+        "bets.test",
+        "www.aa.org",
+        "*.rainn.org"
+    ]));
     assert!(
-        named.contains("blocks places to get help: www.aa.org, *.nami.org\n"),
+        named.contains("blocks places to get help: www.aa.org, *.rainn.org\n"),
         "{named}"
     );
     assert!(!warning(serde_json::json!(["bets.test", "notaa.org"])).contains("get help:"));

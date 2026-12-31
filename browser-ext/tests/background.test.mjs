@@ -595,7 +595,16 @@ test("every page is blocked when the managed policy cannot be read", async () =>
       assert.equal((await browser.ask({ type: "vigil:check_document" }, { url })).blockedUrl, null);
     }
     await browser.navigate("https://988lifeline.org.example.test/");
-    assert.deepEqual(reasons(browser), ["policy_unreadable", "policy_unreadable"]);
+    for (const url of ["https://nofap.com/", "https://www.scarleteen.com/", "https://www.nhs.uk/"]) {
+      await browser.navigate(url);
+    }
+    assert.deepEqual(reasons(browser), [
+      "policy_unreadable",
+      "policy_unreadable",
+      "policy_unreadable",
+      "policy_unreadable",
+      "policy_unreadable",
+    ]);
     await browser.navigate("https://findahelpline.com/?q=porn+videos");
     assert.equal(reasons(browser).at(-1), "search_query_keyword_deny");
     const { blockedUrl } = await browser.ask({ type: "vigil:check_document" }, { url: "https://docs.rs/" });

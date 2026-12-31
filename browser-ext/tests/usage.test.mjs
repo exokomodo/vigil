@@ -188,7 +188,8 @@ for (const [label, mod] of [
   });
 
   test(`[${label}] never names a place to get help`, () => {
-    assert.ok(helpSites.length > 30);
+    assert.ok(helpSites.length >= 25);
+    assert.deepEqual([...mod.HELP_SITES].sort(), [...helpSites].sort());
     for (const site of helpSites) {
       for (const url of [`https://${site}/meetings`, `https://www.${site}/`]) {
         const attributes = mod.subjectOf(url);
