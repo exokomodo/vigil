@@ -1,5 +1,6 @@
 // The page that an invitation leads to. It holds no session, and keeps the secret of the link only while it is open.
 import { acceptInvitation, secretIn } from "./accept-invitation.js";
+import { copyText } from "./copy-text.js";
 import { HttpError } from "./failure-messages.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { serverRequest } from "./server-request.js";
@@ -14,6 +15,7 @@ function byId(id) {
 const banner = byId("invitation-status");
 const form = byId("invitation-form");
 const done = byId("invitation-done");
+const moderatorId = byId("invitation-moderator");
 const fields = {
     name: byId("invitation-name"),
     publicKey: byId("invitation-key"),
@@ -70,13 +72,16 @@ async function submit() {
     secret = null;
     form.reset();
     form.hidden = true;
-    byId("invitation-moderator").textContent = accepted.moderator_id;
+    moderatorId.textContent = accepted.moderator_id;
     byId("invitation-no-role").hidden = accepted.has_role;
     byId("invitation-has-role").hidden = !accepted.has_role || accepted.awaits_approval;
     byId("invitation-awaits-approval").hidden = !accepted.awaits_approval;
     done.hidden = false;
     done.querySelector("h2")?.focus();
 }
+byId("invitation-copy").addEventListener("click", () => {
+    void copyText(moderatorId, "Copied your ID", setStatus);
+});
 let sending = false;
 form.addEventListener("submit", (ev) => {
     ev.preventDefault();

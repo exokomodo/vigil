@@ -115,6 +115,7 @@ const TIME_USE_JS: &str = include_str!("../../../web/dist/time-use.js");
 const TRENDS_JS: &str = include_str!("../../../web/dist/trends.js");
 const RECORD_COPY_JS: &str = include_str!("../../../web/dist/record-copy.js");
 const COPY_PAGE_JS: &str = include_str!("../../../web/dist/copy-page.js");
+const COPY_TEXT_JS: &str = include_str!("../../../web/dist/copy-text.js");
 const WEEKLY_REVIEWS_JS: &str = include_str!("../../../web/dist/weekly-reviews.js");
 const SESSION_FORMS_JS: &str = include_str!("../../../web/dist/session-forms.js");
 const PASSWORD_JS: &str = include_str!("../../../web/dist/password.js");
@@ -279,6 +280,11 @@ pub async fn organization_js() -> Response {
 /// Serve the module that shows and announces status messages.
 pub async fn status_js() -> Response {
     script(STATUS_JS)
+}
+
+/// Serve the module that copies what a page shows.
+pub async fn copy_text_js() -> Response {
+    script(COPY_TEXT_JS)
 }
 
 /// Serve the module that maps keys to tabs.

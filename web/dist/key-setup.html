@@ -50,8 +50,8 @@
             <button id="copy-key-btn" type="button" class="btn">Copy Key</button>
             <button id="print-sheet-btn" type="button" class="btn">Print Recovery Sheet</button>
           </div>
-          <p class="muted">Your password manager may offer to save the key when you continue. If it does not, copy the key into a new entry yourself first. A copied key is cleared from the clipboard when you continue.</p>
-          <button type="submit" class="btn btn-primary">Save and Continue</button>
+          <p><strong>Is the key saved?</strong> When you continue, it is gone from this page. Copy it into a new entry in your password manager, or print it, before that. Your password manager may also offer to save it when you continue, but do not count on it. A copied key is cleared from the clipboard then.</p>
+          <button type="submit" class="btn btn-primary">I Saved It: Continue</button>
         </form>
       </section>
 
@@ -70,15 +70,17 @@
 
       <section id="step-done" class="card" hidden>
         <h2 tabindex="-1">4. Your key is ready</h2>
-        <p>You have a working copy of your key. Send the <strong>public key</strong> below to the person who creates your moderator account, and to the one who sets up the devices that you can help to release. It is safe to share, and it cannot sign anything.</p>
+        <p>You have a working copy of your key. Below is your <strong>public key</strong>. It is safe to share, and it cannot sign anything.</p>
+        <p><strong>Did you come from an invitation?</strong> Copy the public key, go back to that tab and paste it there. If the tab is gone, open the link in your invitation again.</p>
+        <p>Otherwise, send the public key to the person who creates your moderator account. If you can help to release devices, also send it to the one who sets them up.</p>
         <p id="public-key-label" class="field-label">Public key</p>
         <code id="public-key" class="key-text" aria-labelledby="public-key-label"></code>
-        <p id="key-id-label" class="field-label">Key ID</p>
+        <p id="key-id-label" class="field-label">Key ID, the short name of this key in the console</p>
         <code id="key-id" class="key-text" aria-labelledby="key-id-label"></code>
         <div class="actions">
           <button id="copy-public-btn" type="button" class="btn btn-primary">Copy Public Key</button>
         </div>
-        <p class="muted">You can sign somebody's first rules on <a href="/rules-setup">a page that cannot send your key</a>, and the console opens another such page for a short pause. To sign anything else, use <code>vigilctl</code> on your own computer. Never type the signing key into the console or send it to anyone.</p>
+        <p class="muted">You can sign somebody's first rules on <a href="/rules-setup">a page that cannot send your key</a>. The console opens other such pages to renew rules, and to sign a short pause, a release or who can release a device. To sign anything else, such as the approval of a request, use <code>vigilctl</code> on your own computer. Never type the signing key into the console or send it to anyone.</p>
       </section>
     </div>
   </main>
@@ -96,7 +98,7 @@
       <dd id="sheet-key" class="sheet-key"></dd>
     </dl>
     <p>Whoever holds this sheet can sign with this key. That can change the rules of devices, and counts as one of the signatures that release a device. Keep it where you keep other important papers, and never in the care of the person whose devices it protects. Do not photograph it.</p>
-    <p>To use the key, type all of it into a text file, with <code>vigil_mod_v1_</code> at the start. Spaces, line breaks and capital letters do not matter. The key never contains the letters I, L, O or U, so what looks like I or L is a 1, and what looks like O is a 0. Vigil tells you if a character is wrong or missing.</p>
+    <p>To use the key, type all of it into the field for the signing key on one of Vigil's signing pages, with <code>vigil_mod_v1_</code> at the start. <code>vigilctl</code> reads it from a text file: delete that file afterwards. Spaces, line breaks and capital letters do not matter. After that start, the key never contains the letters I, L, O or U, so what looks like I or L is a 1, and what looks like O is a 0. Vigil tells you if a character is wrong or missing.</p>
   </article>
 
   <script type="module" src="/assets/key-setup.js"></script>

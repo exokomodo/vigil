@@ -252,6 +252,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/record-views.js", get(web::record_views_js))
         .route("/assets/record-copy.js", get(web::record_copy_js))
         .route("/assets/copy-page.js", get(web::copy_page_js))
+        .route("/assets/copy-text.js", get(web::copy_text_js))
         .route("/assets/device-enroller.js", get(web::device_enroller_js))
         .route("/assets/time-use.js", get(web::time_use_js))
         .route("/assets/trends.js", get(web::trends_js))

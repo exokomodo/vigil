@@ -12,17 +12,17 @@ export function trimmed(entered) {
     const { name, email, publicKey, password, repeated } = entered;
     return { name: name.trim(), email: email.trim(), publicKey: publicKey.trim(), password, repeated };
 }
-/** What is wrong with the account, and the field to correct first. */
+/** What is wrong with the account, and the field to correct first, in the order of the page. */
 export function problemWith(account) {
     const { name, email, publicKey, password, repeated } = account;
-    for (const field of ["name", "publicKey", "email", "password", "repeated"]) {
+    for (const field of ["publicKey", "name", "email", "password", "repeated"]) {
         if (looksLikeVigilKey(account[field]))
             return { message: SIGNING_KEY, field };
     }
-    if (name === "")
-        return { message: "Enter your name.", field: "name" };
     if (!/^[A-Za-z0-9_-]{43}$/.test(publicKey))
         return { message: NOT_A_PUBLIC_KEY, field: "publicKey" };
+    if (name === "")
+        return { message: "Enter your name.", field: "name" };
     if ([...password].length < SHORTEST_PASSWORD || password.trim().toLowerCase() === email.toLowerCase()) {
         return { message: BAD_PASSWORD, field: "password" };
     }
