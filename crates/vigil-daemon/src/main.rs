@@ -60,10 +60,9 @@ use vigil_daemon::templates::{
 #[cfg(not(target_os = "macos"))]
 use vigil_daemon::usage::sample_foreground;
 use vigil_daemon::usage::{SessionReports, USAGE_SAMPLE_INTERVAL, local_utc_offset};
+use vigil_daemon::usage_chart::PictureLook;
 #[cfg(unix)]
-use vigil_daemon::usage_chart::{
-    PictureLook, render_chart, render_ring, render_ring_without_numbers,
-};
+use vigil_daemon::usage_chart::{render_chart, render_ring, render_ring_without_numbers};
 use vigil_daemon::usage_today::{DEFAULT_USAGE_SOCKET, UsageToday};
 #[cfg(unix)]
 use vigil_daemon::usage_today::{ask_usage, known_account, offer_usage, render_usage_lines};
