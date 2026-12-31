@@ -199,7 +199,7 @@ mod shown {
                 tracing::warn!(error = %err, "notices of the daemon cannot be shown");
             }
             failing = followed.is_err();
-            let patience = if desktop.asking.is_some() || desktop.opening.is_some() {
+            let patience = if desktop.asking.is_some() {
                 SOON
             } else {
                 INTERVAL
