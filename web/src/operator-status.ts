@@ -51,6 +51,16 @@ const CHECK_BADGES: Record<string, StatusLine["badge"]> = {
   failing: { tone: "bad", word: "Not working" },
 };
 
+/** What is wrong and what to do about it, as in docs/self-hosting.md. The badge says that it does not work. */
+const CHECK_FAILURES: Record<string, string> = {
+  database: "The database does not answer. See whether the disk is full, then restart the server. The server's log says why.",
+  server_keys:
+    "The database belongs to other keys than the ones that the server loaded, or it does not say to which. Restore the last backup together with its key file.",
+  deadman_sweep:
+    "The last look failed or is overdue, so nobody may be told about a silent device. See whether the disk is full, then restart the server.",
+  alert_delivery: "Alerts are not sent. Restart the server.",
+};
+
 const UNKNOWN = { tone: "warn", word: "Unknown" } as const;
 
 /** Deleting stops as a whole if the server cannot read who has a hold. */
@@ -90,7 +100,7 @@ function deletionListLine(state: string): StatusLine {
     not_repeated: bad("A record is back", "A deletion could not be repeated after a backup was restored. The server's log says why."),
     damaged: bad("Not readable", "The file beside the database cannot be read, so no record and no account is deleted. Put a good copy in its place and restart the server."),
   };
-  return lines[state] ?? { label, text: "Not known", badge: UNKNOWN };
+  return lines[state] ?? { label, text: "The server did not say whether this list is saved.", badge: UNKNOWN };
 }
 
 function sizeText(bytes: number): string {
@@ -136,7 +146,7 @@ function listLine(status: ServerStatus, format: TimeFormat): StatusLine {
   const label = "Lists of sites";
   if (sources === null) {
     const kept = madeAt === null ? "" : ` The one from ${localTime(madeAt, format)} stays in use and gets old.`;
-    return { label, text: `This server does not fetch them. Start it without --fetch-lists false to have it do that.${kept}` };
+    return { label, text: `This server does not fetch them. It was started with --fetch-lists false. Start it without that to have it do so.${kept}` };
   }
   const missing = sources.filter((source) => source.fetched_at === null).map(({ id }) => id);
   const times = sources.flatMap(({ fetched_at }) => (fetched_at === null ? [] : [fetched_at]));
@@ -163,7 +173,7 @@ export function statusLines(status: ServerStatus, format: TimeFormat = {}): Stat
   const { alerts } = status;
   const checks = Object.entries(status.checks).map(([check, state]) => ({
     label: CHECK_LABELS[check] ?? check,
-    text: "",
+    text: state === "failing" ? (CHECK_FAILURES[check] ?? "") : "",
     badge: CHECK_BADGES[state] ?? UNKNOWN,
   }));
   const lost = alerts.failed + alerts.dropped;

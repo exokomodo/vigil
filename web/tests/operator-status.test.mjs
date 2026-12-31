@@ -50,6 +50,17 @@ test("what is not known is never shown as working", () => {
   }
 });
 
+test("each check that fails says what to do", () => {
+  const failing = Object.fromEntries(Object.keys(status().checks).map((check) => [check, "failing"]));
+  const lines = statusLines(status({ checks: failing }), format).slice(0, 4);
+  assert.ok(lines.every(({ badge }) => badge.tone === "bad"));
+  assert.match(lines[0].text, /restart the server/);
+  assert.match(lines[1].text, /belongs to other keys.*or it does not say to which\. Restore the last backup/);
+  assert.match(lines[2].text, /nobody may be told about a silent device.*restart the server/);
+  assert.match(lines[3].text, /not sent\. Restart the server/);
+  assert.ok(statusLines(status(), format).slice(0, 4).every(({ text }) => text === ""));
+});
+
 test("a deletion that failed stands out, and an unknown one is not shown as working", () => {
   const failing = line("Deleting old records", { deletions: "failing" });
   assert.equal(failing.badge.tone, "bad");
@@ -73,6 +84,7 @@ test("a list of deletions that is lost, old or unknown is never shown as saved",
   }
   for (const state of ["unknown", undefined, "a later word"]) {
     assert.equal(list(state).badge.word, "Unknown");
+    assert.match(list(state).text, /did not say whether this list is saved/);
   }
 });
 
@@ -87,7 +99,7 @@ test("lost alerts and an old backup stand out", () => {
 
 test("a list that is old, missing or not fetched is said", () => {
   const lists = (list_sources) => line("Lists of sites", { list_sources });
-  assert.match(lists(null).text, /without --fetch-lists false/);
+  assert.match(lists(null).text, /does not fetch them\. It was started with --fetch-lists false\. Start it without that/);
   assert.doesNotMatch(line("Lists of sites", { list_sources: null, list_made_at: null }).text, /stays in use/);
   const turnedOff = line("Lists of sites", { list_sources: null, list_made_at: NOW - 86_400 });
   assert.match(turnedOff.text, /The one from 17 Dec 2026.* stays in use and gets old/);

@@ -56,6 +56,7 @@
       </section>
       <section class="card request-card">
         <h2>How the server is doing</h2>
+        <p class="muted">If something does not work, <a href="https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#when-something-goes-wrong">the guide says what to do</a>.</p>
         <dl id="operator-fields" class="request-fields"></dl>
       </section>
       <section class="card">
@@ -76,10 +77,12 @@
         </form>
         <div id="invited" hidden>
           <p>Send this link to the person in a message that nobody else can read. Whoever opens it first can use it. It works once, until <span id="invited-until"></span>, and is not shown again.</p>
-          <div class="held-secret"><code id="invited-link"></code></div>
+          <div class="held-secret"><code id="invited-link"></code><button id="invited-copy" type="button" class="btn">Copy This Link</button></div>
+          <p id="invited-copied" role="status"></p>
           <p class="muted">Is the invitation for you? <a id="invited-open" target="_blank" rel="noopener noreferrer">Open it here</a>. The account that you create there is separate from this one.</p>
         </div>
-        <h3>Open invitations</h3>
+        <h3 id="invitations-heading" tabindex="-1">Open invitations</h3>
+        <p id="invitations-result" tabindex="-1" hidden></p>
         <div id="invitations"></div>
       </section>
       <section class="card">
@@ -91,7 +94,8 @@
         </form>
         <div id="organization-created" hidden>
           <p>Send this link to the first moderator of the organization, in a message that nobody else can read. Whoever opens it first can use it. It works once, until <span id="organization-expires"></span>, and is not shown again.</p>
-          <div class="held-secret"><code id="organization-link"></code></div>
+          <div class="held-secret"><code id="organization-link"></code><button id="organization-copy" type="button" class="btn">Copy This Link</button></div>
+          <p id="organization-copied" role="status"></p>
           <p>The ID of the organization is <code id="organization-id"></code>. <strong>Save it.</strong> You need it to invite more moderators to it, or if the link is lost. Its moderators see it in the console too.</p>
         </div>
       </section>
