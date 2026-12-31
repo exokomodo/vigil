@@ -305,11 +305,14 @@ impl DaemonAgent {
         Ok(())
     }
 
-    /// Start an exit with the wait of the policy in force. If it cannot be saved, it has not begun.
+    /// Start an exit with the solo-exit settings of the policy in force. If the policy disables solo exit, or it
+    /// cannot be saved, it has not begun.
     pub(crate) async fn declare_solo_exit(&mut self, wall_unix_ts: u64) -> Result<(), DaemonError> {
         self.may_change_exit()?;
-        let policy = self.active_policy.as_ref();
-        let wait_days = policy.and_then(|policy| policy.exit_wait_days);
+        let policy = self.active_policy.as_ref().map_or_else(
+            vigil_core::SoloExitPolicy::default,
+            vigil_core::SoloExitPolicy::from_policy,
+        );
         let running = self.running_clock.read();
         let at = ExitMoment {
             running: &running,
@@ -317,7 +320,7 @@ impl DaemonAgent {
         };
         let before = self.solo_exits.clone();
         self.solo_exits.look(at)?;
-        self.solo_exits.declare(&self.device_id, wait_days, at)?;
+        self.solo_exits.declare(&self.device_id, policy, at)?;
         if let Err(err) = self.try_save(false) {
             self.solo_exits = before;
             // The failure may have come after the file was replaced.

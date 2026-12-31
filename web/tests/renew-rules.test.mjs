@@ -80,18 +80,25 @@ test("a file that is no signed policy, or that cannot be written again exactly, 
   assert.match(withPayload(payload_jcs.replace('"policy_version":1', '"policy_version":3,"policy_version":1')), /exactly/);
 });
 
-test("renewing keeps the wait before leaving alone, and refuses one that nobody may sign", () => {
+test("renewing keeps the wait before leaving alone, and refuses settings that nobody may sign", () => {
   const envelope = known.renewed[0].old;
-  const withDays = (days) =>
+  const withField = (before, fragment) =>
     readOldRules(
       JSON.stringify({
         ...envelope,
-        payload_jcs: envelope.payload_jcs.replace('"expires_at"', `"exit_wait_days":${days},"expires_at"`),
+        payload_jcs: envelope.payload_jcs.replace(before, `${fragment},${before}`),
       })
     );
-  const old = withDays(21);
-  assert.equal(JSON.parse(renewWith(old).payload).exit_wait_days, 21);
-  for (const days of [0, 13, 31, -1, 14.5, '"never"']) assert.match(withDays(days).problem, /not a whole number from 14 to 30/);
+  const withDays = (days) => withField('"expires_at"', `"exit_wait_days":${days}`);
+  const old = withDays(90);
+  assert.equal(JSON.parse(renewWith(old).payload).exit_wait_days, 90);
+  const disabled = withField('"user_id"', `"solo_exit_enabled":false`);
+  assert.equal(JSON.parse(renewWith(disabled).payload).solo_exit_enabled, false);
+  for (const days of [0, 13, 366, -1, 14.5, '"never"']) assert.match(withDays(days).problem, /from 14 to 365 days/);
+  assert.match(
+    withField('"user_id"', `"solo_exit_enabled":false,"solo_exit_without_server":true`).problem,
+    /cannot be enabled when leaving alone is disabled/
+  );
 });
 
 test("the page says for each choice what is different, and shows examples apart", () => {

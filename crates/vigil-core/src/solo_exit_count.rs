@@ -18,7 +18,7 @@ use crate::offline_opening::SinceBoot;
 use crate::protocol::{ServerPublicKey, VerifiedHeartbeatAnswer};
 use crate::solo_exit::{
     DAY_SECS, ExitNotice, ExitReceipt, ExitReport, ExitStep, SignedExitMessage, SoloExitError,
-    check_chain, check_receipt_covers, exit_wait_secs, new_exit_id, read_exit_receipt,
+    SoloExitPolicy, check_chain, check_receipt_covers, new_exit_id, read_exit_receipt,
     verify_exit_receipt,
 };
 
@@ -31,7 +31,8 @@ pub const CONFIRM_WITHIN_SECS: u64 = 7 * DAY_SECS;
 /// How long after one declaration the next one is refused.
 pub const DECLARE_AGAIN_SECS: u64 = DAY_SECS;
 
-/// How long the device has to run without the server before the person can leave without it. No policy changes it.
+/// How long the device has to run without the server before the person can leave without it, when the signed policy
+/// opts into `solo_exit_without_server`.
 pub const WITHOUT_SERVER_SECS: u64 = 30 * DAY_SECS;
 
 /// The clocks of the device at one moment.
@@ -183,25 +184,38 @@ pub struct SoloExit {
     since_declared: RunningTime,
     /// The same by the server's clock, from its first answer after the declaration on.
     since_declared_by_server: Option<ServerTime>,
+    /// Whether this exit may finish via [`ExitWay::WithoutServer`], fixed from the signed policy at declaration time.
+    /// Left out when false (the default).
+    #[serde(default, skip_serializing_if = "is_false")]
+    allow_without_server: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl SoloExit {
     /// Start an exit, because the person asked for it on this device and confirmed it there.
     ///
-    /// `latest` is the exit before this one, if there was any. `wait_days` is what the policy in force says. The wait is
-    /// fixed with this, and no later policy changes it. Nothing counts towards it until the receipt has come.
+    /// `latest` is the exit before this one, if there was any. `policy` is what the signed policy in force allows for
+    /// solo exit. The wait and whether offline exit is allowed are fixed with this, and no later policy changes them.
+    /// Nothing counts towards the wait until the receipt has come.
     ///
     /// # Errors
     ///
-    /// Returns [`SoloExitError::AlreadyStarted`] if `latest` still runs or was finished,
-    /// [`SoloExitError::DeclaredRecently`] within [`DECLARE_AGAIN_SECS`] of its declaration, however it ended, and
-    /// [`SoloExitError::ClockUnknown`] if the running clock cannot be read.
+    /// Returns [`SoloExitError::DisabledByPolicy`] if `policy.enabled` is `false`, [`SoloExitError::AlreadyStarted`]
+    /// if `latest` still runs or was finished, [`SoloExitError::DeclaredRecently`] within [`DECLARE_AGAIN_SECS`] of its
+    /// declaration, however it ended, and [`SoloExitError::ClockUnknown`] if the running clock cannot be read.
     pub fn declare(
         latest: Option<&Self>,
         device_id: &str,
-        wait_days: Option<u64>,
+        policy: SoloExitPolicy,
         at: ExitMoment<'_>,
     ) -> Result<Self, SoloExitError> {
+        if !policy.enabled {
+            return Err(SoloExitError::DisabledByPolicy);
+        }
         if at.running.boot.is_empty() {
             return Err(SoloExitError::ClockUnknown);
         }
@@ -221,7 +235,7 @@ impl SoloExit {
             exit_id: new_exit_id()?,
             device_id: device_id.to_owned(),
             step: ExitStep::Declared,
-            wait_secs: exit_wait_secs(wait_days),
+            wait_secs: policy.wait_secs(),
             device_unix_ts: at.wall_unix_ts,
             previous_sha256: None,
         };
@@ -237,7 +251,14 @@ impl SoloExit {
             possible_since: None,
             since_declared: RunningTime::begin(at.running),
             since_declared_by_server: None,
+            allow_without_server: policy.allows_without_server(),
         })
+    }
+
+    /// Whether this exit may finish without the server after [`WITHOUT_SERVER_SECS`] of running time.
+    #[must_use]
+    pub const fn allows_without_server(&self) -> bool {
+        self.allow_without_server
     }
 
     /// Every notice of this exit so far, oldest first. The device signs them with
@@ -467,6 +488,9 @@ impl SoloExit {
         {
             return Some(ExitWay::AfterTheWait);
         }
+        if !self.allow_without_server {
+            return None;
+        }
         let running = self.in_phase.total_secs;
         // How much of the wait is left when the phase begins. A server that answers and never lets its time go on, or
         // never lets it reach the end, cannot hold anybody for longer than that and the time without a server.
@@ -604,7 +628,7 @@ mod tests {
     }
 
     impl Device {
-        fn declared(wait_days: Option<u64>) -> Self {
+        fn declared_with(policy: SoloExitPolicy) -> Self {
             let running = SinceBoot {
                 boot: "boot-1".to_owned(),
                 secs: 5_000,
@@ -614,12 +638,27 @@ mod tests {
                 wall_unix_ts: T0,
             };
             Self {
-                exit: SoloExit::declare(None, DEVICE, wait_days, at).expect("declare"),
+                exit: SoloExit::declare(None, DEVICE, policy, at).expect("declare"),
                 running,
                 wall: T0,
                 server_now: T0,
                 server: ServerKeypair::generate(),
             }
+        }
+
+        fn declared(wait_days: Option<u64>) -> Self {
+            Self::declared_with(SoloExitPolicy {
+                wait_days,
+                ..SoloExitPolicy::default()
+            })
+        }
+
+        fn declared_without_server(wait_days: Option<u64>) -> Self {
+            Self::declared_with(SoloExitPolicy {
+                wait_days,
+                without_server: true,
+                ..SoloExitPolicy::default()
+            })
         }
 
         fn waiting() -> Self {
@@ -628,9 +667,23 @@ mod tests {
             device
         }
 
+        fn waiting_without_server() -> Self {
+            let mut device = Self::declared_without_server(None);
+            device.receipt(ExitStep::Declared).expect("receipt");
+            device
+        }
+
         /// At the start of the last day, 13 days after the declaration.
         fn in_last_day() -> Self {
             let mut device = Self::waiting();
+            device.pass(13 * DAY);
+            device.hear();
+            device.receipt(ExitStep::LastDay).expect("receipt");
+            device
+        }
+
+        fn in_last_day_without_server() -> Self {
+            let mut device = Self::waiting_without_server();
             device.pass(13 * DAY);
             device.hear();
             device.receipt(ExitStep::LastDay).expect("receipt");
@@ -720,7 +773,7 @@ mod tests {
                 running: &self.running,
                 wall_unix_ts: self.wall,
             };
-            SoloExit::declare(Some(&self.exit), DEVICE, None, at)
+            SoloExit::declare(Some(&self.exit), DEVICE, SoloExitPolicy::default(), at)
         }
 
         fn steps(&self) -> Vec<ExitStep> {
@@ -792,7 +845,9 @@ mod tests {
             (Some(0), 14),
             (Some(13), 14),
             (Some(20), 20),
-            (Some(31), 30),
+            (Some(90), 90),
+            (Some(365), 365),
+            (Some(366), 365),
         ] {
             let mut device = Device::declared(days);
             device.receipt(ExitStep::Declared).expect("receipt");
@@ -804,6 +859,27 @@ mod tests {
             assert_eq!(device.exit.last_step(), ExitStep::LastDay);
             assert_eq!(device.notice(ExitStep::LastDay).wait_secs, wait * DAY);
         }
+    }
+
+    #[test]
+    fn disabled_by_policy_refuses_declaration() {
+        let running = SinceBoot {
+            boot: "boot-1".to_owned(),
+            secs: 5_000,
+        };
+        let at = ExitMoment {
+            running: &running,
+            wall_unix_ts: T0,
+        };
+        let disabled = SoloExitPolicy {
+            enabled: false,
+            wait_days: Some(14),
+            without_server: true,
+        };
+        assert!(matches!(
+            SoloExit::declare(None, DEVICE, disabled, at),
+            Err(SoloExitError::DisabledByPolicy)
+        ));
     }
 
     #[test]
@@ -1104,8 +1180,33 @@ mod tests {
     }
 
     #[test]
-    fn without_a_server_it_takes_30_days_of_running_time() {
+    fn without_a_server_is_disabled_by_default() {
         let mut device = Device::declared(Some(14));
+        assert!(!device.exit.allows_without_server());
+        for _ in 0..60 {
+            device.pass(DAY);
+            device.look();
+            device.assert_too_early();
+        }
+        assert_eq!(device.exit.possible_way(), None);
+        assert!(device.exit.is_running());
+
+        // Even a server that answers without receipts or stands still cannot open WithoutServer when opted out.
+        let mut waiting = Device::waiting();
+        let stands = waiting.server_now;
+        for _ in 0..60 {
+            waiting.pass(DAY);
+            waiting.server_now = stands;
+            waiting.hear();
+            waiting.assert_too_early();
+        }
+        assert_eq!(waiting.exit.possible_way(), None);
+    }
+
+    #[test]
+    fn without_a_server_it_takes_30_days_of_running_time_when_opted_in() {
+        let mut device = Device::declared_without_server(Some(14));
+        assert!(device.exit.allows_without_server());
         for _ in 0..29 {
             device.pass(DAY);
             device.look();
@@ -1122,7 +1223,7 @@ mod tests {
 
     #[test]
     fn without_a_server_it_lapses_after_7_days_too() {
-        let mut device = Device::declared(None);
+        let mut device = Device::declared_without_server(None);
         device.pass(30 * DAY);
         device.look();
         device.pass(7 * DAY);
@@ -1132,7 +1233,7 @@ mod tests {
 
     #[test]
     fn a_server_that_answers_and_gives_no_receipt_does_not_close_the_way_out() {
-        let mut device = Device::declared(None);
+        let mut device = Device::declared_without_server(None);
         for _ in 0..30 {
             device.assert_too_early();
             device.pass(DAY);
@@ -1140,7 +1241,7 @@ mod tests {
         }
         assert_eq!(device.confirm().expect("confirm"), ExitWay::WithoutServer);
 
-        let mut device = Device::waiting();
+        let mut device = Device::waiting_without_server();
         device.pass(13 * DAY);
         device.hear();
         for _ in 0..30 {
@@ -1153,7 +1254,7 @@ mod tests {
 
     #[test]
     fn a_late_receipt_brings_back_the_usual_rule() {
-        let mut device = Device::declared(None);
+        let mut device = Device::declared_without_server(None);
         device.pass(31 * DAY);
         device.look();
         assert_eq!(device.exit.possible_way(), Some(ExitWay::WithoutServer));
@@ -1167,7 +1268,10 @@ mod tests {
 
     #[test]
     fn a_server_that_goes_away_later_has_to_be_away_for_30_days() {
-        for mut device in [Device::waiting(), Device::in_last_day()] {
+        for mut device in [
+            Device::waiting_without_server(),
+            Device::in_last_day_without_server(),
+        ] {
             device.pass(HOUR);
             device.hear();
             device.pass(12 * HOUR);
@@ -1184,7 +1288,10 @@ mod tests {
 
     #[test]
     fn a_server_whose_time_stands_still_cannot_hold_anybody_for_ever() {
-        for (mut device, days) in [(Device::waiting(), 43), (Device::in_last_day(), 31)] {
+        for (mut device, days) in [
+            (Device::waiting_without_server(), 43),
+            (Device::in_last_day_without_server(), 31),
+        ] {
             let stands = device.server_now;
             for _ in 0..days {
                 device.assert_too_early();
@@ -1207,7 +1314,7 @@ mod tests {
             wall_unix_ts: T0,
         };
         assert!(matches!(
-            SoloExit::declare(None, DEVICE, None, at),
+            SoloExit::declare(None, DEVICE, SoloExitPolicy::default(), at),
             Err(SoloExitError::ClockUnknown)
         ));
 

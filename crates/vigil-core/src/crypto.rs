@@ -704,6 +704,8 @@ mod tests {
             unlisted_sites: None,
             interrupts: None,
             exit_wait_days: None,
+            solo_exit_enabled: None,
+            solo_exit_without_server: None,
         }
     }
 
@@ -1158,7 +1160,7 @@ mod tests {
             ),
             (
                 31,
-                30,
+                31,
                 "x0SSugqEcWN_8upp2o8JkoyNWWR_ezf36eB1Wby6s7LtHWS7UKcf3-wmKhNiZZxtubnCdzkqXccSkavodx6AAA",
             ),
         ];
@@ -1166,6 +1168,8 @@ mod tests {
         // `known_answer_signed_policy` holds the signature of the policy without the field.
         let old: PolicyBundle = serde_json::from_str(KAT_POLICY_JCS).expect("old policy");
         assert_eq!(old.exit_wait_days, None);
+        assert_eq!(old.solo_exit_enabled, None);
+        assert_eq!(old.solo_exit_without_server, None);
         assert_eq!(crate::exit_wait_secs(old.exit_wait_days), 14 * 86_400);
         assert_eq!(
             to_canonical_string(&old).expect("canonical"),
@@ -1218,6 +1222,54 @@ mod tests {
         assert_eq!(with("null").expect("policy"), old);
         for value in ["-1", "14.5", "\"never\"", "false"] {
             assert!(with(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn solo_exit_enabled_and_without_server_are_signed_under_v1() {
+        let keypair = ModeratorKeypair::from_secret_bytes(&KAT_SEED);
+        let old: PolicyBundle = serde_json::from_str(KAT_POLICY_JCS).expect("old policy");
+
+        // Values above 365 clamp to 365 and are refused by check_policy_limits, while signing and verifying still work.
+        let too_long = PolicyBundle {
+            exit_wait_days: Some(366),
+            ..old.clone()
+        };
+        assert!(crate::check_policy_limits(&too_long).is_err());
+        let signed = sign_policy(&too_long, &keypair).expect("sign");
+        let verified = verify_policy(&signed, keypair.public_key()).expect("verify");
+        assert_eq!(
+            crate::exit_wait_secs(verified.policy.exit_wait_days),
+            365 * 86_400
+        );
+
+        // `solo_exit_enabled` and `solo_exit_without_server` are optional, signed under v1, and omitted when None.
+        for (enabled, without_server, valid) in [
+            (Some(false), None, true),
+            (Some(true), Some(true), true),
+            (Some(false), Some(true), false),
+        ] {
+            let configured = PolicyBundle {
+                solo_exit_enabled: enabled,
+                solo_exit_without_server: without_server,
+                ..old.clone()
+            };
+            assert_eq!(crate::check_policy_limits(&configured).is_ok(), valid);
+            let signed = sign_policy(&configured, &keypair).expect("sign");
+            verify_envelope_signature(&signed, POLICY_DOMAIN_PREFIX, keypair.public_key())
+                .expect("an old device accepts the signature");
+            let verified = verify_policy(&signed, keypair.public_key()).expect("verify");
+            assert_eq!(verified.policy, configured);
+            let tampered = SignedEnvelope {
+                payload_jcs: signed.payload_jcs.replace("false", "true"),
+                ..signed
+            };
+            if tampered.payload_jcs != to_canonical_string(&configured).expect("jcs") {
+                assert!(matches!(
+                    verify_policy(&tampered, keypair.public_key()),
+                    Err(CryptoError::InvalidSignature)
+                ));
+            }
         }
     }
 

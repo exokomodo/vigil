@@ -1,7 +1,7 @@
 // Shows a user and their allies what each published version of the user's rules changed. The server compares the versions. What it could not
 // compare is shown as unknown, never as a version that changed nothing.
 import { button, saveRulesLink, textEl } from "./elements.js";
-import { exitWaitText } from "./exit-wait.js";
+import { soloExitText } from "./exit-wait.js";
 import { reportFailure } from "./failure-messages.js";
 import { NOT_VALID, promptText, readPrompts } from "./prompt-rules.js";
 import { NOT_COMPARED, effectSections } from "./publish-rules.js";
@@ -65,7 +65,11 @@ export function versionNotes(version, label) {
     const prompts = readPrompts(interrupts);
     if (prompts !== null)
         notes.push(prompts === undefined ? NOT_VALID : promptText(prompts));
-    const exitWait = exitWaitText(version.exit_wait_days);
+    const exitWait = soloExitText({
+        exit_wait_days: version.exit_wait_days,
+        solo_exit_enabled: version.solo_exit_enabled,
+        solo_exit_without_server: version.solo_exit_without_server,
+    });
     if (exitWait !== null)
         notes.push(exitWait);
     if (others.length > 0) {

@@ -227,8 +227,10 @@ enum Commands {
     /// `interrupts` may set the prompts on a blocked page: `steps`, `window_minutes` and `delay_seconds`. Only
     /// the browser extension follows it, for searches on the explicit, gambling and alcohol lists.
     ///
-    /// `exit_wait_days` may set how many days a person waits before they can leave Vigil alone, from 14 to 30. Nobody
-    /// can leave alone yet, so it has no effect so far.
+    /// `exit_wait_days` may set how many days a person waits before they can leave Vigil alone, from 14 to 365.
+    /// `solo_exit_enabled = false` disables leaving alone (two-key release only), and `solo_exit_without_server = true`
+    /// opts into leaving without server receipts after 30 days offline. Nobody can leave alone yet, so these settings
+    /// have no effect so far.
     SignPolicy {
         /// Path to the input policy file (`.toml` or `.json`).
         #[arg(long)]
@@ -1046,6 +1048,10 @@ fn cmd_sign_policy(
     if policy.exit_wait_days.is_some() {
         eprintln!(
             "warning: exit_wait_days has no effect yet, because nobody can leave Vigil alone so far"
+        );
+    } else if policy.solo_exit_enabled.is_some() || policy.solo_exit_without_server.is_some() {
+        eprintln!(
+            "warning: solo-exit policy settings have no effect yet, because nobody can leave Vigil alone so far"
         );
     }
     let engines = allowed_engines_without_safesearch(policy);

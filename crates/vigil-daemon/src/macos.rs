@@ -1066,6 +1066,8 @@ mod tests {
             unlisted_sites: None,
             interrupts: None,
             exit_wait_days: None,
+            solo_exit_enabled: None,
+            solo_exit_without_server: None,
         }
     }
 

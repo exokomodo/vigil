@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::crypto::{CryptoError, build_signing_message, hex_encode};
 use crate::input_check::validate_device_id;
 use crate::jcs::{canonicalize_json_str, to_canonical_string};
+use crate::policy::PolicyBundle;
 use crate::protocol::{DeviceKeypair, DevicePublicKey, ServerKeypair, ServerPublicKey};
 
 /// Domain separation prefix for the notices of a device.
@@ -23,18 +24,68 @@ pub const EXIT_RECEIPT_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:solo-exit-receip
 pub const MIN_EXIT_WAIT_DAYS: u64 = 14;
 
 /// Longest wait in days.
-pub const MAX_EXIT_WAIT_DAYS: u64 = 30;
+pub const MAX_EXIT_WAIT_DAYS: u64 = 365;
 
 pub(crate) const DAY_SECS: u64 = 86_400;
 const EXIT_ID_PREFIX: &str = "exit_";
 
-/// The wait in seconds for the days that a policy asks for. A value outside the limits counts as the nearest limit, and
-/// no value as [`MIN_EXIT_WAIT_DAYS`]. There is no value for "never".
+/// The wait in seconds for the days that a policy asks for when solo exit is enabled. A value outside the limits counts
+/// as the nearest limit, and no value as [`MIN_EXIT_WAIT_DAYS`].
 #[must_use]
 pub fn exit_wait_secs(days: Option<u64>) -> u64 {
     days.unwrap_or(MIN_EXIT_WAIT_DAYS)
         .clamp(MIN_EXIT_WAIT_DAYS, MAX_EXIT_WAIT_DAYS)
         * DAY_SECS
+}
+
+/// Effective solo-exit settings read from a signed policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoloExitPolicy {
+    /// Whether solo exit is enabled. When `false`, only a co-signed release can end protection.
+    pub enabled: bool,
+    /// The wait in days (clamped to [`MIN_EXIT_WAIT_DAYS`]..=[`MAX_EXIT_WAIT_DAYS`] via [`exit_wait_secs`]).
+    pub wait_days: Option<u64>,
+    /// Whether the device may finish an exit without server receipts after
+    /// [`WITHOUT_SERVER_SECS`](crate::WITHOUT_SERVER_SECS) of running time. Always `false` when `enabled` is `false`.
+    pub without_server: bool,
+}
+
+impl Default for SoloExitPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            wait_days: None,
+            without_server: false,
+        }
+    }
+}
+
+impl SoloExitPolicy {
+    /// Read the effective solo-exit settings of `policy`.
+    ///
+    /// A policy signed without `solo_exit_enabled` allows solo exit (backward compatible with older policies).
+    /// `solo_exit_without_server` is opt-in (off when omitted) and is always off when solo exit is disabled.
+    #[must_use]
+    pub fn from_policy(policy: &PolicyBundle) -> Self {
+        let enabled = policy.solo_exit_enabled.unwrap_or(true);
+        Self {
+            enabled,
+            wait_days: policy.exit_wait_days,
+            without_server: enabled && policy.solo_exit_without_server.unwrap_or(false),
+        }
+    }
+
+    /// Wait in seconds when solo exit is enabled.
+    #[must_use]
+    pub fn wait_secs(self) -> u64 {
+        exit_wait_secs(self.wait_days)
+    }
+
+    /// Whether offline [`ExitWay::WithoutServer`](crate::ExitWay::WithoutServer) exit is allowed by this policy.
+    #[must_use]
+    pub const fn allows_without_server(self) -> bool {
+        self.enabled && self.without_server
+    }
 }
 
 /// The wait that a policy asks for is outside the limits.
@@ -43,6 +94,11 @@ pub fn exit_wait_secs(days: Option<u64>) -> u64 {
     "must be {MIN_EXIT_WAIT_DAYS} to {MAX_EXIT_WAIT_DAYS} days. Without it, the wait is {MIN_EXIT_WAIT_DAYS} days"
 )]
 pub struct ExitWaitError;
+
+/// The solo-exit settings in a policy contradict each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("cannot be enabled when solo_exit_enabled is false")]
+pub struct SoloExitConfigError;
 
 /// Refuse days outside the limits, for whoever signs or stores a policy. A device does not refuse a signed policy for
 /// them, because that would throw away its other rules. It uses [`exit_wait_secs`].
@@ -55,6 +111,23 @@ pub fn check_exit_wait_days(days: Option<u64>) -> Result<(), ExitWaitError> {
         Ok(())
     } else {
         Err(ExitWaitError)
+    }
+}
+
+/// Refuse contradictory solo-exit settings, for whoever signs or stores a policy. A device does not refuse a signed
+/// policy for them; it treats `solo_exit_enabled = false` as disabling offline exit as well.
+///
+/// # Errors
+///
+/// Returns [`SoloExitConfigError`] if `solo_exit_enabled` is `Some(false)` and `solo_exit_without_server` is
+/// `Some(true)`.
+pub const fn check_solo_exit_config(policy: &PolicyBundle) -> Result<(), SoloExitConfigError> {
+    if matches!(policy.solo_exit_enabled, Some(false))
+        && matches!(policy.solo_exit_without_server, Some(true))
+    {
+        Err(SoloExitConfigError)
+    } else {
+        Ok(())
     }
 }
 
@@ -124,6 +197,10 @@ pub enum SoloExitError {
     /// The system gave no random numbers for the ID of an exit.
     #[error("the system gave no random numbers")]
     NoRandomNumbers,
+
+    /// The signed policy in force disables leaving alone; only a co-signed release can end protection.
+    #[error("leaving alone is disabled by the signed policy")]
+    DisabledByPolicy,
 }
 
 /// A step of an exit, of which the device gives notice.
@@ -258,7 +335,7 @@ impl ExitNotice {
         check_ids(&self.exit_id, &self.device_id)?;
         if self.wait_secs != exit_wait_secs(Some(self.wait_secs / DAY_SECS)) {
             return Err(SoloExitError::InvalidMessage(
-                "the wait must be 14 to 30 whole days",
+                "the wait must be 14 to 365 whole days",
             ));
         }
         match &self.previous_sha256 {
@@ -519,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    fn the_nearest_limit_applies_and_no_value_means_never() {
+    fn the_nearest_limit_applies() {
         for (days, used) in [
             (None, 14),
             (Some(0), 14),
@@ -527,11 +604,49 @@ mod tests {
             (Some(14), 14),
             (Some(21), 21),
             (Some(30), 30),
-            (Some(31), 30),
-            (Some(u64::MAX), 30),
+            (Some(90), 90),
+            (Some(365), 365),
+            (Some(366), 365),
+            (Some(u64::MAX), 365),
         ] {
             assert_eq!(exit_wait_secs(days), used * 86_400);
         }
+    }
+
+    #[test]
+    fn solo_exit_policy_defaults_and_disabling_overrides_offline_exit() {
+        let mut policy = crate::build_starter_policy(
+            crate::StarterProfileKind::Standard,
+            "pol_1",
+            "usr_1",
+            None,
+            1_797_532_800,
+            30,
+        );
+        let default = SoloExitPolicy::from_policy(&policy);
+        assert!(default.enabled);
+        assert_eq!(default.wait_secs(), 14 * DAY_SECS);
+        assert!(!default.allows_without_server());
+        assert_eq!(check_solo_exit_config(&policy), Ok(()));
+
+        policy.exit_wait_days = Some(90);
+        policy.solo_exit_without_server = Some(true);
+        let configured = SoloExitPolicy::from_policy(&policy);
+        assert!(configured.enabled);
+        assert_eq!(configured.wait_secs(), 90 * DAY_SECS);
+        assert!(configured.allows_without_server());
+        assert_eq!(check_solo_exit_config(&policy), Ok(()));
+
+        // Contradictory settings are refused by check_solo_exit_config, and a device treats disabled as overriding
+        // without_server.
+        policy.solo_exit_enabled = Some(false);
+        assert_eq!(check_solo_exit_config(&policy), Err(SoloExitConfigError));
+        let disabled = SoloExitPolicy::from_policy(&policy);
+        assert!(!disabled.enabled);
+        assert!(!disabled.allows_without_server());
+
+        policy.solo_exit_without_server = Some(false);
+        assert_eq!(check_solo_exit_config(&policy), Ok(()));
     }
 
     #[test]
@@ -605,7 +720,7 @@ mod tests {
         let key = DeviceKeypair::generate();
         let hash = declared().sha256().expect("digest");
         let mut bad = Vec::new();
-        for wait_secs in [0, 13 * DAY_SECS, 14 * DAY_SECS + 1, 31 * DAY_SECS] {
+        for wait_secs in [0, 13 * DAY_SECS, 14 * DAY_SECS + 1, 366 * DAY_SECS] {
             bad.push(ExitNotice {
                 wait_secs,
                 ..declared()

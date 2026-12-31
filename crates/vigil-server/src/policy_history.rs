@@ -76,6 +76,12 @@ pub(crate) struct PublishedVersion {
     /// Days to wait before the person can leave alone, as they were signed. Left out like `interrupts`.
     #[serde(skip_serializing_if = "Option::is_none")]
     exit_wait_days: Option<u64>,
+    /// Whether leaving alone is enabled, as signed. Left out like `interrupts`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    solo_exit_enabled: Option<bool>,
+    /// Whether leaving alone without the server is allowed, as signed. Left out like `interrupts`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    solo_exit_without_server: Option<bool>,
     pub(crate) comparisons: Vec<VersionComparison>,
     /// Devices that take policies from another moderator's key only, so that this version does not reach them.
     other_key_device_ids: Vec<String>,
@@ -314,6 +320,12 @@ impl ToCompare {
                 .as_ref()
                 .and_then(|(policy, _)| policy.interrupts.clone()),
             exit_wait_days: new.as_ref().and_then(|(policy, _)| policy.exit_wait_days),
+            solo_exit_enabled: new
+                .as_ref()
+                .and_then(|(policy, _)| policy.solo_exit_enabled),
+            solo_exit_without_server: new
+                .as_ref()
+                .and_then(|(policy, _)| policy.solo_exit_without_server),
             comparisons: comparisons.collect(),
             other_key_device_ids: self.other_key_device_ids,
         }

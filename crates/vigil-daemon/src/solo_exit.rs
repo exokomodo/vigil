@@ -182,10 +182,10 @@ impl SoloExits {
     pub(crate) fn declare(
         &mut self,
         device_id: &str,
-        wait_days: Option<u64>,
+        policy: vigil_core::SoloExitPolicy,
         at: ExitMoment<'_>,
     ) -> Result<(), SoloExitError> {
-        let exit = SoloExit::declare(self.latest.as_ref(), device_id, wait_days, at)?;
+        let exit = SoloExit::declare(self.latest.as_ref(), device_id, policy, at)?;
         let before = self.latest.replace(exit);
         // The server has to hear the end of that one first. It takes no new exit while the old one runs for it.
         self.earlier

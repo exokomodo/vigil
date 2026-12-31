@@ -81,6 +81,8 @@ fn build_policy(user_id: &str, device_id: &str, version: u64, now: u64) -> Polic
         unlisted_sites: None,
         interrupts: None,
         exit_wait_days: None,
+        solo_exit_enabled: None,
+        solo_exit_without_server: None,
     }
 }
 

@@ -1,6 +1,6 @@
 // Makes the next version of rules that an ally signed: new dates and the newest list of sites, and nothing else. Tested
 // against vigil-core with the same known answers as starter-rules.ts. Nothing here sends or stores anything.
-import { NOT_VALID as WAIT_NOT_VALID, readExitWait } from "./exit-wait.js";
+import { NOT_VALID as WAIT_NOT_VALID, readSoloExit } from "./exit-wait.js";
 import { holdsPrivateKey, parseObject, readEnvelope } from "./grant-text.js";
 import { decodeSigningKey, isSignedWith, publicHalf } from "./key-text.js";
 import { POLICY_PREFIX, canonicalJson, signedMessage } from "./signing.js";
@@ -34,8 +34,8 @@ export function readOldRules(text) {
     if (canonicalJson(policy) !== envelope.payload_jcs || !Number.isSafeInteger(policy_version + 1)) {
         return { problem: NOT_EXACT };
     }
-    // Nobody may sign such a wait, and this page would sign it again.
-    if (readExitWait(policy.exit_wait_days) === undefined)
+    // Nobody may sign invalid solo-exit settings, and this page would sign them again.
+    if (readSoloExit(policy) === undefined)
         return { problem: WAIT_NOT_VALID };
     const { deny, list_bundle_sha256: list } = objectOf(policy.categories);
     const knownSites = objectOf(policy.unlisted_sites).list_sha256 ?? objectOf(policy.safesearch).known_sites_sha256 ?? null;
