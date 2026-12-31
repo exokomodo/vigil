@@ -4656,7 +4656,8 @@ fn closed_setup_item(dev: &DeviceRecord, closure: &SetupClosure) -> TriageItem {
 }
 
 /// What is missing for the highest protection tier. `people_lack_root` is what a Linux device said about that, and
-/// `None` for others.
+/// `None` for others. Only Android and Linux work their tier out. The others have the lower one because nobody
+/// looked, so what is said about them must not sound known.
 fn tier_item(dev: &DeviceRecord, people_lack_root: Option<&Option<bool>>) -> TriageItem {
     let name = &dev.name;
     let (headline, next_step) = match people_lack_root {
@@ -4668,12 +4669,17 @@ fn tier_item(dev: &DeviceRecord, people_lack_root: Option<&Option<bool>>) -> Tri
             format!("Vigil could not check who has administrator rights on {name}"),
             "With these rights, Vigil can be switched off. Ask who knows the administrator password. If the computer has rules for sudo that Vigil cannot read or does not understand, this message can stay although all is well.",
         ),
+        Some(Some(true)) | None
+            if dev.platform == "android" || dev.protection_tier == "TIER_0_NETWORK_ONLY" =>
+        {
+            (
+                format!("Vigil can be removed too easily from {name}"),
+                "Follow the hardening guide for this kind of device. On a computer, the person should not have administrator rights.",
+            )
+        }
         Some(Some(true)) | None => (
-            format!(
-                "{name} is running at {} instead of TIER_2_HARDENED",
-                dev.protection_tier
-            ),
-            "Install supervised MDM / System Extension / non-admin setup to harden against local removal.",
+            format!("It is not known how easily Vigil can be removed from {name}"),
+            "Vigil cannot tell this on this device yet, so this message stays. Follow the hardening guide for it. On a computer, the person should not have administrator rights.",
         ),
     };
     TriageItem {
@@ -4684,6 +4690,21 @@ fn tier_item(dev: &DeviceRecord, people_lack_root: Option<&Option<bool>>) -> Tri
         severity: "warn".to_owned(),
         headline,
         next_step: next_step.to_owned(),
+    }
+}
+
+/// What to do about a device that says that a part does not work. Only two systems have a command that lists the parts.
+fn degraded_step(platform: &str) -> &'static str {
+    match platform {
+        "linux" => {
+            "Some of the protection is off, or the clock of the device cannot be trusted. On the device, `vigil-daemon status` lists what does not work."
+        }
+        "macos" => {
+            "Some of the protection is off, or the clock of the device cannot be trusted. On the device, `vigil-daemon status` or the Vigil menu lists what does not work."
+        }
+        _ => {
+            "Some of the protection is off, or the clock of the device cannot be trusted. Check on the device that every part of Vigil is on."
+        }
     }
 }
 
@@ -4764,7 +4785,7 @@ fn build_triage_items(
                 category: "deadman".to_owned(),
                 severity: "critical".to_owned(),
                 headline: format!("{} missed its check-in window", dev.name),
-                next_step: "Check if the device is offline/asleep or verify vigil-daemon / System Extension is active."
+                next_step: "Find out whether the device is switched off or offline. If it is on and online, check that Vigil is running on it."
                     .to_owned(),
             }),
             "tamper_suspected" => items.push(TriageItem {
@@ -4774,7 +4795,7 @@ fn build_triage_items(
                 category: "tamper".to_owned(),
                 severity: "critical".to_owned(),
                 headline: format!("{} reported possible bypass or rule tamper", dev.name),
-                next_step: "Inspect recent events together and confirm firewall/extension posture on the device."
+                next_step: "Look at the recent events together. Then check on the device that every part of Vigil is still on."
                     .to_owned(),
             }),
             "degraded" => items.push(TriageItem {
@@ -4784,8 +4805,7 @@ fn build_triage_items(
                 category: "deadman".to_owned(),
                 severity: "warn".to_owned(),
                 headline: format!("{} enforcement health is degraded", dev.name),
-                next_step: "Run `vigil-daemon status` (or open Vigil menu bar) to inspect disabled components."
-                    .to_owned(),
+                next_step: degraded_step(&dev.platform).to_owned(),
             }),
             "unknown" => {
                 let (headline, next_step) = if dev.last_heartbeat_at.is_none() {

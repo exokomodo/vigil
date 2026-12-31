@@ -47,15 +47,17 @@ export function sharedNameHtml(device: NamedDevice, devices: NamedDevice[]): str
   return shared ? `<div class="muted">Another device has the same name.</div>` : "";
 }
 
-export function renameFormHtml(device: NamedDevice, role: string | undefined): string {
+/** `label` tells devices with the same name apart, for whoever hears only the name of a control. */
+export function renameFormHtml(device: NamedDevice, role: string | undefined, label = device.name): string {
   if (role === undefined || !canModeratorAct(role)) return "";
   const name = escapeHtml(device.name);
-  return `<details class="rename-device"><summary aria-label="Rename ${name}">Rename</summary>
+  const spoken = escapeHtml(label);
+  return `<details class="rename-device"><summary aria-label="Rename ${spoken}">Rename</summary>
           <form method="post" class="form-stack" data-rename-id="${escapeHtml(device.id)}" data-work="${escapeHtml(device.id)}">
             <label>New name
-              <input name="device_name" type="text" autocomplete="off" maxlength="${LONGEST_NAME}" value="${name}" required>
+              <input name="device_name" type="text" autocomplete="off" maxlength="${LONGEST_NAME}" value="${name}" aria-label="New name of ${spoken}" required>
             </label>
-            <button type="submit" class="btn">Save the Name</button>
+            <button type="submit" class="btn" aria-label="Save the name of ${spoken}">Save the Name</button>
           </form></details>`;
 }
 

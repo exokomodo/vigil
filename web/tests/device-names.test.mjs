@@ -10,6 +10,7 @@ import {
   withDistinctNames,
 } from "../dist/device-names.js";
 import { HttpError, NoAnswerError } from "../dist/failure-messages.js";
+import { deviceLabels } from "../dist/readable.js";
 
 const ONE = { id: "dev_1/../2", name: "linux-workstation" };
 const TWO = { id: "dev_2222222233", name: "linux-workstation " };
@@ -61,6 +62,17 @@ test("only an ally who may act can rename, and a name is shown as text", () => {
   assert.doesNotMatch(html, /<img/);
   assert.equal(renameFormHtml(DESK, "viewer"), "");
   assert.equal(renameFormHtml(DESK, undefined), "");
+});
+
+test("the controls of each device have a name of their own", () => {
+  const labels = deviceLabels([ONE, TWO]);
+  const names = [ONE, TWO].flatMap((device) => {
+    const html = renameFormHtml(device, "primary", labels(device.id));
+    return Array.from(html.matchAll(/aria-label="([^"]+)"/g), ([, name]) => name);
+  });
+  assert.equal(names.length, 6);
+  assert.equal(new Set(names).size, 6);
+  assert.match(renameFormHtml(DESK, "primary"), new RegExp(`aria-label="Save the name of ${DESK.name}">Save the Name<`));
 });
 
 test("the new name is sent for that device, and a wrong one is not", async () => {
