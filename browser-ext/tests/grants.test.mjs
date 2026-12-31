@@ -75,6 +75,14 @@ for (const [label, mod] of [
       assert.equal(rules.block_video_search, name.startsWith("video search"), name);
       const excluded = name === "sites that content analysis leaves out" ? ["forum.example.com", "example.org"] : [];
       assert.deepEqual(rules.excluded_sites, excluded, name);
+      const keywords = {
+        "search words and addresses": {
+          url_path_deny: ["/casino"],
+          search_query_deny_lists: ["cc0-gambling-terms-v1", "a-list-from-later"],
+        },
+        "search words and no word on addresses": { url_path_deny: [], search_query_deny_lists: ["cc0-gambling-terms-v1"] },
+      };
+      assert.deepEqual(rules.keywords, keywords[name] ?? { url_path_deny: [], search_query_deny_lists: [] }, name);
       const interrupts =
         {
           "prompts on a blocked page": {
@@ -102,6 +110,7 @@ for (const [label, mod] of [
       policy_version: 7,
       block_image_search: true,
       block_video_search: false,
+      keywords: { url_path_deny: [], search_query_deny_lists: [] },
       excluded_sites: [],
       report_findings: false,
       interrupts: DEFAULTS,

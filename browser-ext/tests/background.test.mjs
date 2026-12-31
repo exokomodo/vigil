@@ -669,6 +669,10 @@ test("a site that the ally allows opens, for as long as the daemon is there", as
   await settled();
   assert.equal(browser.ports.length, 2, "it connects again");
   browser.ports[1].onDisconnect.fire();
+  await settled();
+  // It asks for the rules and then for the grants, so it tries once more.
+  assert.equal(browser.ports.length, 3);
+  browser.ports[2].onDisconnect.fire();
   assert.equal(await later, "domain_deny");
 });
 
@@ -1096,6 +1100,153 @@ test("a policy cannot turn off what the managed settings block, and a pause open
   await sendFromDaemon(browser, [signedGrant({ type: "pause_filtering" })]);
   assert.equal(await judge(browser, IMAGES), null);
   assert.equal(await judge(browser, VIDEOS), null);
+});
+
+const GAMBLING = "cc0-gambling-terms-v1";
+const BET = "https://find.example.test/?q=online+casino";
+const CASINO = "https://games.example.test/casino/1";
+/** The settings of a browser in which nobody chose any words or addresses. */
+const NO_WORDS = { ...KEYS, url_path_deny: [], search_query_deny_lists: [] };
+
+test("the search words and addresses that the ally signed are blocked, also when the daemon is gone", async () => {
+  const browser = await startBackground();
+  await browser.answer(NO_WORDS);
+  const early = Promise.all([BET, CASINO].map((url) => judge(browser, url)));
+  await settled();
+  const policy = ally.signRules({ version: 5, lists: [GAMBLING], paths: ["/casino"] });
+  await sendPolicy(browser, policy);
+  assert.deepEqual(await early, ["search_query_keyword_deny", "url_path_deny"], "the first pages wait for the daemon");
+  assert.equal(await judge(browser, "https://find.example.test/?q=lighthouse"), null);
+  assert.equal(await judge(browser, "https://find.example.test/?q=porn"), null, "nobody chose this list");
+  // In a form, while somebody types, in a frame, and on a page that changes its own address.
+  assert.equal((await judgeSearch(browser, ["online casino"])).get("detail"), `${GAMBLING}:form:online casino`);
+  assert.equal((await judgeTyped(browser, "online casino ")).get("detail"), `${GAMBLING}:form:online casino`);
+  const frame = { url: CASINO, frameId: 3, tab: { id: 7, url: "https://around.test/" } };
+  const { blockedUrl } = await browser.ask({ type: "vigil:check_document", embedded: true }, frame);
+  assert.equal(new URL(blockedUrl).searchParams.get("reason"), "url_path_deny");
+  await browser.changeRoute(CASINO);
+  assert.deepEqual(reasons(browser), ["url_path_deny"]);
+
+  browser.ports.at(-1).onDisconnect.fire();
+  const second = await startBackground({ local: browser.local });
+  await second.answer(NO_WORDS);
+  assert.equal(await judgeWithoutAnswer(second, BET), "search_query_keyword_deny");
+  assert.equal(await judge(second, CASINO), "url_path_deny");
+});
+
+test("rules that are not newer rules of the ally for this device change no search words and addresses", async () => {
+  const browser = await startBackground();
+  await browser.answer(NO_WORDS);
+  await sendPolicy(browser, ally.signRules({ version: 5, lists: [GAMBLING], paths: ["/casino"] }));
+  const stranger = newSigner();
+  const changed = ally.signRules({ version: 6, lists: [GAMBLING] });
+  const forAnother = JSON.stringify({ device_id: "dev_2", keywords: {}, policy_version: 6, user_id: "usr_test" });
+  for (const [name, policy] of [
+    ["none", null],
+    ["an older one", ally.signRules({ version: 4 })],
+    ["another one with this version", ally.signRules({ version: 5 })],
+    ["for somebody else", ally.signRules({ version: 6, user_id: "usr_other" })],
+    ["for another device", ally.signPolicyText(forAnother)],
+    ["signed by a stranger", stranger.signRules({ version: 6 })],
+    ["changed after signing", { ...changed, payload_jcs: changed.payload_jcs.replace(GAMBLING, "") }],
+    ["with words that are one text", ally.signRules({ version: 6, lists: GAMBLING })],
+    ["with addresses that are not all text", ally.signRules({ version: 6, paths: ["/casino", 1] })],
+  ]) {
+    await sendPolicy(browser, policy);
+    assert.equal(await judge(browser, BET), "search_query_keyword_deny", name);
+    assert.equal(await judge(browser, CASINO), "url_path_deny", name);
+  }
+  await sendPolicy(browser, ally.signRules({ version: 6 }));
+  assert.equal(await judge(browser, BET), null);
+  assert.equal(await judge(browser, CASINO), null);
+
+  // Nor do such rules block anything.
+  const fresh = await startBackground();
+  await fresh.answer(NO_WORDS);
+  await sendPolicy(fresh, stranger.signRules({ version: 9, lists: [GAMBLING], paths: ["/casino"] }));
+  assert.equal(await judge(fresh, BET), null);
+  assert.equal(await judge(fresh, CASINO), null);
+});
+
+test("words and addresses are blocked if the managed settings or the signed rules have them, until a grant", async () => {
+  const settings = {
+    ...KEYS,
+    url_path_deny: ["/adult/"],
+    search_query_deny_lists: ["cc0-explicit-terms-v1"],
+    custom_search_terms: ["forbidden words"],
+  };
+  const PORN = "https://find.example.test/?q=porn";
+  const ADULT = "https://games.example.test/adult/1";
+  const browser = await startBackground();
+  await browser.answer(settings);
+  for (const policy of [
+    ally.signRules({ version: 1 }),
+    ally.signRules({ version: 2, lists: [], paths: [] }),
+    ally.signRules({ version: 3, lists: [` ${GAMBLING.toUpperCase()}`], paths: ["/casino"] }),
+  ]) {
+    await sendPolicy(browser, policy);
+    assert.equal(await judge(browser, PORN), "search_query_keyword_deny");
+    assert.equal(await judge(browser, ADULT), "url_path_deny");
+    assert.equal(await judge(browser, "https://find.example.test/?q=forbidden+words"), "search_query_keyword_deny");
+  }
+  assert.equal(await judge(browser, BET), "search_query_keyword_deny");
+  assert.equal(await judge(browser, CASINO), "url_path_deny");
+
+  await sendFromDaemon(browser, [signedGrant({ type: "allow_domain", value: "games.example.test" })]);
+  assert.equal(await judge(browser, CASINO), null);
+  assert.equal(await judge(browser, ADULT), null);
+  assert.equal(await judge(browser, BET), "search_query_keyword_deny", "on another site");
+  await sendFromDaemon(browser, [signedGrant({ type: "pause_filtering" })]);
+  assert.equal(await judge(browser, BET), null);
+  assert.equal(await judge(browser, PORN), null);
+});
+
+test("a signed explicit list also blocks pages that label themselves as adult", async () => {
+  const label = async (browser) =>
+    (await browser.ask({ type: "vigil:check_label" }, { url: "https://labelled.test/" })).blockedUrl !== null;
+  const browser = await startBackground();
+  await browser.answer(NO_WORDS);
+  await sendPolicy(browser, ally.signRules({ version: 1, lists: [GAMBLING] }));
+  assert.equal(await label(browser), false);
+  await sendPolicy(browser, ally.signRules({ version: 2, lists: ["cc0-explicit-terms-v1"] }));
+  assert.equal(await label(browser), true);
+});
+
+test("a list of search words that the extension does not have is said, and the others still count", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const browser = await startBackground();
+  await browser.answer(NO_WORDS);
+  await sendPolicy(browser, ally.signRules({ lists: ["constructor", GAMBLING] }));
+  assert.equal(await judge(browser, BET), "search_query_keyword_deny");
+  assert.equal(await judge(browser, "https://find.example.test/?q=lighthouse"), null);
+  assert.deepEqual(errors.mock.calls.map(({ arguments: said }) => said), [
+    ["vigil: the rules name a list of search words that this extension does not have"],
+  ]);
+});
+
+test("rules from before the extension followed search words get them from the same version", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const signed = ally.signRules({ version: 5, block_image_search: true, lists: [GAMBLING] });
+  const first = await startBackground();
+  await first.answer(NO_WORDS);
+  await sendPolicy(first, signed);
+  const { keywords, ...older } = first.local.vigil_signed_rules;
+  assert.deepEqual(keywords, { url_path_deny: [], search_query_deny_lists: [GAMBLING] });
+
+  const browser = await startBackground({ local: { vigil_signed_rules: older } });
+  await browser.answer(NO_WORDS);
+  await sendPolicy(browser, null);
+  assert.equal(await judge(browser, BET), null);
+  assert.equal(await judge(browser, IMAGES), "image_search_deny");
+  await sendPolicy(browser, signed);
+  assert.equal(await judge(browser, BET), "search_query_keyword_deny");
+
+  // Rules that were damaged in the storage do not count, and the daemon sends them again.
+  const damaged = { ...older, keywords: { url_path_deny: "/casino" } };
+  const third = await startBackground({ local: { vigil_signed_rules: damaged } });
+  await third.answer(NO_WORDS);
+  await sendPolicy(third, signed);
+  assert.equal(await judge(third, BET), "search_query_keyword_deny");
 });
 
 test("stored rules count only for the keys that they were checked with", async (t) => {
@@ -3020,6 +3171,12 @@ test("the daemon hears it when this browser no longer recognises or holds everyt
 
   const without = await startReporting({ settings: { search_query_deny_lists: [] } });
   assert.deepEqual(said(without), []);
+  // The signed rules can have the list instead. With another one that the extension lacks, it does not recognise all.
+  const explicit = "cc0-explicit-terms-v1";
+  await sendReporting(without, { policy: ally.signRules({ ...REPORTING, version: 2, lists: [explicit] }) });
+  assert.deepEqual(said(without), [true]);
+  await sendReporting(without, { policy: ally.signRules({ ...REPORTING, version: 3, lists: [explicit, "from-later"] }) });
+  assert.deepEqual(said(without), [true, false]);
 
   const broken = await startReporting();
   broken.chrome.storage.local.set = async () => {

@@ -34,6 +34,13 @@ function isCount(value) {
 export function isTextList(value) {
     return Array.isArray(value) && value.every((entry) => typeof entry === "string");
 }
+/** The section `keywords` of a policy, or `null` for one that no device accepts. */
+export function readKeywords(section = {}) {
+    if (!isObject(section))
+        return null;
+    const { url_path_deny = [], search_query_deny_lists = [] } = section;
+    return isTextList(url_path_deny) && isTextList(search_query_deny_lists) ? { url_path_deny, search_query_deny_lists } : null;
+}
 function toBase64Url(bytes) {
     return btoa(String.fromCharCode(...bytes))
         .replaceAll("+", "-")
@@ -163,7 +170,8 @@ function parsePolicy(policy, deviceId) {
         return null;
     }
     const interrupts = readInterrupts(policy.interrupts);
-    if (!interrupts) {
+    const keywords = readKeywords(policy.keywords);
+    if (!interrupts || !keywords) {
         return null;
     }
     const { user_id, policy_version, safesearch = {}, local_ai = {} } = policy;
@@ -195,6 +203,7 @@ function parsePolicy(policy, deviceId) {
         policy_version,
         block_image_search,
         block_video_search,
+        keywords,
         block_unlisted_sites,
         excluded_sites,
         report_findings,

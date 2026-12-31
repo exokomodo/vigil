@@ -5,8 +5,9 @@
 // of the server. How long ago the server signed it is not signed.
 import { readAllyAnswer } from "./ask-ally.js";
 import { readSiteAnswer } from "./ask-site.js";
-import { isHostName, isTextList, SignedClock, verifyGrant, verifyPolicy, verifyServerTime, } from "./grants.js";
+import { isHostName, isTextList, readKeywords, SignedClock, verifyGrant, verifyPolicy, verifyServerTime, } from "./grants.js";
 import { isInterrupts } from "./interrupts.js";
+import { hasListsOf } from "./policy.js";
 /** The name in the file that tells the browser about `vigil-browser-helper`. */
 const NATIVE_HOST = "org.exokomodo.vigil";
 /** How long a page that is blocked otherwise waits for the daemon after a start. */
@@ -72,6 +73,10 @@ function readRules(stored, keys) {
     if (excluded_sites !== null && !isTextList(excluded_sites)) {
         throw new TypeError("these are not the rules of an ally");
     }
+    const keywords = rules.keywords ?? null;
+    if (keywords !== null && !readKeywords(keywords)) {
+        throw new TypeError("these are not the rules of an ally");
+    }
     const interrupts = rules.interrupts ?? null;
     if (interrupts !== null && !isInterrupts(interrupts)) {
         throw new TypeError("these are not the rules of an ally");
@@ -88,7 +93,7 @@ function readRules(stored, keys) {
     const isForKeys = rules.ally === keys.ally && rules.device === keys.device && isForUser(rules, keys);
     if (!isForKeys)
         return null;
-    const later = { excluded_sites, report_findings, interrupts, hide_unknown_site_images, approved_sites };
+    const later = { keywords, excluded_sites, report_findings, interrupts, hide_unknown_site_images, approved_sites };
     return { ...rules, block_unlisted_sites, ...later };
 }
 export class DaemonLink {
@@ -128,8 +133,8 @@ export class DaemonLink {
     #saidHides = false;
     /** An older daemon ends the connection over a finding. */
     #readsFindings = false;
-    /** Whether the settings of this browser recognise everything that is reported, and nothing was lost. */
-    #canReport = false;
+    /** Whether this browser recognises everything that is reported under the rules it is given, and nothing was lost. */
+    #canReport = () => false;
     /** Whether the daemon was told that this browser reports findings. */
     #saidReports = false;
     /** `null` unless an administrator set the keys that grants are checked with. */
@@ -345,14 +350,15 @@ export class DaemonLink {
         await this.#answered;
         return asksForFindings(await this.#rules) && (this.#port === null || this.#readsFindings);
     }
-    /** `can` says whether this browser recognises everything that is reported, and lost nothing. */
+    /** `can` says whether this browser recognises everything that is reported under such rules, and lost nothing. */
     setCanReport(can) {
         this.#canReport = can;
         void this.#tellReports();
     }
     /** Tells the daemon whether this browser reports findings, when that changes. */
     async #tellReports() {
-        const reports = asksForFindings(await this.#rules) && this.#canReport;
+        const rules = await this.#rules;
+        const reports = asksForFindings(rules) && this.#canReport(rules);
         if (!this.#readsFindings || reports === this.#saidReports)
             return;
         try {
@@ -498,6 +504,8 @@ export class DaemonLink {
         const isAccepted = rules !== null && isForUser(rules, this.#keys) && isNewer(rules, knownRules);
         if (isAccepted) {
             this.#rules = Promise.resolve(rules);
+            if (!hasListsOf(rules))
+                console.error("vigil: the rules name a list of search words that this extension does not have");
             void this.#host
                 .saveRules({ ally, device, ...rules })
                 .catch((error) => console.error("vigil: signed rules not saved", error));
@@ -534,6 +542,8 @@ export class DaemonLink {
 function isAnswer(message) {
     return typeof message?.host === "string";
 }
+/** The fields that are `null` in rules from an extension that did not know them. */
+const LATER_FIELDS = ["keywords", "excluded_sites", "report_findings", "interrupts", "hide_unknown_site_images"];
 /**
  * Whether `rules` replace `known`. An ally may sign for several people, each with versions of their own. The same version
  * does if an extension that did not know all of its fields stored it.
@@ -542,7 +552,7 @@ function isNewer(rules, known) {
     if (!known)
         return true;
     const isFuller = rules.policy_version === known.policy_version &&
-        [known.excluded_sites, known.report_findings, known.interrupts, known.hide_unknown_site_images].includes(null);
+        LATER_FIELDS.some((field) => known[field] === null);
     return rules.user_id === known.user_id && (isFuller || rules.policy_version > known.policy_version);
 }
 /**

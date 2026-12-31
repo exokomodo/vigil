@@ -1407,7 +1407,16 @@ mod tests {
         };
         let interrupting =
             |section: Value| signed_policy(&replace(policy(json!({})), "interrupts", section));
+        let with_keywords =
+            |section: Value| signed_policy(&replace(policy(json!({})), "keywords", section));
         let policy_accepted = json!({
+            "search words and addresses": with_keywords(json!({
+                "search_query_deny_lists": ["cc0-gambling-terms-v1", "a-list-from-later"],
+                "url_path_deny": ["/casino"],
+            })),
+            "search words and no word on addresses":
+                with_keywords(json!({ "search_query_deny_lists": ["cc0-gambling-terms-v1"] })),
+            "neither search words nor addresses": with_keywords(json!({})),
             "prompts on a blocked page": interrupting(json!({
                 "steps": ["pause", "ally_prompt"], "window_minutes": 1_440, "delay_seconds": 10,
             })),
@@ -1435,6 +1444,11 @@ mod tests {
                 signed_policy(&replace(switched_on(), "device_id", json!("dev_02TEST"))),
         });
         let policy_refused = json!({
+            "search words and addresses that are null": with_keywords(json!(null)),
+            "search words that are one text":
+                with_keywords(json!({ "search_query_deny_lists": "cc0-gambling-terms-v1" })),
+            "search words that are null": with_keywords(json!({ "search_query_deny_lists": null })),
+            "addresses that are not all text": with_keywords(json!({ "url_path_deny": ["/casino", 1] })),
             "prompts that are a list": interrupting(json!(["pause"])),
             "no prompt": interrupting(json!({ "steps": [] })),
             "too many prompts":
@@ -1540,6 +1554,18 @@ mod tests {
                 &[]
             };
             assert_eq!(policy.local_ai.excluded_sites, excluded, "{name}");
+            let lists: &[&str] = match name.as_str() {
+                "search words and addresses" => &["cc0-gambling-terms-v1", "a-list-from-later"],
+                "search words and no word on addresses" => &["cc0-gambling-terms-v1"],
+                _ => &[],
+            };
+            let paths: &[&str] = if name == "search words and addresses" {
+                &["/casino"]
+            } else {
+                &[]
+            };
+            assert_eq!(policy.keywords.search_query_deny_lists, lists, "{name}");
+            assert_eq!(policy.keywords.url_path_deny, paths, "{name}");
         }
         for (name, envelope) in cases("policy_refused") {
             assert!(judge_policy(&envelope).is_err(), "{name}");

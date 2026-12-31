@@ -2,7 +2,8 @@
 //
 // Reads the extension's policy from what the browser's managed storage returned.
 
-import type { ExtensionPolicy } from "./filter.js";
+import { isKnownList, type ExtensionPolicy } from "./filter.js";
+import type { Keywords, SignedRules } from "./grants.js";
 
 /** What applies when no administrator installed the extension, and to each setting that is not managed. */
 export const DEFAULT_POLICY: Readonly<ExtensionPolicy> = {
@@ -49,6 +50,26 @@ export function readPolicy(managed: Readonly<Record<string, unknown>>): Extensio
     policy[key] = value;
   }
   return policy;
+}
+
+/**
+ * `managed` with the search words and addresses that the ally signed as well. Something is blocked if either names it, so
+ * neither opens what the other blocks.
+ */
+export function withSigned(managed: ExtensionPolicy, rules: SignedRules | null | undefined): ExtensionPolicy {
+  const both = (field: keyof Keywords): string[] => [
+    ...new Set([...(managed[field] ?? []), ...(rules?.keywords?.[field] ?? [])]),
+  ];
+  return {
+    ...managed,
+    url_path_deny: both("url_path_deny"),
+    search_query_deny_lists: both("search_query_deny_lists"),
+  };
+}
+
+/** Whether this extension has every list of search words that `rules` name. No search is blocked for another one. */
+export function hasListsOf(rules: SignedRules | null): boolean {
+  return (rules?.keywords?.search_query_deny_lists ?? []).every(isKnownList);
 }
 
 function isStringArray(value: unknown): value is string[] {

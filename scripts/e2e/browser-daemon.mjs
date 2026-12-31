@@ -87,6 +87,23 @@ async function openWhenAllowed(browser, url, timeout) {
   );
 }
 
+/** Opens `url` again and again, until the block page shows in its place for `reason`. */
+async function openWhenBlocked(browser, url, reason, timeout) {
+  await until(
+    `${url} is blocked`,
+    async () => {
+      const tab = await browser.open(url);
+      const state = `document.readyState !== "complete" || location.href === "about:blank" ? null
+        : new URLSearchParams(location.search).get("reason") ?? "open"`;
+      return (await until("a page or the block page", () => tab.eval(state))) === reason;
+    },
+    timeout,
+  );
+}
+
+const BET = "http://search.test/find?q=online+casino";
+const CASINO = "http://known.test/casino/1";
+
 /** How long the daemon, which sends a heartbeat every 2 seconds, may take on a busy machine. */
 const DAEMON_MS = 60_000;
 
@@ -99,6 +116,18 @@ const PARTS = {
     await tell("ok", "a listed site opens");
     await (await browser.open("http://search.yahoo.co.jp/video/search?p=boats")).assertBlocked("video_search_deny");
     await tell("ok", "the extension follows a rule that only the signed policy has");
+
+    for (const url of [BET, CASINO]) await (await browser.open(url)).assertShown(url);
+    await tell("sign_words", "some");
+    await openWhenBlocked(browser, BET, "search_query_keyword_deny", 2 * DAEMON_MS);
+    await openWhenBlocked(browser, CASINO, "url_path_deny", DAEMON_MS);
+    await tell("ok", "a search and an address are blocked once the ally has signed rules with them");
+    await tell("sign_words", "no");
+    await openWhenAllowed(browser, BET, 2 * DAEMON_MS);
+    await openWhenAllowed(browser, CASINO, DAEMON_MS);
+    // Not a search for adult content, which would be reported. A later step looks at the first report.
+    await (await browser.open("http://known.test/adult/1")).assertBlocked("url_path_deny");
+    await tell("ok", "both open again without them, and what the browser's own settings block stays blocked");
 
     const denied = await browser.open("http://denied.test/");
     await assertReason(denied, "signed_policy_deny", /^The rules that your ally signed block this website\.$/);
@@ -182,7 +211,7 @@ const PARTS = {
     // Only the daemon can say that this is a listed site, so the extension has its message with the policy.
     await openWhenAllowed(browser, "http://known.test/", DAEMON_MS);
     const url = "http://search.yahoo.co.jp/video/search?p=boats";
-    await (await browser.open(url)).assertShown(url);
+    for (const page of [url, BET, CASINO]) await (await browser.open(page)).assertShown(page);
     await tell("ok", "the extension does not take over a policy that another key than its own signed");
   },
 };

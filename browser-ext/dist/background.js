@@ -18,7 +18,7 @@ import { DEFAULT_INTERRUPTS } from "./interrupts.js";
 import { Moments } from "./moments.js";
 import { pageAddress } from "./page-address.js";
 import { judgePage } from "./page-exclusions.js";
-import { DEFAULT_POLICY, readPolicy } from "./policy.js";
+import { DEFAULT_POLICY, hasListsOf, readPolicy, withSigned } from "./policy.js";
 import { describeHiddenPictures } from "./reason.js";
 import { categoryOfSite } from "./site-categories.js";
 import { StepTabs } from "./step-tabs.js";
@@ -103,6 +103,14 @@ async function watchForSettings() {
 async function policyFor(url) {
     return (await policy) ?? (isHelpSite(parseUrlComponents(url).host) ? { ...DEFAULT_POLICY } : null);
 }
+/**
+ * The same with the search words and addresses that the ally signed as well. For `wait`, see `exceptions`: every page
+ * needs these rules, and the daemon is waited for only until it has sent some for the first time.
+ */
+async function rulesFor(url, wait) {
+    const managed = await policyFor(url);
+    return managed && withSigned(managed, await linkFor(managed)?.signedRules(wait));
+}
 const TIME_KEY = "vigil_time";
 const USES_KEY = "vigil_grant_uses";
 const RULES_KEY = "vigil_signed_rules";
@@ -145,14 +153,15 @@ function linkFor(current) {
     }
     link?.connect();
     if (current)
-        void announceFindings(current);
+        void announceFindings();
     return link;
 }
 /** The daemon hears that this browser reports findings only if it recognises them all, and none was lost. */
-async function announceFindings(current) {
+async function announceFindings() {
     const asked = link;
+    const managed = await policy;
     await held.ready();
-    asked?.setCanReport(blocksLabelledPages(current) && !held.isLossy);
+    asked?.setCanReport((rules) => managed !== null && blocksLabelledPages(withSigned(managed, rules)) && hasListsOf(rules) && !held.isLossy);
 }
 function deliverFindings() {
     return held.deliver((finding) => link?.report(finding) === true);
@@ -182,7 +191,7 @@ async function noteFinding(url, reason, detail, isBlocked) {
     }
     await held.add({ ...recognised, action: isBlocked ? "block" : "none", at });
     await deliverFindings();
-    await announceFindings(current);
+    await announceFindings();
 }
 function connectDaemon() {
     void policy.then(linkFor);
@@ -333,7 +342,7 @@ async function blockedUrlFor(shown, wait, isSeen, tabId) {
     if (url === null) {
         return null;
     }
-    const current = await policyFor(url);
+    const current = await rulesFor(url, wait);
     if (!current) {
         return blockPage(new URL(url).hostname, "policy_unreadable", "managed settings");
     }
@@ -365,7 +374,7 @@ async function blockedUrlFor(shown, wait, isSeen, tabId) {
  */
 async function blockedUrlForSearch(url, searches, isSeen) {
     const { host } = parseUrlComponents(url);
-    const current = await policyFor(url);
+    const current = await rulesFor(url, true);
     if (!current) {
         return blockPage(host, "policy_unreadable", "managed settings");
     }
@@ -405,7 +414,7 @@ async function judgesTyping(url) {
  * open, and one for a single use does not begin here. Only what is blocked is reported. The rest was not sent yet.
  */
 async function blockedUrlForTyped(url, searches, isSeen) {
-    const current = await policy;
+    const current = await rulesFor(url, true);
     const denied = current && findDeniedTerm(searches, current);
     if (!denied || !(await judgesTyping(url))) {
         return null;
@@ -421,7 +430,7 @@ async function blockedUrlForTyped(url, searches, isSeen) {
 /** The page to show in place of the one at `url`, which labels itself as adult, or null when it may stay. */
 async function blockedUrlForLabel(url, isSeen) {
     const { host } = parseUrlComponents(url);
-    const current = await policyFor(url);
+    const current = await rulesFor(url, true);
     if (!current) {
         return blockPage(host, "policy_unreadable", "managed settings");
     }

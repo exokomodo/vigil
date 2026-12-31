@@ -58,6 +58,24 @@ api "mod/users/${user}/category-lists" --data-binary @known-sites.blk >/dev/null
 [[ $(api mod/policies -d @policy.json | jq .policy.version) == 1 ]] || fail "the policy was not stored"
 ok "the server has the policy and its list"
 
+# Sign the next version, with `some` search words and an address blocked, or with `no` words and addresses at all.
+rules_version=1
+sign_words() {
+  local lists='' paths=''
+  if [[ $1 == some ]]; then
+    lists='"cc0-gambling-terms-v1"' paths='"/casino"'
+  fi
+  rules_version=$((rules_version + 1))
+  sed -i -e "s/^policy_version = .*/policy_version = ${rules_version}/" \
+    -e "s/^policy_id = .*/policy_id = \"pol_words_${rules_version}\"/" \
+    -e "s|^search_query_deny_lists = .*|search_query_deny_lists = [${lists}]|" \
+    -e "s|^url_path_deny = .*|url_path_deny = [${paths}]|" policy.toml
+  [[ $(grep -cxF -e "search_query_deny_lists = [${lists}]" -e "url_path_deny = [${paths}]" policy.toml) == 2 ]] ||
+    fail "the policy template changed, so this script has to"
+  vigilctl sign-policy --policy policy.toml --key moderator.key --known-sites known-sites.blk --out policy.json >/dev/null 2>signing.log
+  [[ $(api mod/policies -d @policy.json | jq .policy.version) == "${rules_version}" ]] || fail "the policy was not stored"
+}
+
 # The answer to an order goes into `reply` as JSON.
 requests() { reply=$(api mod/requests | jq -c .); }
 findings() { reply=$(api mod/events | jq -c '[.[] | select(.kind == "LOCAL_AI_FLAGGED")]'); }
@@ -129,7 +147,7 @@ use_browser() {
   while read -r order argument <&"${from}"; do
     reply=null
     case ${order} in
-      ok | requests | findings | approve | visits | stop_daemon | start_daemon | stop_server | start_server | note_heartbeat)
+      ok | sign_words | requests | findings | approve | visits | stop_daemon | start_daemon | stop_server | start_server | note_heartbeat)
         "${order}" "${argument}"
         ;;
       *) fail "there is no order ${order}" ;;
@@ -148,6 +166,9 @@ step "Use it as another account"
 use_browser another-account 65533
 
 step "Use it with the key of somebody else"
+sign_words some
+uses_newest_policy() { [[ $(device active_policy_version) == "${rules_version}" ]]; }
+wait_for "the device uses rules with search words" 60 uses_newest_policy
 vigilctl keygen --out other.key --pub-out other.pub >/dev/null
 grep -rlF "$(cat moderator.pub)" "${work}/settings" | while read -r file; do
   sed -i "s/$(cat moderator.pub)/$(cat other.pub)/" "${file}"
@@ -165,15 +186,15 @@ ok "the ally got it once"
 
 step "Look for what is private"
 # What browser-daemon.mjs typed, and the sites.
-! grep -E '(known|denied|asked|later|other|search)\.test|yahoo|lighthouse|a-private-path|For my exam|For a friend' daemon.log ||
+! grep -E '(known|denied|asked|later|other|search)\.test|yahoo|lighthouse|online.casino|a-private-path|For my exam|For a friend' daemon.log ||
   fail "the log of the daemon has it"
 [[ $(grep -cE ' (TRACE|DEBUG) ' daemon.log) -gt 0 ]] || fail "the daemon did not log everything"
 ok "neither a site, a search nor a reason is in the log of the daemon"
-! grep -rE 'lighthouse|a-private-path|For my exam|For a friend' state || fail "the daemon keeps it"
+! grep -rE 'lighthouse|online.casino|a-private-path|For my exam|For a friend' state || fail "the daemon keeps it"
 ok "the daemon forgot the reasons, and never kept the search"
-! grep -E 'asked\.test|later\.test|lighthouse|a-private-path|For my exam|For a friend' server.log ||
+! grep -E 'asked\.test|later\.test|lighthouse|online.casino|a-private-path|For my exam|For a friend' server.log ||
   fail "the log of the server has it"
-! grep -aE 'lighthouse|a-private-path' vigil.db* || fail "the server has it"
+! grep -aE 'lighthouse|online.casino|a-private-path' vigil.db* || fail "the server has it"
 ok "the server has neither the search nor the address of a page, and its log has no site and no reason"
 
 printf '\nAll checks of the browser with the daemon and the server passed.\n'

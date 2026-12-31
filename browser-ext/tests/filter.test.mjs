@@ -25,6 +25,7 @@ const SEARCHES = ["explicit_searches", "gambling_searches", "alcohol_searches"].
   readJson(`../../crates/vigil-core/testdata/${name}.json`),
 );
 const addresses = readJson("../../crates/vigil-core/testdata/search_addresses.json");
+const paths = readJson("../../crates/vigil-core/testdata/url_paths.json").cases;
 
 /** The lists in data/explicit-terms.toml, which holds one term per line. */
 function termsInDataFile() {
@@ -48,6 +49,13 @@ for (const [label, mod] of [
 ]) {
   test(`[${label}] has the search terms of data/explicit-terms.toml`, () => {
     assert.deepEqual(mod.BUILTIN_KEYWORD_LISTS, termsInDataFile());
+  });
+
+  test(`[${label}] a path rule blocks the same addresses as in vigil-core`, () => {
+    assert.ok(paths.length > 20);
+    for (const { rule, url, blocked } of paths) {
+      assert.equal(mod.evaluateUrl(url, { url_path_deny: [rule] }).allowed, !blocked, `${rule} and ${url}`);
+    }
   });
 
   // `a_word_ends_at_a_space_or_beside_a_character_of_a_language_without_spaces` in crates/vigil-core/src/url_filter.rs.

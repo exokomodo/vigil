@@ -18,13 +18,18 @@ export function newSigner() {
   return {
     publicKey: rawKey.toString("base64url"),
     signGrantText: (payload_jcs) => signEnvelope("grant", payload_jcs),
-    /** Signs what the extension reads of a policy. A real one has more. `enabled` is that of `local_ai`. */
-    signRules: ({ version = 1, user_id = "usr_test", interrupts, domains, enabled, ...safesearch }, excluded_sites) =>
+    signPolicyText: (payload_jcs) => signEnvelope("policy", payload_jcs),
+    /**
+     * Signs what the extension reads of a policy. A real one has more. `enabled` is that of `local_ai`, and `lists` and
+     * `paths` are those of `keywords`.
+     */
+    signRules: ({ version = 1, user_id = "usr_test", interrupts, domains, enabled, lists, paths, ...safesearch }, excluded_sites) =>
       signEnvelope(
         "policy",
         JSON.stringify({
           domains,
           interrupts,
+          keywords: { search_query_deny_lists: lists, url_path_deny: paths },
           local_ai: { enabled, excluded_sites },
           policy_version: version,
           safesearch,

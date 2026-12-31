@@ -1,6 +1,7 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
 // Reads the extension's policy from what the browser's managed storage returned.
+import { isKnownList } from "./filter.js";
 /** What applies when no administrator installed the extension, and to each setting that is not managed. */
 export const DEFAULT_POLICY = {
     fail_closed_on_clock_tamper: true,
@@ -51,6 +52,24 @@ export function readPolicy(managed) {
         policy[key] = value;
     }
     return policy;
+}
+/**
+ * `managed` with the search words and addresses that the ally signed as well. Something is blocked if either names it, so
+ * neither opens what the other blocks.
+ */
+export function withSigned(managed, rules) {
+    const both = (field) => [
+        ...new Set([...(managed[field] ?? []), ...(rules?.keywords?.[field] ?? [])]),
+    ];
+    return {
+        ...managed,
+        url_path_deny: both("url_path_deny"),
+        search_query_deny_lists: both("search_query_deny_lists"),
+    };
+}
+/** Whether this extension has every list of search words that `rules` name. No search is blocked for another one. */
+export function hasListsOf(rules) {
+    return (rules?.keywords?.search_query_deny_lists ?? []).every(isKnownList);
 }
 function isStringArray(value) {
     return Array.isArray(value) && value.every((item) => typeof item === "string");

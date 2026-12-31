@@ -67,6 +67,7 @@ browser_ext: &browser_ext
   - crates/vigil-core/testdata/page_exclusions_kat.json
   - crates/vigil-core/testdata/text_judge_kat.json
   - crates/vigil-core/testdata/unlisted_sites_kat.json
+  - crates/vigil-core/testdata/url_paths.json
 # The extension together with the daemon and the server. The scripts of the test are in both.
 browser_daemon:
   - *browser_ext

@@ -100,7 +100,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "standard".to_owned(),
             name: "Standard Accountability".to_owned(),
             tagline: "Balanced everyday protection with anti-bypass DNS/QUIC controls".to_owned(),
-            summary: "Blocks websites with adult content, explicit video, AI companions and ways around the filter, once the rules name a list of sites. Keeps strict safe search on in Google, Bing and DuckDuckGo, and YouTube in its moderate mode. Blocks iCloud Private Relay, and the common VPNs and DNS services that would go around the filter. The device reports every 15 minutes, and you are told when it is silent for more than 4 hours. Linux computers report when social and video apps and websites take more than 2 hours a day, and close nothing then.".to_owned(),
+            summary: "Blocks websites with adult content, explicit video, AI companions and ways around the filter, once the rules name a list of sites. Keeps strict safe search on in Google, Bing and DuckDuckGo, and YouTube in its moderate mode. Blocks iCloud Private Relay, and the common VPNs and DNS services that would go around the filter. Blocks searches for adult content, and pages that label themselves as adult, in browsers on Linux that have Vigil's extension connected. The device reports every 15 minutes, and you are told when it is silent for more than 4 hours. Linux computers report when social and video apps and websites take more than 2 hours a day, and close nothing then.".to_owned(),
             safesearch_summary: "Strict Search · YouTube Moderate".to_owned(),
             heartbeat_interval_sec: 900,
             heartbeat_grace_sec: 14_400,
@@ -116,7 +116,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "strict".to_owned(),
             name: "Strict Guardrail".to_owned(),
             tagline: "Alerts after a short silence, strict SafeSearch everywhere, and more that is closed".to_owned(),
-            summary: format!("Blocks websites with adult content, explicit video, AI companions and ways around the filter, with VPN services and Tor, and search engines other than Google and DuckDuckGo, once the rules name a list of sites. Keeps strict safe search on, and YouTube in its strictest mode. Blocks iCloud Private Relay, and the common VPNs and DNS services that would go around the filter. Turns off image and video search in browsers on Linux that have Vigil's extension. The device reports every 5 minutes, and you are told when it is silent for more than 30 minutes. Limits social and video apps and websites to 1 hour a day, and the apps to 20 opens a day with a wait of 15 minutes after each use. Closes the browsers that Vigil has no settings for: {}. Other apps that the rules deny by name close too. So far only Linux computers close apps. Nothing closes websites when the time is up: Linux computers report it.", names_of_closed_browsers()),
+            summary: format!("Blocks websites with adult content, explicit video, AI companions and ways around the filter, with VPN services and Tor, and search engines other than Google and DuckDuckGo, once the rules name a list of sites. Keeps strict safe search on, and YouTube in its strictest mode. Blocks iCloud Private Relay, and the common VPNs and DNS services that would go around the filter. In browsers on Linux that have Vigil's extension connected, turns off image and video search, and blocks searches for adult content and for ways around the filter, pages that label themselves as adult, and addresses with /nsfw or /proxy in them. The device reports every 5 minutes, and you are told when it is silent for more than 30 minutes. Limits social and video apps and websites to 1 hour a day, and the apps to 20 opens a day with a wait of 15 minutes after each use. Closes the browsers that Vigil has no settings for: {}. Other apps that the rules deny by name close too. So far only Linux computers close apps. Nothing closes websites when the time is up: Linux computers report it.", names_of_closed_browsers()),
             safesearch_summary: "Strict All Providers + No Image or Video Search".to_owned(),
             heartbeat_interval_sec: 300,
             heartbeat_grace_sec: 1_800,
@@ -134,7 +134,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "focus".to_owned(),
             name: "Focus & Rest Curfew".to_owned(),
             tagline: "Standard filtering plus a nightly 22:00–07:00 distraction curfew".to_owned(),
-            summary: "Blocks the same websites as Standard Accountability, and has the same rules for safe search, YouTube, VPNs and DNS. Also closes social and video apps from 22:00 to 07:00, and at any hour while Vigil cannot trust the clock of the device. Social and video websites stay open in those hours. Limits social and video apps and websites to 90 minutes a day, and the apps to a wait of 10 minutes after each use. So far only Linux computers close these apps. Nothing closes websites when the time is up: Linux computers report it. The device reports every 10 minutes, and you are told when it is silent for more than 2 hours.".to_owned(),
+            summary: "Blocks the same websites and searches as Standard Accountability, and has the same rules for safe search, YouTube, VPNs and DNS. Also closes social and video apps from 22:00 to 07:00, and at any hour while Vigil cannot trust the clock of the device. Social and video websites stay open in those hours. Limits social and video apps and websites to 90 minutes a day, and the apps to a wait of 10 minutes after each use. So far only Linux computers close these apps. Nothing closes websites when the time is up: Linux computers report it. The device reports every 10 minutes, and you are told when it is silent for more than 2 hours.".to_owned(),
             safesearch_summary: "Strict Search · YouTube Moderate + Nightly Curfew".to_owned(),
             heartbeat_interval_sec: 600,
             heartbeat_grace_sec: 7_200,
@@ -419,10 +419,11 @@ mod tests {
 
             assert_eq!(entry.id, kind.as_str());
             assert_eq!(entry.denied_categories, policy.categories.deny);
-            if summary.contains("the same websites as Standard Accountability") {
+            if summary.contains("the same websites and searches as Standard Accountability") {
                 assert_eq!(policy.categories, standard.categories);
                 assert_eq!(policy.safesearch, standard.safesearch);
                 assert_eq!(policy.anti_bypass, standard.anti_bypass);
+                assert_eq!(policy.keywords, standard.keywords);
                 assert_eq!(catalog[0].name, "Standard Accountability");
             } else {
                 for category in &policy.categories.deny {
@@ -438,10 +439,6 @@ mod tests {
                     _ => "YouTube in its moderate mode",
                 });
             }
-            assert_eq!(
-                policy.safesearch.block_image_search && policy.safesearch.block_video_search,
-                summary.contains("Turns off image and video search in browsers on Linux"),
-            );
 
             let EnforcementConfig {
                 heartbeat_interval_sec: interval,
@@ -487,6 +484,47 @@ mod tests {
             if policy.apps.close_denied {
                 says(&names_of_closed_browsers());
             }
+        }
+    }
+
+    /// Only the extension follows these rules, and only on Linux.
+    #[test]
+    fn the_summary_of_a_profile_says_what_it_blocks_in_browsers() {
+        for (kind, entry) in StarterProfileKind::all()
+            .into_iter()
+            .zip(starter_profile_catalog())
+        {
+            let policy = build_starter_policy(kind, "p", "u", None, 0, 90);
+            // The rules are compared with those of the other profile in the test above.
+            if entry.summary.contains("the same websites and searches as") {
+                assert!(!policy.safesearch.block_image_search);
+                assert!(!policy.safesearch.block_video_search);
+                continue;
+            }
+            let summary = entry.summary.to_lowercase();
+            let sentence = summary
+                .split(". ")
+                .find(|sentence| {
+                    sentence.contains("browsers on linux that have vigil's extension connected")
+                })
+                .expect("a sentence about browsers");
+            let must_say = |text: &str| assert!(sentence.contains(text), "{kind}: {text}");
+            for list in &policy.keywords.search_query_deny_lists {
+                must_say(match list.as_str() {
+                    "cc0-explicit-terms-v1" => "searches for adult content",
+                    "cc0-bypass-terms-v1" => "for ways around the filter",
+                    other => panic!("add the words for {other} here and to the summaries"),
+                });
+            }
+            // The extension blocks these with the explicit list.
+            must_say("pages that label themselves as adult");
+            for path in &policy.keywords.url_path_deny {
+                must_say(path);
+            }
+            assert_eq!(
+                policy.safesearch.block_image_search && policy.safesearch.block_video_search,
+                sentence.contains("turns off image and video search"),
+            );
         }
     }
 

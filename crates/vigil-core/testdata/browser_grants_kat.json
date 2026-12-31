@@ -63,6 +63,11 @@
         "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"block_image_search\":false},\"user_id\":\"usr_01TEST\"}",
         "signature_ed25519": "078bSFkUmw18YHU-5N6-e46UiwJLcXlnHVaV64C19t7kieZfamtwzS7gZKFHXNuxsa_YXEXn_rMTk1sOkqavCg"
       },
+      "neither search words nor addresses": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"keywords\":{},\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "Up-sK-3-E-ejYa_-ssrXQAPJFTZrtAg4ShRtHclZMtlnGaTnC11_Jft-Fm6wHi1HiV_AF8f-YXTJ4cdfZsyIBA"
+      },
       "no word on searches": {
         "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
         "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"user_id\":\"usr_01TEST\"}",
@@ -107,6 +112,16 @@
         "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
         "payload_jcs": "{\"expires_at\":1797537300,\"interrupts\":{},\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{},\"user_id\":\"usr_01TEST\"}",
         "signature_ed25519": "oTgReEeohiNfqugtOHOYH8xelyX4JgIOtB1-ArfPhDWylpTozm290HI2UDd2KufVkVXVhopeKiDrQsQ7CBUiCQ"
+      },
+      "search words and addresses": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"keywords\":{\"search_query_deny_lists\":[\"cc0-gambling-terms-v1\",\"a-list-from-later\"],\"url_path_deny\":[\"/casino\"]},\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "ur22KLhrIgSjkbZPrq11zTaD-hD4oNpaAXHn_gPCPpJZxpPS_w-zel9Ujw935vOdzYrhrkrqHSHbUwDiBrbJAQ"
+      },
+      "search words and no word on addresses": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"keywords\":{\"search_query_deny_lists\":[\"cc0-gambling-terms-v1\"]},\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "AKj19GACBmBlq0N_r1yeefIr051MQ1vaGqY2KrIty6w8k31HY3Rd6UvEdyA6ZTGhG51djQVZU0ncUWFAwTV5CA"
       },
       "sites that content analysis leaves out": {
         "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
@@ -160,6 +175,11 @@
         "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":\"7\",\"safesearch\":{\"block_image_search\":true,\"google\":\"strict\"},\"user_id\":\"usr_01TEST\"}",
         "signature_ed25519": "4dmroi1ohuBPmcKk7bBPJnDzAi-R7fhJHKI-82qDn7Yu3r5BczcCwuymP8qdAkSPPVC7gpZGQUCxSwVEdBL3AA"
       },
+      "addresses that are not all text": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"keywords\":{\"url_path_deny\":[\"/casino\",1]},\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "Sp2CMikChPL_11IokxQonkBHjQV77-Nf1zzsAQQJjA9PiBPNmtduMp4G69U74q3Qdf1eUPl-Lc37S65amA8SBw"
+      },
       "changed after signing": {
         "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
         "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"block_image_search\":false,\"google\":\"strict\"},\"user_id\":\"usr_01TEST\"}",
@@ -209,6 +229,21 @@
         "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
         "payload_jcs": "{\"expires_at\":1797537300,\"interrupts\":{\"window_minutes\":4},\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{},\"user_id\":\"usr_01TEST\"}",
         "signature_ed25519": "LN8y442L3C142XXkJw5UR6ItKTdv1RJgAPRFwdNjavY8onI-K7uDsKUxvXKRqG8nVvipdnCYY5gN_iRbCVrtCQ"
+      },
+      "search words and addresses that are null": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"keywords\":null,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "TERH6R_L2v6pEDcKviB4MQydURDIJ2OhOcafR3IDvfBHisW7hbhi1c-SjuOqvsypLWn9xh1OR4GgbhTcUIkFAA"
+      },
+      "search words that are null": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"keywords\":{\"search_query_deny_lists\":null},\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "P890QQkjAPWxZjk-JQXfiy8xzUa1THBUec3isBTsaC3bXEYHCoioAwg_p1cSPe78KPE-ZWwb3fl6kkCJn9M6Ag"
+      },
+      "search words that are one text": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"keywords\":{\"search_query_deny_lists\":\"cc0-gambling-terms-v1\"},\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "h0VhdvMloUQW6y0PtCOQ6xr0Jg4vgS2HXok4Min29nkuXvEQPDpmsj6d66LcM31RnWMju3A_nPDxP7QC7_tqBA"
       },
       "signed as a grant": {
         "moderator_key_id": "modkey_ELpoLIrRNROXHotW",

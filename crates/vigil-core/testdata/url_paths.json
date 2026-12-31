@@ -1,0 +1,32 @@
+{
+  "cases": [
+    { "rule": "/nsfw", "url": "https://site.example/r/nsfw", "blocked": true },
+    { "rule": "/nsfw", "url": "https://site.example/r/NSFW/hot", "blocked": true },
+    { "rule": "/nsfw", "url": "https://site.example/nsfw?sort=top", "blocked": true },
+    { "rule": "/nsfw", "url": "https://site.example/nsfw-art", "blocked": true },
+    { "rule": "/nsfw", "url": "https://site.example/nsfw.html", "blocked": true },
+    { "rule": "/nsfw", "url": "https://site.example/nsfw%20art", "blocked": true },
+    { "rule": "/nsfw", "url": "https://site.example/%256Esfw", "blocked": true },
+    { "rule": "/nsfw", "url": "https://site.example//nsfw//hot", "blocked": true },
+    { "rule": "/nsfw", "url": "https://site.example/nsfw_art", "blocked": false },
+    { "rule": "/nsfw", "url": "https://site.example/nsfwart", "blocked": false },
+    { "rule": "/nsfw", "url": "https://nsfw.example/", "blocked": false },
+    { "rule": "/nsfw", "url": "https://site.example/?next=/nsfw", "blocked": false },
+    { "rule": "/nsfw", "url": "https://site.example/#/nsfw", "blocked": false },
+    { "rule": " //NSFW ", "url": "https://site.example/nsfw", "blocked": true },
+    { "rule": "/%6Esfw", "url": "https://site.example/nsfw", "blocked": true },
+    { "rule": "/adult/", "url": "https://site.example/adult", "blocked": true },
+    { "rule": "/adult/", "url": "https://site.example/en/adult/gallery", "blocked": true },
+    { "rule": "/adult/", "url": "https://site.example/adults", "blocked": false },
+    { "rule": "?content=adult", "url": "https://site.example/list?content=Adult&page=2", "blocked": true },
+    { "rule": "%3Fcontent=adult", "url": "https://site.example/list?content=adult", "blocked": true },
+    { "rule": "?content=adult", "url": "https://site.example/list?content=adults", "blocked": false },
+    { "rule": "?content=adult", "url": "https://site.example/content=adult", "blocked": false },
+    { "rule": "/порно", "url": "https://site.example/ПОРНО/1", "blocked": true },
+    { "rule": "/ПОРНО", "url": "https://site.example/%D0%BF%D0%BE%D1%80%D0%BD%D0%BE", "blocked": true },
+    { "rule": "/порно", "url": "https://site.example/порнография", "blocked": false },
+    { "rule": "/🍑", "url": "https://site.example/%F0%9F%8D%91/1", "blocked": true },
+    { "rule": "", "url": "https://site.example/", "blocked": false },
+    { "rule": " ", "url": "https://site.example/", "blocked": false }
+  ]
+}

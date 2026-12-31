@@ -508,7 +508,8 @@ export function percentDecodeRepeated(input: string, plusAsSpace: boolean): stri
 function percentDecodeOnce(input: string, plusAsSpace: boolean): string {
   const bytes: number[] = [];
   for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
+    // Some characters, such as emoji, take two places in the text.
+    const ch = String.fromCodePoint(input.codePointAt(i) ?? 0);
     if (ch === "+" && plusAsSpace) {
       bytes.push(0x20);
       continue;
@@ -525,6 +526,7 @@ function percentDecodeOnce(input: string, plusAsSpace: boolean): string {
     for (const b of encoded) {
       bytes.push(b);
     }
+    i += ch.length - 1;
   }
   return new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(bytes));
 }
@@ -667,10 +669,13 @@ export function domainMatchesPattern(host: string, rawPattern: string): boolean 
   return host === pattern;
 }
 
-function pathMatchesPattern(normalizedPath: string, rawPattern: string): boolean {
-  const normPattern = percentDecodeRepeated(rawPattern.trim(), false)
+function normalizePathPattern(rawPattern: string): string {
+  return percentDecodeRepeated(rawPattern.trim(), false)
     .toLowerCase()
     .replace(/\/+/g, "/");
+}
+
+function pathMatchesPattern(normalizedPath: string, normPattern: string): boolean {
   if (!normPattern) return false;
 
   if (normPattern.endsWith("/")) {
@@ -727,6 +732,13 @@ function findActiveGrant(
   return null;
 }
 
+const listKey = (name: string): string => name.trim().toLowerCase();
+
+/** Whether this extension has the list of search words with this name. */
+export function isKnownList(name: string): boolean {
+  return Object.hasOwn(BUILTIN_KEYWORD_LISTS, listKey(name));
+}
+
 /** The blocked term in one of `texts`, which somebody searches for, and the list that has it. */
 export function findDeniedTerm(
   texts: readonly string[],
@@ -734,8 +746,8 @@ export function findDeniedTerm(
 ): { list: string; term: string; index: number } | null {
   const lists: Array<[string, readonly string[]]> = [];
   for (const listName of policy.search_query_deny_lists ?? []) {
-    const key = listName.trim().toLowerCase();
-    if (Object.hasOwn(BUILTIN_KEYWORD_LISTS, key)) {
+    const key = listKey(listName);
+    if (isKnownList(key)) {
       lists.push([key, BUILTIN_KEYWORD_LISTS[key] ?? []]);
     }
   }
@@ -792,8 +804,9 @@ export function evaluateUrl(
     : parsed.normalizedPath;
 
   for (const pathRule of policy.url_path_deny ?? []) {
-    const target = pathRule.includes("?") ? decodedPathAndQuery : parsed.normalizedPath;
-    if (pathMatchesPattern(target, pathRule)) {
+    const pattern = normalizePathPattern(pathRule);
+    const target = pattern.includes("?") ? decodedPathAndQuery : parsed.normalizedPath;
+    if (pathMatchesPattern(target, pattern)) {
       return {
         allowed: false,
         host: parsed.host,

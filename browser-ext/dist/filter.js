@@ -437,7 +437,8 @@ export function percentDecodeRepeated(input, plusAsSpace) {
 function percentDecodeOnce(input, plusAsSpace) {
     const bytes = [];
     for (let i = 0; i < input.length; i++) {
-        const ch = input[i];
+        // Some characters, such as emoji, take two places in the text.
+        const ch = String.fromCodePoint(input.codePointAt(i) ?? 0);
         if (ch === "+" && plusAsSpace) {
             bytes.push(0x20);
             continue;
@@ -454,6 +455,7 @@ function percentDecodeOnce(input, plusAsSpace) {
         for (const b of encoded) {
             bytes.push(b);
         }
+        i += ch.length - 1;
     }
     return new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(bytes));
 }
@@ -585,10 +587,12 @@ export function domainMatchesPattern(host, rawPattern) {
     }
     return host === pattern;
 }
-function pathMatchesPattern(normalizedPath, rawPattern) {
-    const normPattern = percentDecodeRepeated(rawPattern.trim(), false)
+function normalizePathPattern(rawPattern) {
+    return percentDecodeRepeated(rawPattern.trim(), false)
         .toLowerCase()
         .replace(/\/+/g, "/");
+}
+function pathMatchesPattern(normalizedPath, normPattern) {
     if (!normPattern)
         return false;
     if (normPattern.endsWith("/")) {
@@ -632,12 +636,17 @@ function findActiveGrant(policy, grants, host, clock) {
     }
     return null;
 }
+const listKey = (name) => name.trim().toLowerCase();
+/** Whether this extension has the list of search words with this name. */
+export function isKnownList(name) {
+    return Object.hasOwn(BUILTIN_KEYWORD_LISTS, listKey(name));
+}
 /** The blocked term in one of `texts`, which somebody searches for, and the list that has it. */
 export function findDeniedTerm(texts, policy) {
     const lists = [];
     for (const listName of policy.search_query_deny_lists ?? []) {
-        const key = listName.trim().toLowerCase();
-        if (Object.hasOwn(BUILTIN_KEYWORD_LISTS, key)) {
+        const key = listKey(listName);
+        if (isKnownList(key)) {
             lists.push([key, BUILTIN_KEYWORD_LISTS[key] ?? []]);
         }
     }
@@ -684,8 +693,9 @@ export function evaluateUrl(rawUrl, policy, grants = [], clock = { trustedNow: M
         ? `${parsed.normalizedPath}?${percentDecodeRepeated(parsed.rawQuery, false).toLowerCase()}`
         : parsed.normalizedPath;
     for (const pathRule of policy.url_path_deny ?? []) {
-        const target = pathRule.includes("?") ? decodedPathAndQuery : parsed.normalizedPath;
-        if (pathMatchesPattern(target, pathRule)) {
+        const pattern = normalizePathPattern(pathRule);
+        const target = pattern.includes("?") ? decodedPathAndQuery : parsed.normalizedPath;
+        if (pathMatchesPattern(target, pattern)) {
             return {
                 allowed: false,
                 host: parsed.host,
