@@ -809,6 +809,7 @@ mod tests {
     fn terms_block_what_they_are_for_and_leave_health_education_and_help_open() {
         for cases in [
             include_str!("../testdata/explicit_searches.json"),
+            include_str!("../testdata/bypass_searches.json"),
             include_str!("../testdata/gambling_searches.json"),
             include_str!("../testdata/alcohol_searches.json"),
         ] {

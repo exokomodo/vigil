@@ -1079,9 +1079,10 @@ Vigil does not stop these:
   An app whose servers are on the list of websites may stop working, which nobody has measured.
 - **Searches**, unless the browser has the extension and `search_query_deny_lists` names `cc0-gambling-terms-v1`, in its
   managed settings or, [on Linux](#search-words-and-addresses-from-the-signed-policy), in the signed policy. The terms are
-  phrases of somebody about to bet, in English, Spanish, Portuguese, French, German and Italian. Scores, fixtures and
-  most searches for help stay open. A search for help that contains one of the phrases, such as "online casino
-  addiction", is blocked, and the block page names places to get help.
+  phrases of somebody about to bet, in English, Spanish, Portuguese, French, German and Italian, and names of the largest
+  bookmakers. Scores, fixtures and most searches for help stay open. A search for help that contains one of the terms,
+  such as "online casino addiction", "how to block betting sites" or "how to quit online betting", is blocked, and the
+  block page names places to get help.
 - **Gambling inside a game**, such as paid chances for a random prize. It looks like the rest of the game to Vigil.
 - **Payments.** Vigil neither sees nor stops one. Some banks can block payments for gambling, and some countries have a
   register with which people exclude themselves from betting sites. Both work where Vigil cannot, so use them as well.
@@ -1211,9 +1212,10 @@ licence that allows its use was found, in two searches in December 2026.
   ask first whether the user works with alcohol or shops for groceries on one of these sites.
 - **Searches** stay open, unless the browser has the extension and `search_query_deny_lists` names `cc0-alcohol-terms-v1`, in
   its managed settings or, [on Linux](#search-words-and-addresses-from-the-signed-policy), in the signed policy. The terms are phrases
-  of somebody about to buy alcohol or go out for it, in English, Spanish, Portuguese, French, German and Italian. Searches
-  about health, stopping, cleaning, chemistry and drinks without alcohol stay open, and so does "beer delivery", because
-  people also look for beer without alcohol that way. The block page names places to get help.
+  of somebody about to buy alcohol or go out for it, in English, Spanish, Portuguese, French, German and Italian. Most
+  searches about health, stopping, cleaning, chemistry and drinks without alcohol stay open. One that contains one of
+  the terms, such as "buy alcohol wipes", "non alcoholic beer delivery" or "cheap vodka for cleaning", is blocked, and
+  the block page names places to get help.
 - **Apps** are not part of this choice. An ally can name a delivery app in `apps.deny`. What that does on each platform is in
   [the feature inventory](features.md), F-008. An app whose servers are on the list may stop working, which nobody has
   measured.

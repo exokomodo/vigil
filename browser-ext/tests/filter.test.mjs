@@ -21,7 +21,7 @@ const samplePolicy = {
 const readJson = (path) => JSON.parse(fs.readFileSync(new URL(path, import.meta.url), "utf8"));
 
 // crates/vigil-core/src/url_filter.rs reads the same cases.
-const SEARCHES = ["explicit_searches", "gambling_searches", "alcohol_searches"].map((name) =>
+const SEARCHES = ["explicit_searches", "bypass_searches", "gambling_searches", "alcohol_searches"].map((name) =>
   readJson(`../../crates/vigil-core/testdata/${name}.json`),
 );
 const addresses = readJson("../../crates/vigil-core/testdata/search_addresses.json");
