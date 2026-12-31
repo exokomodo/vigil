@@ -691,7 +691,7 @@ With a strict daily budget, blocked hours, a curfew or new rules that [close den
 
 3. Sign out and in. The desktop needs something that shows notifications. GNOME, KDE Plasma, Cinnamon and Xfce have it. On Hyprland and sway it is a program of its own, such as `mako` or `dunst`.
 
-The notice names the app and the seconds that are left. The same program shows a warning about five minutes before, if the time that is left is certain, and says when Vigil has closed an app. On GNOME, Cinnamon, KDE Plasma and Xfce that last message has the button "Ask my ally to get in touch". [Other programs that show notifications](./architecture/platforms.md#asking-the-ally-after-an-app-was-closed) get the message without it. Each account sees only what is about its own session.
+The notice names the app, as the list of apps calls it, and the seconds that are left. The same program shows a warning about five minutes before, if the time that is left is certain, and says when Vigil has closed an app. On GNOME, Cinnamon, KDE Plasma and Xfce that last message has the buttons "Ask my ally to get in touch" and "Open the console". [Other programs that show notifications](./architecture/platforms.md#asking-the-ally-after-an-app-was-closed) get the message without them, with the address of the console in it. Each account sees only what is about its own session.
 
 ---
 

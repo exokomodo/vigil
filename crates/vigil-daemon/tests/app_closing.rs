@@ -233,8 +233,12 @@ impl Device {
     /// The seconds that each notice has left which the user can see now.
     fn notices(&mut self) -> Vec<u64> {
         let all = self.agent.notices(UPTIME + self.now, T0 + self.now);
-        let own = notices_of(&all, PERSON, START + self.now * 100);
-        assert_eq!(notices_of(&all, PERSON + 1, START), [], "not for others");
+        let own = notices_of(&all, PERSON, START + self.now * 100, None);
+        assert_eq!(
+            notices_of(&all, PERSON + 1, START, None),
+            [],
+            "not for others"
+        );
         let closing = own.into_iter().filter_map(|notice| match notice.news {
             News::Closing { app, secs_left } => {
                 assert_eq!(app.as_str(), GAME);
@@ -248,8 +252,12 @@ impl Device {
     /// What the user can see now besides the notices, with the seconds that a warning says are left.
     fn news(&mut self) -> Vec<Heard> {
         let all = self.agent.notices(UPTIME + self.now, T0 + self.now);
-        let own = notices_of(&all, PERSON, START + self.now * 100);
-        assert_eq!(notices_of(&all, PERSON + 1, START), [], "not for others");
+        let own = notices_of(&all, PERSON, START + self.now * 100, None);
+        assert_eq!(
+            notices_of(&all, PERSON + 1, START, None),
+            [],
+            "not for others"
+        );
         let news = own.into_iter().filter_map(|notice| match notice.news {
             News::Ending { app, secs_left } => Some((app, Heard::Ending(secs_left))),
             News::Closed { app, .. } => Some((app, Heard::Closed)),
@@ -1531,7 +1539,7 @@ async fn the_user_hears_that_an_app_was_closed_which_was_opened_while_denied() {
 /// Whether each message that an app was closed has a button to ask the ally.
 fn offers(device: &mut Device) -> Vec<bool> {
     let all = device.agent.notices(UPTIME + device.now, T0 + device.now);
-    let own = notices_of(&all, PERSON, START + device.now * 100);
+    let own = notices_of(&all, PERSON, START + device.now * 100, None);
     let closed = own.into_iter().filter_map(|notice| match notice.news {
         News::Closed { asks_ally, .. } => Some(asks_ally),
         _ => None,
@@ -1559,7 +1567,7 @@ async fn the_message_after_closing_can_ask_the_ally_who_does_not_learn_from_it_w
     let path = dir.path().join("notices.sock");
     let listener = browser_link::listen(&path).expect("listen");
     let (_notices, shown) = watch::channel(Vec::new());
-    let socket = tokio::spawn(serve_notices(listener, shown, sender));
+    let socket = tokio::spawn(serve_notices(listener, shown, sender, None));
     let mut stream = UnixStream::connect(&path).await.expect("connect");
     let question = br#"{"ally":"ask"}"#;
     stream.write_all(question).await.expect("write");
@@ -1758,8 +1766,12 @@ async fn a_denied_app_with_a_long_name_closes_by_its_whole_name_and_by_what_linu
 /// Every notice that the user can see now: its kind, the name of the app, and whether the rules always close it.
 fn named_to_the_user(device: &mut Device) -> Vec<(&'static str, String, bool)> {
     let all = device.agent.notices(UPTIME + device.now, T0 + device.now);
-    assert_eq!(notices_of(&all, PERSON + 1, START), [], "not for others");
-    let own = notices_of(&all, PERSON, START + device.now * 100);
+    assert_eq!(
+        notices_of(&all, PERSON + 1, START, None),
+        [],
+        "not for others"
+    );
+    let own = notices_of(&all, PERSON, START + device.now * 100, None);
     let told = own.into_iter().map(|notice| match notice.news {
         News::Closing { app, .. } => ("closing", app, false),
         News::Ending { app, .. } => ("ending", app, false),

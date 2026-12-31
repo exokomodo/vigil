@@ -1192,6 +1192,7 @@ field ModeratorViews.display_name: String
 field NextJournalUploadResponse.journal: String
 field NotedName.allow: String
 field NotedName.name: String
+field News::Closed.console: Option<String>
 field Notice.id: String
 field Notices.seen: Vec<Seen>
 field OfApp.open: Option<Process>
