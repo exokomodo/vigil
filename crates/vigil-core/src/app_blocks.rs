@@ -34,8 +34,8 @@ use crate::policy::{
 };
 use crate::process_names::AppNames;
 use crate::sensitive_apps::{
-    BASELINE_BANKING_APPS, BASELINE_HEALTHCARE_APPS, BASELINE_LOCK_SCREEN_APPS,
-    BASELINE_PASSWORD_MANAGERS, matches_any_pattern,
+    BASELINE_HEALTHCARE_APPS, BASELINE_LOCK_SCREEN_APPS, BASELINE_PASSWORD_MANAGERS,
+    is_protected_banking_app, matches_any_pattern,
 };
 use crate::usage::{AppCategory, AppId};
 
@@ -43,6 +43,69 @@ const GAMBLING_APPS: &str = include_str!("../../../data/gambling-apps.txt");
 
 /// Vigil itself.
 const OWN_PACKAGE: &str = "com.exokomodo.vigil";
+
+/// Core Android OS framework, UI and system-service packages that must never be suspended.
+///
+/// Matched by exact lowercase package name so preinstalled consumer apps (`com.android.chrome`,
+/// `com.android.vending`, `com.google.android.youtube`, `com.sec.android.app.sbrowser`, etc.) are
+/// not spared.
+const ANDROID_CORE_PACKAGES: &[&str] = &[
+    "android",
+    "com.android.bluetooth",
+    "com.android.captiveportallogin",
+    "com.android.certinstaller",
+    "com.android.documentsui",
+    "com.android.ext.services",
+    "com.android.inputdevices",
+    "com.android.keychain",
+    "com.android.location.fused",
+    "com.android.managedprovisioning",
+    "com.android.networkstack",
+    "com.android.nfc",
+    "com.android.providers.contacts",
+    "com.android.providers.media",
+    "com.android.providers.media.module",
+    "com.android.providers.settings",
+    "com.android.providers.telephony",
+    "com.android.se",
+    "com.android.settings",
+    "com.android.systemui",
+    "com.android.vpndialogs",
+    "com.android.webview",
+    "com.google.android.captiveportallogin",
+    "com.google.android.documentsui",
+    "com.google.android.ext.services",
+    "com.google.android.gms",
+    "com.google.android.gsf",
+    "com.google.android.networkstack",
+    "com.google.android.providers.media.module",
+    "com.google.android.webview",
+];
+
+/// Emergency calling, personal safety and core telephony stack packages that must never be
+/// suspended, in addition to the active default dialer in [`PhoneRoles::phone`].
+const ANDROID_EMERGENCY_AND_TELEPHONY: &[&str] = &[
+    "com.android.cellbroadcastreceiver",
+    "com.android.cellbroadcastservice",
+    "com.android.emergency",
+    "com.android.incallui",
+    "com.android.mms.service",
+    "com.android.phone",
+    "com.android.server.telecom",
+    "com.google.android.apps.safetyhub",
+    "com.google.android.cellbroadcastreceiver",
+    "com.google.android.cellbroadcastservice",
+    "com.samsung.android.incallui",
+];
+
+/// Package installers and permission controllers needed for OS security and app management.
+const ANDROID_PACKAGE_AND_PERMISSIONS: &[&str] = &[
+    "com.android.packageinstaller",
+    "com.android.permissioncontroller",
+    "com.google.android.packageinstaller",
+    "com.google.android.permissioncontroller",
+    "com.samsung.android.packageinstaller",
+];
 
 /// From this many failed checks in a row on, the state counts as unknown. One can be a short failure.
 const FAILED_CHECKS: u32 = 2;
@@ -163,9 +226,15 @@ pub struct PhoneApp {
     pub name: String,
     /// Whether it is there and can be opened.
     pub state: AppState,
-    /// Whether it came with the phone. Left out if Android does not say.
+    /// Whether it came with the phone (`FLAG_SYSTEM`). Left out if Android does not say.
+    ///
+    /// Kept for older Android shims; preinstalled consumer apps are no longer exempt as a group.
     #[serde(default)]
     pub system: Option<bool>,
+    /// Whether Android runs it as a persistent core OS process (`FLAG_SYSTEM` and
+    /// `FLAG_PERSISTENT`). Left out by older shims or if Android does not say.
+    #[serde(default)]
+    pub persistent: Option<bool>,
 }
 
 /// The apps that the phone cannot do without. A list is left out if Android does not say, which is not the same as
@@ -205,14 +274,22 @@ enum MaySuspend {
 impl PhoneRoles {
     fn may_suspend(&self, app: &PhoneApp) -> MaySuspend {
         let name = app.name.to_ascii_lowercase();
-        let is_sensitive = [
-            BASELINE_BANKING_APPS,
-            BASELINE_HEALTHCARE_APPS,
-            BASELINE_PASSWORD_MANAGERS,
-            BASELINE_LOCK_SCREEN_APPS,
+        let is_sensitive = is_protected_banking_app(&name)
+            || [
+                BASELINE_HEALTHCARE_APPS,
+                BASELINE_PASSWORD_MANAGERS,
+                BASELINE_LOCK_SCREEN_APPS,
+            ]
+            .iter()
+            .any(|patterns| matches_any_pattern(&name, patterns));
+        let is_critical_os = [
+            ANDROID_CORE_PACKAGES,
+            ANDROID_EMERGENCY_AND_TELEPHONY,
+            ANDROID_PACKAGE_AND_PERMISSIONS,
         ]
-        .iter()
-        .any(|patterns| matches_any_pattern(&name, patterns));
+        .into_iter()
+        .flatten()
+        .any(|&pkg| pkg == name);
         let roles = [
             &self.phone,
             &self.messages,
@@ -227,9 +304,14 @@ impl PhoneRoles {
             .flatten()
             .flatten()
             .any(|n| *n == app.name);
-        if is_sensitive || has_role || name == OWN_PACKAGE || app.system == Some(true) {
+        if is_sensitive
+            || is_critical_os
+            || has_role
+            || name == OWN_PACKAGE
+            || app.persistent == Some(true)
+        {
             MaySuspend::Never
-        } else if app.system.is_none() || roles.iter().any(|role| role.is_none()) {
+        } else if roles.iter().any(|role| role.is_none()) {
             MaySuspend::Unknown
         } else {
             MaySuspend::Yes
@@ -1333,6 +1415,7 @@ mod tests {
         /// Each installed app, and who suspended it.
         apps: BTreeMap<String, Vec<&'static str>>,
         system: Vec<String>,
+        persistent: Vec<String>,
         /// Apps that Android does not suspend.
         refuses: Vec<String>,
         silent_about: Vec<String>,
@@ -1355,6 +1438,7 @@ mod tests {
                 policy,
                 apps: apps.collect(),
                 system: Vec::new(),
+                persistent: Vec::new(),
                 refuses: Vec::new(),
                 silent_about: Vec::new(),
                 roles: known_roles(),
@@ -1387,10 +1471,12 @@ mod tests {
                     }
                 };
                 let system = Some(self.system.contains(&name));
+                let persistent = Some(self.persistent.contains(&name));
                 PhoneApp {
                     name,
                     state,
                     system,
+                    persistent,
                 }
             };
             names.into_iter().map(look_at).collect()
@@ -1510,6 +1596,7 @@ mod tests {
                 name: name.to_owned(),
                 state: AppState::Open,
                 system: Some(false),
+                persistent: Some(false),
             };
             assert_eq!(known_roles().may_suspend(&app), MaySuspend::Yes, "{name}");
         }
@@ -1820,8 +1907,23 @@ mod tests {
             "com.example.settings",
             "com.example.reader",
             "com.chase.sig.android",
+            "com.infonow.bofa",
+            "com.wf.wellsfargomobile",
+            "com.paypal.android.p2pmobile",
             "epic.mychart.android",
             "com.x8bit.bitwarden",
+            "com.android.systemui.keyguard",
+            "android",
+            "com.android.systemui",
+            "com.android.phone",
+            "com.android.server.telecom",
+            "com.android.emergency",
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.android.settings",
+            "com.android.vpndialogs",
             OWN_PACKAGE,
             GAME,
         ] {
@@ -1830,12 +1932,138 @@ mod tests {
             let mut phone = Phone::new(policy, &[name]);
             if name == GAME {
                 phone.system = vec![GAME.to_owned()];
+                phone.persistent = vec![GAME.to_owned()];
             }
             assert_eq!(phone.check(), r#"APP_NOT_BLOCKED [] ["named"]"#, "{name}");
             assert!(
                 phone.last.suspend.is_empty() && phone.is_open(name),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn preinstalled_system_consumer_apps_may_be_suspended() {
+        let preinstalled = [
+            "com.android.chrome",
+            "com.sec.android.app.sbrowser",
+            "com.google.android.youtube",
+            "com.android.vending",
+            "com.facebook.katana",
+            "com.instagram.android",
+            "com.zhiliaoapp.musically",
+        ];
+        let roles = known_roles();
+        for name in preinstalled {
+            for persistent in [Some(false), None] {
+                let app = PhoneApp {
+                    name: name.to_owned(),
+                    state: AppState::Open,
+                    system: Some(true),
+                    persistent,
+                };
+                assert_eq!(roles.may_suspend(&app), MaySuspend::Yes, "{name}");
+            }
+            // Missing role info still fails closed to Unknown.
+            let mut missing_role = known_roles();
+            missing_role.launcher = None;
+            let app = PhoneApp {
+                name: name.to_owned(),
+                state: AppState::Open,
+                system: Some(true),
+                persistent: Some(false),
+            };
+            assert_eq!(
+                missing_role.may_suspend(&app),
+                MaySuspend::Unknown,
+                "{name}"
+            );
+        }
+
+        let mut policy = policy_with(AppsConfig {
+            deny: preinstalled.iter().map(|&n| n.to_owned()).collect(),
+            ..AppsConfig::default()
+        });
+        let mut phone = Phone::new(policy.clone(), &preinstalled);
+        phone.system = preinstalled.iter().map(|&n| n.to_owned()).collect();
+        assert_eq!(phone.check(), r#"APPS_BLOCKED ["named"] []"#);
+        for name in preinstalled {
+            assert!(!phone.is_open(name), "{name} should be suspended");
+        }
+
+        // Also works under a curfew and a strict daily budget.
+        let yt = "com.google.android.youtube";
+        policy.apps = AppsConfig {
+            schedules: vec![curfew(&[yt], "22:00", "07:00")],
+            ..AppsConfig::default()
+        };
+        let mut night_phone = Phone::new(policy, &[yt]);
+        night_phone.system = vec![yt.to_owned()];
+        night_phone.clock = at(MIDNIGHT + 23 * HOUR);
+        assert_eq!(night_phone.check(), r#"APPS_BLOCKED ["named"] []"#);
+        assert!(!night_phone.is_open(yt));
+
+        let mut budget_phone = phone_with(vec![budget(&[yt], 10, LimitMode::Strict)]);
+        budget_phone.apps.insert(yt.to_owned(), Vec::new());
+        budget_phone.system = vec![yt.to_owned()];
+        spend(&mut budget_phone, 600, Some(yt));
+        assert_eq!(budget_phone.check(), r#"APPS_BLOCKED ["named"] []"#);
+        assert!(!budget_phone.is_open(yt));
+    }
+
+    #[test]
+    fn trading_and_crypto_apps_may_be_suspended_while_excluded_from_screen_capture() {
+        let trading = [
+            "com.coinbase.android",
+            "com.coinbase.pro",
+            "com.coinbase.wallet",
+            "com.robinhood.android",
+        ];
+        let roles = known_roles();
+        for name in trading {
+            assert!(
+                matches_any_pattern(name, crate::sensitive_apps::BASELINE_BANKING_APPS),
+                "{name} must stay excluded from AI screen capture"
+            );
+            let app = PhoneApp {
+                name: name.to_owned(),
+                state: AppState::Open,
+                system: Some(false),
+                persistent: Some(false),
+            };
+            assert_eq!(roles.may_suspend(&app), MaySuspend::Yes, "{name}");
+        }
+
+        let policy = policy_with(AppsConfig {
+            deny: trading.iter().map(|&n| n.to_owned()).collect(),
+            ..AppsConfig::default()
+        });
+        let mut phone = Phone::new(policy, &trading);
+        assert_eq!(phone.check(), r#"APPS_BLOCKED ["named"] []"#);
+        for name in trading {
+            assert!(!phone.is_open(name), "{name} should be suspended");
+        }
+    }
+
+    #[test]
+    fn critical_android_package_lists_are_sorted_lowercase_and_spare_no_consumer_apps() {
+        for list in [
+            ANDROID_CORE_PACKAGES,
+            ANDROID_EMERGENCY_AND_TELEPHONY,
+            ANDROID_PACKAGE_AND_PERMISSIONS,
+        ] {
+            assert!(list.is_sorted(), "{list:?}");
+            assert!(list.iter().all(|name| *name == name.to_ascii_lowercase()));
+            for consumer in [
+                "com.android.chrome",
+                "com.android.vending",
+                "com.google.android.youtube",
+                "com.sec.android.app.sbrowser",
+                "com.coinbase.android",
+                "com.robinhood.android",
+            ] {
+                assert!(!list.contains(&consumer), "{consumer}");
+            }
         }
     }
 
@@ -2647,7 +2875,7 @@ mod tests {
             assert_eq!(limits_of(&mut phone_with(vec![limit])), Some((None, None)));
         }
         let mut phone = phone_with(vec![named()]);
-        phone.system.push(GAME.to_owned());
+        phone.persistent.push(GAME.to_owned());
         spend(&mut phone, 600, Some(GAME));
         let refused = Some((None, Some(LimitProblemReason::Refused)));
         assert_eq!(limits_of(&mut phone), refused);

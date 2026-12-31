@@ -30,12 +30,10 @@ internal class VigilAndroidApps(private val context: Context) : VigilPhoneApps {
             VigilAppState.ABSENT
         }
 
-    override fun isSystem(name: String): Boolean? =
-        try {
-            packages.getApplicationInfo(name, 0).has(ApplicationInfo.FLAG_SYSTEM)
-        } catch (_: PackageManager.NameNotFoundException) {
-            null
-        }
+    override fun isSystem(name: String): Boolean? = hasFlags(name, ApplicationInfo.FLAG_SYSTEM)
+
+    override fun isPersistent(name: String): Boolean? =
+        hasFlags(name, ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_PERSISTENT)
 
     override fun suspended(): List<String> =
         packages.getInstalledApplications(0).filter { it.has(ApplicationInfo.FLAG_SUSPENDED) }.map { it.packageName }
@@ -72,6 +70,13 @@ internal class VigilAndroidApps(private val context: Context) : VigilPhoneApps {
 
     private fun opens(intent: Intent): String =
         checkNotNull(packages.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)).activityInfo.packageName
+
+    private fun hasFlags(name: String, mask: Int): Boolean? =
+        try {
+            packages.getApplicationInfo(name, 0).flags and mask == mask
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        }
 
     private fun ApplicationInfo.has(flag: Int): Boolean = flags and flag != 0
 }
