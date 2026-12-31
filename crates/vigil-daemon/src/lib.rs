@@ -27,6 +27,7 @@
 //! - The check whether people on the device can become root (`health`);
 //! - The socket over which a Wayland session says what is in front (`session_link`), and how it finds out (`wayland`,
 //!   `desktop_front`, `session_bus`);
+//! - Loading the firewall rules of the saved policy before the network is set up (`saved_rules`);
 //! - Setting up a Linux computer with the file from the console (`set_up`);
 //! - The exit of a person who leaves alone, and the clock that counts it (`solo_exit`). Nobody can start one yet;
 //! - Root's record of which device a Linux computer is (`enrolled_device`);
@@ -89,6 +90,7 @@ pub mod outbox;
 pub mod pf;
 #[cfg(unix)]
 pub mod rights_link;
+pub mod saved_rules;
 #[cfg(target_os = "linux")]
 pub mod session_bus;
 #[cfg(target_os = "linux")]

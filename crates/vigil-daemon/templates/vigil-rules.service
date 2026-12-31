@@ -1,0 +1,48 @@
+# Loads the firewall rules of the saved policy while the computer starts, before any network is set up. Then it is done,
+# and vigil-daemon.service looks after them.
+[Unit]
+Description=Vigil firewall rules of the saved policy
+Documentation=https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md
+# vigil-daemon.service starts it, so nobody has to enable it. Without a device there is nothing to load
+ConditionPathExists=/var/lib/vigil/state.json
+RequiresMountsFor=/var/lib/vigil
+# Everything that sets up a network waits for network-pre.target. On some systems that is before sysinit.target, for
+# which a service waits by default, and systemd would have to leave something out
+DefaultDependencies=no
+Wants=network-pre.target
+# And nobody can sign in earlier
+Before=network-pre.target systemd-user-sessions.service shutdown.target
+Conflicts=shutdown.target
+# Starting nftables.service removes all rules
+After=local-fs.target nftables.service
+
+[Service]
+Type=oneshot
+# Once for each start of the computer, and not again with the daemon
+RemainAfterExit=yes
+User=_vigil
+Group=_vigil
+ExecStart=/usr/local/bin/vigil-daemon load-rules --state-dir /var/lib/vigil
+# If it is stuck, the network comes up without it. Killed at once, because there is nothing to save
+TimeoutStartSec=10
+TimeoutStartFailureMode=kill
+TimeoutStopSec=5
+
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+# It only reads. /tmp is read-only too, because PrivateTmp would wait for more of the system
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077

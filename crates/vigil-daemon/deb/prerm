@@ -20,5 +20,7 @@ if [ -d /run/systemd/system ]; then
     deb-systemd-invoke stop vigil-daemon.service
     # The sockets stop with the daemon, unless somebody started them alone. A helper can still be at work.
     deb-systemd-invoke stop vigil-closer.socket vigil-rights-check.socket || true
+    # It has nothing running, and the rules stay in the kernel.
+    deb-systemd-invoke stop vigil-rules.service || true
     systemctl stop 'vigil-closer@*.service' 'vigil-rights-check@*.service' || true
 fi

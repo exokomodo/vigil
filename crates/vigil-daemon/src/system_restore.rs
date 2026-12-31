@@ -47,9 +47,13 @@ const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/50-vigil-lockdown.rules";
 const ENABLED_LINK: &str = "/etc/systemd/system/multi-user.target.wants/vigil-daemon.service";
 
 /// What stays without filtering anything, and how to remove it.
-const LEFTOVERS: [(&str, &str); 9] = [
+const LEFTOVERS: [(&str, &str); 10] = [
     (
         "/etc/systemd/system/vigil-daemon.service",
+        "from an installation by hand; delete this file",
+    ),
+    (
+        "/etc/systemd/system/vigil-rules.service",
         "from an installation by hand; delete this file",
     ),
     (

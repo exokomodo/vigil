@@ -39,6 +39,7 @@ use vigil_daemon::macos::protection_tier_label;
 #[cfg(target_os = "linux")]
 use vigil_daemon::notice_link::{self, serve_notices};
 use vigil_daemon::notices::{DEFAULT_NOTICE_SOCKET, NoticeFor};
+use vigil_daemon::saved_rules::{SavedRules, load_saved_rules};
 #[cfg(target_os = "linux")]
 use vigil_daemon::session_link::{self, receive_sessions};
 use vigil_daemon::site_requests::{self, SiteCall};
@@ -50,7 +51,8 @@ use vigil_daemon::status::{
 use vigil_daemon::templates::{
     CHROMIUM_BROWSERS, CLOSER_SERVICE_TEMPLATE, CLOSER_SOCKET_TEMPLATE, FIREFOX_BROWSERS,
     FLATPAK_BROWSERS, POLKIT_RULE_TEMPLATE, RIGHTS_CHECK_SERVICE_TEMPLATE,
-    RIGHTS_CHECK_SOCKET_TEMPLATE, SYSTEMD_UNIT_TEMPLATE, SearchEngine, firefox_policy,
+    RIGHTS_CHECK_SOCKET_TEMPLATE, RULES_SERVICE_TEMPLATE, SYSTEMD_UNIT_TEMPLATE, SearchEngine,
+    firefox_policy,
 };
 use vigil_daemon::usage::{
     SessionReports, USAGE_SAMPLE_INTERVAL, local_utc_offset, sample_foreground,
@@ -141,7 +143,7 @@ enum PictureKind {
 enum Commands {
     /// Print Linux hardening templates (systemd units, Polkit rule, managed browser policies).
     PrintTemplates {
-        /// Template name: `systemd`, `closer-socket`, `closer-service`, `rights-check-socket`,
+        /// Template name: `systemd`, `rules-service`, `closer-socket`, `closer-service`, `rights-check-socket`,
         /// `rights-check-service`, `polkit`, `chromium`, `chrome`, `brave`, `edge`, `vivaldi`, `opera`,
         /// `whale`, `firefox`, `librewolf`, `zen`, `waterfox`, `floorp`, or `all`.
         #[arg(long, default_value = "all")]
@@ -299,6 +301,14 @@ enum Commands {
         /// Longest time between heartbeats in seconds. A policy that asks for more of them wins.
         #[arg(long, default_value_t = 900)]
         heartbeat_secs: u64,
+    },
+
+    /// Load the firewall rules of the policy that this device saved, and end. `vigil-rules.service` runs it while the
+    /// computer starts, before any network is set up. Without a device, or after a release, it does nothing. Linux only.
+    LoadRules {
+        /// State directory of the daemon.
+        #[arg(long, default_value = "/var/lib/vigil")]
+        state_dir: PathBuf,
     },
 
     /// Set up this computer with the file that the console saved, start the daemon, and send the lookups of the system to
@@ -493,6 +503,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             let firefox_policy = firefox_policy(search_engine).map_err(|e| e.to_string())?;
             match kind.as_str() {
                 "systemd" => println!("{SYSTEMD_UNIT_TEMPLATE}"),
+                "rules-service" => println!("{RULES_SERVICE_TEMPLATE}"),
                 "closer-socket" => println!("{CLOSER_SOCKET_TEMPLATE}"),
                 "closer-service" => println!("{CLOSER_SERVICE_TEMPLATE}"),
                 "rights-check-socket" => println!("{RIGHTS_CHECK_SOCKET_TEMPLATE}"),
@@ -501,6 +512,9 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 "all" => {
                     println!(
                         "=== /etc/systemd/system/vigil-daemon.service ===\n{SYSTEMD_UNIT_TEMPLATE}"
+                    );
+                    println!(
+                        "=== /etc/systemd/system/vigil-rules.service ===\n{RULES_SERVICE_TEMPLATE}"
                     );
                     println!(
                         "=== /etc/systemd/system/vigil-closer.socket ===\n{CLOSER_SOCKET_TEMPLATE}"
@@ -543,7 +557,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                         let chromium = CHROMIUM_BROWSERS.map(|b| b.kind).join(", ");
                         let firefox = FIREFOX_BROWSERS.map(|b| b.kind).join(", ");
                         return Err(format!(
-                            "unknown template '{other}' (expected systemd, closer-socket, closer-service, rights-check-socket, rights-check-service, polkit, {chromium}, {firefox}, or all)"
+                            "unknown template '{other}' (expected systemd, rules-service, closer-socket, closer-service, rights-check-socket, rights-check-service, polkit, {chromium}, {firefox}, or all)"
                         ));
                     };
                     println!(
@@ -673,6 +687,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 Ended::Stopped => ExitCode::from(STOPPED_EXIT_CODE),
             })
         }
+        Commands::LoadRules { state_dir } => load_rules(&state_dir),
         Commands::SetUp { file } => set_up(&file),
         Commands::RestoreSystem {
             state_dir,
@@ -1456,6 +1471,29 @@ fn says_yes(question: &str) -> Result<bool, String> {
         .read_line(&mut answer)
         .map_err(|e| e.to_string())?;
     Ok(answer.trim().eq_ignore_ascii_case("yes"))
+}
+
+/// Put the rules of the saved policy in force, as the daemon does when it starts.
+fn load_rules(state_dir: &Path) -> Result<ExitCode, String> {
+    let loaded = load_saved_rules(
+        state_dir,
+        &NftablesConfig::default(),
+        Arc::new(NftablesBackend),
+    );
+    match loaded.map_err(|e| format!("could not load the saved rules: {e}"))? {
+        SavedRules::Loaded { policy_version } => {
+            tracing::info!(
+                policy_version,
+                "the firewall rules of the saved policy are in force"
+            );
+        }
+        SavedRules::NoDevice => tracing::info!("no device is enrolled, so there are no rules"),
+        SavedRules::Ended => {
+            tracing::info!("Vigil has ended on this device, so there are no rules");
+        }
+        SavedRules::NoPolicy => tracing::info!("the device has no policy yet"),
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Restore the settings below `root` if the device was released or its person left alone, and say what became of each.
@@ -2463,6 +2501,85 @@ expires_at = 1
         assert_eq!(root, Path::new("/"));
     }
 
+    fn setting(unit: &str, name: &str) -> Option<String> {
+        let mut values = unit
+            .lines()
+            .filter_map(|line| line.strip_prefix(name)?.strip_prefix('='));
+        let value = values.next().map(str::to_owned);
+        assert_eq!(values.next(), None, "{name} is there twice");
+        value
+    }
+
+    #[test]
+    fn the_saved_rules_are_loaded_before_any_network_is_set_up() {
+        let unit = |name: &str| setting(RULES_SERVICE_TEMPLATE, name).unwrap_or_default();
+        let has = |name: &str, word: &str| unit(name).split(' ').any(|found| found == word);
+        assert!(has("Before", "network-pre.target"));
+        assert!(has("Before", "systemd-user-sessions.service"));
+        // Nothing else asks for this target on every system, and without it the order means nothing.
+        assert!(has("Wants", "network-pre.target"));
+        // Its start removes all rules.
+        assert!(has("After", "nftables.service"));
+        // A network that comes before sysinit.target would otherwise wait for itself.
+        assert_eq!(unit("DefaultDependencies"), "no");
+        assert!(has("Before", "shutdown.target") && has("Conflicts", "shutdown.target"));
+        assert_eq!(unit("RequiresMountsFor"), "/var/lib/vigil");
+        for late in [
+            "network-online.target",
+            "network.target",
+            "sysinit.target",
+            "basic.target",
+            ".socket",
+        ] {
+            assert!(!unit("After").contains(late), "{late}");
+        }
+        // Others wait until the command has ended, not only until it was started.
+        assert_eq!(unit("Type"), "oneshot");
+
+        let command = unit("ExecStart");
+        let cli = Cli::try_parse_from(command.split_whitespace()).expect("a valid command line");
+        let Commands::LoadRules { state_dir } = cli.command else {
+            panic!("not the command that loads the rules");
+        };
+        assert_eq!(state_dir, Path::new("/var/lib/vigil"));
+        assert_eq!(unit("ConditionPathExists"), "/var/lib/vigil/state.json");
+    }
+
+    /// Without a limit, systemd waits for ever for a unit of this type.
+    #[test]
+    fn loading_the_saved_rules_cannot_keep_the_network_away() {
+        let secs = |name: &str| -> u32 {
+            let value = setting(RULES_SERVICE_TEMPLATE, name).expect("a limit");
+            value.parse().expect("seconds")
+        };
+        assert!(secs("TimeoutStartSec") + secs("TimeoutStopSec") <= 15);
+        let mode = setting(RULES_SERVICE_TEMPLATE, "TimeoutStartFailureMode");
+        assert_eq!(mode.as_deref(), Some("kill"));
+        assert_eq!(setting(RULES_SERVICE_TEMPLATE, "Restart"), None);
+        for unit in [RULES_SERVICE_TEMPLATE, SYSTEMD_UNIT_TEMPLATE] {
+            for strict in ["Requires=", "RequiredBy=", "BindsTo=", "Requisite="] {
+                assert!(
+                    !unit.lines().any(|line| line.starts_with(strict)),
+                    "{strict}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_daemon_brings_the_unit_that_loads_the_rules() {
+        let wanted = SYSTEMD_UNIT_TEMPLATE.lines();
+        assert!(
+            wanted
+                .clone()
+                .any(|line| line == "Wants=vigil-rules.service")
+        );
+        let mut after = wanted.filter_map(|line| line.strip_prefix("After="));
+        assert!(after.any(|units| units.split(' ').any(|unit| unit == "vigil-rules.service")));
+        // Enabled alone, it would load rules although the daemon was disabled after a release.
+        assert!(!RULES_SERVICE_TEMPLATE.contains("[Install]"));
+    }
+
     /// Without a limit of its own, a daemon that is stuck holds up a shutdown for the 90 seconds of systemd.
     #[test]
     fn the_systemd_unit_does_not_let_a_stuck_daemon_hold_up_a_shutdown() {
@@ -2538,6 +2655,7 @@ expires_at = 1
             "org.freedesktop.systemd1.manage-unit-files",
             "org.freedesktop.systemd1.reload-daemon",
             "vigil-daemon.service",
+            "vigil-rules.service",
             "vigil-closer.socket",
             "vigil-closer@",
             "vigil-rights-check.socket",

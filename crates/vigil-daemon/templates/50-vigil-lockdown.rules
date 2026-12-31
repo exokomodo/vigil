@@ -5,6 +5,7 @@
 
 function isLockedByVigil(unit) {
     return unit === "vigil-daemon.service" ||
+        unit === "vigil-rules.service" ||
         unit === "nftables.service" ||
         // The socket, and one service for each order. The same for the check of rights.
         unit === "vigil-closer.socket" ||

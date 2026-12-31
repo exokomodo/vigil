@@ -6,6 +6,9 @@ use serde_json::{Map, Value, json};
 /// Hardened `systemd` service unit for `/etc/systemd/system/vigil-daemon.service`.
 pub const SYSTEMD_UNIT_TEMPLATE: &str = include_str!("../templates/vigil-daemon.service");
 
+/// Loads the saved firewall rules before the network, for `/etc/systemd/system/vigil-rules.service`.
+pub const RULES_SERVICE_TEMPLATE: &str = include_str!("../templates/vigil-rules.service");
+
 /// The socket of `vigil-closer`, for `/etc/systemd/system/vigil-closer.socket`.
 pub const CLOSER_SOCKET_TEMPLATE: &str = include_str!("../templates/vigil-closer.socket");
 
@@ -26,9 +29,10 @@ pub const RIGHTS_CHECK_SERVICE_TEMPLATE: &str =
 pub const POLKIT_RULE_TEMPLATE: &str = include_str!("../templates/50-vigil-lockdown.rules");
 
 /// What [`POLKIT_RULE_TEMPLATE`] was before. Such a file is still Vigil's own.
-pub const EARLIER_POLKIT_RULES: [&str; 2] = [
+pub const EARLIER_POLKIT_RULES: [&str; 3] = [
     include_str!("../templates/earlier/50-vigil-lockdown-1.rules"),
     include_str!("../templates/earlier/50-vigil-lockdown-2.rules"),
+    include_str!("../templates/earlier/50-vigil-lockdown-3.rules"),
 ];
 
 /// The managed policy that every Chromium browser starts from: built-in DNS and `DoH` off, `SafeSearch`
@@ -409,7 +413,7 @@ mod tests {
     #[test]
     fn the_polkit_rule_is_kept_when_it_changes() {
         use sha2::{Digest as _, Sha256};
-        let known = "35a8c167e3ef631b8a547e893f6beca17e0fe2b928c31b6f6694a68649149701";
+        let known = "9df08d31b7bc37a85cf4d1b885f535032a6a807a25a0c14b1c42c6d7f1701ae0";
         let digest = Sha256::digest(POLKIT_RULE_TEMPLATE);
         let now: Vec<String> = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(

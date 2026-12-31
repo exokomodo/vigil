@@ -166,7 +166,7 @@ They are a condition for the Mac and Windows clients, neither of which is comple
 
 | Platform | Today |
 | --- | --- |
-| Linux | The daemon is a systemd service, and no window belongs to it. It [ends as soon as it is told to](#firewall-checks-and-dns-routing). `make test/deb` restarts a whole system twice with a device enrolled |
+| Linux | The daemon is a systemd service, and no window belongs to it. It [ends as soon as it is told to](#firewall-checks-and-dns-routing). The firewall rules are in force [before the network is set up](#rules-before-the-network). `make test/deb` restarts a whole system twice with a device enrolled |
 | macOS | The generated `LaunchDaemon` has `RunAtLoad` and `KeepAlive`, and the menu bar app only shows the status. Nobody has tried a restart |
 | Windows | There is no service yet |
 
@@ -1253,6 +1253,25 @@ until it can. Of the other tables, only the one that [counts connections](#conne
 The daemon does not redirect DNS traffic. The system resolver has to be pointed at the proxy, as the
 [Linux guide](../linux-hardening.md) describes. Forwarded DNS is rejected, not redirected to the proxy, so a
 container or virtual machine needs a resolver on the host that it can reach. TLS and QUIC inspection are not used on Linux.
+
+#### Rules before the network
+
+[`vigil-rules.service`](../../crates/vigil-daemon/templates/vigil-rules.service) runs `vigil-daemon load-rules` once while
+the computer starts (`saved_rules.rs`). It checks the signature of the saved policy with the pinned key and loads the same
+rules as the daemon. It needs neither the server nor the network, and changes nothing on the disk.
+
+- **Order.** It comes before `network-pre.target`, for which systemd-networkd, NetworkManager, ifupdown and the other
+  usual services wait before they set up a network. It comes after `nftables.service`, whose start removes all rules.
+  `vigil-daemon.service` starts it, so nobody enables it, and it no longer runs once the daemon is disabled after a
+  release. It also comes before anybody can sign in.
+- **No device, or one that has left.** Without a saved device, after a release, and after a finished exit it loads nothing, also
+  while the report of the end still waits. The first enrollment needs the network, and nothing here delays that.
+- **It cannot keep the network away.** If it fails, for example because the state cannot be read, the network comes up
+  at once. If it is stuck, systemd ends it after 10 seconds.
+- **The daemon starts after it**, when the network is up. So the clock had its chance to be set, and a start
+  without a network causes no report of its own. Lookups at `127.0.0.1` are answered from then on. The daemon loads the
+  rules again and watches them, and reports what is wrong with the state or the rules. The unit itself reports nothing to
+  the ally. The journal of the computer says what it did.
 
 **State.** `state.rs` keeps the device in `state.json` under `--state-dir`, `/var/lib/vigil` by default: its
 private key and offline secret, the pinned moderator key and release key holders, the sequence number, the policy in
