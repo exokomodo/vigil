@@ -2323,9 +2323,14 @@ guide](../ios-hardening.md#3-reproducible-personal-apple-developer-self-signing)
 - **The look** of the block page and of the notice about hidden pictures is that of the console, in light and dark. If Vigil itself is not working, because
   the daemon does not answer or the list or the settings are missing, the reason stands in a yellow box.
 - `kind-words.ts` holds the words of the block page for searches on the lists of `help.ts`, and for a page that labels itself as
-  adult. Such a page says why it stays closed, and has the message to copy and the places to get help. It always has the same words, because it does
-  not count towards the prompts below, and it has no button to [ask the ally](#asking-the-ally-from-the-block-page). In a frame it looks like any other
-  blocked part of a page.
+  adult. Such a page says why it stays closed, and has the message to copy and the places to get help. Unless the signed
+  policy sets [`adult_pages`](./protocol.md#prompts-on-a-blocked-page), it always has the same words, because it does
+  not count towards the prompts below, and it has no button to [ask the ally](#asking-the-ally-from-the-block-page). With it, such a page
+  that fills its tab counts like a search, and has words about a page for each prompt and the button. In a frame it looks like any other
+  blocked part of a page, and never counts.
+  The signed policy can choose `direct` words instead of these. The page then has the title, the reason and the details of every other
+  block page, and the prompts do the same as with kind words: the wait, the message first, and the button. Neither opens anything, and
+  both are reported alike.
   For a search, the rule that matched is under "Details", and the page offers a message to copy to the clipboard. The page has four prompts, one for each such search
   within 30 minutes: a pause, a wait of one minute, the message to somebody they trust, and plain words that the
   search stays closed. The fourth stays, and after 30 minutes without such a search the first is next. An ally can set the prompts, the
@@ -2487,7 +2492,8 @@ Linux daemon as [content findings](./protocol.md#content-findings). Without that
 
 ### Asking the ally from the block page
 
-The block page for searches on the explicit, gambling and alcohol lists has the button "Ask my ally to get in touch", where the
+The block page for searches on the explicit, gambling and alcohol lists has the button "Ask my ally to get in touch", and so does
+the one for a page that labels itself as adult where the signed policy sets `adult_pages`, where the
 extension is connected to a Linux daemon that [can send that](./protocol.md#asking-an-ally-to-get-in-touch). `ask-ally.ts`
 holds its words. Without such a daemon there is no button, and the message to copy stays.
 
@@ -2502,7 +2508,7 @@ holds its words. Without such a daemon there is no button, and the message to co
   the daemon was asked and gave no answer in 20 seconds, or the connection ended, it says that nobody knows whether it
   worked. It then asks once more what became of it.
 - **Who can ask.** Only the block page itself, in a page that fills its tab, and only while the last thing in that tab was such
-  a blocked search. `background.ts` remembers that beside the addresses for "Go back", in memory only. A website can open the
+  a blocked search, or such a page. `background.ts` remembers that beside the addresses for "Go back", in memory only. A website can open the
   block page too, and gets one without the button. A press that a script made does not count.
 - **After a restart of the browser** a block page that it opens again has no button, because the browser forgot that.
 - **People who share an account** of the computer see each other's last request, with its time. The daemon knows accounts, not

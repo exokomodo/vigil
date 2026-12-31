@@ -57,6 +57,7 @@ const INPUTS: &[[&str; 4]] = &[
     ["prompts-file", "prompts_rules", "file", "off"],
     ["prompts-window", "prompts_window", "text", "off"],
     ["prompts-delay", "prompts_delay", "text", "off"],
+    ["prompts-adult", "prompts_adult", "checkbox", ""],
     ["exit-wait-file", "exit_wait_rules", "file", "off"],
     ["exit-wait-days", "exit_wait_days", "text", "off"],
     ["key-check-signature", "key_signature", "text", "off"],

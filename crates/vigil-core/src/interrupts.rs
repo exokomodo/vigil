@@ -2,8 +2,10 @@
 //! `interrupts` of a policy.
 //!
 //! A prompt adds to blocking and never replaces it, so nothing in the section opens a page. Only the browser
-//! extension follows it, for searches on the explicit, gambling and alcohol lists. `browser-ext/src/interrupts.ts` reads the
-//! section in the same way, and both are tested with `testdata/interrupts_kat.json`.
+//! extension follows it, for searches on the explicit, gambling and alcohol lists, and for pages that label themselves as
+//! adult where [`Interrupts::adult_pages`] says so. The section also chooses the [words](BlockWords) of that block page.
+//! `browser-ext/src/interrupts.ts` reads the section in the same way, and both are tested with
+//! `testdata/interrupts_kat.json`.
 
 use serde::{Deserialize, Serialize};
 
@@ -89,6 +91,58 @@ impl From<InterruptStep> for String {
     }
 }
 
+/// The words of the block page for what the prompts are about, from gentle to firm. Neither opens anything, and both are
+/// reported alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BlockWords {
+    /// No blame and no counting, and help comes first.
+    Kind,
+    /// What every other block page says: what was blocked, and why.
+    Direct,
+}
+
+impl BlockWords {
+    /// Both, the default first.
+    pub const ALL: [Self; 2] = [Self::Kind, Self::Direct];
+
+    /// Its name in a policy.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Kind => "kind",
+            Self::Direct => "direct",
+        }
+    }
+}
+
+/// The value of `interrupts.words`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum WordsName {
+    /// Words that this version knows.
+    Known(BlockWords),
+    /// The name of words from a later version. It is kept as it was signed, and counts as [`BlockWords::Kind`].
+    Unknown(String),
+}
+
+impl From<String> for WordsName {
+    fn from(name: String) -> Self {
+        BlockWords::ALL
+            .into_iter()
+            .find(|words| words.as_str() == name)
+            .map_or(Self::Unknown(name), Self::Known)
+    }
+}
+
+impl From<WordsName> for String {
+    fn from(words: WordsName) -> Self {
+        match words {
+            WordsName::Known(words) => words.as_str().to_owned(),
+            WordsName::Unknown(name) => name,
+        }
+    }
+}
+
 /// The section `interrupts` of a policy. A policy without it means the [default](Self::default), and so does a field
 /// that is left out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +155,15 @@ pub struct Interrupts {
     pub window_minutes: u32,
     /// How long [`InterruptPrompt::Delay`] waits.
     pub delay_seconds: u32,
+    /// The words of the block page. Read them with [`Self::block_words`]. Left out of the payload when it is not set, so
+    /// that a policy from before the field keeps its bytes. `null` counts as not set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<WordsName>,
+    /// Whether a page that labels itself as adult goes through the prompts too, and so counts towards the firmer ones and
+    /// offers to ask the ally to get in touch. Without it, such a page always has the first words and no such offer. Read
+    /// it with [`Self::counts_adult_pages`]. Left out of the payload when it is not set, like `words`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adult_pages: Option<bool>,
 }
 
 impl Default for Interrupts {
@@ -109,6 +172,8 @@ impl Default for Interrupts {
             steps: InterruptPrompt::ALL.map(InterruptStep::Known).into(),
             window_minutes: 30,
             delay_seconds: 60,
+            words: None,
+            adult_pages: None,
         }
     }
 }
@@ -129,6 +194,22 @@ impl Interrupts {
     /// Whether `steps` has a name that this version does not know.
     pub(crate) fn has_unknown_steps(&self) -> bool {
         self.steps.iter().any(|step| step.known().is_none())
+    }
+
+    /// The words that a device uses. Without `words`, and for a name that this version does not know, they are
+    /// [`BlockWords::Kind`], as before the field.
+    #[must_use]
+    pub fn block_words(&self) -> BlockWords {
+        match &self.words {
+            Some(WordsName::Known(words)) => *words,
+            Some(WordsName::Unknown(_)) | None => BlockWords::Kind,
+        }
+    }
+
+    /// Whether a page that labels itself as adult goes through the prompts.
+    #[must_use]
+    pub fn counts_adult_pages(&self) -> bool {
+        self.adult_pages.unwrap_or(false)
     }
 }
 
@@ -151,6 +232,9 @@ pub enum InterruptsError {
         /// Position of the prompt, counted from 1.
         number: usize,
     },
+    /// The name of the words is not known. Only the one who signs or publishes is told, never a device.
+    #[error("this version does not know these words. It knows kind and direct")]
+    UnknownWords,
     /// The quiet time is out of bounds.
     #[error("window_minutes must be {} to {}", INTERRUPT_WINDOW_MINUTES.start(), INTERRUPT_WINDOW_MINUTES.end())]
     Window,
@@ -189,11 +273,15 @@ pub fn check_interrupts(section: &Interrupts) -> Result<(), InterruptsError> {
     Ok(())
 }
 
-/// Refuse a prompt that this version does not know. It may be a typing mistake, which devices would treat as `block`.
-pub(crate) fn check_steps_are_known(section: &Interrupts) -> Result<(), InterruptsError> {
-    match section.steps.iter().position(|step| step.known().is_none()) {
-        Some(index) => Err(InterruptsError::UnknownStep { number: index + 1 }),
-        None => Ok(()),
+/// Refuse a prompt or words that this version does not know. It may be a typing mistake, which devices would treat as
+/// `block` or as `kind`.
+pub(crate) fn check_names_are_known(section: &Interrupts) -> Result<(), InterruptsError> {
+    if let Some(index) = section.steps.iter().position(|step| step.known().is_none()) {
+        return Err(InterruptsError::UnknownStep { number: index + 1 });
+    }
+    match &section.words {
+        Some(WordsName::Unknown(_)) => Err(InterruptsError::UnknownWords),
+        _ => Ok(()),
     }
 }
 
@@ -312,6 +400,12 @@ mod tests {
             assert_eq!(example["prompts"], json!(prompts), "{name}");
             assert_eq!(example["window_minutes"], section.window_minutes, "{name}");
             assert_eq!(example["delay_seconds"], section.delay_seconds, "{name}");
+            assert_eq!(example["words"], section.block_words().as_str(), "{name}");
+            assert_eq!(
+                example["adult_pages"],
+                section.counts_adult_pages(),
+                "{name}"
+            );
         }
         for (name, section) in cases("refused") {
             assert_eq!(read(&section), None, "{name}");
@@ -343,8 +437,70 @@ mod tests {
             json!({ "window_minutes": -1 }),
             json!({ "window_minutes": 30.5 }),
             json!({ "delay_seconds": "60" }),
+            json!({ "words": 1 }),
+            json!({ "words": ["direct"] }),
+            json!({ "adult_pages": "true" }),
+            json!({ "adult_pages": 1 }),
         ] {
             assert!(read(bad.clone()).is_err(), "{bad}");
+        }
+        // Like a section that is `null`, the two later fields count as not set.
+        let unset = read(json!({ "words": null, "adult_pages": null })).expect("null");
+        assert_eq!(unset, Interrupts::default());
+    }
+
+    #[test]
+    fn the_words_and_adult_pages_are_left_out_unless_they_are_set_so_older_policies_keep_their_bytes()
+     {
+        let canonical =
+            |section: &Interrupts| crate::to_canonical_string(section).expect("canonical");
+        let before = r#"{"delay_seconds":60,"steps":["pause","delay","ally_prompt","block"],"window_minutes":30}"#;
+        assert_eq!(canonical(&Interrupts::default()), before);
+        let set = Interrupts {
+            words: Some(WordsName::Known(BlockWords::Direct)),
+            adult_pages: Some(false),
+            ..Interrupts::default()
+        };
+        assert_eq!(
+            canonical(&set),
+            r#"{"adult_pages":false,"delay_seconds":60,"steps":["pause","delay","ally_prompt","block"],"window_minutes":30,"words":"direct"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Interrupts>(before).expect("read"),
+            Interrupts::default()
+        );
+    }
+
+    #[test]
+    fn words_from_a_later_version_are_kind_on_a_device_and_refused_to_the_one_who_signs() {
+        let with = |words: &str, adult_pages| Interrupts {
+            words: Some(words.to_owned().into()),
+            adult_pages,
+            ..Interrupts::default()
+        };
+        for (section, words, adult) in [
+            (Interrupts::default(), BlockWords::Kind, false),
+            (with("kind", None), BlockWords::Kind, false),
+            (with("direct", Some(true)), BlockWords::Direct, true),
+            (with("kind", Some(false)), BlockWords::Kind, false),
+        ] {
+            assert_eq!(judge(&section), [Ok(()), Ok(())], "{section:?}");
+            assert_eq!(
+                (section.block_words(), section.counts_adult_pages()),
+                (words, adult)
+            );
+        }
+        for name in ["gentle", "Direct", ""] {
+            let section = with(name, None);
+            assert_eq!(
+                judge(&section),
+                [Err(InterruptsError::UnknownWords), Ok(())],
+                "{name}"
+            );
+            assert_eq!(section.block_words(), BlockWords::Kind, "{name}");
+            // It is written as it was read.
+            let written = serde_json::to_value(&section).expect("json");
+            assert_eq!(written["words"], json!(name));
         }
     }
 }

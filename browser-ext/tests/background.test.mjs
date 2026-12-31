@@ -283,7 +283,7 @@ test("the block page learns which prompt is next, for a search that people get h
   assert.deepEqual(browser.local.vigil_blocked_searches, []);
 });
 
-test("a page that labels itself as adult does not make the prompts firmer", async (t) => {
+test("unless the ally signed it, a page that labels itself as adult does not make the prompts firmer", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 1, 12) });
   const browser = await startBackground();
   await browser.answer({});
@@ -2946,6 +2946,42 @@ test("the ally can be asked however the search was found, also after the worker 
     assert.equal(await isOffered(browser), true, message.type);
     assert.equal(await isOffered(await startAsking({ search: null, session })), true, message.type);
   }
+});
+
+test("where the ally signed it, a page that labels itself as adult goes through the prompts and may ask the ally", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 1, 12) });
+  const tab = { id: 7 };
+  const browser = await startAsking({ search: null, session: {} });
+  const interrupts = { adult_pages: true, words: "direct" };
+  browser.ports[0].onMessage.fire({ time: null, grants: [], uses: {}, asks_ally: true, policy: ally.signRules({ interrupts }) });
+  await checked();
+  const openLabelled = async (frameId = 0) => {
+    t.mock.timers.setTime(Date.now() + 60_000);
+    const { blockedUrl } = await browser.ask({ type: "vigil:check_label" }, { url: "https://labelled.example.test/", frameId, tab });
+    await settled();
+    return new URL(blockedUrl).searchParams;
+  };
+  const isOffered = async () => {
+    const reply = askAlly(browser, "status", { url: "chrome-extension://vigil/blocked.html?reason=adult_label&prompt=pause" });
+    await settled();
+    browser.ports.at(-1).onMessage.fire({ ally: { state: "none", asked_at: null, is_new: false } });
+    return (await reply) !== null;
+  };
+  const shown = [];
+  for (let page = 0; page < 4; page++) {
+    const address = await openLabelled();
+    assert.deepEqual([address.get("reason"), address.get("words")], ["adult_label", "direct"]);
+    shown.push(address.get("wait") ?? address.get("prompt"));
+    assert.equal(await isOffered(), true);
+  }
+  assert.deepEqual(shown, ["pause", "60", "ally_prompt", "block"]);
+  // A page can embed such a part without the reader opening it.
+  const part = await openLabelled(3);
+  assert.equal(part.has("prompt"), false);
+  assert.equal(browser.local.vigil_blocked_searches.length, 4);
+  // Searches and such pages count together.
+  const { blockedUrl } = await browser.ask({ type: "vigil:check_document" }, { url: SEARCH });
+  assert.equal(new URL(blockedUrl).searchParams.get("prompt"), "block");
 });
 
 test("a daemon that does not say that it can ask the ally is not asked", async () => {

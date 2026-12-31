@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::app_limits::is_app_target;
 use crate::block_choices::BlockChoices;
 use crate::excluded_sites::is_at_or_below;
-use crate::interrupts::{InterruptPrompt, InterruptStep, Interrupts};
+use crate::interrupts::{BlockWords, InterruptPrompt, InterruptStep, Interrupts, WordsName};
 use crate::policy::{
     AntiBypassConfig, AppLimit, AppSchedule, AppsConfig, CategoriesConfig, DomainsConfig,
     EnforcementConfig, KeywordsConfig, LimitMode, LimitSchedule, LocalAiConfig, PolicyBundle,
@@ -178,7 +178,8 @@ const CLOSING: &str = "denied apps on computers (only the Linux client does that
 /// Said with every change to `interrupts`, so that nobody expects an effect elsewhere. Change the brackets when another
 /// client or page starts to follow the section.
 const PROMPTS: &str = "the prompts on a blocked page (only the browser extension follows them, for searches on the \
-                       explicit, gambling and alcohol lists)";
+                       explicit, gambling and alcohol lists, and for pages that label themselves as adult where the rules \
+                       say so)";
 
 /// Said with every change to `exit_wait_days`. Take the brackets out when a device lets a person leave alone.
 const EXIT_WAIT: &str =
@@ -940,6 +941,8 @@ impl Changes {
             steps,
             window_minutes,
             delay_seconds,
+            words,
+            adult_pages: _,
         } = &old;
         let (was, is) = (old.prompts(), new.prompts());
         let texts = format!("{}, was {}", steps_text(&new), steps_text(&old));
@@ -974,6 +977,30 @@ impl Changes {
             &new.delay_seconds,
             ChangeEffect::Tightens,
             |secs| span(u64::from(*secs)),
+        );
+        let is_unknown = |words: &Option<WordsName>| matches!(words, Some(WordsName::Unknown(_)));
+        if *words != new.words && (is_unknown(words) || is_unknown(&new.words)) {
+            self.unclear(format!(
+                "Changes the words of {PROMPTS}: {}, was {}. A device uses kind words for ones that it does not know",
+                words_text(new.words.as_ref()),
+                words_text(words.as_ref())
+            ));
+        } else {
+            self.level(
+                &format!("Words of {PROMPTS}"),
+                &old.block_words(),
+                &new.block_words(),
+                ChangeEffect::Tightens,
+                |words| words_text(Some(&WordsName::Known(*words))),
+            );
+        }
+        self.switch(
+            &format!(
+                "Pages that label themselves as adult count towards firmer prompts and offer to ask the ally to get in \
+                 touch, of {PROMPTS}"
+            ),
+            old.counts_adult_pages(),
+            new.counts_adult_pages(),
         );
     }
 
@@ -1094,6 +1121,20 @@ fn steps_text(section: &Interrupts) -> String {
         }
     });
     Vec::from_iter(names).join(", then ")
+}
+
+/// The words of the block page, as the console names them in `web/src/prompt-rules.ts`.
+fn words_text(words: Option<&WordsName>) -> String {
+    match words {
+        None | Some(WordsName::Known(BlockWords::Kind)) => "kind".to_owned(),
+        Some(WordsName::Known(BlockWords::Direct)) => "direct".to_owned(),
+        Some(WordsName::Unknown(name)) => {
+            format!(
+                "{}, which this version of Vigil does not know",
+                quoted(name)
+            )
+        }
+    }
 }
 
 fn quoted(text: &str) -> String {
@@ -1721,7 +1762,7 @@ mod tests {
                 |p| section(p).steps.truncate(1),
                 Loosens,
                 "Makes the prompts on a blocked page (only the browser extension follows them, for searches on the \
-                 explicit, gambling and alcohol lists) gentler: pause, was pause, then delay, then reach your ally, then block",
+                 explicit, gambling and alcohol lists, and for pages that label themselves as adult where the rules say so) gentler: pause, was pause, then delay, then reach your ally, then block",
             ),
             (
                 |p| {
@@ -1729,20 +1770,20 @@ mod tests {
                 },
                 Tightens,
                 "Makes the prompts on a blocked page (only the browser extension follows them, for searches on the \
-                 explicit, gambling and alcohol lists) firmer: delay, then reach your ally, then block, was pause, then delay, \
+                 explicit, gambling and alcohol lists, and for pages that label themselves as adult where the rules say so) firmer: delay, then reach your ally, then block, was pause, then delay, \
                  then reach your ally, then block",
             ),
             (
                 |p| section(p).window_minutes = 5,
                 Loosens,
                 "Quiet time before the first prompt comes again, of the prompts on a blocked page (only the \
-                 browser extension follows them, for searches on the explicit, gambling and alcohol lists): 5 minutes, was 30 minutes",
+                 browser extension follows them, for searches on the explicit, gambling and alcohol lists, and for pages that label themselves as adult where the rules say so): 5 minutes, was 30 minutes",
             ),
             (
                 |p| section(p).delay_seconds = 90,
                 Tightens,
                 "Wait at a delay, of the prompts on a blocked page (only the browser extension follows \
-                 them, for searches on the explicit, gambling and alcohol lists): 90 seconds, was 1 minute",
+                 them, for searches on the explicit, gambling and alcohol lists, and for pages that label themselves as adult where the rules say so): 90 seconds, was 1 minute",
             ),
         ]);
         let mut same = policy();
@@ -1763,6 +1804,54 @@ mod tests {
                 .1
                 .contains("gentler at some times and firmer at others"),
             "{mixed:?}"
+        );
+    }
+
+    #[test]
+    fn direct_words_and_prompts_for_adult_pages_are_firmer_and_unset_means_kind_and_no() {
+        fn section(policy: &mut PolicyBundle) -> &mut Interrupts {
+            policy.interrupts.get_or_insert_default()
+        }
+        check(&[
+            (
+                |p| section(p).words = Some(WordsName::Known(BlockWords::Direct)),
+                Tightens,
+                "Words of the prompts on a blocked page (only the browser extension follows them, for searches on the \
+                 explicit, gambling and alcohol lists, and for pages that label themselves as adult where the rules say \
+                 so): direct, was kind",
+            ),
+            (
+                |p| section(p).adult_pages = Some(true),
+                Tightens,
+                "Pages that label themselves as adult count towards firmer prompts and offer to ask the ally to get in \
+                 touch, of the prompts on a blocked page (only the browser extension follows them, for searches on the \
+                 explicit, gambling and alcohol lists, and for pages that label themselves as adult where the rules say \
+                 so): on, was off",
+            ),
+        ]);
+        let with = |words: Option<&str>, adult_pages| {
+            let mut policy = policy();
+            let section = section(&mut policy);
+            section.words = words.map(|name| name.to_owned().into());
+            section.adult_pages = adult_pages;
+            policy
+        };
+        // Saying the default changes nothing.
+        assert_eq!(changes(&policy(), &with(Some("kind"), Some(false))), []);
+        assert_eq!(changes(&with(None, None), &with(Some("kind"), None)), []);
+        // How kind words from a later version are, nobody can tell here.
+        let found = changes(&with(Some("kind"), None), &with(Some("gentle"), None));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, Unclear);
+        assert!(
+            found[0]
+                .1
+                .contains(r#""gentle", which this version of Vigil does not know, was kind"#),
+            "{found:?}"
+        );
+        assert_eq!(
+            changes(&with(Some("gentle"), None), &with(Some("gentle"), None)),
+            []
         );
     }
 

@@ -394,13 +394,20 @@ async function interrupts(): Promise<Interrupts> {
   return (await linkFor(await policy)?.signedRules(false))?.interrupts ?? DEFAULT_INTERRUPTS;
 }
 
-/** `page` with the prompt that is next, if the search in `detail` is one that people get help for. */
+/**
+ * `page` with the words that the ally chose and the prompt that is next, if the search in `detail` is one that people get
+ * help for. A page that labels itself as adult has a prompt only where the ally signed that.
+ */
 async function withPrompt(page: string, reason: string, detail: string): Promise<string> {
   if (helpFor(reason, detail).length === 0) {
     return page;
   }
   const url = new URL(page);
-  const { prompts, window_minutes, delay_seconds } = await interrupts();
+  const { prompts, window_minutes, delay_seconds, words, adult_pages } = await interrupts();
+  if (words !== "kind") url.searchParams.set("words", words);
+  if (reason === "adult_label" && !adult_pages) {
+    return url.toString();
+  }
   const prompt = prompts[(await moments.count(window_minutes)) - 1] ?? "block";
   url.searchParams.set("prompt", prompt);
   if (prompt === "delay") url.searchParams.set("wait", String(delay_seconds));
@@ -604,7 +611,11 @@ async function blockedUrlForLabel(url: string, isSeen: boolean): Promise<string 
   const [reason, detail] = ["adult_label", "the label of the page"];
   const isOpen = await isExcepted(url, current, true);
   if (isSeen) void noteFinding(url, reason, detail, !isOpen);
-  return isOpen ? null : blockPage(host, reason, detail);
+  if (isOpen) {
+    return null;
+  }
+  // A page can embed such a part without the reader opening it, so only a page that fills the tab counts.
+  return isSeen ? withPrompt(blockPage(host, reason, detail), reason, detail) : blockPage(host, reason, detail);
 }
 
 async function mustHidePictures(url: string, wait: boolean): Promise<boolean> {
@@ -771,7 +782,10 @@ async function rememberOpenPage(tabId: number, url: string): Promise<void> {
   await updateOpenPages(tabId, (pages) => ({ page, before: pages.page === page ? pages.before : pages.page }));
 }
 
-/** Whether `blockedUrl` is the block page for a search that people get help for. See `withPrompt`. */
+/**
+ * Whether `blockedUrl` is the block page for a search that people get help for, or for a page that labels itself as adult
+ * where the ally signed that such a page goes through the prompts. See `withPrompt`.
+ */
 function hasPrompt(blockedUrl: string): boolean {
   return new URL(blockedUrl).searchParams.has("prompt");
 }

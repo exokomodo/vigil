@@ -6,6 +6,7 @@ import { canonical } from "../dist/limit-rules.js";
 import {
   PROMPTS,
   USUAL,
+  hasUnknownWords,
   isSame,
   neverGentler,
   promptText,
@@ -32,22 +33,31 @@ const POLICY = {
 const OWN = { steps: ["pause", "delay"], window_minutes: 45, delay_seconds: 90 };
 
 test("the section is read and refused as vigil-core does", () => {
-  for (const [name, { section, prompts, window_minutes, delay_seconds }] of Object.entries(CASES.accepted)) {
+  for (const [name, { section, prompts, window_minutes, delay_seconds, words, adult_pages }] of Object.entries(CASES.accepted)) {
     const said = readPrompts(section);
     assert.notEqual(said, undefined, name);
     if (section === null) assert.equal(said, null);
-    const { steps, windowMinutes, delaySeconds } = said ?? USUAL;
-    assert.deepEqual([windowMinutes, delaySeconds], [window_minutes, delay_seconds], name);
+    const { steps, windowMinutes, delaySeconds, adultPages } = said ?? USUAL;
+    assert.deepEqual([windowMinutes, delaySeconds, adultPages], [window_minutes, delay_seconds, adult_pages], name);
+    // A device uses the kind words for those that it does not know, and this page shows them as they are.
+    if (!hasUnknownWords(said ?? USUAL)) assert.equal((said ?? USUAL).words, words, name);
+    else assert.equal(words, "kind", name);
     if (unknownPrompts({ steps }).length === 0) assert.deepEqual(typedPrompts(said ?? USUAL).steps, prompts, name);
   }
   for (const [name, section] of Object.entries(CASES.refused)) assert.equal(readPrompts(section), undefined, name);
 });
 
 test("the words name each prompt, and one that is not known as such", () => {
-  assert.match(promptText(USUAL), /: pause, then delay, then reach your ally, then block\. After 30 minutes .* waits 60 seconds\. Only/);
-  const few = promptText({ steps: ["pause", "constructor"], windowMinutes: 5, delaySeconds: 10 });
+  assert.match(promptText(USUAL), /: pause, then delay, then reach your ally, then block\. After 30 minutes .* waits 60 seconds\. Words/);
+  const few = promptText({ ...USUAL, steps: ["pause", "constructor"], windowMinutes: 5, delaySeconds: 10 });
   assert.match(few, /: pause, then "constructor", which this version of Vigil does not know\. The last one stays/);
   assert.doesNotMatch(few, /A delay waits/);
+  assert.match(promptText(USUAL), /Words on the page: kind\. Pages that label themselves as adult always have the first words/);
+  assert.match(promptText(USUAL), /only for searches on the explicit, gambling and alcohol lists\. What/);
+  const adult = promptText({ ...USUAL, words: "direct", adultPages: true });
+  assert.match(adult, /Words on the page: direct\. Pages that label themselves as adult go through these prompts too, and offer to ask/);
+  assert.match(adult, /alcohol lists, and for pages that label themselves as adult\. What is blocked stays blocked\.$/);
+  assert.match(promptText({ ...USUAL, words: "gentle" }), /Words on the page: "gentle", which this version of Vigil does not know\./);
 });
 
 test("a value outside the bounds and an order that gets gentler are refused", () => {
@@ -59,6 +69,11 @@ test("a value outside the bounds and an order that gets gentler are refused", ()
   for (const steps of [["block", "pause", "block", "block"], ["pause"], ["pause", "pause", "pause", "breathe"]]) {
     assert.equal(field({ steps }), "steps");
   }
+  for (const words of ["", "gentle", "Direct"]) assert.equal(field({ words }), "words");
+  for (const adultPages of ["on", undefined]) assert.equal(field({ adultPages }), "adultPages");
+  assert.deepEqual(readTypedPrompts({ ...typed, words: "direct", adultPages: true }), {
+    prompts: { ...USUAL, words: "direct", adultPages: true },
+  });
   assert.deepEqual(neverGentler(["delay", "pause", "block", "ally_prompt"]), ["delay", "delay", "block", "block"]);
 });
 
@@ -72,6 +87,24 @@ test("only the prompts change, and as usual takes the section out", () => {
   assert.deepEqual(withPrompts({ ...POLICY, interrupts: null }, USUAL).interrupts, withPrompts(POLICY, USUAL).interrupts);
   assert.ok(isSame(readPrompts({ steps: ["pause"] }), readPrompts({ steps: ["pause", "pause"] })));
   assert.ok(!isSame(readPrompts({}), readPrompts({ delay_seconds: 61 })));
+  assert.ok(isSame(readPrompts({}), readPrompts({ words: "kind", adult_pages: false })));
+  assert.ok(!isSame(readPrompts({}), readPrompts({ words: "direct" })));
+  assert.ok(!isSame(readPrompts({}), readPrompts({ adult_pages: true })));
+});
+
+test("the words and adult pages are written only where they are not as usual", () => {
+  const usual = { steps: [...PROMPTS], window_minutes: 30, delay_seconds: 60, later: true };
+  const policy = { ...POLICY, interrupts: { ...OWN, later: true, words: "direct", adult_pages: true } };
+  assert.deepEqual(withPrompts(policy, USUAL).interrupts, usual);
+  assert.deepEqual(withPrompts(policy, { ...USUAL, words: "direct", adultPages: true }).interrupts, {
+    ...usual,
+    words: "direct",
+    adult_pages: true,
+  });
+  assert.deepEqual(readPrompts({ words: null, adult_pages: null }), USUAL);
+  for (const section of [{ words: 1 }, { words: ["direct"] }, { adult_pages: "true" }]) {
+    assert.equal(readPrompts(section), undefined, JSON.stringify(section));
+  }
 });
 
 /** As much of an element as the form uses. */
@@ -148,6 +181,34 @@ test("a prompt that this page does not know is shown and never replaced", async 
   assert.deepEqual(sent, []);
 });
 
+test("words that this page does not know are shown and never replaced", async (t) => {
+  const { byId, form, open, sent } = editor(t);
+  await open({ words: "gentle" });
+  assert.match(byId("prompts-now").shown(), /"gentle", which this version of Vigil does not know[^]*kind ones instead[^]*cannot be edited here/);
+  assert.equal(byId("prompts-form").hidden, true);
+  await form.submit();
+  assert.deepEqual(sent, []);
+});
+
+test("the form sets the words and whether adult pages go through the prompts", async (t) => {
+  const { byId, form, open, sent } = editor(t);
+  await open(OWN);
+  assert.deepEqual([byId("prompts-words").value, byId("prompts-adult").checked], ["kind", false]);
+  byId("prompts-words").value = "direct";
+  byId("prompts-adult").checked = true;
+  byId("prompts-form").listeners.input();
+  await form.submit();
+  assert.deepEqual(sent[0][1].interrupts, {
+    ...OWN,
+    steps: ["pause", "delay", "delay", "delay"],
+    words: "direct",
+    adult_pages: true,
+  });
+  await open({ ...OWN, words: "direct", adult_pages: true });
+  assert.deepEqual([byId("prompts-words").value, byId("prompts-adult").checked], ["direct", true]);
+  assert.match(byId("prompts-now").shown(), /Words on the page: direct\. Pages that label themselves as adult go through/);
+});
+
 test("the form changes the file and only offers what is as firm as the time before", async (t) => {
   const { byId, form, open, sent } = editor(t);
   const problem = () => byId("prompts-problem").textContent;
@@ -206,6 +267,9 @@ test("as usual takes the section out of a file that has one", async (t) => {
 
 test("the form says who follows the prompts, and has each of them for each time", () => {
   const card = PAGE.split("<h2>Prompts for Blocked Searches</h2>")[1].split('<div class="card">')[0];
-  assert.match(card, /What is blocked stays blocked, whatever you choose\.<\/strong> Only Vigil's browser extension .* connected to Vigil on Linux, .* explicit, gambling and alcohol lists/);
+  assert.match(card, /What is blocked stays blocked, whatever you choose\.<\/strong> Only Vigil's browser extension .* connected to Vigil on Linux, .* explicit, gambling and alcohol lists, and for pages that label themselves as adult if you choose that/);
   for (const prompt of PROMPTS) assert.equal(card.split(`<option value="${prompt}">`).length, 5);
+  for (const words of ["kind", "direct"]) assert.equal(card.split(`<option value="${words}">`).length, 2);
+  assert.match(card, /<label>Pages that label themselves as adult go through these prompts too[^<]*<input id="prompts-adult"[^>]*type="checkbox">/);
+  assert.match(card, /Both block the same, and you hear of the same/);
 });

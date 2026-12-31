@@ -1611,3 +1611,5 @@ field WireGuardDnsConfig.server_public_key: String
 field WithGrantToBegin.decision: T
 field WithGrantToBegin.grant_to_begin: Option<String>
 field WordList.terms: Vec<String>
+field WordsName::Known.0: BlockWords
+field WordsName::Unknown.0: String

@@ -1,8 +1,9 @@
-// The form with which an ally chooses the prompts on the page for blocked searches. It changes the signed rules in the
-// ally's own file, which they sign again themselves.
+// The form with which an ally chooses the prompts on the page for blocked searches, its words, and whether a page that
+// labels itself as adult goes through them. It changes the signed rules in the ally's own file, which they sign again
+// themselves.
 import { problemLine, textEl } from "./elements.js";
 import { nextVersion } from "./limit-rules.js";
-import { NOT_VALID, PROMPTS, USUAL, isSame, neverGentler, promptText, readPrompts, readTypedPrompts, typedPrompts, unknownPrompts, withPrompts, } from "./prompt-rules.js";
+import { NOT_VALID, PROMPTS, USUAL, hasUnknownWords, isSame, neverGentler, promptText, readPrompts, readTypedPrompts, typedPrompts, unknownPrompts, withPrompts, } from "./prompt-rules.js";
 import { setupRulesFile } from "./rules-file.js";
 const NOT_CHANGED = "This is what your file says already, so there is nothing to sign.";
 const EDIT_ELSEWHERE = "The prompts stay as they are and cannot be edited here. Change them with a text editor and vigilctl.";
@@ -19,8 +20,10 @@ export function setupPromptsEditor(page) {
     const steps = ["first", "second", "third", "later"].map((time) => find(`prompts-${time}`));
     const windowMinutes = find("prompts-window");
     const delaySeconds = find("prompts-delay");
+    const words = find("prompts-words");
+    const adultPages = find("prompts-adult");
     const showProblem = problemLine(find("prompts-problem"));
-    const fields = { steps: steps[0], windowMinutes, delaySeconds };
+    const fields = { steps: steps[0], windowMinutes, delaySeconds, words, adultPages };
     let opened = null;
     // What the file says. `null` is as usual.
     let before = null;
@@ -33,6 +36,10 @@ export function setupPromptsEditor(page) {
             const shown = [file.describe(rules, "changing the prompts"), textEl("p", saying)];
             if (read !== null && unknownPrompts(read).length > 0) {
                 file.now.replaceChildren(...shown, textEl("p", `A device that does not know a prompt shows the firmest one instead, for that time and every later one. ${EDIT_ELSEWHERE}`));
+                return null;
+            }
+            if (read !== null && hasUnknownWords(read)) {
+                file.now.replaceChildren(...shown, textEl("p", `A device that does not know the words shows the kind ones instead. ${EDIT_ELSEWHERE}`));
                 return null;
             }
             opened = rules;
@@ -54,6 +61,8 @@ export function setupPromptsEditor(page) {
         steps.forEach((select, time) => (select.value = typed.steps[time]));
         windowMinutes.value = typed.windowMinutes;
         delaySeconds.value = typed.delaySeconds;
+        words.value = typed.words;
+        adultPages.checked = typed.adultPages;
         update();
     }
     /** Raises what would be gentler than the time before, and lets nobody choose it. */
@@ -80,6 +89,8 @@ export function setupPromptsEditor(page) {
             steps: steps.map(({ value }) => value),
             windowMinutes: windowMinutes.value,
             delaySeconds: delaySeconds.value,
+            words: words.value,
+            adultPages: adultPages.checked,
         });
         if ("prompts" in read)
             return read.prompts;

@@ -213,9 +213,10 @@ without checking the bounds, and its comparison only says that it does not know 
 ### Prompts on a blocked page
 
 `interrupts` is an optional section that says how a blocked page gets firmer when somebody comes back to it within a
-short while (#56). **Only the browser extension follows it**, where it is
-[connected to Vigil on Linux](./platforms.md#browser-extension), and only on the block page for searches on the explicit
-and gambling lists. Every other client and block page ignores it. `vigilctl sign-policy` and the comparison of two
+short while (#56), with which words, and whether a page that labels itself as adult goes through the prompts. **Only the
+browser extension follows it**, where it is [connected to Vigil on Linux](./platforms.md#browser-extension), and only on the
+block page for searches on the explicit, gambling and alcohol lists, and for pages that label themselves as adult where
+`adult_pages` says so. Every other client and block page ignores it. `vigilctl sign-policy` and the comparison of two
 policies say so too. A prompt adds to blocking and never replaces it, so nothing in the section opens a page.
 
 | Field | Content | Without it |
@@ -223,10 +224,14 @@ policies say so too. A prompt adds to blocking and never replaces it, so nothing
 | `steps` | 1 to 4 prompts for the first, second, third and fourth time, each at least as firm as the one before. The last one stays for every later time | `["pause", "delay", "ally_prompt", "block"]` |
 | `window_minutes` | 5 to 1440. After this many quiet minutes the first prompt is next again | 30 |
 | `delay_seconds` | 10 to 300. How long `delay` waits. Waiting opens nothing | 60 |
+| `words` | `kind` or `direct`: the gentle words of `browser-ext/src/kind-words.ts`, or those of every other block page. Both block and report the same | `kind` |
+| `adult_pages` | `true` or `false`. Whether a page that labels itself as adult goes through the prompts, so that it counts towards firmer ones and offers to [ask the ally to get in touch](./platforms.md#asking-the-ally-from-the-block-page). Without it such a page always has the first words and no such offer | `false` |
 
 The prompts, from gentle to firm, are `pause`, `delay`, `ally_prompt` and `block`. A policy without the section means the
 values on the right. The section is left out of the payload when it is not set, so a policy without it keeps its bytes,
-hash and signature. `null` counts as not set. `crates/vigil-core/src/interrupts.rs` holds all of this, and
+hash and signature. `null` counts as not set. `words` and `adult_pages` came later, and are left out of the section in the
+same way, so a section from before them keeps its bytes too. `null` counts as not set in those two, but not in the first
+three. `crates/vigil-core/src/interrupts.rs` holds all of this, and
 `browser-ext/src/interrupts.ts` reads it in the same way.
 
 - **Bounds.** `check_interrupts` holds them. They are part of verifying the policy, so a device and the browser
@@ -235,10 +240,15 @@ hash and signature. `null` counts as not set. `crates/vigil-core/src/interrupts.
 - **A prompt from a later version.** A device counts a name that it does not know as `block`, and does not refuse the
   policy for it, wherever the name stands. Every prompt after it is `block` too, so that the page never gets gentler. The
   signature covers the name as it was signed. `Interrupts::prompts` does this. `vigilctl` and the server refuse such a
-  name (`check_policy_limits`), because it may be a typing mistake.
+  name (`check_policy_limits`), because it may be a typing mistake. Words that a device does not know count as `kind`, and
+  are refused in the same way.
 - **Comparison.** The comparison of two policies says whether the prompts get gentler or firmer. No section and the
   defaults are the same. If any time gets gentler, the change counts as looser. If a prompt is not known, it says that it
-  cannot tell.
+  cannot tell. `direct` words and `adult_pages` count as firmer, and the way back as looser, as for the prompts. Words
+  that are not known are unclear.
+- **Older devices.** An extension from before `words` and `adult_pages` ignores them: it shows the kind words, and a page
+  that labels itself as adult never counts. What is blocked and what is reported stay the same. The moderator sees the
+  fields in the comparison and in the rules, but no device reports which version of the extension it has.
 
 A client older than the section accepts the policy under the same prefix and ignores the section. Nothing opens because of
 that: it shows the block page that it has. So the section needs no prefix of its own.

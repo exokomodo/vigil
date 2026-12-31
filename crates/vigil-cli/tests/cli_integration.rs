@@ -1489,9 +1489,19 @@ fn cli_signs_the_prompts_on_a_blocked_page_and_says_what_follows_them() {
     let changes = run_ok(&["compare-policies", "--old", &plain, "--new", &adding]);
     let loosened = changes.split("loosens:").nth(1).expect("loosens");
     assert!(
-        loosened.contains("alcohol lists) gentler: pause, then delay, was"),
+        loosened.contains("where the rules say so) gentler: pause, then delay, was"),
         "{changes}"
     );
+
+    write("words = \"direct\"\nadult_pages = true");
+    let (signed, _) = sign(&adding);
+    let envelope: SignedEnvelope = serde_json::from_str(&signed).expect("envelope");
+    let section = r#""interrupts":{"adult_pages":true,"delay_seconds":60,"steps":["pause","delay","ally_prompt","block"],"window_minutes":30,"words":"direct"}"#;
+    assert!(envelope.payload_jcs.contains(section), "{signed}");
+    let changes = run_ok(&["compare-policies", "--old", &plain, "--new", &adding]);
+    let tightened = changes.split("tightens:").nth(1).expect("tightens");
+    assert!(tightened.contains("say so): direct, was kind"), "{changes}");
+    assert!(tightened.contains("say so): on, was off"), "{changes}");
 
     for (section, expected) in [
         ("steps = [\"pause\", \"dealy\"]", "does not know prompt 2"),
@@ -1499,6 +1509,7 @@ fn cli_signs_the_prompts_on_a_blocked_page_and_says_what_follows_them() {
         ("steps = []", "1 to 4 prompts"),
         ("window_minutes = 4", "window_minutes must be 5 to 1440"),
         ("delay_seconds = 301", "delay_seconds must be 10 to 300"),
+        ("words = \"gentle\"", "does not know these words"),
     ] {
         write(section);
         assert_refused(

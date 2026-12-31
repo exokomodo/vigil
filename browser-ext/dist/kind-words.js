@@ -2,9 +2,10 @@
 //
 // What `blocked.html` says when somebody searched for something that people get help for, or opened a page that labels
 // itself as adult. It should read like a friend who steps in: no blame, no counting, and never the words of the search.
-// Whether anybody hears about it is in findings.ts.
+// The ally can choose direct words instead, which are those of every other block page. Whether anybody hears about it is
+// in findings.ts, and is the same with both.
 import { helpFor } from "./help.js";
-import { promptIn } from "./interrupts.js";
+import { promptIn, wordsIn } from "./interrupts.js";
 const WORDS = {
     pause: {
         title: "Let's take a second.",
@@ -35,26 +36,57 @@ const WORDS = {
         ],
     },
 };
-/** Such a page does not count, so it has these words every time. They say why, because the reader may not have known. */
-const ADULT_PAGE = {
-    title: "Let's take a second.",
-    text: [
-        "This page says that it is for adults, so it stays closed in this browser. Nothing bad has happened.",
-        "What would help right now?",
-    ],
-    messageFirst: false,
-    waitSecs: null,
+/**
+ * The same for a page that labels itself as adult. They say why, because the reader may not have known. Unless the ally
+ * signed that such a page goes through the prompts, it has the first words every time.
+ */
+const ADULT_WORDS = {
+    pause: {
+        title: "Let's take a second.",
+        text: [
+            "This page says that it is for adults, so it stays closed in this browser. Nothing bad has happened.",
+            "What would help right now?",
+        ],
+    },
+    delay: {
+        title: "A rough moment?",
+        text: [
+            "Get up, drink some water, look out of a window. This page waits here with you.",
+            "The page you opened says that it is for adults, so it stays closed after the wait too.",
+        ],
+    },
+    ally_prompt: {
+        title: "You don't have to do this alone.",
+        text: [
+            "Would you like to write to somebody you trust? A few words are enough.",
+            "The page you opened says that it is for adults, so it stays closed.",
+        ],
+    },
+    block: {
+        title: "This stays closed.",
+        text: [
+            "This page says that it is for adults. Keeping such pages closed is what you wanted Vigil for, and you can leave now.",
+            "If it is hard right now, you don't have to be alone with it.",
+        ],
+    },
 };
-/** The words for the block page at `address`, or null if the block is about something else. */
-export function kindWords(address) {
+/** What the prompt for the block page at `address` does, or null if the block is about something else. */
+export function pagePrompt(address) {
     if (helpFor(address.get("reason"), address.get("detail")).length === 0) {
         return null;
     }
-    if (address.get("reason") === "adult_label") {
-        return ADULT_PAGE;
-    }
     const { prompt, waitSecs } = promptIn(address);
-    return { ...WORDS[prompt], messageFirst: prompt === "ally_prompt", waitSecs: prompt === "delay" ? waitSecs : null };
+    const what = address.get("reason") === "adult_label" ? "page" : "search";
+    return { messageFirst: prompt === "ally_prompt", waitSecs: prompt === "delay" ? waitSecs : null, what };
+}
+/** The kind words for the block page at `address`, or null if the ally chose direct ones or the block is about something else. */
+export function kindWords(address) {
+    const shown = pagePrompt(address);
+    if (shown === null || wordsIn(address) !== "kind") {
+        return null;
+    }
+    const { prompt } = promptIn(address);
+    return { ...(shown.what === "page" ? ADULT_WORDS : WORDS)[prompt], ...shown };
 }
 /** `secs` as the time that is left, such as 1:05. */
 export function timeLeft(secs) {

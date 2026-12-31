@@ -1543,7 +1543,9 @@ its own, and none has a route of its own. `rules-file.ts` does what they share:
   in the policy, in a limit and in `interrupts`. Rules that the console cannot write back byte for byte are refused, and so
   are rules with limits, prompts or a wait that it cannot read. A prompt that it does not know is shown with its name, and the form
   stays closed. It never starts from empty rules.
-- **"As usual" takes `interrupts` out.** The form cannot choose a prompt that is gentler than the one before.
+- **"As usual" takes `interrupts` out.** The form cannot choose a prompt that is gentler than the one before. It writes
+  `words` and `adult_pages` only where they are not what applies without them, and words that it does not know are shown with
+  their name, with the form closed.
 - **The usual 14 days take `exit_wait_days` out.** The form takes 14 to 30 days, and says that nobody can leave alone yet.
 - **It offers no file to sign before the server has compared the new rules**, and none if a newer policy is in force on every
   device or if no device takes policies from this moderator's key.
