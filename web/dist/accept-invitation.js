@@ -20,7 +20,7 @@ export async function acceptInvitation(secret, entered, page) {
     const account = trimmed(entered);
     const problem = problemWith(account);
     if (problem !== null) {
-        page.setStatus(problem, true);
+        page.setStatus(problem.message, true, problem.field);
         return null;
     }
     try {

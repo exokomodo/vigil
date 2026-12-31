@@ -2,9 +2,9 @@
 // nothing: the signed rules leave it as a file that the ally saves, and publishes on the main page.
 
 import { saveRulesLink, textEl } from "./elements.js";
-import { randomText, signingProblem } from "./signing.js";
+import { keyAtFault, randomText, signingProblem } from "./signing.js";
 import { byId, startSigningPage } from "./signing-page.js";
-import { showStatus } from "./status.js";
+import { showProblem, showStatus } from "./status.js";
 import {
   type RuleChoice,
   type SiteList,
@@ -50,6 +50,11 @@ let payload: string | null = null;
 
 function say(message: string, isError = false): void {
   showStatus(byId<HTMLDivElement>("sign-status"), message, isError);
+}
+
+/** Says why nothing was signed, beside the field at fault. */
+function refuse(message: string, field: HTMLElement | null = null): void {
+  showProblem(byId<HTMLDivElement>("sign-status"), form, message, field);
 }
 
 /** Where a choice works, because no choice works everywhere. */
@@ -118,7 +123,7 @@ function show(): void {
 
 async function sign(): Promise<void> {
   if (payload === null) {
-    say("Enter the ID of the person. It starts with usr_, and the console fills it in when you come from there.", true);
+    refuse("Enter the ID of the person. It starts with usr_, and the console fills it in when you come from there.", person);
     return;
   }
   const toSign = payload;
@@ -133,7 +138,7 @@ async function sign(): Promise<void> {
     say("The rules are signed, and your key is no longer on this page. Now save them");
     result.querySelector("h2")?.focus();
   } catch (err) {
-    say(signingProblem(err, "vigilctl sign-policy"), true);
+    refuse(signingProblem(err, "vigilctl sign-policy"), keyAtFault(err, key));
   }
 }
 

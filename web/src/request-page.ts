@@ -98,7 +98,9 @@ function askedForCard(opened: OpenedRequest): HTMLElement {
     row("Why", textEl("bdi", opened.request.user_reason, "request-reason")),
     row("Asked", timeEl(opened.request.created_at))
   );
-  card.append(textEl("h2", "They ask for"), what, reach, fields);
+  const heading = textEl("h2", "They ask for");
+  heading.tabIndex = -1;
+  card.append(heading, what, reach, fields);
   return card;
 }
 
@@ -147,8 +149,9 @@ function answerCard(opened: OpenedRequest): HTMLElement {
   return card;
 }
 
-// `done` and `failed` say what the answer led to. They stay on the page when loading fails after it.
-async function load({ done, failed }: { done?: string; failed?: string } = {}): Promise<void> {
+// `done` and `failed` say what the answer led to. They stay on the page when loading fails after it. After an answer and
+// after signing in, the control with the focus is gone, so the focus goes to the request.
+async function load({ done, failed, signedIn }: { done?: string; failed?: string; signedIn?: boolean } = {}): Promise<void> {
   const thisLoad = ++latestLoad;
   if (requestId === null) {
     details.replaceChildren();
@@ -159,6 +162,7 @@ async function load({ done, failed }: { done?: string; failed?: string } = {}): 
     const opened = await request<OpenedRequest>(`/api/v1/mod/requests/${encodeURIComponent(requestId)}`);
     if (thisLoad !== latestLoad) return;
     details.replaceChildren(askedForCard(opened), answerCard(opened));
+    if (done || failed || signedIn) details.querySelector("h2")?.focus();
     if (failed) {
       setStatus(failed, true);
     } else if (done) {
@@ -197,7 +201,7 @@ async function signIn(): Promise<void> {
     return;
   }
   showSession();
-  await load();
+  await load({ signedIn: true });
 }
 
 // The session ends on the server first. If that fails, the token still works, so the page keeps it.
