@@ -1884,6 +1884,8 @@ filter, for a time and with a reason. Rust (`access_request.rs`) checks and make
 - **A request that could not be sent stays on the phone**, also after a restart. The page says why, and it goes out with a later
   heartbeat. If there was no answer, the phone first looks whether the server has the request, so that the ally does not get it
   twice. A request that the server refuses stays until the user sends it again or drops it. Only one can wait.
+- **The page says "Sent" at its top once the server has the request**, until the user leaves the page or the ally answers. A dropped
+  request is never called sent. The page asks before it drops one, and says that the ally still sees it if it did arrive.
 - **The reason is on the phone only until the server has it**, in `request.json`. Neither the reason nor what was asked for goes into
   the log or an event. The list of requests is in memory only. `awaited-answers.json` holds the IDs of those that wait for an answer.
 - **The apps to choose from are those that Vigil closed on this phone.** An app with [blocked hours](#blocked-hours-on-android)

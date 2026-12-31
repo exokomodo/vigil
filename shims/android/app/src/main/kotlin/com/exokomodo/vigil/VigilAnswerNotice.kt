@@ -7,10 +7,7 @@ package com.exokomodo.vigil
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.TaskStackBuilder
 import android.content.Context
-import android.content.Intent
 import org.json.JSONObject
 
 /** What a notification says about a request that was answered. */
@@ -52,16 +49,13 @@ internal object VigilAnswerNotice {
         notifications.createNotificationChannel(
             NotificationChannel(CHANNEL, app.getString(R.string.answer_channel), NotificationManager.IMPORTANCE_DEFAULT),
         )
-        val open = TaskStackBuilder.create(app)
-            .addNextIntentWithParentStack(Intent(app, VigilAskActivity::class.java))
-            .getPendingIntent(0, PendingIntent.FLAG_IMMUTABLE)
         val text = app.getString(answer.text)
         val notice = Notification.Builder(app, CHANNEL)
             .setSmallIcon(R.drawable.ic_notice)
             .setContentTitle(app.getString(answer.title))
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
-            .setContentIntent(open)
+            .setContentIntent(askPage(app))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
         if (answer == VigilAnswer.YES) {

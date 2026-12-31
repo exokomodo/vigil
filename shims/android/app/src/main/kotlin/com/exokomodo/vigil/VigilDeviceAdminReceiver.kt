@@ -102,7 +102,18 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
             if (VigilHeartbeatReceiver.isReleased(context)) {
                 return false
             }
-            return keeper(context.applicationContext).setMissing(tier2Locks(context, dpm))
+            val areSet = keeper(context.applicationContext).setMissing(tier2Locks(context, dpm))
+            explainBlocks(context, dpm)
+            return areSet
+        }
+
+        /** What Android says when somebody taps a closed app or a locked setting. It goes away with Device Owner. */
+        private fun explainBlocks(context: Context, dpm: DevicePolicyManager) {
+            val admin = componentName(context)
+            val short = context.getString(R.string.support_short)
+            val long = context.getString(R.string.support_long)
+            if (dpm.getShortSupportMessage(admin)?.toString() != short) dpm.setShortSupportMessage(admin, short)
+            if (dpm.getLongSupportMessage(admin)?.toString() != long) dpm.setLongSupportMessage(admin, long)
         }
 
         /** Whether this app is Device Owner, and which of the locks that [applyTier2HardeningLocks] sets Android has. */
