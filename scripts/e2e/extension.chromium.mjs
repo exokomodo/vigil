@@ -226,6 +226,14 @@ class ChromiumPage extends Page {
     }
   }
 
+  /** Presses "Tab" or "Escape" as a person does. */
+  async pressKey(key) {
+    const windowsVirtualKeyCode = { Tab: 9, Escape: 27 }[key];
+    for (const type of ["keyDown", "keyUp"]) {
+      await this.browser.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode }, this.sessionId);
+    }
+  }
+
   /** The frame that shows an address beginning with `urlPrefix`, if there is one. It is from another website. */
   async frame(urlPrefix) {
     const target = await this.browser.target("iframe", urlPrefix);

@@ -2528,7 +2528,7 @@ async function noticeOf(browser, url, { waits = false, ...message } = {}) {
   }
   const { blockedUrl, unknownSite } = await answer;
   assert.equal(blockedUrl, null, "the page opens");
-  return unknownSite && [unknownSite.title, ...unknownSite.text].join(" ");
+  return unknownSite && `${unknownSite.title} ${unknownSite.text}`;
 }
 
 const askedForPictures = (browser) =>
@@ -2540,8 +2540,8 @@ test("pictures stay on known and approved sites only, and the page is told why o
     for (const [url, expected] of [
       [SITE_PAGE, null],
       ["https://approved.test/a", null],
-      ["https://unlisted.test/a", /unlisted\.test is not on the list of known websites.*ask your ally to approve unlisted\.test/],
-      ["http://192.0.2.1:8080/", /192\.0\.2\.1 is not on the list/],
+      ["https://unlisted.test/a", /has not approved unlisted\.test, and it is not on the list of known websites\..*ask your ally to approve it/],
+      ["http://192.0.2.1:8080/", /has not approved 192\.0\.2\.1, and it is not on the list/],
       ["https://waiting.test/", /no list of known websites.*approve waiting\.test/],
     ]) {
       const notice = await noticeOf(browser, url, { embedded });

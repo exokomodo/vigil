@@ -1033,7 +1033,8 @@ site of each document keeps its pictures. A document in a frame is asked about b
   Like `block_unlisted_sites`, it comes from `print-extension-setup`, and no policy turns it off.
 - **Text, links and forms work as before**, and screen readers still get the alternative text of each picture.
 - **The page says why**, in a bar at its bottom that can be closed: that the site is not on the list, that there is no
-  list, or that Vigil on this computer did not answer. It says how to ask the ally for the site. A frame shows no bar.
+  list, or that Vigil on this computer did not answer. It says how to ask the ally for the site. In a
+  narrow window the button to close it is below the words, long words scroll, and Escape closes it while the focus is in it. A frame shows no bar.
 - **Without an answer pictures are hidden**: if the daemon does not run, is silent for 2 seconds, is older than the
   question, or answers something that the extension does not know. Only places to get help and the sites in
   `domains.allow` keep them then. The extension keeps those names with the rest of the policy.

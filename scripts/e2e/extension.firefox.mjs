@@ -236,6 +236,15 @@ class FirefoxPage extends Page {
     await this.browser.send("WebDriver:ElementClick", { id: Object.values(value)[0] });
   }
 
+  /** Presses "Tab" or "Escape" as a person does. */
+  async pressKey(key) {
+    await this.browser.send("WebDriver:SwitchToWindow", { handle: this.handle });
+    // How WebDriver writes these keys.
+    const value = { Tab: "\uE004", Escape: "\uE00C" }[key];
+    const actions = ["keyDown", "keyUp"].map((type) => ({ type, value }));
+    await this.browser.send("WebDriver:PerformActions", { actions: [{ type: "key", id: "keys", actions }] });
+  }
+
   /** The frame of this page, if it shows an address beginning with `urlPrefix`. */
   async frame(urlPrefix) {
     const frame = new FirefoxPage(this.browser, this.handle, true);
