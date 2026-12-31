@@ -49,6 +49,12 @@ const BROWSERS: &[&str] = &[
     "com.sec.android.app.sbrowser",
     "com.duckduckgo.mobile.android",
     "org.torproject.torbrowser",
+    // Bundle IDs on a Mac that hold none of the names above.
+    "company.thebrowser.",
+    "com.kagi.kagimacos",
+    "app.zen-browser.",
+    "com.duckduckgo.macos.browser",
+    "net.waterfox.",
 ];
 
 /// The category of an app, and whether it is sensitive and so reported by category only. The sensitive
@@ -729,6 +735,44 @@ mod tests {
             assert_eq!(attributes.app_category, Some(category), "{id}");
             assert_eq!(attributes.domain, None, "{id}");
             assert!(!serde_json::to_string(&report).expect("json").contains(id));
+        }
+    }
+
+    /// The spelling is the one that macOS gives.
+    #[test]
+    fn the_usual_apps_of_a_mac_are_known_by_their_bundle_ids() {
+        use AppCategory::{Browsers, Health, Messaging, System, Uncategorized, Video};
+        for (id, expected) in [
+            ("com.apple.Safari", (Browsers, false)),
+            ("com.apple.SafariTechnologyPreview", (Browsers, false)),
+            ("com.google.Chrome", (Browsers, false)),
+            ("org.mozilla.firefox", (Browsers, false)),
+            ("com.microsoft.edgemac", (Browsers, false)),
+            ("com.brave.Browser", (Browsers, false)),
+            ("company.thebrowser.Browser", (Browsers, false)),
+            ("com.kagi.kagimacOS", (Browsers, false)),
+            ("com.apple.mail", (Messaging, false)),
+            ("com.apple.MobileSMS", (Messaging, false)),
+            ("com.apple.FaceTime", (Messaging, false)),
+            ("com.apple.TV", (Video, false)),
+            ("com.apple.QuickTimePlayerX", (Video, false)),
+            ("org.videolan.vlc", (Video, false)),
+            ("com.apple.TextEdit", (Uncategorized, false)),
+            ("com.apple.finder", (Uncategorized, false)),
+            ("com.1password.1password", (System, true)),
+            ("com.agilebits.onepassword7", (System, true)),
+            ("com.bitwarden.desktop", (System, true)),
+            ("org.keepassxc.keepassxc", (System, true)),
+            ("com.apple.Passwords", (System, true)),
+            ("com.apple.keychainaccess", (System, true)),
+            ("me.proton.pass.electron", (System, true)),
+            ("in.sinew.Enpass-Desktop", (System, true)),
+            ("com.lastpass.LastPass", (System, true)),
+            ("com.apple.loginwindow", (System, true)),
+            ("com.apple.Health", (Health, true)),
+            ("com.paypal.PPClient", (AppCategory::Finance, true)),
+        ] {
+            assert_eq!(categorize_app(&app(id)), expected, "{id}");
         }
     }
 

@@ -1,4 +1,4 @@
-//! The bundled list of common Linux apps and their categories, `data/app-list.toml`.
+//! The bundled list of common apps on Linux and on a Mac and their categories, `data/app-list.toml`.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -58,13 +58,17 @@ mod tests {
     }
 
     #[test]
-    fn the_file_sorts_apps_into_social_and_video_under_its_licence() {
+    fn the_file_sorts_apps_under_its_licence() {
         let file = file();
         assert_eq!(file.schema_version, 1);
         assert_eq!(file.license, "CC0-1.0");
         assert_eq!(
             file.categories.keys().copied().collect::<Vec<_>>(),
-            [AppCategory::Social, AppCategory::Video]
+            [
+                AppCategory::Social,
+                AppCategory::Messaging,
+                AppCategory::Video
+            ]
         );
     }
 

@@ -3,6 +3,7 @@
 // Razor-thin macOS menu bar companion (`vigil-menubar`).
 // Delegates 100% of posture evaluation, policy status, and remediation guidance
 // to `vigil-daemon status --json` with zero duplicated filtering or crypto logic.
+// `FrontReporter.swift` tells the daemon which app is in front.
 
 import Foundation
 #if canImport(AppKit)
@@ -38,6 +39,7 @@ struct LaunchOptions {
     var daemonBin: String?
     var portalUrl: String?
     var statusFile: String?
+    var foregroundSocket: String?
 }
 
 func parseArgs(_ args: [String]) -> LaunchOptions {
@@ -61,6 +63,11 @@ func parseArgs(_ args: [String]) -> LaunchOptions {
         case "--status-file":
             if i + 1 < args.count {
                 opts.statusFile = args[i + 1]
+                i += 1
+            }
+        case "--foreground-socket":
+            if i + 1 < args.count {
+                opts.foregroundSocket = args[i + 1]
                 i += 1
             }
         default:
@@ -307,7 +314,8 @@ if launchOptions.once {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let controller = MenuBarController(options: launchOptions)
-    withExtendedLifetime(controller) {
+    let reporter = FrontReporter(socketPath: launchOptions.foregroundSocket ?? defaultForegroundSocket)
+    withExtendedLifetime((controller, reporter)) {
         app.run()
     }
     #else

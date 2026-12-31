@@ -20,7 +20,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Platform | Built | Tested | Not covered |
 | --- | --- | --- | --- |
 | Linux | Workspace, release binaries, Debian, Arch Linux and Fedora packages | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the packages in containers: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser, SELinux |
-| macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers, the daemon under `launchd`, blocking with `pf` and the DNS settings, a release, quitting the menu bar app | Most Swift code, a VPN, sleep, another network, the browser settings, a loaded network extension, a restart of the whole Mac |
+| macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers, the daemon under `launchd`, blocking with `pf` and the DNS settings, a release, quitting the menu bar app, and the time in an app that it reports | Most Swift code, a VPN, sleep, another network, the browser settings, a loaded network extension, a restart of the whole Mac |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server. The debug app [in an emulator](#the-android-app-in-an-emulator) with the real server | Release build, lint, a phone, setup from a QR code, gambling apps, grants for an app or for one use, a pause, a release, Android's own events about apps |
 | iOS and iPadOS | The app with its extensions and `libvigil_ffi.a`, for the simulator and for phones, not signed for a phone | The first screen of the app [in the simulator](#the-iphone-app-in-the-simulator), with one call into Rust | Any phone, the extensions, signing |
@@ -58,6 +58,8 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
     emptied main ruleset are put back and reported. A network service that is added later is covered. All of it stays while
     the daemon is stopped or killed.
   - A release gives every network service its earlier DNS servers back, and `pf` is as before.
+  - While Calculator is in front and the menu bar app runs, its [time](#time-in-apps-on-a-mac) reaches the server under its bundle ID. Once the
+    menu bar app is gone, the time counts as not measured.
 
   It restarts no Mac: it stops and starts the service, as a restart does. The generated install script and browser settings are not used.
 - `make test/e2e/browser-ext` loads `browser-ext/` into a headless Chromium and a headless Firefox with managed
@@ -602,7 +604,7 @@ An app can go by the name of its process, by the ID of its Flatpak package and b
 1. Password managers, banking, health and lock screens, from the fixed lists in `sensitive_apps.rs`. They are reported by
    category only, and the list of apps cannot take one out of them.
 2. Browsers, from a fixed list.
-3. `social` and `video`, from [`data/app-list.toml`](../../data/app-list.toml). The whole name has to match, or what Linux
+3. `social`, `messaging` and `video`, from [`data/app-list.toml`](../../data/app-list.toml). The whole name has to match, or what Linux
    keeps of a long process name. What is left of a long ID does not match, because apps of one maker often begin alike. A
    name that programs of another kind have too, such as `dragon`, is left out.
 4. Anything else is `uncategorized`. The [weekly time use](./server.md#weekly-time-use-digest) in the console names these
@@ -1539,7 +1541,8 @@ app and no entitlement from Apple.
 - `crates/vigil-core/src/mobileconfig.rs` generates the configuration profile that locks both in place.
 
 **Commands.** These work beside `run`: `vigil-daemon status`, `print-macos-templates` and
-`macos-bundle`. The menu bar app in `shims/apple/Sources/VigilMenuBar` displays the output of `status`.
+`macos-bundle`. The menu bar app in `shims/apple/Sources/VigilMenuBar` displays the output of `status`. While it runs,
+`run` also [measures the time in apps](#time-in-apps-on-a-mac).
 
 **Known limits today.**
 
@@ -1562,7 +1565,8 @@ app and no entitlement from Apple.
   Mac.
 - After a release, `launchd` goes on starting the daemon, which finds no device and ends again. It changes nothing then. An
   administrator has to [remove the service](../macos-hardening.md#6-clean-unenrollment).
-- App limits, denied apps, screen time and the search for browsers without Vigil's settings do nothing on a Mac.
+- App limits and denied apps close nothing on a Mac, there is no picture of the screen time, and nothing looks for browsers
+  without Vigil's settings.
 - The repository has no Xcode project, extension target or entitlements for macOS.
 
 ### Blocking on macOS
@@ -1617,6 +1621,32 @@ cd shims/apple && swift build --product vigil-menubar
 
 The release workflow builds the menu bar app this way in release mode. The shim library links
 `libvigil_ffi` from `target/`.
+
+### Time in apps on a Mac
+
+A system service cannot ask macOS which app is in front. So the menu bar app says it every 5 seconds, on a local socket that the
+generated `LaunchDaemon` opens at `/var/run/vigil-foreground.sock` (`FrontReporter.swift`,
+`crates/vigil-daemon/src/mac_front.rs`). It asks for no permission.
+
+- **What is sent** is the bundle ID of the app in front, such as `com.apple.Safari`, and the number of its process. The title of a window is
+  never read. An app without a bundle ID counts as `unnamed-app`.
+- **Who is believed.** The daemon takes a report only from the account whose session is on the screen. It cannot check the name of the app
+  that the session gives.
+- **Whether anybody uses the Mac** the daemon reads from macOS itself, with `ioreg` and `pmset`, and takes no word for it. Time counts for no app while
+  the screen is locked, and after 5 minutes without input unless an app keeps the display on, as a video does. The last app gets those
+  5 minutes.
+- **Not measured** is the time without a report for 20 seconds, for example because the menu bar app does not run, and the time for
+  which macOS does not say whether the screen is locked or when there was input. That is so also while nobody uses the Mac. Only when
+  nobody is signed in at the screen, no report is needed. The log of the daemon says when that begins, why, and when it ends.
+- **Names.** [The same rules](#apps-the-daemon-recognises) sort the apps. Password managers, banking and health apps are reported by category
+  only. The usual browsers, mail, chat and video apps are known by their bundle IDs, and other apps are `uncategorized`.
+- **Nothing is closed on a Mac.** The time counts toward the limits in a policy, so the ally can hear that one was reached. The app goes on, and the
+  ally hears that the part that closes apps is missing.
+- **Nothing starts the menu bar app at login.** Add it under System Settings, General, Login Items. The person can quit it at
+  any time, and then the time is not measured.
+
+Nobody has tried a locked screen, a Mac that is left alone, two people who are signed in at once, or control from another
+computer.
 
 ## Windows
 

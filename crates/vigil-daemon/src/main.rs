@@ -35,6 +35,8 @@ use vigil_daemon::learning_week::{LearningList, allow_snippet, ask_learning, off
 use vigil_daemon::linux_status::{
     Device, Enrolled, Findings, Resolver, Rules, Verdict, firewall_in_snapshot,
 };
+#[cfg(target_os = "macos")]
+use vigil_daemon::mac_front::{receive_sessions, sample_foreground};
 use vigil_daemon::macos::protection_tier_label;
 #[cfg(target_os = "linux")]
 use vigil_daemon::notice_link::{self, serve_notices};
@@ -54,9 +56,9 @@ use vigil_daemon::templates::{
     RIGHTS_CHECK_SOCKET_TEMPLATE, RULES_SERVICE_TEMPLATE, SYSTEMD_UNIT_TEMPLATE, SearchEngine,
     firefox_policy,
 };
-use vigil_daemon::usage::{
-    SessionReports, USAGE_SAMPLE_INTERVAL, local_utc_offset, sample_foreground,
-};
+#[cfg(not(target_os = "macos"))]
+use vigil_daemon::usage::sample_foreground;
+use vigil_daemon::usage::{SessionReports, USAGE_SAMPLE_INTERVAL, local_utc_offset};
 #[cfg(unix)]
 use vigil_daemon::usage_chart::{render_chart, render_ring, render_ring_without_numbers};
 use vigil_daemon::usage_today::{DEFAULT_USAGE_SOCKET, UsageToday};
@@ -258,9 +260,10 @@ enum Commands {
         #[arg(long)]
         browser_socket: Option<PathBuf>,
 
-        /// Socket on which a Wayland session says which app is in front, with `vigil-daemon report-foreground`. When
+        /// Socket on which a session says which app is in front: a Wayland session with `vigil-daemon
+        /// report-foreground`, and the one of a Mac with the menu bar app. When
         /// omitted, `VIGIL_FOREGROUND_SOCKET` is read from the environment. Without either, that is unknown in a
-        /// Wayland session.
+        /// Wayland session and on a Mac.
         #[arg(long)]
         foreground_socket: Option<PathBuf>,
 
@@ -1347,7 +1350,7 @@ fn serve_browsers(
 
 /// Open the socket on which a session says what is in front, until the returned set is dropped. Everything else goes
 /// on without it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn receive_foreground(path: Option<&Path>, sessions: &SessionReports) -> JoinSet<()> {
     let mut tasks = JoinSet::new();
     match path.map(browser_link::listen) {
@@ -1357,13 +1360,13 @@ fn receive_foreground(path: Option<&Path>, sessions: &SessionReports) -> JoinSet
         }
         Some(Err(err)) => tracing::warn!(
             error = %err,
-            "no socket for Wayland sessions; what is in front there stays unknown"
+            "no socket for what is in front; where only the session can say it, that stays unknown"
         ),
     }
     tasks
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn receive_foreground(path: Option<&Path>, _: &SessionReports) -> JoinSet<()> {
     if path.is_some() {
         tracing::warn!("--foreground-socket is not available on this system");
