@@ -4,30 +4,33 @@
 import { readAllyAnswer, wordsForPress, wordsForStatus } from "./ask-ally.js";
 import { MAX_REASON_LENGTH, readSiteAnswer, REASON_MISSING, siteInWords, siteWordsForPress, siteWordsForStatus, usableReason, } from "./ask-site.js";
 import { enginesIn } from "./engines.js";
-import { recognisedIn, reportWords } from "./findings.js";
+import { FINDING_OUT, recognisedIn, reportWords } from "./findings.js";
 import { ANY_COUNTRY, helpFor } from "./help.js";
 import { kindWords, timeLeft } from "./kind-words.js";
-import { describeReason } from "./reason.js";
+import { describeReason, describeRule, whatToDo } from "./reason.js";
 /** Something that moves under the pointer as the button appears is not meant for it. */
 const NEW_BUTTON_MS = 500;
+/** Whether this stands for a part of a page that stays. */
+const isFrame = window !== window.top;
 const params = new URLSearchParams(window.location.search);
-const hostEl = document.getElementById("blocked-host");
-const reasonEl = document.getElementById("blocked-reason");
-const detailEl = document.getElementById("blocked-detail");
 const helpEl = document.getElementById("blocked-help");
 const helpListEl = document.getElementById("blocked-help-places");
 const enginesEl = document.getElementById("blocked-engines");
 const engineListEl = document.getElementById("blocked-engines-list");
-const backBtn = document.getElementById("go-back");
-if (hostEl) {
-    hostEl.textContent = params.get("host") || "unknown";
+/** Writes `text` in the element, or hides it if there is none. */
+function say(id, text) {
+    const place = document.getElementById(id);
+    if (!place)
+        return;
+    place.textContent = text;
+    place.hidden = text === null;
 }
-if (reasonEl) {
-    reasonEl.textContent = describeReason(params.get("reason"));
-}
-if (detailEl) {
-    detailEl.textContent = params.get("detail") || "blocked";
-}
+const blockReason = params.get("reason");
+say("blocked-host", params.get("host") || "unknown");
+say("blocked-reason", describeReason(blockReason));
+say("blocked-rule", describeRule(blockReason, params.get("detail")) ?? "unknown");
+say("blocked-detail", params.get("detail") || "blocked");
+say("blocked-exception", whatToDo(blockReason));
 function linkTo({ name, url }) {
     const link = document.createElement("a");
     link.href = url;
@@ -49,25 +52,38 @@ function showList(section, list, items) {
     }
     section.hidden = false;
 }
-const areSettingsMissing = params.get("reason") === "policy_unreadable";
-const places = areSettingsMissing ? [ANY_COUNTRY] : helpFor(params.get("reason"), params.get("detail"));
+const places = blockReason === "policy_unreadable" ? [ANY_COUNTRY] : helpFor(blockReason, params.get("detail"));
 showList(helpEl, helpListEl, places.map((place) => [linkTo(place), `: ${place.about}`]));
 showList(enginesEl, engineListEl, enginesIn(params.get("engines")).map((engine) => [linkTo(engine)]));
-if (areSettingsMissing) {
-    // Neither an exception nor the ally's rules can help until somebody repairs the settings.
-    document.getElementById("blocked-exception")?.setAttribute("hidden", "");
-    document.getElementById("blocked-settings")?.removeAttribute("hidden");
-}
 const words = kindWords(params);
+if (isFrame) {
+    showInFrame(words !== null);
+}
 if (words) {
     showKindly(words);
 }
-if (params.get("reason") === "not_listed") {
+if (blockReason === "not_listed") {
     void offerSite();
 }
 void showReport();
-if (backBtn) {
-    backBtn.addEventListener("click", () => void goBack());
+document.getElementById("go-back")?.addEventListener("click", () => void goBack());
+/**
+ * Leaves out "Go back", which would take the whole tab out of the page around the frame. Unless the page has kind words,
+ * only which website was blocked and why stays, because a frame can be small.
+ */
+function showInFrame(isKind) {
+    document.documentElement.classList.add("frame");
+    document.getElementById("blocked-actions")?.setAttribute("hidden", "");
+    if (isKind)
+        return;
+    document.title = "Vigil blocked this part of the page";
+    say("blocked-title", document.title);
+    for (const id of ["blocked-help", "blocked-engines", "blocked-exception", "blocked-intro", "blocked-details"]) {
+        document.getElementById(id)?.setAttribute("hidden", "");
+    }
+    const host = document.createElement("p");
+    host.textContent = `Website: ${params.get("host") || "unknown"}`;
+    document.getElementById("blocked-reason")?.after(host);
 }
 /**
  * Goes to what the tab showed before the blocked page. The history of the tab often has the blocked page in between,
@@ -75,8 +91,7 @@ if (backBtn) {
  */
 async function goBack() {
     try {
-        // A sandboxed frame is not part of the extension, and a frame has a history of its own.
-        if (window === window.top && (await chrome.runtime?.sendMessage({ type: "vigil:go_back" })) === true)
+        if ((await chrome.runtime?.sendMessage({ type: "vigil:go_back" })) === true)
             return;
     }
     catch {
@@ -89,12 +104,10 @@ async function goBack() {
  * any address.
  */
 async function showReport() {
-    const place = document.getElementById("blocked-report");
-    if (!place)
-        return;
     let isReported = false;
     // Nothing is reported for what a page embeds, or for a block of another kind.
-    if (window === window.top && recognisedIn(params.get("reason"), params.get("detail"))) {
+    if (!isFrame && recognisedIn(blockReason, params.get("detail"))) {
+        say("blocked-report", FINDING_OUT);
         try {
             const answer = await chrome.runtime?.sendMessage({ type: "vigil:tells_ally" });
             isReported = typeof answer === "boolean" ? answer : null;
@@ -103,11 +116,9 @@ async function showReport() {
             isReported = null;
         }
     }
-    const text = reportWords(params, isReported);
-    place.textContent = text;
-    place.hidden = text === null;
+    say("blocked-report", reportWords(params, isReported));
 }
-/** Puts `words` first, then what can help, and the rule that matched last. */
+/** Puts `words` first, and the reason and the rule that matched behind "Details". */
 function showKindly({ title, text, messageFirst, waitSecs }) {
     const part = (id) => {
         const element = document.getElementById(id);
@@ -115,8 +126,7 @@ function showKindly({ title, text, messageFirst, waitSecs }) {
     };
     document.title = title;
     document.body.classList.add("kind");
-    for (const heading of part("blocked-title"))
-        heading.textContent = title;
+    say("blocked-title", title);
     for (const place of part("kind-text")) {
         place.append(...text.map((sentence) => {
             const paragraph = document.createElement("p");
@@ -124,15 +134,16 @@ function showKindly({ title, text, messageFirst, waitSecs }) {
             return paragraph;
         }));
     }
-    const [actions, ask, message] = [part("blocked-actions"), part("blocked-ask"), part("blocked-message")];
     const [details] = part("blocked-details");
     details?.removeAttribute("open");
-    details?.append(...part("blocked-intro"));
-    document
-        .querySelector("main")
-        ?.append(...(messageFirst ? [...ask, ...message, ...actions] : [...actions, ...ask, ...message]), ...part("blocked-help"), ...part("blocked-exception"), ...part("blocked-details"));
-    for (const section of message)
-        section.hidden = false;
+    details?.append(...part("blocked-reason"), ...part("blocked-intro"));
+    const [message] = part("blocked-message");
+    if (message)
+        message.hidden = false;
+    if (messageFirst) {
+        document.documentElement.classList.add("message-first");
+        message?.after(...part("blocked-actions"));
+    }
     if (waitSecs !== null)
         startWait(waitSecs);
     void offerAlly();
@@ -186,7 +197,7 @@ async function showOffer(offered) {
     const { look, ask, objection, wordsForStatus, wordsForPress } = offered;
     const [section, offer, status, lead, text, button] = offered.ids.map((id) => document.getElementById(id));
     // Another page may lie over a frame, so that somebody presses what they do not see.
-    if (!section || !offer || !status || !lead || !text || !button || window !== window.top) {
+    if (!section || !offer || !status || !lead || !text || !button || isFrame) {
         return null;
     }
     const show = (words) => {

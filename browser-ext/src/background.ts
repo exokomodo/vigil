@@ -724,7 +724,7 @@ interface OpenPages {
   unlisted?: string;
 }
 
-/** Where the addresses of the last two pages in a tab are kept, in memory only, for "Go Back" on the block page. */
+/** Where the addresses of the last two pages in a tab are kept, in memory only, for "Go back" on the block page. */
 function openPageKey(tabId: number): string {
   return `vigil_open_page_${tabId}`;
 }
@@ -743,7 +743,7 @@ function updateOpenPages(
       const changed = await change(pages);
       await (changed ? chrome.storage.session.set({ [key]: changed }) : chrome.storage.session.remove(key));
     })
-    .catch((error: unknown) => console.error("vigil: page for Go Back not remembered", error));
+    .catch((error: unknown) => console.error("vigil: page for Go back not remembered", error));
   return openPageUpdates;
 }
 
@@ -770,7 +770,7 @@ async function digestOf(address: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** `url` is blocked with `blockedUrl`, maybe only after it had begun to open. "Go Back" must not lead to it. */
+/** `url` is blocked with `blockedUrl`, maybe only after it had begun to open. "Go back" must not lead to it. */
 async function forgetOpenPage(tabId: number, url: string, blockedUrl: string): Promise<void> {
   lastBlocked.set(tabId, url);
   const blocked = pageAddress(url);

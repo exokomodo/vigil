@@ -531,7 +531,7 @@ async function blockTab({ tabId, frameId, url }, wait) {
     }
     return blockedUrl === null;
 }
-/** Where the addresses of the last two pages in a tab are kept, in memory only, for "Go Back" on the block page. */
+/** Where the addresses of the last two pages in a tab are kept, in memory only, for "Go back" on the block page. */
 function openPageKey(tabId) {
     return `vigil_open_page_${tabId}`;
 }
@@ -545,7 +545,7 @@ function updateOpenPages(tabId, change) {
         const changed = await change(pages);
         await (changed ? chrome.storage.session.set({ [key]: changed }) : chrome.storage.session.remove(key));
     })
-        .catch((error) => console.error("vigil: page for Go Back not remembered", error));
+        .catch((error) => console.error("vigil: page for Go back not remembered", error));
     return openPageUpdates;
 }
 /** The address that was last blocked in each tab, until the tab goes on. The browser may report its document after that. */
@@ -567,7 +567,7 @@ async function digestOf(address) {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(address));
     return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
-/** `url` is blocked with `blockedUrl`, maybe only after it had begun to open. "Go Back" must not lead to it. */
+/** `url` is blocked with `blockedUrl`, maybe only after it had begun to open. "Go back" must not lead to it. */
 async function forgetOpenPage(tabId, url, blockedUrl) {
     lastBlocked.set(tabId, url);
     const blocked = pageAddress(url);

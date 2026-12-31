@@ -35,6 +35,8 @@ export function recognisedIn(reason: string | null, detail: string | null): Reco
 }
 
 const NOT_TOLD = "Vigil has not told anybody about this search.";
+/** Until `reportWords` can say it. */
+export const FINDING_OUT = "Finding out whether your ally hears about this…";
 const NOT_KNOWN = "This page could not find out whether your ally hears about this.";
 const THINGS: Readonly<Record<Recognised["surface"], Readonly<Record<FindingCategory, string>>>> = {
   search: {

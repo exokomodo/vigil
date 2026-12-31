@@ -283,7 +283,7 @@ test("the block page learns which prompt is next, for a search that people get h
   assert.deepEqual(browser.local.vigil_blocked_searches, []);
 });
 
-test("Go Back opens the page before the blocked one, also after the worker was stopped", async () => {
+test("Go back opens the page before the blocked one, also after the worker was stopped", async () => {
   const session = {};
   const goBack = (browser, sender) => browser.ask({ type: "vigil:go_back" }, { frameId: 0, tab: { id: 7, index: 2 }, ...sender });
   const first = await startBackground({ session });
@@ -321,7 +321,7 @@ test("Go Back opens the page before the blocked one, also after the worker was s
   assert.deepEqual(second.chrome.runtime.onMessage.fire({ type: "vigil:go_back" }, { frameId: 3 }), [false], "a frame");
 });
 
-test("Go Back from a page blocked for its label opens the page before it, not the labelled one", async () => {
+test("Go back from a page blocked for its label opens the page before it, not the labelled one", async () => {
   const session = {};
   const browser = await startBackground({ session });
   await browser.answer({});
@@ -358,7 +358,7 @@ test("Go Back from a page blocked for its label opens the page before it, not th
   assert.deepEqual(browser.newTabs, [{ index: 2 }]);
 });
 
-test("Go Back does not lead to a labelled page whose label is read before the browser reports the page", async () => {
+test("Go back does not lead to a labelled page whose label is read before the browser reports the page", async () => {
   const browser = await startBackground();
   await browser.answer({});
   const sender = { url: "https://labelled.example.test/", frameId: 0, tab: { id: 7, index: 2 } };
@@ -371,7 +371,7 @@ test("Go Back does not lead to a labelled page whose label is read before the br
   assert.equal(browser.redirects.at(-1).url.href, "https://fine.example.test/");
 });
 
-test("Go Back never leads to an address that is blocked, also after a redirect", async () => {
+test("Go back never leads to an address that is blocked, also after a redirect", async () => {
   const session = {};
   const browser = await startBackground({ session });
   await browser.answer({ domains_deny: ["managed.example.test"] });
@@ -1955,7 +1955,7 @@ test("the managed settings block unlisted sites when no keys are set either", as
   assert.equal(await judge(browser, SITE_PAGE), "daemon_silent");
 });
 
-test("Go Back leads to the last page that opened, also after what the managed settings block", async () => {
+test("Go back leads to the last page that opened, also after what the managed settings block", async () => {
   const settings = { ...KEYS, block_unlisted_sites: true };
   const browser = await startListed({ settings, message: { policy: ally.signRules({ version: 2 }) } });
   const tab = { id: 7, index: 2, url: SITE_PAGE };
@@ -2110,12 +2110,12 @@ test("a step opens only in a tab that showed an open site or a step within ten m
   assert.doesNotMatch(JSON.stringify([browser.session, browser.local]), /\.test\b/, "no website is kept");
 });
 
-test("Go Back from an unlisted page leads out, and opens a step only while it may open anyway", async (t) => {
+test("Go back from an unlisted page leads out, and opens a step only while it may open anyway", async (t) => {
   let time = 1_797_600_000_000;
   t.mock.method(Date, "now", () => time);
   const browser = await startListed();
   const tab = { id: 7, index: 2 };
-  /** Where Go Back leads, and why the browser then blocks that page, or null. */
+  /** Where Go back leads, and why the browser then blocks that page, or null. */
   const goBack = async () => {
     assert.equal(await browser.ask({ type: "vigil:go_back" }, { frameId: 0, tab }), true);
     const { href } = browser.redirects.at(-1).url;

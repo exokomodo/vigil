@@ -249,9 +249,10 @@ const MISTYPED_CHECKS = {
     for (const url of ["http://denied.test/", "http://fine.test/"]) {
       const tab = await browser.open(url);
       await tab.assertBlocked("policy_unreadable");
-      await until("the block page names the settings", async () =>
-        (await tab.eval("document.body.innerText"))?.includes("check the managed settings"),
-      );
+      await until("the block page names the settings", async () => {
+        const words = (await tab.eval("document.body.innerText")) ?? "";
+        return /settings in this browser are missing or damaged.*to repair them/.test(words) && /managed settings/.test(words);
+      });
       const [link] = await tab.eval("[...document.querySelectorAll('#blocked-help a')].map((place) => place.href)");
       assert.equal(new URL(link).hostname, "findahelpline.com");
     }

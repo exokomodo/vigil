@@ -18,6 +18,8 @@ export function recognisedIn(reason, detail) {
     return category ? { category, surface: "search" } : null;
 }
 const NOT_TOLD = "Vigil has not told anybody about this search.";
+/** Until `reportWords` can say it. */
+export const FINDING_OUT = "Finding out whether your ally hears about this…";
 const NOT_KNOWN = "This page could not find out whether your ally hears about this.";
 const THINGS = {
     search: {

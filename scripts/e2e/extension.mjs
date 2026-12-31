@@ -214,8 +214,10 @@ const CHECKS = {
   async "a blocked search and a labelled page are reported, without the words and the website"(browser) {
     const tab = await browser.open("http://search.test/find?q=porn");
     await tab.assertBlocked("search_query_keyword_deny");
-    const words = await until("the page says who hears of it", () =>
-      tab.eval("document.getElementById('blocked-report').textContent"));
+    const words = await until("the page says who hears of it", async () => {
+      const said = await tab.eval("document.getElementById('blocked-report').textContent");
+      return said?.startsWith("Finding out") ? null : said;
+    });
     assert.match(words, /^Your rules ask Vigil to report this\. .*They do not see what you searched for/);
     await (await browser.open("http://fine.test/labelled")).assertBlocked("adult_label");
     await (await browser.open("http://search.test/find?q=free+bet")).assertBlocked("search_query_keyword_deny");
@@ -373,7 +375,9 @@ const CHECKS = {
     await tab.assertBlocked("search_query_keyword_deny");
     await until("the kind words", async () => (await tab.eval("document.body.className")) === "kind");
     assert.doesNotMatch(await tab.eval("document.title + document.body.innerText"), /free bet|Page Blocked|cc0-/);
-    assert.equal(await tab.eval(visible("#blocked-detail")), false);
+    for (const id of ["#blocked-reason", "#blocked-rule", "#blocked-detail"]) {
+      assert.equal(await tab.eval(visible(id)), false, id);
+    }
     await tab.eval("void document.querySelector('summary').click()");
     await until("the details", () => tab.eval(visible("#blocked-detail")));
     assert.match(await tab.eval(text("#blocked-detail")), /free bet/);
@@ -400,6 +404,10 @@ const CHECKS = {
     await until("the rule", async () => /forbidden words/.test(await other.eval(text("#blocked-detail"))));
     assert.equal(await other.eval(text("h1")), "Page Blocked by Vigil");
     assert.equal(await other.eval(visible("#blocked-message")), false);
+    const shown = await other.eval("document.body.innerText");
+    const places = ["Page Blocked", "contains a word or phrase", "Go back", "ask your ally for an exception", "phrase: forbidden words"]
+      .map((words) => shown.indexOf(words));
+    assert.deepEqual(places, places.filter((place) => place >= 0).sort((a, b) => a - b), "why, and then what to do");
   },
 
   async "the block page waits as long as the ally signed, and opens nothing after it"(browser) {
@@ -414,7 +422,7 @@ const CHECKS = {
     await tab.assertBlocked("search_query_keyword_deny");
   },
 
-  async "Go Back leads out of the block page, to the page before the search"(browser) {
+  async "Go back leads out of the block page, to the page before the search"(browser) {
     const tab = await browser.open("http://fine.test/");
     await tab.assertShown("http://fine.test/");
     await tab.eval("void document.body.insertAdjacentHTML('beforeend', '<a href=\"http://search.test/find?q=free+bet\">x</a>')");
@@ -425,7 +433,7 @@ const CHECKS = {
     await tab.assertShown("http://fine.test/");
   },
 
-  async "Go Back leads out of a page that was blocked only after it began to open"(browser) {
+  async "Go back leads out of a page that was blocked only after it began to open"(browser) {
     for (const [path, reason] of [
       ["/labelled", "adult_label"],
       ["/to-denied-article", "domain_deny"],
@@ -546,7 +554,11 @@ const CHECKS = {
       const frame = await until(`the frame in ${path} shows the block page`, () => tab.frame(tab.blockPage));
       // Written by the script of the block page, which a sandboxed frame loads as a stranger to the extension.
       await until(`the block page in ${path} names the website`, async () =>
-        (await frame.eval("document.getElementById('blocked-host').textContent")) === "denied.test");
+        (await frame.eval("document.querySelector('main').innerText"))?.includes("Website: denied.test"));
+      const shown = await frame.eval("document.querySelector('main').innerText");
+      assert.match(shown, /^Vigil blocked this part of the page\s+This website is blocked\./);
+      // It would take the tab away from the page around the frame.
+      assert.equal(await frame.eval("document.getElementById('go-back').checkVisibility()"), false);
       await tab.assertShown(page);
       await tab.eval("document.querySelector('iframe').remove()");
       await until("the frame is gone", async () => !(await tab.frame(tab.blockPage)));
@@ -592,7 +604,13 @@ const LISTED_CHECKS = {
       ["silent.test", "daemon_silent"],
       ["denied.test", "domain_deny"],
     ]) {
-      await (await browser.open(`http://${host}/`)).assertBlocked(reason);
+      const tab = await browser.open(`http://${host}/`);
+      await tab.assertBlocked(reason);
+      await until("the block page has run", () => tab.eval("document.readyState === 'complete'"));
+      // An exception helps with neither, and none arrives while the daemon is silent.
+      const shown = await tab.eval("document.body.innerText");
+      assert.equal(/for an exception/.test(shown), !["page_part", "page_step", "daemon_silent"].includes(reason), reason);
+      assert.equal(/Open the website again in a minute/.test(shown), reason === "daemon_silent", reason);
     }
   },
 
@@ -612,7 +630,7 @@ const LISTED_CHECKS = {
     await (await browser.open("http://known.test/to-part")).assertBlocked("page_part");
   },
 
-  async "Go Back leads from an unlisted page to the known site before it"(browser) {
+  async "Go back leads from an unlisted page to the known site before it"(browser) {
     const tab = await browser.open("http://known.test/");
     await tab.assertShown("http://known.test/");
     for (const [path, reason] of [
@@ -860,11 +878,12 @@ const ASKING_CHECKS = {
     const copy = await browser.open(address);
     const page = await browser.open("http://fine.test/with-searching-frame");
     const frame = await until("the block page in the frame", () => page.frame(address.split("?")[0]));
-    for (const place of [copy, frame]) {
+    for (const [place, isTab] of [[copy, true], [frame, false]]) {
       await until("the kind words", async () => (await place.eval("document.body.className")) === "kind");
       await sleep(500);
       assert.equal(await place.eval(isShown("#blocked-ask")), false);
       assert.equal(await place.eval(isShown("#copy-message")), true);
+      assert.equal(await place.eval(isShown("#go-back")), isTab);
     }
     assert.deepEqual(await askedForAlly("asking"), before);
   },
