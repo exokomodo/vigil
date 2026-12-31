@@ -841,6 +841,21 @@ pub struct MacosStatusReport {
     pub operational: crate::status::OperationalStatus,
 }
 
+impl MacosStatusReport {
+    /// Say that Vigil has ended here, but that the server did not count the release. The key and the state are in `kept`.
+    pub fn ended_without_counted_release(&mut self, kept: &Path) {
+        self.overall_healthy = false;
+        "Vigil has ended on this Mac.".clone_into(&mut self.summary);
+        self.issues.push(format!(
+            "Vigil has ended on this device, but the server did not count the release. Your ally sees the device as \
+             tampered with. Its key and state are in {}",
+            kept.display()
+        ));
+        self.next_steps
+            .push("Tell your ally that the device was released.".to_owned());
+    }
+}
+
 /// Format a [`ProtectionTier`] using its canonical wire identifier (`TIER_2_HARDENED`, etc.).
 #[must_use]
 pub const fn protection_tier_label(tier: ProtectionTier) -> &'static str {
@@ -868,69 +883,64 @@ pub fn build_macos_status_report(
         ProtectionTier::Tier1Standard
     };
 
-    let mut issues = Vec::new();
-    let mut next_steps = Vec::new();
-
-    if !posture.filter_extension_active {
-        issues.push("Content filter Network System Extension is not active".to_owned());
-        next_steps.push(
-            "Enable the Vigil Network Filter System Extension in System Settings -> Privacy & Security (or install vigil-macos.mobileconfig)."
-                .to_owned(),
-        );
-    }
-    if !posture.dns_proxy_extension_active {
-        issues.push("DNS proxy Network System Extension is not active".to_owned());
-        next_steps.push(
-            "Enable the Vigil DNS Proxy System Extension or run `sudo ./install-macos.sh` from your generated bundle."
-                .to_owned(),
-        );
-    }
-    if !posture.mdm_profile_installed {
-        issues.push("Locked Vigil .mobileconfig profile is not installed".to_owned());
-        next_steps.push(
-            "Generate a bundle with `vigil-daemon macos-bundle` and install `vigil-macos.mobileconfig` with your ally."
-                .to_owned(),
-        );
-    }
-    if !posture.icloud_private_relay_disabled {
-        issues.push("iCloud Private Relay is not restricted via MDM profile".to_owned());
-        next_steps.push(
-            "Disable iCloud Private Relay or apply the `vigil-macos.mobileconfig` restriction payload."
-                .to_owned(),
-        );
-    }
-    if !posture.automatic_date_time_locked {
-        issues.push("Automatic Network Date & Time is not active".to_owned());
-        next_steps.push(
-            "Enable 'Set time and date automatically' in System Settings -> General -> Date & Time."
-                .to_owned(),
-        );
-    }
-    if !posture.browser_doh_policies_intact {
-        issues.push("Managed browser DoH-disable preferences were not found".to_owned());
-        next_steps.push(
-            "Run `sudo ./install-macos.sh` from `macos-bundle` to install Chrome, Firefox, and Safari preference plists."
-                .to_owned(),
-        );
-    }
-    if !posture.xpc_bridge_healthy {
-        issues.push("Vigil XPC health bridge is offline".to_owned());
-        next_steps.push(
-            "Start or reload the `com.exokomodo.vigil.daemon` LaunchDaemon via `launchctl`."
-                .to_owned(),
-        );
-    }
+    // What is missing, and what to do about it: first for the person who uses the Mac, then for whoever set it up. What
+    // could not be read counts as missing, so most of these say only that Vigil did not find it.
+    let checks = [
+        (
+            posture.filter_extension_active,
+            "The filter is off.",
+            "Turn on the Vigil filter in System Settings → Privacy & Security. For the person who set this up: it is the \
+             Network Filter system extension, which `vigil-macos.mobileconfig` also allows.",
+        ),
+        (
+            posture.dns_proxy_extension_active,
+            "The part of Vigil that checks website names (DNS proxy) is off.",
+            "Turn on the Vigil DNS Proxy in System Settings → Privacy & Security. For the person who set this up: it is a \
+             system extension. Or run `sudo ./install-macos.sh` from the bundle you generated.",
+        ),
+        (
+            posture.mdm_profile_installed,
+            "Vigil did not find its locked profile on this Mac.",
+            "Install the Vigil profile together with your ally. For the person who set this up: generate a bundle with \
+             `vigil-daemon macos-bundle` and install `vigil-macos.mobileconfig` from it.",
+        ),
+        (
+            posture.icloud_private_relay_disabled,
+            "Vigil did not find the lock that keeps iCloud Private Relay off.",
+            "Turn off Private Relay in System Settings → your name → iCloud. For the person who set this up: the profile \
+             `vigil-macos.mobileconfig` locks it off.",
+        ),
+        (
+            posture.automatic_date_time_locked,
+            "Vigil could not see that this Mac sets its date and time by itself.",
+            "Turn on 'Set time and date automatically' in System Settings → General → Date & Time.",
+        ),
+        (
+            posture.browser_doh_policies_intact,
+            "Vigil did not find its settings for the browsers.",
+            "Ask the person who set this up to install the browser settings again. For the person who set this up: run \
+             `sudo ./install-macos.sh` from the `macos-bundle`. It installs them for Chrome, Firefox and Safari, and \
+             turns off their encrypted DNS.",
+        ),
+        (
+            posture.xpc_bridge_healthy,
+            "Vigil has no connection to its filter (XPC).",
+            "Restart the Mac. If this stays, tell your ally. For the person who set this up: start or reload the \
+             LaunchDaemon `com.exokomodo.vigil.daemon` with `launchctl`.",
+        ),
+    ];
+    let (issues, next_steps): (Vec<String>, Vec<String>) = checks
+        .into_iter()
+        .filter(|(in_place, _, _)| !in_place)
+        .map(|(_, issue, step)| (issue.to_owned(), step.to_owned()))
+        .unzip();
 
     let overall_healthy = issues.is_empty();
-    let summary = if overall_healthy {
-        "Protected (TIER_2_HARDENED): all extensions, MDM locks, and browser policies active"
-            .to_owned()
-    } else {
-        format!(
-            "Attention needed ({}, {} check(s) require action)",
-            protection_tier_label(tier),
-            issues.len()
-        )
+    let summary = match issues.len() {
+        // Not "all parts": the service, its rules and its heartbeat are in `operational`, which this does not judge.
+        0 => "Protected. Vigil's extensions, profile and browser settings are in place.".to_owned(),
+        1 => "Not fully protected. 1 part is missing.".to_owned(),
+        missing => format!("Not fully protected. {missing} parts are missing."),
     };
 
     MacosStatusReport {
@@ -1177,7 +1187,7 @@ mod tests {
         assert_eq!(healthy.tier, ProtectionTier::Tier2Hardened);
         assert_eq!(healthy.issues, Vec::<String>::new());
         assert_eq!(healthy.next_steps, Vec::<String>::new());
-        assert!(healthy.summary.contains("Protected"));
+        assert!(healthy.summary.starts_with("Protected."));
 
         let mut degraded_posture = MacosPosture::healthy(100);
         degraded_posture.mdm_profile_installed = false;
@@ -1192,7 +1202,59 @@ mod tests {
         assert_eq!(degraded.tier, ProtectionTier::Tier1Standard);
         assert_eq!(degraded.issues.len(), 2);
         assert_eq!(degraded.next_steps.len(), 2);
-        assert!(degraded.summary.contains("Attention needed"));
+        assert_eq!(
+            degraded.summary,
+            "Not fully protected. 2 parts are missing."
+        );
+    }
+
+    #[test]
+    fn every_missing_part_of_a_mac_has_its_own_step_in_plain_words() {
+        let parts: [fn(&mut MacosPosture); 7] = [
+            |p| p.filter_extension_active = false,
+            |p| p.dns_proxy_extension_active = false,
+            |p| p.mdm_profile_installed = false,
+            |p| p.icloud_private_relay_disabled = false,
+            |p| p.automatic_date_time_locked = false,
+            |p| p.browser_doh_policies_intact = false,
+            |p| p.xpc_bridge_healthy = false,
+        ];
+        let mut nothing = MacosPosture::healthy(100);
+        let mut one_by_one = (Vec::new(), Vec::new());
+        for remove in parts {
+            remove(&mut nothing);
+            let mut posture = MacosPosture::healthy(100);
+            remove(&mut posture);
+            let report = build_macos_status_report(posture, 1_700_000_000, None, None);
+            assert!(!report.overall_healthy);
+            assert_eq!(report.summary, "Not fully protected. 1 part is missing.");
+            assert_eq!((report.issues.len(), report.next_steps.len()), (1, 1));
+            one_by_one.0.extend(report.issues);
+            one_by_one.1.extend(report.next_steps);
+        }
+
+        let report = build_macos_status_report(nothing, 1_700_000_000, None, None);
+        assert_eq!(report.summary, "Not fully protected. 7 parts are missing.");
+        assert_eq!((report.issues, report.next_steps), one_by_one);
+        for step in &one_by_one.1 {
+            // Commands and file names come only after the words for everybody.
+            let (for_everybody, _) = step
+                .split_once(" For the person who set this up: ")
+                .unwrap_or((step, ""));
+            assert!(!for_everybody.contains('`'), "{step}");
+            assert!(for_everybody.ends_with('.'), "{step}");
+        }
+    }
+
+    #[test]
+    fn a_mac_that_vigil_has_left_is_not_called_protected() {
+        let mut report =
+            build_macos_status_report(MacosPosture::healthy(100), 1_700_000_000, None, None);
+        report.ended_without_counted_release(Path::new("/kept"));
+        assert!(!report.overall_healthy);
+        assert_eq!(report.summary, "Vigil has ended on this Mac.");
+        assert!(report.issues[0].ends_with("Its key and state are in /kept"));
+        assert_eq!(report.next_steps.len(), 1);
     }
 
     #[test]

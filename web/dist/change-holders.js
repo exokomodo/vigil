@@ -6,6 +6,7 @@ import { commandBox, KEY_STAYS } from "./approve-panel.js";
 import { sendCosigned, signPanel, takeFile } from "./cosign-panel.js";
 import { textEl } from "./elements.js";
 import { askChangeProblem, CHANGE, changeLines, changeQuestion, changeState, checkCosignedChange, checkNewChange, COSIGN_CHANGE_COMMAND, handInNote, keyIds, newSetProblem, personWith, SAVED_CHANGE_NAME, signHoldersCommand, } from "./holders-text.js";
+import { keepWork } from "./kept-work.js";
 import { canModeratorAct, deviceLabels, isSetupClosed, localTime } from "./readable.js";
 import { askerOf, releasesToShow, signableUntil, signedBy, } from "./release-text.js";
 import { changeEffects, changePage, compareSets, LEAST_SIGNATURES, readChange, } from "./sign-holders.js";
@@ -82,6 +83,7 @@ export function setupChangeHolders(page) {
     const command = find("holders-command");
     const signed = find("holders-signed");
     const taken = takeFile(find("holders-file"), signed, () => page.setStatus(PROBLEMS.not_a_change, true));
+    const work = keepWork(list);
     let moderatorId = null;
     let people = [];
     let devices = [];
@@ -131,6 +133,7 @@ export function setupChangeHolders(page) {
         if (!toSign || !keys || !now || keyId === undefined)
             return row;
         row.append(signPanel({
+            requestId: request.id,
             envelope: toSign.envelope,
             address: changePage({
                 isNew: false,
@@ -193,7 +196,6 @@ export function setupChangeHolders(page) {
     /** Reads what is ticked and written, and shows what it would change. */
     async function showSet() {
         const choice = ++latestChoice;
-        taken.drop();
         const device = devices.find((d) => d.id === deviceSelect.value);
         const keys = device && keysOf(device.id);
         if (!device || !keys)
@@ -232,6 +234,7 @@ export function setupChangeHolders(page) {
         if (shown === tickedFor)
             return;
         tickedFor = shown;
+        taken.drop();
         added.value = "";
         threshold.value = String(Math.max(keys.threshold, LEAST_SIGNATURES));
         present.replaceChildren(textEl("legend", "These can release it now. Untick whoever should not any more."), ...keys.holders.map((key) => {
@@ -297,6 +300,7 @@ export function setupChangeHolders(page) {
     function clear() {
         latestLoad++;
         loaded = null;
+        work.clear();
         resetForm();
     }
     /**
@@ -321,6 +325,7 @@ export function setupChangeHolders(page) {
         deviceSelect.replaceChildren(option("", choices.length > 0 ? "Choose a device…" : "No device that you may act for"), ...choices.map((d) => option(d.id, `${labels(d.id)} of ${personName(d.user_id)}`)));
         deviceSelect.value = choices.some((d) => d.id === chosen) ? chosen : "";
         showProblem(null);
+        work.take();
         list.replaceChildren(textEl("p", "Loading changes…", "muted"));
         const answer = await loading;
         if (load !== latestLoad || answer === null)
@@ -339,6 +344,7 @@ export function setupChangeHolders(page) {
                 return;
             const shown = rows.filter((row) => row !== null);
             list.replaceChildren(...(shown.length > 0 ? shown : [textEl("p", "No change waits for signatures.", "muted")]));
+            work.putBack();
         }
         await showChosen();
     }
@@ -347,6 +353,7 @@ export function setupChangeHolders(page) {
         latestChoice++;
         loaded = null;
         devices = [];
+        work.take();
         list.replaceChildren(textEl("p", UNKNOWN));
         deviceSelect.replaceChildren(option("", "Devices could not be loaded"));
         deviceSelect.disabled = true;
@@ -376,10 +383,18 @@ export function setupChangeHolders(page) {
         if (result === "sent")
             resetForm();
     }
-    deviceSelect.addEventListener("change", () => void showChosen());
-    present.addEventListener("change", () => void showSet());
-    added.addEventListener("input", () => void showSet());
-    threshold.addEventListener("input", () => void showSet());
+    /** What was signed is for the set before. */
+    function changeSet() {
+        taken.drop();
+        void showSet();
+    }
+    deviceSelect.addEventListener("change", () => {
+        taken.drop();
+        void showChosen();
+    });
+    present.addEventListener("change", changeSet);
+    added.addEventListener("input", changeSet);
+    threshold.addEventListener("input", changeSet);
     reason.addEventListener("input", showCommand);
     return { form, show, showUnavailable, clear, submit };
 }

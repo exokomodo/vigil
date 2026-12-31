@@ -57,7 +57,7 @@ internal object VigilAnswerNotice {
             .getPendingIntent(0, PendingIntent.FLAG_IMMUTABLE)
         val text = app.getString(answer.text)
         val notice = Notification.Builder(app, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_notice)
             .setContentTitle(app.getString(answer.title))
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))

@@ -56,7 +56,7 @@ internal object VigilBudgetNotice {
         notifications.notify(
             ID,
             Notification.Builder(app, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_notice)
                 .setContentTitle(app.getString(said.title, minutes))
                 .setContentText(text)
                 .setStyle(Notification.BigTextStyle().bigText(text))

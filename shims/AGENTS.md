@@ -97,7 +97,8 @@ make test/unit/shims/apple           # the tests; needs Xcode, and builds vigil-
 Package Build" job builds for both on every pull request to `main` that touches `shims/apple/`, `crates/vigil-ffi/`,
 `crates/vigil-relay/` or `crates/vigil-core/`. That proves that it compiles, not that a network extension runs. The job also runs the tests in `shims/apple/Tests/`, which cover only code
 that needs no network extension. `vigil-menubar` shows what
-`vigil-daemon status` prints and must not work out a status of its own.
+`vigil-daemon status` prints and must not work out a status of its own. Its words are in `Sources/VigilMenuText`, which the
+tests read. **Only its own menu item may ask before it quits**, never `applicationShouldTerminate`, which a restart passes through.
 
 `shims/apple/ios/` is the Xcode project of the iPhone app. [`platforms.md`](../docs/architecture/platforms.md#the-iphone-app)
 lists its parts.

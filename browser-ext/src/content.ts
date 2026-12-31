@@ -38,7 +38,7 @@ declare const chrome: {
 /** `PicturesNotice` in reason.ts. */
 interface PicturesNotice {
   title: string;
-  text: string[];
+  text: string;
 }
 
 // Only an HTML document has a style to hide it by. The block page replaces any kind.
@@ -68,28 +68,53 @@ function showNotice({ title, text }: PicturesNotice): void {
     inset: "auto 0 0 0",
     "z-index": "2147483647",
     display: "block",
+    "color-scheme": "dark",
   });
   const box = element("section", {
     display: "flex",
+    // In a narrow window the button goes below the words.
+    "flex-wrap": "wrap",
     "align-items": "flex-start",
-    gap: "16px",
-    padding: "10px 16px",
+    gap: "8px 16px",
+    padding: "9px 15px",
+    // Colors that the user forces on every page leave only the borders.
+    border: "1px solid transparent",
     background: "#1f2937",
     color: "#f9fafb",
     font: "15px/1.45 system-ui, sans-serif",
   });
   box.setAttribute("aria-label", "Vigil");
-  const words = element("div", { flex: "1" });
-  words.append(
-    element("strong", {}, title),
-    ...text.map((line) => element("p", { margin: "2px 0 0" }, line)),
-  );
+  // The browser lets the keyboard reach it if there is more to scroll to.
+  const words = element("div", {
+    flex: "1 1 300px",
+    "min-width": "0",
+    "max-height": "40vh",
+    overflow: "auto",
+    "overscroll-behavior": "contain",
+    "overflow-wrap": "anywhere",
+  });
+  words.append(element("strong", {}, title), ` ${text}`);
   const close = element(
     "button",
-    { font: "inherit", padding: "4px 12px", color: "#1f2937", background: "#f9fafb", border: "0", "border-radius": "4px" },
+    {
+      font: "inherit",
+      padding: "3px 11px",
+      color: "#1f2937",
+      background: "#f9fafb",
+      border: "1px solid transparent",
+      "border-radius": "4px",
+      // The browser's own ring for the focus is as light as the button, and would not show at its edge.
+      "outline-offset": "3px",
+    },
     "Close",
   );
   close.addEventListener("click", () => host.remove());
+  box.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    // It is not meant for a dialog of the page.
+    event.stopPropagation();
+    host.remove();
+  });
   box.append(words, close);
   host.attachShadow({ mode: "closed" }).append(box);
   const show = (): void => root.append(host);

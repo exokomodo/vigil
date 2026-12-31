@@ -51,7 +51,8 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
   - When `launchd` stops the service, the daemon ends within 3 seconds with its state saved, before `launchd` would kill it.
     This also holds while the server does not answer, and while there is none.
   - After the process is killed or told to end, `launchd` starts it again, and it goes on as the same device.
-  - The menu bar app quits when macOS asks it to, also while it waits for an answer of the daemon. After the app is forced to
+  - The menu bar app quits when macOS asks it to, also while it waits for an answer of the daemon, and while it asks
+    somebody who chose to quit it. After the app is forced to
     quit, the service goes on without a break.
   - With a policy, macOS itself does not find a denied name and finds an allowed one. Direct DNS and known encrypted resolvers
     are blocked, for root too, and other connections are not. Changed DNS servers, flushed rules, `pf` switched off and an
@@ -1033,7 +1034,8 @@ site of each document keeps its pictures. A document in a frame is asked about b
   Like `block_unlisted_sites`, it comes from `print-extension-setup`, and no policy turns it off.
 - **Text, links and forms work as before**, and screen readers still get the alternative text of each picture.
 - **The page says why**, in a bar at its bottom that can be closed: that the site is not on the list, that there is no
-  list, or that Vigil on this computer did not answer. It says how to ask the ally for the site. A frame shows no bar.
+  list, or that Vigil on this computer did not answer. It says how to ask the ally for the site. In a
+  narrow window the button to close it is below the words, long words scroll, and Escape closes it while the focus is in it. A frame shows no bar.
 - **Without an answer pictures are hidden**: if the daemon does not run, is silent for 2 seconds, is older than the
   question, or answers something that the extension does not know. Only places to get help and the sites in
   `domains.allow` keep them then. The extension keeps those names with the rest of the policy.
@@ -1542,7 +1544,8 @@ app and no entitlement from Apple.
 - `crates/vigil-core/src/mobileconfig.rs` generates the configuration profile that locks both in place.
 
 **Commands.** These work beside `run`: `vigil-daemon status`, `print-macos-templates` and
-`macos-bundle`. The menu bar app in `shims/apple/Sources/VigilMenuBar` displays the output of `status`. While it runs,
+`macos-bundle`. The menu bar app in `shims/apple/Sources/VigilMenuBar` displays the output of `status`: the state in the menu, and every
+missing part with its step in a window. While it runs,
 `run` also [measures the time in apps](#time-in-apps-on-a-mac).
 
 **Known limits today.**
@@ -1644,7 +1647,7 @@ generated `LaunchDaemon` opens at `/var/run/vigil-foreground.sock` (`FrontReport
 - **Nothing is closed on a Mac.** The time counts toward the limits in a policy, so the ally can hear that one was reached. The app goes on, and the
   ally hears that the part that closes apps is missing.
 - **Nothing starts the menu bar app at login.** Add it under System Settings, General, Login Items. The person can quit it at
-  any time, and then the time is not measured.
+  any time, and then the time is not measured. The menu item to quit says so and asks once. A restart, a shutdown and a sign-out are never asked.
 
 Nobody has tried a locked screen, a Mac that is left alone, two people who are signed in at once, or control from another
 computer.
@@ -2189,7 +2192,7 @@ synchronised groups of Xcode 16, so a new Swift file needs no change to it. No p
 
 | Part | Bundle ID | What it does today |
 | --- | --- | --- |
-| App | `com.exokomodo.vigil` | Says that it protects nothing, and shows what it can read |
+| App | `com.exokomodo.vigil` | Says that it protects nothing and what to do, and shows developers what it can read |
 | Packet tunnel | `com.exokomodo.vigil.tunnel` | Contains `VigilPacketTunnelProvider`. Nothing turns it on |
 | Content filter | `com.exokomodo.vigil.netext` | Contains `VigilFilterDataProvider`. Nothing in the app turns it on |
 | Activity monitor | `com.exokomodo.vigil.monitor` | Logs that an interval started. Nothing registers one |

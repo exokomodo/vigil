@@ -60,7 +60,7 @@ export function takeFile(file, signed, sayUnreadable) {
     return { drop, ready: () => reading };
 }
 /** The steps in which somebody adds their signature to a message that waits. `submit` returns what became of it. */
-export function signPanel({ envelope, address, noPage, compare, saveAs, command, noun, region, unreadable }, submit, page) {
+export function signPanel({ requestId, envelope, address, noPage, compare, saveAs, command, noun, region, unreadable }, submit, page) {
     const saved = textEl("a", saveAs);
     saved.href = `data:application/json,${encodeURIComponent(JSON.stringify(envelope))}`;
     saved.download = saveAs;
@@ -105,6 +105,7 @@ export function signPanel({ envelope, address, noPage, compare, saveAs, command,
             taken.drop();
     }, true));
     const panel = textEl("div", "", "approve-panel form-stack");
+    panel.dataset.work = requestId;
     panel.setAttribute("role", "region");
     panel.setAttribute("aria-label", region);
     panel.append(steps, fileField, own, actions);

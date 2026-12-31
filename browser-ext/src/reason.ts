@@ -109,13 +109,13 @@ export type HiddenPicturesReason = Exclude<PictureHost, "known" | "approved"> | 
 /** What a page says about its pictures that are hidden: what, why, and what to do. */
 export interface PicturesNotice {
   title: string;
-  text: string[];
+  text: string;
 }
 
 /** The notice for a page at `host`. */
 export function describeHiddenPictures(host: string, reason: HiddenPicturesReason): PicturesNotice {
   const why: Record<HiddenPicturesReason, string> = {
-    unknown: `${host} is not on the list of known websites, and your ally has not approved it.`,
+    unknown: `Your ally has not approved ${host}, and it is not on the list of known websites.`,
     list_missing:
       "Vigil has no list of known websites to look in, so it hides pictures wherever your ally has not approved the website.",
     daemon_silent:
@@ -124,6 +124,6 @@ export function describeHiddenPictures(host: string, reason: HiddenPicturesReaso
   const how =
     reason === "daemon_silent"
       ? "Load the page again in a minute. If this stays, tell your ally."
-      : `To see the pictures, ask your ally to approve ${host} in Vigil. Load the page again once they have.`;
-  return { title: "Vigil hides the pictures on this website", text: [why[reason], `${how} Text and links still work.`] };
+      : `To see the pictures, ask your ally to approve ${reason === "unknown" ? "it" : host}, then load the page again.`;
+  return { title: "Vigil hides the pictures on this website.", text: `${why[reason]} ${how} Text and links still work.` };
 }

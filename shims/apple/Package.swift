@@ -39,13 +39,23 @@ let package = Package(
         ),
         .executableTarget(
             name: "VigilMenuBar",
-            dependencies: [],
+            dependencies: ["VigilMenuText"],
             path: "Sources/VigilMenuBar"
+        ),
+        // The words of the menu bar app, which the tests read without starting it.
+        .target(
+            name: "VigilMenuText",
+            path: "Sources/VigilMenuText"
         ),
         .testTarget(
             name: "VigilAppleShimsTests",
             dependencies: ["VigilAppleShims"],
             path: "Tests/VigilAppleShimsTests"
+        ),
+        .testTarget(
+            name: "VigilMenuTextTests",
+            dependencies: ["VigilMenuText"],
+            path: "Tests/VigilMenuTextTests"
         ),
     ]
 )
