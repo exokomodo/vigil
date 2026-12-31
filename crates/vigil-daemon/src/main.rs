@@ -15,6 +15,8 @@ use vigil_core::{
     CloserAnswer, LimitProblemReason, MobileConfigOptions, ModeratorPublicKey, PolicyBundle,
     ReleaseKeyHolders, next_heartbeat_wait, refuse_unlisted_sites, render_mobileconfig,
 };
+#[cfg(not(target_os = "macos"))]
+use vigil_daemon::NftablesBackend;
 use vigil_daemon::ally_requests::{self, AllyCall};
 #[cfg(target_os = "linux")]
 use vigil_daemon::app_closing::TIME_TO_CLOSE;
@@ -59,8 +61,8 @@ use vigil_daemon::usage_today::{DEFAULT_USAGE_SOCKET, UsageToday};
 #[cfg(unix)]
 use vigil_daemon::usage_today::{ask_usage, known_account, offer_usage, render_usage_lines};
 use vigil_daemon::{
-    DaemonAgent, DaemonError, EnrollOptions, HeartbeatTickReport, MACOS_LAUNCHDAEMON_LABEL,
-    MacosStatusReport, MacosWatchdogBackend, NftablesBackend, NftablesConfig, StateStore,
+    DaemonAgent, DaemonError, EnrollOptions, FirewallBackend, HeartbeatTickReport,
+    MACOS_LAUNCHDAEMON_LABEL, MacosStatusReport, MacosWatchdogBackend, NftablesConfig, StateStore,
     SystemMacosBackend, UdpUpstreamResolver, build_macos_status_report, heartbeat_interval,
     render_macos_chrome_doh_plist, render_macos_firefox_doh_plist,
     render_macos_safari_restrictions_plist, retry_delay, try_render_launchdaemon_plist,
@@ -921,7 +923,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     let mut stop = std::pin::pin!(stop_requested());
     let store = StateStore::open(&options.state_dir).map_err(|e| e.to_string())?;
     let started = Instant::now();
-    let mut agent = start_agent(store, options.enroll, options.upstream_dns).await?;
+    let mut agent = start_agent(store, &options).await?;
     if agent.is_released() {
         answer_lookups_until_reported(&agent, options.dns_bind).await;
         return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
@@ -1021,16 +1023,47 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     Ok(Ended::Stopped)
 }
 
-async fn start_agent(
-    store: StateStore,
-    enroll: EnrollOptions,
-    upstream_dns: SocketAddr,
-) -> Result<DaemonAgent, String> {
-    let upstream = UdpUpstreamResolver::new(upstream_dns, Duration::from_secs(3));
-    let (firewall, upstream) = (Arc::new(NftablesBackend), Arc::new(upstream));
-    DaemonAgent::start(store, enroll, 0, unix_now(), firewall, upstream)
+async fn start_agent(store: StateStore, options: &RunOptions) -> Result<DaemonAgent, String> {
+    let upstream = UdpUpstreamResolver::new(options.upstream_dns, Duration::from_secs(3));
+    let (firewall, enroll) = (system_firewall(options), options.enroll.clone());
+    let agent = DaemonAgent::start(store, enroll, 0, unix_now(), firewall, Arc::new(upstream))
         .await
-        .map_err(|e| format!("could not start: {e}"))
+        .map_err(|e| format!("could not start: {e}"))?;
+    Ok(with_system_dns(agent, options))
+}
+
+#[cfg(target_os = "macos")]
+fn system_firewall(options: &RunOptions) -> Arc<dyn FirewallBackend> {
+    let url = reqwest::Url::parse(&options.enroll.server_url).ok();
+    let port = url.and_then(|url| url.port_or_known_default());
+    Arc::new(vigil_daemon::pf::PfBackend::new(
+        Arc::new(vigil_daemon::system_command::SystemCommands),
+        options.state_dir.clone(),
+        options.upstream_dns,
+        port.unwrap_or(443),
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_firewall(_: &RunOptions) -> Arc<dyn FirewallBackend> {
+    Arc::new(NftablesBackend)
+}
+
+/// Let `agent` send the lookups of the Mac to itself.
+#[cfg(target_os = "macos")]
+fn with_system_dns(mut agent: DaemonAgent, options: &RunOptions) -> DaemonAgent {
+    agent.keep_system_dns(vigil_daemon::mac_dns::MacDns::new(
+        Arc::new(vigil_daemon::system_command::SystemCommands),
+        options.state_dir.clone(),
+        options.dns_bind == SocketAddr::from(([127, 0, 0, 1], 53)),
+    ));
+    agent
+}
+
+/// Elsewhere an administrator does that.
+#[cfg(not(target_os = "macos"))]
+const fn with_system_dns(agent: DaemonAgent, _: &RunOptions) -> DaemonAgent {
+    agent
 }
 
 async fn serve_dns(agent: &DaemonAgent, address: SocketAddr) -> Result<(), String> {

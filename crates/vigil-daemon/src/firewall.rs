@@ -30,6 +30,10 @@ pub enum FirewallError {
     #[error("nftables returned non-zero status: {0}")]
     NftError(String),
 
+    /// `pfctl` refused a command, or `pf` is not as it has to be.
+    #[error("pf: {0}")]
+    PfError(String),
+
     /// Configuration values for ruleset rendering failed validation.
     #[error("invalid firewall configuration: {0}")]
     InvalidConfig(String),
@@ -299,7 +303,7 @@ fn write_forwarded_vpn_reply_rules(out: &mut String, allowed_vpn_endpoints: &[St
     }
 }
 
-fn join_ports(ports: &[u16]) -> String {
+pub(crate) fn join_ports(ports: &[u16]) -> String {
     let ports: Vec<String> = ports.iter().map(ToString::to_string).collect();
     ports.join(", ")
 }
@@ -381,8 +385,18 @@ pub fn ruleset_fingerprint(ruleset: &str) -> String {
     hex
 }
 
-/// OS firewall backend abstraction (`nftables` on Linux, in-memory backend in tests).
+/// OS firewall backend abstraction (`nftables` on Linux, `pf` on macOS, in-memory backend in tests).
 pub trait FirewallBackend: Send + Sync {
+    /// The rules for `policy`, as this backend reads them.
+    fn render(&self, policy: &PolicyBundle, cfg: &NftablesConfig) -> String {
+        render_nftables_ruleset(policy, cfg)
+    }
+
+    /// What a report calls the rules.
+    fn name(&self) -> &'static str {
+        "inet vigil"
+    }
+
     /// Atomically apply the full declarative `inet vigil` ruleset.
     ///
     /// # Errors
@@ -722,7 +736,7 @@ impl FirewallWatchdog {
     ) -> Result<(), FirewallError> {
         validate_daemon_user(&cfg.daemon_user)?;
         warn_about_unusable_endpoints(policy);
-        let ruleset = render_nftables_ruleset(policy, cfg);
+        let ruleset = self.backend.render(policy, cfg);
         self.expected_fingerprint = None;
         let ruleset = self.expected_ruleset.insert(ruleset);
         self.backend.apply_ruleset(ruleset)
@@ -762,7 +776,7 @@ impl FirewallWatchdog {
             severity: TelemetrySeverity::HighTamper,
             kind: TamperEventKind::FirewallRuleTamper,
             metadata: serde_json::json!({
-                "target": finding.finding.target,
+                "target": self.backend.name(),
                 "reason": finding.finding.reason,
                 "expected_fingerprint": self.expected_fingerprint,
                 "observed_fingerprint": finding.observed_fingerprint,
@@ -770,6 +784,12 @@ impl FirewallWatchdog {
                 "reapply_error": reapplied.err().map(|err| err.to_string()),
             }),
         }))
+    }
+
+    /// What a report calls the rules.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        self.backend.name()
     }
 
     /// Whether the rules of a policy are in force right now. False if there is no policy yet, or if
@@ -822,7 +842,7 @@ impl FirewallWatchdog {
     }
 }
 
-fn parse_ip_port(spec: &str) -> Option<(IpAddr, u16)> {
+pub(crate) fn parse_ip_port(spec: &str) -> Option<(IpAddr, u16)> {
     let trimmed = spec.trim();
     if let Some(rest) = trimmed.strip_prefix('[')
         && let Some((ip_part, port_part)) = rest.split_once("]:")

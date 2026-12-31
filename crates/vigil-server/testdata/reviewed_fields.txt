@@ -1352,6 +1352,7 @@ field SafeSearchProvider.domains: Vec<String>
 field SafeSearchProvider.moderate_cname: Option<String>
 field SafeSearchProvider.strict_cname: String
 field SafeSearchTomlFile.providers: BTreeMap<String, SafeSearchProvider>
+field Saved.locations: BTreeMap<String, BTreeMap<String, Before>>
 field SeenBy.display_name: String
 field SeenBy.moderator_id: String
 field SeenReq.exit_id: String
