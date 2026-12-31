@@ -36,7 +36,19 @@ finish() {
     echo "FAILED. The last lines of each log:" >&2
     tail -n 25 "${work}"/*.log >&2 || true
   fi
+  end_all_processes
   rm -rf "${work}"
+}
+
+# The daemon, the server and what a browser leaves behind still write into the directory while it is removed, which then
+# fails. The script is the first process of its namespace, so the signal reaches no process outside.
+end_all_processes() {
+  local tries
+  [[ $$ -eq 1 ]] || return 0
+  for ((tries = 0; tries < 50; tries++)); do
+    kill -KILL -1 2>/dev/null || return 0
+    sleep 0.1
+  done
 }
 
 step() { printf '\n== %s\n' "$1"; }

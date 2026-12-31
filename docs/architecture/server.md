@@ -2746,7 +2746,9 @@ address, which can hold a token, and the other server's reply.
 `compute_user_accountability_digest` in `db.rs` builds the summary shown in the console: days since the
 last severe event, a 0 to 100 protection score, counts for the window, suggested next steps, recent
 check-ins and the [silent periods](#gap-ledger). Events are counted in the database without a limit. The streak and the score are `null` while no
-active device has ever sent a heartbeat, and the console shows them as unknown. The digest is calculated on
+active device has ever sent a heartbeat, and the console shows them as unknown. An ally with several people sees the
+lowest of both numbers, which is unknown if one person's is. Released devices are left out of the count of healthy ones, and
+a pause on a healthy device stands beside it. The digest is calculated on
 request and is not sent on a schedule. Time use has [a route and a weekly alert of its own](#weekly-time-use-digest).
 
 ### Weekly time-use digest

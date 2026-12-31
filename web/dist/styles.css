@@ -140,6 +140,7 @@ a { color: inherit; }
   gap: 0.25rem;
   min-width: 0;
 }
+.kpi-grid + .kpi-note { margin-block: -0.75rem 1.5rem; }
 .kpi-card:first-child { background: var(--color-highlight); color: var(--color-highlight-text); }
 
 .kpi-label {
@@ -158,6 +159,8 @@ a { color: inherit; }
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
+
+.kpi-value .kpi-label { display: block; margin-block-start: 0.35rem; }
 
 .grid-2 {
   display: grid;
@@ -448,6 +451,12 @@ code {
 @media (max-width: 47.5rem) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpi-value { font-size: 1.5rem; }
+}
+
+/* "Unknown" fits on one line on the narrowest phones. */
+@media (max-width: 22.5rem) {
+  .kpi-card { padding-inline: 0.75rem; }
+  .kpi-value { font-size: 1.375rem; }
 }
 
 /* In a narrow window, each value of a device has the name of its column beside it, and nothing scrolls sideways. */
