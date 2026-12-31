@@ -65,6 +65,8 @@ function showNotice({ title, text }) {
         background: "#f9fafb",
         border: "1px solid transparent",
         "border-radius": "4px",
+        // The browser's own ring for the focus is as light as the button, and would not show at its edge.
+        "outline-offset": "3px",
     }, "Close");
     close.addEventListener("click", () => host.remove());
     box.addEventListener("keydown", (event) => {
