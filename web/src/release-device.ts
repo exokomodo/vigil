@@ -3,10 +3,10 @@
 // before they confirm it.
 
 import type { AnswerConsole } from "./answer-request.js";
-import { commandBox, KEY_STAYS } from "./approve-panel.js";
+import { commandBox, KEY_STAYS, takeFile } from "./approve-panel.js";
 import { textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
-import { type SentNotices, sendCosigned, signPanel, takeFile } from "./cosign-panel.js";
+import { type SentNotices, sendCosigned, signPanel } from "./cosign-panel.js";
 import { keepWork } from "./kept-work.js";
 import type { KeyHolders, KeyProof } from "./key-checks.js";
 import { canModeratorAct, type DeviceState, deviceLabels, isSetupClosed, localTime } from "./readable.js";

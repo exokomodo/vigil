@@ -495,13 +495,17 @@ export function scopeHtml(scope: string): string {
   return namedHtml(scopeText(scope), scope);
 }
 
+/** A label as it stands inside a sentence. "Wi-Fi" keeps its capital. */
+export function inSentence(label: string): string {
+  return label.replace(/^[A-Z](?=[a-z]+ )/, (first) => first.toLowerCase());
+}
+
 /** Who asks for what, on which device. The names are written by the person who asks, or by an ally. */
 export function askedHtml(person: string | undefined, scope: string, seconds: number, device: string | undefined): string {
   const name = (text: string | undefined, unknown: string): string =>
     text ? `<strong><bdi>${escapeHtml(text)}</bdi></strong>` : unknown;
-  // "Wi-Fi" keeps its capital.
-  const what = scopeText(scope)?.replace(/^[A-Z](?=[a-z]+ )/, (first) => first.toLowerCase());
-  const asked = what === undefined ? `<code>${escapeHtml(scope)}</code>` : `<strong>${escapeHtml(what)}</strong>`;
+  const what = scopeText(scope);
+  const asked = what === undefined ? `<code>${escapeHtml(scope)}</code>` : `<strong>${escapeHtml(inSentence(what))}</strong>`;
   return `${name(person, "Somebody unknown")} asks: ${asked}, for ${formatDuration(seconds)}, on ${name(device, "an unknown device")}`;
 }
 

@@ -261,7 +261,6 @@ td > .actions { margin-top: 0.5rem; }
   cursor: pointer;
 }
 .btn-primary { background: var(--color-action-solid); color: var(--color-action-text); }
-.btn-danger { background: var(--color-status-bad-bg); border-color: var(--color-status-bad-bg); color: var(--color-status-bad-text); }
 
 .table-box { position: relative; }
 .table-hint { position: relative; z-index: 2; margin: 0; padding-block-end: 0.5rem; background: var(--color-bg-raised); }
@@ -394,6 +393,7 @@ td > .actions { margin-top: 0.5rem; }
 .request-fields dt { color: var(--color-text-secondary); font-size: 0.875rem; }
 .request-fields dd { margin: 0; font-weight: 600; }
 .request-reason { white-space: pre-wrap; }
+.request-actions { margin-bottom: 0.75rem; }
 .request-actions .btn { flex: 1 1 8rem; }
 .request-card .approve-panel { margin-block-start: 1.25rem; }
 

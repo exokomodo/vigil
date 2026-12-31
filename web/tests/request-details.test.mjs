@@ -60,6 +60,30 @@ test("other requests are named, and one that Vigil does not know is shown as it 
   assert.equal(unknown.label, "Unknown");
 });
 
+test("a sentence names what was asked for, and keeps how far it reaches", () => {
+  const { askedName } = compiled;
+  assert.equal(askedName("allow_domain:forum.example.com"), "forum.example.com");
+  assert.equal(askedName("allow_domain:*.example.com"), "example.com and everything under it");
+  assert.equal(askedName("allow_app:com.example.chat"), "the app com.example.chat");
+  assert.equal(askedName("pause_filtering"), "pause filtering");
+  assert.equal(askedName("<img src=x>"), "<img src=x>");
+});
+
+test("a length of time is written out", () => {
+  const { durationWords } = compiled;
+  for (const [seconds, words] of [
+    [900, "15 minutes"],
+    [3600, "1 hour"],
+    [5400, "1 hour 30 minutes"],
+    [86400, "1 day"],
+    [90061, "1 day 1 hour"],
+    [61, "1 minute 1 second"],
+    [0, "0 seconds"],
+  ]) {
+    assert.equal(durationWords(seconds), words);
+  }
+});
+
 test("an open request says who can answer", () => {
   assert.match(said(), /Nobody has answered yet/);
   assert.match(said({ may_answer: false }), /Another ally has to do that/);

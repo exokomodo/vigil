@@ -56,6 +56,8 @@ browser_ext: &browser_ext
   - data/page-words.toml
   - data/safesearch.toml
   - data/site-categories.toml
+  # The block page has its colors.
+  - web/dist/styles.css
   - crates/vigil-core/testdata/alcohol_searches.json
   - crates/vigil-core/testdata/explicit_searches.json
   - crates/vigil-core/testdata/gambling_searches.json

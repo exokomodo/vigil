@@ -1,10 +1,10 @@
 // The card with which moderators ask for the release of a device, and sign a release that another one asked for.
 // They sign on a page that cannot send their key, or with vigilctl. Nothing here takes a private key, and nothing is sent
 // before they confirm it.
-import { commandBox, KEY_STAYS } from "./approve-panel.js";
+import { commandBox, KEY_STAYS, takeFile } from "./approve-panel.js";
 import { textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
-import { sendCosigned, signPanel, takeFile } from "./cosign-panel.js";
+import { sendCosigned, signPanel } from "./cosign-panel.js";
 import { keepWork } from "./kept-work.js";
 import { canModeratorAct, deviceLabels, isSetupClosed, localTime } from "./readable.js";
 import { askProblem, checkCosigned, askerOf, checkNewRelease, COSIGN_COMMAND, holderNames, releasesToShow, releaseState, SAVED_NAME, signableUntil, signatureCount, signedBy, signReleaseCommand, } from "./release-text.js";

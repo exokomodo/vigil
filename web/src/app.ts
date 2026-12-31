@@ -28,6 +28,7 @@ import { setupAllyInvitations, setupOwnInvitations } from "./ally-invitations.js
 import { setupPauseDevice } from "./pause-device.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
 import { setupPasswords } from "./password.js";
+import { askedName } from "./request-details.js";
 import { setupReadiness } from "./readiness.js";
 import { type RulesToRenew, renewalsHtml } from "./renewals.js";
 import { setupRecordCopy } from "./record-copy.js";
@@ -660,8 +661,9 @@ async function loadDashboard(notice?: string): Promise<void> {
       data.running_pauses
     );
     deviceWork.putBack();
+    const ownKeyId = keyChecks.show();
     requestWork.take();
-    renderRequests(data.pending_requests, distinct, users, owners, data.moderator_id);
+    renderRequests(data.pending_requests, distinct, users, owners, data.moderator_id, ownKeyId);
     requestWork.putBack();
     byId<HTMLDivElement>("approvals-list").innerHTML = runningApprovalsHtml(
       data.running_approvals,
@@ -691,7 +693,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     void modLeavingAllies.show("/api/v1/mod/leaving-allies");
     void loadLastBackup();
     void organization.show();
-    void keyChecks.show().then(pauseDevice.setKeyId);
+    void ownKeyId.then(pauseDevice.setKeyId);
     void suggestionAnswers.show(users, data.entries_deleted);
     void heldPasscodes.load(data.moderator_id, users, distinct);
     void soloExits.show(data.moderator_id, users, distinct);
@@ -1192,7 +1194,8 @@ function renderRequests(
   devices: DeviceSummary[],
   users: UserSummaryItem[],
   owners: Map<string, string>,
-  moderatorId: string
+  moderatorId: string,
+  keyId: Promise<string | null | undefined>
 ): void {
   const names = deviceNames(devices);
   const deviceUsers = new Map(devices.map((d) => [d.id, d.user_id]));
@@ -1209,13 +1212,13 @@ function renderRequests(
       const readOnly = role !== undefined && !canModeratorAct(role);
       const targetName = names.get(r.device_id) ?? r.device_id;
       const person = owners.get(r.device_id);
-      const about = escapeHtml(`${r.requested_scope} for ${person ?? "somebody unknown"} on ${targetName}`);
+      const about = escapeHtml(`${askedName(r.requested_scope)} for ${person ?? "somebody unknown"} on ${targetName}`);
       const panelId = `approve-panel-${index}`;
       const actions = readOnly
         ? `<span class="muted">Read-only viewer — an acting ally can answer this request.</span>`
         : `<div class="actions">
           <button type="button" data-approve-id="${escapeHtml(r.id)}" data-panel-id="${panelId}" class="btn" aria-expanded="false" aria-controls="${panelId}" aria-label="Approve ${about}">Approve</button>
-          <button type="button" data-deny-id="${escapeHtml(r.id)}" class="btn btn-danger" aria-label="Deny ${about}">Deny</button>
+          <button type="button" data-deny-id="${escapeHtml(r.id)}" class="btn" aria-label="Deny ${about}">Deny</button>
         </div>`;
       return `
       <div class="card-row">
@@ -1237,7 +1240,7 @@ function renderRequests(
       btn.setAttribute("aria-expanded", "false");
       btn.focus();
     };
-    const panel = approvePanel(asked, moderatorId, answerConsole, closePanel);
+    const panel = approvePanel(asked, moderatorId, answerConsole, closePanel, keyId);
     if (btn.dataset.panelId) {
       panel.id = btn.dataset.panelId;
     }
@@ -1248,7 +1251,7 @@ function renderRequests(
       panel.hidden = !panel.hidden;
       btn.setAttribute("aria-expanded", String(!panel.hidden));
       if (!panel.hidden) {
-        (panel.querySelector<HTMLElement>("textarea") ?? panel).focus();
+        (panel.querySelector<HTMLElement>(":scope > label textarea") ?? panel).focus();
       }
     });
   });

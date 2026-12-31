@@ -57,7 +57,7 @@ function open() {
     asked = pauseInAddress(document.URL);
     show();
     if (!asked) {
-        say("This page does not know which pause to sign. In the console, choose the device and the length under Pause a Device, and open this page from there.", true);
+        say("This page does not know which pause to sign. In the console, choose the device and the length under Pause a Device, and open this page from there. If somebody asked for the pause, open their request again.", true);
     }
 }
 async function sign() {

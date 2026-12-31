@@ -76,6 +76,9 @@ export const HELP_BY_LIST = new Map([
 ]);
 /** Where to get help with what a block was about, from the reason and detail that `evaluateUrl` gave. */
 export function helpFor(reason, detail) {
+    if (reason === "adult_label") {
+        return HELP_BY_LIST.get("cc0-explicit-terms-v1") ?? [];
+    }
     if (reason !== "search_query_keyword_deny" || !detail) {
         return [];
     }

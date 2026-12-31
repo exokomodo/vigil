@@ -2,12 +2,13 @@
 // The address holds only the ID of the request, and the server decides who may see it. Nothing here signs.
 
 import { type AnswerConsole, denyRequest } from "./answer-request.js";
-import { approvePanel } from "./approve-panel.js";
+import { approvePanel, pauseToSign } from "./approve-panel.js";
 import { button, textEl } from "./elements.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
+import { readScope } from "./grant-text.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
-import { formatDuration, isoTime, localTime, timeTitle } from "./readable.js";
-import { type OpenedRequest, answerLines, askedFor, requestIdFromPath } from "./request-details.js";
+import { isoTime, localTime, timeTitle } from "./readable.js";
+import { type OpenedRequest, answerLines, askedFor, durationWords, requestIdFromPath } from "./request-details.js";
 import { serverRequest } from "./server-request.js";
 import { syncModeratorSession } from "./session-forms.js";
 import { showStatus } from "./status.js";
@@ -94,7 +95,7 @@ function askedForCard(opened: OpenedRequest): HTMLElement {
   fields.append(
     row("Who asks", textEl("bdi", opened.user_name)),
     row("Device", textEl("bdi", opened.device_name)),
-    row("For how long", document.createTextNode(formatDuration(opened.request.requested_ttl_s))),
+    row("For how long", document.createTextNode(durationWords(opened.request.requested_ttl_s))),
     row("Why", textEl("bdi", opened.request.user_reason, "request-reason")),
     row("Asked", timeEl(opened.request.created_at))
   );
@@ -120,12 +121,33 @@ const answerPage: AnswerConsole = {
   },
 };
 
+// The page that signs a pause has to know which key it takes. Null if that could not be looked up.
+async function ownKeyId(): Promise<string | null> {
+  try {
+    return (await request<{ key_id: string }>("/api/v1/mod/key-checks")).key_id;
+  } catch (err) {
+    const failure = reportFailure("load_key_check", err);
+    if (sessionToken === null) setStatus(failure, true);
+    return null;
+  }
+}
+
+// Said before the press, because the page is made for a phone. Null if nothing approves this request here.
+function neededToApprove({ request: asked }: OpenedRequest, isPause: boolean): string | null {
+  const scope = readScope(asked.requested_scope);
+  if (scope === null || scope.type === "unenroll") return null;
+  return isPause
+    ? "To approve you need your signing key, on this device or on a computer that has vigilctl. You can deny from here."
+    : "To approve you need the computer that has vigilctl and your signing key. You can deny from here.";
+}
+
 function answerCard(opened: OpenedRequest): HTMLElement {
   const card = textEl("section", "", "card request-card");
   card.append(textEl("h2", "The answer"));
   card.append(...answerLines(opened, Date.now() / 1000).map((line) => textEl("p", line)));
   if (opened.request.status !== "pending" || !opened.may_answer) return card;
 
+  const isPause = pauseToSign(opened.request) !== null;
   const actions = textEl("div", "", "actions request-actions");
   const approve = button("Approve", () => {
     panel.hidden = !panel.hidden;
@@ -133,19 +155,22 @@ function answerCard(opened: OpenedRequest): HTMLElement {
     if (!panel.hidden) panel.focus();
   });
   const deny = button("Deny", () => denyRequest(opened.request, answerPage));
-  deny.classList.add("btn-danger");
-  const panel = approvePanel(opened.request, opened.moderator_id, answerPage, () => {
+  const closePanel = (): void => {
     panel.hidden = true;
     approve.setAttribute("aria-expanded", "false");
     approve.focus();
-  });
+  };
+  const keyId = isPause ? ownKeyId() : Promise.resolve(null);
+  const panel = approvePanel(opened.request, opened.moderator_id, answerPage, closePanel, keyId);
   panel.id = "approve-panel";
-  panel.tabIndex = -1;
   panel.hidden = true;
   approve.setAttribute("aria-expanded", "false");
   approve.setAttribute("aria-controls", panel.id);
   actions.append(approve, deny);
-  card.append(actions, panel);
+  card.append(actions);
+  const needed = neededToApprove(opened, isPause);
+  if (needed !== null) card.append(textEl("p", needed, "muted"));
+  card.append(panel);
   return card;
 }
 
