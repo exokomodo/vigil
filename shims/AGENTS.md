@@ -50,22 +50,24 @@ Swift.
 - **Pass the blocklist to every evaluation call**, from the same snapshot as the policy. When it is missing, Rust
   decides what to block and flags it. Do not check for it in the shim. Android passes the path of a file, and `VigilLists`
   puts a file there only after Rust has checked it.
-- **Never use the wall clock as trusted time.** The Apple shims count forward from the time handed over with the policy
-  on a monotonic clock that runs during sleep. Judging whether the clock was tampered with belongs to
+- **Never use the wall clock as trusted time.** Judging whether the clock was tampered with belongs to
   `vigil_ffi_check_clock` and `vigil_ffi_peek_clock`. The Android app calls the first before each heartbeat and the
-  second for each decision, both through `VigilRuntimeState.useClock`, so that no change of the clock is lost. The Apple
-  shims call neither yet.
+  second for each decision, both through `VigilRuntimeState.useClock`, so that no change of the clock is lost. On Apple,
+  `VigilDeviceClient` and `VigilPolicyStore` call `vigil_ffi_resume_clock`, `vigil_ffi_check_clock` and
+  `vigil_ffi_peek_clock` through `VigilPolicyStore.useClock` and `snapshot()`.
 - **What an offline code opened is not a grant.** On Android only `VigilOfflineCodes` keeps it, and each decision gets it as
   `offline_opening`. Never put it among the grants.
 - **Accept only a policy that Rust has verified** against the pinned moderator key. On Android only
   `VigilRuntimeState.verify` makes a `VigilVerifiedPolicy`, and `enforce` takes nothing else. `VigilDeviceClient` is the one
-  caller of both, and stores a policy before it enforces it. On Apple only code inside the module can write to `VigilPolicyStore`. Accept
-  a grant only from `vigil_ffi_verify_grant`, which on Android is `VigilRuntimeState.verifyGrant`. The Apple shims take none.
+  caller of both, and stores a policy before it enforces it. On Apple only code inside `VigilAppleShims` can write to
+  `VigilPolicyStore`, and policies loaded from the shared App Group container are re-verified through
+  `vigil_ffi_verify_policy`. Accept a grant only from `vigil_ffi_verify_grant` (`VigilRuntimeState.verifyGrant` on Android,
+  `VigilDeviceClient.verifyGrant` on Apple).
 - **Pass the grants and the saved uses to every evaluation call.** If the answer has a `grant_to_begin`, begin that use, save
   it, and only then ask again. If either fails, the first answer stands. On Android `VigilDecisions` does this.
 - **The moderator key is pinned once, and only after Rust has accepted it.** Call `validateModeratorKey` before you
-  store a key, and report a refusal. `VigilProvisioning.persistBootstrapConfig` does both, and refuses and reports a
-  second call. The Apple shims store no key yet.
+  store a key, and report a refusal. `VigilProvisioning.persistBootstrapConfig` (Android) and `VigilDeviceClient.enroll`
+  (Apple) do both, and refuse and report a second enrollment.
   Device Owner locks are not applied without it, and that is reported.
 - **Release needs proof that Rust has checked.** Only `vigil_ffi_verify_release`, with the key holders that the device
   pinned, gives that. Never clear Device Owner, remove a shield or disable the VPN on

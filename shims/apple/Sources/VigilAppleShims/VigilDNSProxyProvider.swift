@@ -26,6 +26,10 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
         options: [String: Any]? = nil,
         completionHandler: @escaping (Error?) -> Void
     ) {
+        store.configureFromMainBundleIfNeeded()
+        if onTamperSignal == nil {
+            onTamperSignal = VigilSharedTamperSink.defaultHook()
+        }
         completionHandler(nil)
     }
 
@@ -80,8 +84,11 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
         do {
             let decision = try ffi.evaluateDNSPacket(
                 policyJSON: snap.policyJSON,
+                grantsJSON: snap.grantsJSON,
+                grantUsesJSON: snap.grantUsesJSON,
                 packet: packet,
                 listsBlkB64: snap.listsBlkB64,
+                listsBlkPath: snap.listsBlkPath,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
             )
@@ -173,9 +180,12 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
         do {
             let filtered = try ffi.evaluateDNSPacket(
                 policyJSON: snap.policyJSON,
+                grantsJSON: snap.grantsJSON,
+                grantUsesJSON: snap.grantUsesJSON,
                 packet: response,
                 query: query,
                 listsBlkB64: snap.listsBlkB64,
+                listsBlkPath: snap.listsBlkPath,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
             )

@@ -40,6 +40,10 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
         options: [String: NSObject]? = nil,
         completionHandler: @escaping (Error?) -> Void
     ) {
+        store.configureFromMainBundleIfNeeded()
+        if onTamperSignal == nil {
+            onTamperSignal = VigilSharedTamperSink.defaultHook()
+        }
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "198.18.0.1")
         let ipv4 = NEIPv4Settings(addresses: ["198.18.0.2"], subnetMasks: ["255.255.255.255"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
@@ -102,8 +106,11 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
             do {
                 let decision = try ffi.evaluateDNSPacket(
                     policyJSON: snap.policyJSON,
+                    grantsJSON: snap.grantsJSON,
+                    grantUsesJSON: snap.grantUsesJSON,
                     packet: parsed.payload,
                     listsBlkB64: snap.listsBlkB64,
+                    listsBlkPath: snap.listsBlkPath,
                     trustedNow: snap.trustedNow,
                     clockTampered: snap.clockTampered
                 )
@@ -126,12 +133,15 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
         do {
             let decision = try ffi.evaluateSNI(
                 policyJSON: snap.policyJSON,
+                grantsJSON: snap.grantsJSON,
+                grantUsesJSON: snap.grantUsesJSON,
                 payload: parsed.payload.isEmpty ? nil : parsed.payload,
                 hostname: nil,
                 dstIP: parsed.dstIP,
                 dstPort: parsed.dstPort,
                 isUDP: parsed.isUDP,
                 listsBlkB64: snap.listsBlkB64,
+                listsBlkPath: snap.listsBlkPath,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
             )

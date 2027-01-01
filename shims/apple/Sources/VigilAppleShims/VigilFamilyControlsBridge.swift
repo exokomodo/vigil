@@ -90,16 +90,23 @@ public final class VigilFamilyControlsBridge {
         managedStore.application.denyAppRemoval = true
     }
 
-    // There is no function here that removes or narrows a shield or allows app removal. That requires
-    // a release that `VigilFFI.verifyRelease` accepted for the key holders pinned on this device, or a
-    // signed policy that shields can be derived from. This shim pins no key holders, and `vigil-ffi`
-    // cannot derive shields yet.
+    /// Remove all `ManagedSettings` shields and app-removal restrictions.
+    ///
+    /// Internal to `VigilAppleShims`: called ONLY by `VigilAppleReleaseHandler` after
+    /// `VigilDeviceClient` verifies a co-signed release through `vigil_ffi_verify_release`.
+    static func clearShieldsAfterVerifiedRelease() {
+        let store = ManagedSettingsStore()
+        store.clearAllSettings()
+    }
+
+    // There is no public function here that removes or narrows a shield or allows app removal.
+    // Removal happens only via `VigilDeviceClient` after `vigil_ffi_verify_release` accepts a
+    // release co-signed by the pinned key holders.
     //
     // There is no function that registers a curfew either. A `DeviceActivity` schedule may come only
     // from the schedules in a policy that Rust has verified, never from times that a caller passes in.
     // `startMonitoring` replaces the schedule registered under the same name, and refusing a second
-    // registration would keep whichever times came first. Three things must exist before one is added:
-    // - a pinned moderator key on this platform, with the policy verified by `vigil_ffi_verify_policy`;
+    // registration would keep whichever times came first. Two things must exist before one is added:
     // - an FFI function that turns the schedules in that policy into the intervals to monitor;
     // - a `DeviceActivityMonitor` extension that applies the shields when an interval starts.
 
@@ -135,6 +142,9 @@ public final class VigilFamilyControlsBridge {
             )
         )
         return false
+    }
+    static func clearShieldsAfterVerifiedRelease() {
+        // No ManagedSettings on non-iOS platforms.
     }
 }
 #endif

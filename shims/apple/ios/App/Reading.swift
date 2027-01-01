@@ -13,9 +13,9 @@ struct Reading: Identifiable {
 
     var id: String { name }
 
-    static func all() async -> [Reading] {
+    static func all(policyVersion: UInt64? = nil) async -> [Reading] {
         [
-            Reading(name: "Rule checker", value: ruleChecker()),
+            Reading(name: "Rule checker", value: ruleChecker(policyVersion: policyVersion)),
             Reading(name: "Storage shared with the extensions", value: sharedStorage()),
             Reading(name: "Keychain shared with the extensions", value: sharedKeychain()),
             Reading(name: "Packet tunnel", value: await packetTunnel()),
@@ -34,11 +34,14 @@ struct Reading: Identifiable {
     }
 
     /// Ask Rust about a key that cannot be valid. The refusal shows that the library is linked and answers.
-    private static func ruleChecker() -> String {
+    private static func ruleChecker(policyVersion: UInt64?) -> String {
         do {
             _ = try VigilFFI.shared.validateModeratorKey("")
             return "Wrong answer"
         } catch VigilFFIError.coreRejected {
+            if let policyVersion {
+                return "Answers, policy v\(policyVersion)"
+            }
             return "Answers, but has no rules"
         } catch {
             return "No answer"

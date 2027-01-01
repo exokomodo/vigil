@@ -18,6 +18,10 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
     public var onTamperSignal: ((String, String) -> Void)?
 
     public override func startFilter(completionHandler: @escaping (Error?) -> Void) {
+        store.configureFromMainBundleIfNeeded()
+        if onTamperSignal == nil {
+            onTamperSignal = VigilSharedTamperSink.defaultHook()
+        }
         #if os(macOS)
         // Filter all outbound TCP/UDP sockets so Layer 2 SNI/QUIC and Layer 4 anti-bypass apply.
         let rule = NENetworkRule(
@@ -81,12 +85,15 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
         do {
             let decision = try ffi.evaluateSNI(
                 policyJSON: snap.policyJSON,
+                grantsJSON: snap.grantsJSON,
+                grantUsesJSON: snap.grantUsesJSON,
                 payload: nil,
                 hostname: flow.remoteHostname,
                 dstIP: dstIP,
                 dstPort: dstPort,
                 isUDP: flow.socketProtocol == IPPROTO_UDP,
                 listsBlkB64: snap.listsBlkB64,
+                listsBlkPath: snap.listsBlkPath,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
             )
@@ -118,9 +125,12 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
         do {
             let hostDecision = try ffi.evaluateSNI(
                 policyJSON: snap.policyJSON,
+                grantsJSON: snap.grantsJSON,
+                grantUsesJSON: snap.grantUsesJSON,
                 hostname: host,
                 dstPort: dstPort,
                 listsBlkB64: snap.listsBlkB64,
+                listsBlkPath: snap.listsBlkPath,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
             )
@@ -130,8 +140,11 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
             }
             let urlDecision = try ffi.evaluateURL(
                 policyJSON: snap.policyJSON,
+                grantsJSON: snap.grantsJSON,
+                grantUsesJSON: snap.grantUsesJSON,
                 url: url.absoluteString,
                 listsBlkB64: snap.listsBlkB64,
+                listsBlkPath: snap.listsBlkPath,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
             )
@@ -163,12 +176,15 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
         do {
             let decision = try ffi.evaluateSNI(
                 policyJSON: snap.policyJSON,
+                grantsJSON: snap.grantsJSON,
+                grantUsesJSON: snap.grantUsesJSON,
                 payload: readBytes,
                 hostname: socketFlow.remoteHostname,
                 dstIP: dstIP,
                 dstPort: dstPort,
                 isUDP: socketFlow.socketProtocol == IPPROTO_UDP,
                 listsBlkB64: snap.listsBlkB64,
+                listsBlkPath: snap.listsBlkPath,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
             )

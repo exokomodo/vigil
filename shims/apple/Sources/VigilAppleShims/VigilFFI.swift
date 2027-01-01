@@ -3,6 +3,7 @@
 // Minimal Swift FFI wrapper calling `vigil_ffi_*` in Rust (`crates/vigil-ffi`).
 // Contains zero duplicated policy, cryptography, DNS, SNI, or QUIC logic.
 
+import CoreFoundation
 import CVigilFFI
 import Foundation
 
@@ -24,6 +25,31 @@ public enum VigilFFIError: Error, LocalizedError {
             return message
         }
     }
+}
+
+/// Structured refusal returned by `vigil-ffi` when `ok` is `false`.
+public struct VigilFFIRefusal: Error, LocalizedError, Sendable {
+    public let message: String
+    public let code: String?
+    public let tamperKind: String?
+    public let tamperSeverity: String?
+    public let tamperMetadataJSON: String?
+
+    public init(
+        message: String,
+        code: String? = nil,
+        tamperKind: String? = nil,
+        tamperSeverity: String? = nil,
+        tamperMetadataJSON: String? = nil
+    ) {
+        self.message = message
+        self.code = code
+        self.tamperKind = tamperKind
+        self.tamperSeverity = tamperSeverity
+        self.tamperMetadataJSON = tamperMetadataJSON
+    }
+
+    public var errorDescription: String? { message }
 }
 
 public struct VigilDNSDecision: Decodable, Sendable {
@@ -159,6 +185,7 @@ public final class VigilFFI: Sendable {
         query: Data? = nil,
         relay: UInt64? = nil,
         listsBlkB64: String? = nil,
+        listsBlkPath: String? = nil,
         trustedNow: UInt64,
         clockTampered: Bool = false
     ) throws -> VigilDNSDecision {
@@ -171,6 +198,9 @@ public final class VigilFFI: Sendable {
         ]
         if let listsBlkB64 {
             fields.append("\"lists_blk_b64\":\(Self.jsonStringLiteral(listsBlkB64))")
+        }
+        if let listsBlkPath {
+            fields.append("\"lists_blk_path\":\(Self.jsonStringLiteral(listsBlkPath))")
         }
         if let grantUsesJSON {
             fields.append("\"grant_uses\":\(grantUsesJSON)")
@@ -195,6 +225,7 @@ public final class VigilFFI: Sendable {
         dstPort: UInt16 = 443,
         isUDP: Bool = false,
         listsBlkB64: String? = nil,
+        listsBlkPath: String? = nil,
         trustedNow: UInt64,
         clockTampered: Bool = false
     ) throws -> VigilSNIDecision {
@@ -217,6 +248,9 @@ public final class VigilFFI: Sendable {
         }
         if let listsBlkB64 {
             fields.append("\"lists_blk_b64\":\(Self.jsonStringLiteral(listsBlkB64))")
+        }
+        if let listsBlkPath {
+            fields.append("\"lists_blk_path\":\(Self.jsonStringLiteral(listsBlkPath))")
         }
         if let grantUsesJSON {
             fields.append("\"grant_uses\":\(grantUsesJSON)")
@@ -252,6 +286,7 @@ public final class VigilFFI: Sendable {
         grantUsesJSON: String? = nil,
         url: String,
         listsBlkB64: String? = nil,
+        listsBlkPath: String? = nil,
         trustedNow: UInt64,
         clockTampered: Bool = false
     ) throws -> VigilURLDecision {
@@ -264,6 +299,9 @@ public final class VigilFFI: Sendable {
         ]
         if let listsBlkB64 {
             fields.append("\"lists_blk_b64\":\(Self.jsonStringLiteral(listsBlkB64))")
+        }
+        if let listsBlkPath {
+            fields.append("\"lists_blk_path\":\(Self.jsonStringLiteral(listsBlkPath))")
         }
         if let grantUsesJSON {
             fields.append("\"grant_uses\":\(grantUsesJSON)")
@@ -554,7 +592,85 @@ public final class VigilFFI: Sendable {
         throw VigilFFIError.coreRejected(env.error ?? "unknown vigil-ffi error")
     }
 
-    private static func jsonStringLiteral(_ value: String) -> String {
+    /// Parse a `vigil-ffi` JSON envelope, returning its `data` object or throwing `VigilFFIRefusal`.
+    public static func dataOf(_ rawJSON: String) throws -> [String: Any] {
+        guard let data = rawJSON.data(using: .utf8),
+              let envelope = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else {
+            throw VigilFFIError.decodingFailed("invalid JSON envelope")
+        }
+        if jsonBool(envelope["ok"]) == true {
+            guard let payload = envelope["data"] as? [String: Any] else {
+                throw VigilFFIError.decodingFailed("missing data object")
+            }
+            return payload
+        }
+        let message = (envelope["error"] as? String) ?? "unknown vigil-ffi error"
+        let code = jsonString(envelope["code"])
+        let tamperKind = jsonString(envelope["tamper_kind"])
+        let tamperSeverity = jsonString(envelope["tamper_severity"])
+        var tamperMetadataJSON: String?
+        if let metadata = envelope["tamper_metadata"], !(metadata is NSNull),
+           JSONSerialization.isValidJSONObject(metadata),
+           let encoded = try? JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys]),
+           let text = String(data: encoded, encoding: .utf8)
+        {
+            tamperMetadataJSON = text
+        }
+        throw VigilFFIRefusal(
+            message: message,
+            code: code,
+            tamperKind: tamperKind,
+            tamperSeverity: tamperSeverity,
+            tamperMetadataJSON: tamperMetadataJSON
+        )
+    }
+
+    /// Encode a Foundation JSON object (dictionary or array) to a UTF-8 JSON string.
+    public static func encodeJSON(_ object: Any) throws -> String {
+        guard JSONSerialization.isValidJSONObject(object) else {
+            throw VigilFFIError.encodingFailed
+        }
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw VigilFFIError.encodingFailed
+        }
+        return text
+    }
+
+    static func jsonString(_ value: Any?) -> String? {
+        guard let str = value as? String else { return nil }
+        return str
+    }
+
+    static func jsonBool(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) == CFBooleanGetTypeID()
+        else {
+            return nil
+        }
+        return number.boolValue
+    }
+
+    static func jsonUInt64(_ value: Any?) -> UInt64? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID()
+        else {
+            return nil
+        }
+        return number.int64Value >= 0 ? number.uint64Value : nil
+    }
+
+    static func jsonInt(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID()
+        else {
+            return nil
+        }
+        return number.intValue
+    }
+
+    static func jsonStringLiteral(_ value: String) -> String {
         if let encoded = try? JSONSerialization.data(withJSONObject: [value]),
            let arrayStr = String(data: encoded, encoding: .utf8),
            arrayStr.count >= 2

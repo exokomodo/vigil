@@ -9,5 +9,9 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>VigilAppleShims.VigilPacketTunnelProvider</string>
 	</dict>
+	<key>VigilAppGroup</key>
+	<string>group.$(VIGIL_BUNDLE_ID)</string>
+	<key>VigilKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(VIGIL_BUNDLE_ID).shared</string>
 </dict>
 </plist>
