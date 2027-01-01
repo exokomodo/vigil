@@ -4,6 +4,7 @@
 // Delegates 100% of posture evaluation, policy status, and remediation guidance
 // to `vigil-daemon status --json` with zero duplicated filtering or crypto logic.
 // The words are in `Sources/VigilMenuText`. `FrontReporter.swift` tells the daemon which app is in front.
+// Today's screen time comes from `vigil-daemon usage-today --picture-json`, and `ScreenTimeImages.swift` draws it.
 
 import Foundation
 #if canImport(AppKit)
@@ -18,6 +19,8 @@ struct LaunchOptions {
     var portalUrl: String?
     var statusFile: String?
     var foregroundSocket: String?
+    /// Where `usage-today` asks the daemon. Without it, where the daemon offers the numbers on a Mac.
+    var usageSocket: String?
     /// For `scripts/e2e/macos.bash`: choose the menu item to quit right after the start, as a person does.
     var chooseQuit: Bool = false
     /// For the same test: print what the menu bar shows, each time that it is set.
@@ -54,6 +57,11 @@ func parseArgs(_ args: [String]) -> LaunchOptions {
         case "--foreground-socket":
             if i + 1 < args.count {
                 opts.foregroundSocket = args[i + 1]
+                i += 1
+            }
+        case "--usage-socket":
+            if i + 1 < args.count {
+                opts.usageSocket = args[i + 1]
                 i += 1
             }
         default:
@@ -135,17 +143,43 @@ func fetchDaemonStatus(options: LaunchOptions) -> Result<MacosStatusReportDTO, E
     }
 }
 
+/// Seconds that `usage-today` has, as on the desktops of Linux. Without an answer the ring says "unknown" and not what it
+/// said before.
+let screenTimeLimit: TimeInterval = 10
+
+func fetchScreenTime(options: LaunchOptions) -> ScreenTimeState {
+    guard let exeURL = resolveDaemonExecutable(explicit: options.daemonBin) else {
+        let detail = options.daemonBin ?? "PATH / /usr/local/bin/vigil-daemon"
+        return readScreenTime(.noAnswer(detail: "Could not locate vigil-daemon (\(detail))"))
+    }
+    var args = ["usage-today", "--picture-json"]
+    if let usageSocket = options.usageSocket {
+        args.append(contentsOf: ["--socket", usageSocket])
+    }
+    do {
+        let answer = try runCommand(exeURL, args, limit: screenTimeLimit)
+        let errors = String(decoding: answer.errors, as: UTF8.self)
+        return readScreenTime(.ended(exitCode: answer.exitCode, output: answer.output, errors: errors))
+    } catch {
+        return readScreenTime(.noAnswer(detail: error.localizedDescription))
+    }
+}
+
 #if canImport(AppKit)
 final class MenuBarController: NSObject {
     private let options: LaunchOptions
     private let statusItem: NSStatusItem
     private var consoleURL: URL?
     private var text = MenuText(.checking)
+    private var state = MenuState.checking
+    private var screenTime = ScreenTimeState.checking
     private var statusWindow: NSWindow?
     private var statusTextView: NSTextView?
     private var refreshTimer: Timer?
-    /// Only the main thread touches it.
+    /// Only the main thread touches them.
     private var isAsking = false
+    private var isAskingScreenTime = false
+    private var wakeObserver: NSObjectProtocol?
 
     init(options: LaunchOptions) {
         self.options = options
@@ -157,12 +191,22 @@ final class MenuBarController: NSObject {
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
             self?.refreshStatus()
         }
+        // What the ring showed before sleep says nothing about now.
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.screenTime = .checking
+            self.show(self.state)
+            self.refreshStatus()
+        }
         if options.chooseQuit {
             perform(#selector(askThenQuit), with: nil, afterDelay: 0)
         }
     }
 
     @objc func refreshStatus() {
+        refreshScreenTime()
         // One question at a time. The one that runs ends in time.
         guard !isAsking else { return }
         isAsking = true
@@ -181,6 +225,22 @@ final class MenuBarController: NSObject {
                 case .failure(let err):
                     self.show(.noAnswer(detail: err.localizedDescription))
                 }
+            }
+        }
+    }
+
+    /// Asks beside the status, so that a status that hangs never leaves an old ring standing.
+    private func refreshScreenTime() {
+        guard !isAskingScreenTime else { return }
+        isAskingScreenTime = true
+        let opts = options
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let state = fetchScreenTime(options: opts)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isAskingScreenTime = false
+                self.screenTime = state
+                self.show(self.state)
             }
         }
     }
@@ -245,18 +305,24 @@ final class MenuBarController: NSObject {
 
     /// Leaves a text that did not change alone, so that a selection in it stays.
     private func fillStatusWindow() {
-        guard let statusTextView, statusTextView.string != text.windowText else { return }
-        statusTextView.string = text.windowText
+        let windowText = "\(text.windowText)\n\n\(ScreenTimeText(screenTime).windowText)"
+        guard let statusTextView, statusTextView.string != windowText else { return }
+        statusTextView.string = windowText
         statusTextView.font = .systemFont(ofSize: NSFont.systemFontSize)
         statusTextView.textColor = .textColor
     }
 
     private func show(_ state: MenuState) {
+        self.state = state
         text = MenuText(state)
+        let timeText = ScreenTimeText(screenTime)
         statusItem.button?.title = text.title
-        statusItem.button?.setAccessibilityLabel(text.spokenTitle)
+        statusItem.button?.image = ringImage(screenTime, side: 18)
+        statusItem.button?.imagePosition = .imageLeft
+        statusItem.button?.setAccessibilityLabel("\(text.spokenTitle). \(timeText.spokenRing)")
         if options.printTitle {
             fputs("Shows: \(statusItem.button?.title ?? "nothing")\n", stderr)
+            fputs("Ring: \(timeText.spokenRing)\n", stderr)
         }
         fillStatusWindow()
 
@@ -264,6 +330,8 @@ final class MenuBarController: NSObject {
         // An item without an action is disabled. The window has the same line for the keyboard and for VoiceOver.
         menu.addItem(NSMenuItem(title: text.statusLine, action: nil, keyEquivalent: ""))
         menu.addItem(item(text.windowItem, #selector(showStatusWindow), key: "i"))
+        menu.addItem(NSMenuItem.separator())
+        addScreenTime(timeText, to: menu)
         menu.addItem(NSMenuItem.separator())
         if consoleURL == nil {
             menu.addItem(NSMenuItem(title: "Vigil console: address not known", action: nil, keyEquivalent: ""))
@@ -274,6 +342,44 @@ final class MenuBarController: NSObject {
         menu.addItem(NSMenuItem.separator())
         menu.addItem(item("Quit Vigil's Menu…", #selector(askThenQuit), key: "q"))
         statusItem.menu = menu
+    }
+
+    /// The larger chart. Its lines open the window, which has everything in words, so that their colors are not greyed out.
+    private func addScreenTime(_ timeText: ScreenTimeText, to menu: NSMenu) {
+        menu.addItem(NSMenuItem(title: ScreenTimeWords.heading, action: nil, keyEquivalent: ""))
+        let colors: OtherShadesDTO?
+        if case .known(let data) = screenTime {
+            colors = data.colors
+        } else {
+            colors = nil
+        }
+        for line in timeText.lines {
+            let lineItem = item(line.title, #selector(showStatusWindow), key: "")
+            switch line.picture {
+            case .plain:
+                break
+            case .ring:
+                lineItem.image = ringImage(screenTime, side: 32)
+            case .time(let share, let paint):
+                if let colors {
+                    lineItem.image = timeBarImage(share: share, paint: paint, colors: colors)
+                }
+            case .limit(let limit):
+                if let colors {
+                    lineItem.image = limitBarImage(limit, colors: colors)
+                }
+            }
+            menu.addItem(lineItem)
+        }
+        if !timeText.moreLines.isEmpty {
+            let more = NSMenu()
+            for line in timeText.moreLines {
+                more.addItem(item(line, #selector(showStatusWindow), key: ""))
+            }
+            let holder = NSMenuItem(title: ScreenTimeWords.more, action: nil, keyEquivalent: "")
+            holder.submenu = more
+            menu.addItem(holder)
+        }
     }
 
     private func item(_ title: String, _ action: Selector, key: String) -> NSMenuItem {

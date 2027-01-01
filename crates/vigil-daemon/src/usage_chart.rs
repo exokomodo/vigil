@@ -1,11 +1,13 @@
 //! Pictures of today's screen time for the user's own desktop, as SVG: a small ring for a bar, and a larger chart
 //! with the numbers.
 //!
-//! They show what [`render_usage_lines`] says in words, and carry those words for screen readers.
+//! They show what [`render_usage_lines`] says in words, and carry those words for screen readers. [`picture_data`] has the
+//! same slices, bars and words as numbers, for an app that draws the pictures itself, such as the menu bar app of a Mac.
 
 use std::f64::consts::TAU;
 use std::fmt::Write as _;
 
+use serde::Serialize;
 use vigil_core::AppCategory;
 
 use crate::usage_today::{
@@ -139,6 +141,46 @@ impl Group {
     const fn color(self, colors: &Colors) -> &'static str {
         colors.groups[self as usize]
     }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Browsers => "browsers",
+            Self::Social => "social",
+            Self::Media => "media",
+            Self::Games => "games",
+            Self::Work => "work",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// The slices of the ring, clockwise from the top: each group of categories with time today, and then the unknown
+/// time, which has no group. Each is where it starts and how long it is, as parts of the whole ring.
+#[allow(clippy::cast_precision_loss)] // A day has 86,400 seconds.
+fn ring_slices(today: &UsageToday) -> Vec<(Option<Group>, f64, f64)> {
+    let mut parts: Vec<(Option<Group>, u64)> = Group::ALL
+        .iter()
+        .map(|group| {
+            let of_group = today
+                .categories
+                .iter()
+                .filter(|time| Group::of(time.category) == *group);
+            (Some(*group), of_group.map(|time| time.seconds).sum())
+        })
+        .collect();
+    parts.push((None, today.unknown_secs));
+    parts.retain(|(_, seconds)| *seconds > 0);
+    let whole: u64 = parts.iter().map(|(_, seconds)| seconds).sum();
+    let mut from = 0.0;
+    parts
+        .into_iter()
+        .map(|(group, seconds)| {
+            let share = seconds as f64 / whole as f64;
+            let slice = (group, from, share);
+            from += share;
+            slice
+        })
+        .collect()
 }
 
 /// `text` for the inside of an element. Characters that XML does not have are replaced.
@@ -219,7 +261,6 @@ fn mark(svg: &mut String, character: char, colors: &Colors) {
 /// A ring with a slice for each group of categories and a striped one for unknown time. An exclamation mark in the
 /// middle says that protection is not confirmed at `now`.
 #[must_use]
-#[allow(clippy::cast_precision_loss)] // A day has 86,400 seconds.
 pub fn render_ring(
     today: &UsageToday,
     now: u64,
@@ -227,20 +268,7 @@ pub fn render_ring(
     look: PictureLook,
 ) -> String {
     let colors = look.colors();
-    let mut slices: Vec<(&str, u64)> = Group::ALL
-        .iter()
-        .map(|group| {
-            let of_group = today
-                .categories
-                .iter()
-                .filter(|time| Group::of(time.category) == *group);
-            (group.color(colors), of_group.map(|time| time.seconds).sum())
-        })
-        .collect();
-    slices.push(("url(#unknown)", today.unknown_secs));
-    slices.retain(|(_, seconds)| *seconds > 0);
-    let whole: u64 = slices.iter().map(|(_, seconds)| seconds).sum();
-
+    let slices = ring_slices(today);
     let words = render_usage_lines(today, now, utc_offset_min).join("\n");
     let mut svg = open(32, 32, &words, colors);
     if slices.is_empty() {
@@ -251,9 +279,8 @@ pub fn render_ring(
         );
     }
     let gap = if slices.len() > 1 { GAP } else { 0.0 };
-    let mut from = 0.0;
-    for (color, seconds) in slices {
-        let share = seconds as f64 / whole as f64;
+    for (group, from, share) in slices {
+        let color = group.map_or("url(#unknown)", |group| group.color(colors));
         let length = (share * CIRCUMFERENCE - gap).max(0.4);
         let _ = writeln!(
             svg,
@@ -262,7 +289,6 @@ pub fn render_ring(
             CIRCUMFERENCE - length,
             from * 360.0 - 90.0
         );
-        from += share;
     }
     if !troubles(today, now).is_empty() {
         mark(&mut svg, '!', colors);
@@ -352,17 +378,14 @@ impl Rows {
         let (start, whole) = (f64::from(MARGIN), f64::from(LIMIT_BAR_WIDTH));
         self.bar(start, self.colors.track, whole);
         let part = |secs| bar_width(secs, budget.budget_secs, LIMIT_BAR_WIDTH);
-        let used = match budget.used_at_least_secs.or(budget.used_secs) {
-            Some(0) | None => 0.0,
-            Some(used) => part(used),
-        };
-        if budget.used_secs.is_none() {
-            // The part of the budget that may be used as well: all of it if nothing is known.
-            let unsure = match budget.used_at_least_secs {
-                Some(_) => part(budget.not_measured_secs),
-                None => whole,
-            };
-            self.bar(start + used, "url(#unknown)", unsure.min(whole - used));
+        let (used_secs, unsure_secs) = limit_parts(budget);
+        let used = if used_secs == 0 { 0.0 } else { part(used_secs) };
+        if let Some(unsure) = unsure_secs {
+            self.bar(
+                start + used,
+                "url(#unknown)",
+                part(unsure).min(whole - used),
+            );
         }
         if used > 0.0 {
             self.bar(start, self.colors.quiet_text, used);
@@ -374,11 +397,34 @@ impl Rows {
     }
 }
 
-/// How much of the room for a bar `part` of `whole` takes.
+/// How much of `whole` `part` is, from 0 to 1.
 #[allow(clippy::cast_precision_loss)] // As above.
+fn share_of(part: u64, whole: u64) -> f64 {
+    part.min(whole) as f64 / whole.max(1) as f64
+}
+
+/// How much of the room for a bar `part` of `whole` takes.
 fn bar_width(part: u64, whole: u64, room: u32) -> f64 {
-    let share = part.min(whole) as f64 / whole.max(1) as f64;
-    (share * f64::from(room)).max(2.0)
+    (share_of(part, whole) * f64::from(room)).max(2.0)
+}
+
+/// What the bar of a limit shows, in seconds of its budget: what is used, and after that what may be used as well, or
+/// `None` if the first is exact. If nothing is known, all of the budget may be used.
+fn limit_parts(budget: &BudgetToday) -> (u64, Option<u64>) {
+    let whole = budget.budget_secs;
+    let used = budget
+        .used_at_least_secs
+        .or(budget.used_secs)
+        .unwrap_or(0)
+        .min(whole);
+    let unsure = budget.used_secs.is_none().then(|| {
+        let unsure = match budget.used_at_least_secs {
+            Some(_) => budget.not_measured_secs,
+            None => whole,
+        };
+        unsure.min(whole - used)
+    });
+    (used, unsure)
 }
 
 /// What is used of a limit and what is left, which is exact, a bound or unknown. The two add up to the budget, so a
@@ -409,6 +455,25 @@ fn limit_in_words(budget: &BudgetToday) -> Vec<String> {
         ],
         None => vec![format!("{used} of {whole} used, {left}")],
     }
+}
+
+/// The bars of the chart, one below the other: the time of each category with its group, then the unknown time.
+fn chart_times(
+    today: &UsageToday,
+) -> impl Iterator<Item = (&'static str, Option<Group>, u64)> + '_ {
+    let categories = today.categories.iter();
+    let categories = categories.map(|time| {
+        let category = time.category;
+        (category.as_str(), Some(Group::of(category)), time.seconds)
+    });
+    let unknown = (today.unknown_secs > 0).then_some(("unknown", None, today.unknown_secs));
+    categories.chain(unknown)
+}
+
+/// The longest bar of the chart fills its room.
+fn longest_time(today: &UsageToday) -> u64 {
+    let longest = today.categories.iter().map(|time| time.seconds);
+    longest.chain([today.unknown_secs]).max().unwrap_or(0)
 }
 
 /// What is wrong, then bars with the time of each category and what is used of each limit, and below them what the ring
@@ -444,14 +509,10 @@ pub fn render_chart(
     rows.text(MARGIN, 20, &title);
     rows.next(ROW + 12);
 
-    let longest = today.categories.iter().map(|time| time.seconds);
-    let longest = longest.chain([today.unknown_secs]).max().unwrap_or(0);
-    for time in &today.categories {
-        let color = Group::of(time.category).color(colors);
-        rows.time(time.category.as_str(), color, time.seconds, longest);
-    }
-    if today.unknown_secs > 0 {
-        rows.time("unknown", "url(#unknown)", today.unknown_secs, longest);
+    let longest = longest_time(today);
+    for (name, group, seconds) in chart_times(today) {
+        let color = group.map_or("url(#unknown)", |group| group.color(colors));
+        rows.time(name, color, seconds, longest);
     }
 
     if !today.budgets.is_empty() {
@@ -484,6 +545,177 @@ pub fn render_chart(
     svg.push_str(&rows.svg);
     svg.push_str("</g>\n</svg>\n");
     svg
+}
+
+/// One color for a dark background and one for a light background, as `#rrggbb`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Shades {
+    /// For a dark background.
+    pub dark: &'static str,
+    /// For a light background.
+    pub light: &'static str,
+}
+
+impl Shades {
+    fn of(pick: impl Fn(&Colors) -> &'static str) -> Self {
+        Self {
+            dark: pick(&DARK),
+            light: pick(&LIGHT),
+        }
+    }
+
+    fn of_group(group: Option<Group>) -> Option<Self> {
+        group.map(|group| Self::of(|colors| group.color(colors)))
+    }
+}
+
+/// The colors of a picture that belong to no group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct OtherShades {
+    /// Unknown time, which is striped with it, and the ring without slices.
+    pub grey: Shades,
+    /// What is not used of a limit.
+    pub track: Shades,
+    /// What is used of a limit.
+    pub used: Shades,
+}
+
+/// One slice of the ring.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RingSlice {
+    /// The group of categories, such as `games`, or `unknown`.
+    pub name: &'static str,
+    /// Where it starts, as a part of the whole ring, clockwise from the top.
+    pub from: f64,
+    /// How much of the ring it takes.
+    pub share: f64,
+    /// Its color, or `None` for the grey stripes of unknown time.
+    pub color: Option<Shades>,
+}
+
+/// The bar of one category, or of the unknown time, in the larger chart.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TimeBar {
+    /// The category, such as `games`, or `unknown`.
+    pub name: &'static str,
+    /// The time in words, such as `1 h 05 min`.
+    pub time: String,
+    /// How much of its room the bar takes. The longest takes all.
+    pub share: f64,
+    /// Its color, or `None` for the grey stripes of unknown time.
+    pub color: Option<Shades>,
+}
+
+/// The bar of a daily limit in the larger chart.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LimitBar {
+    /// The ID of the limit, as the ally wrote it.
+    pub id: String,
+    /// What is used and what is left, in one or more sentences.
+    pub words: Vec<String>,
+    /// How much of the budget is used, or at least used.
+    pub used: f64,
+    /// How much more of the budget may be used, which is striped, or `None` if `used` is exact.
+    pub unsure: Option<f64>,
+}
+
+/// What the pictures of today show, as numbers and words for an app that draws them itself.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PictureData {
+    /// Whether there are numbers. Without them only `mark`, `words` and `colors` say anything.
+    pub known: bool,
+    /// The slices of the small ring. Empty if nothing was measured, or nothing is known.
+    pub ring: Vec<RingSlice>,
+    /// What the middle of the ring says: `!` if protection is not confirmed, `?` if nothing is known.
+    pub mark: Option<char>,
+    /// What is wrong, the most serious first.
+    pub troubles: Vec<String>,
+    /// A pause that runs.
+    pub pause: Option<String>,
+    /// The time measured today, in words, such as `Measured today: 1 h 05 min`.
+    pub measured: Option<String>,
+    /// The bars of the categories and of the unknown time, the longest first.
+    pub times: Vec<TimeBar>,
+    /// The daily limits.
+    pub limits: Vec<LimitBar>,
+    /// What else there is to say about today.
+    pub more: Vec<String>,
+    /// Everything in words, for a screen reader, or why nothing is known.
+    pub words: String,
+    /// The colors that belong to no group.
+    pub colors: OtherShades,
+}
+
+impl PictureData {
+    fn colors() -> OtherShades {
+        OtherShades {
+            grey: Shades::of(|colors| colors.grey),
+            track: Shades::of(|colors| colors.track),
+            used: Shades::of(|colors| colors.quiet_text),
+        }
+    }
+}
+
+/// What [`render_ring`] and [`render_chart`] show, as numbers and words.
+#[must_use]
+pub fn picture_data(today: &UsageToday, now: u64, utc_offset_min: Option<i32>) -> PictureData {
+    let ring = ring_slices(today)
+        .into_iter()
+        .map(|(group, from, share)| RingSlice {
+            name: group.map_or("unknown", Group::name),
+            from,
+            share,
+            color: Shades::of_group(group),
+        });
+    let longest = longest_time(today);
+    let times = chart_times(today).map(|(name, group, seconds)| TimeBar {
+        name,
+        time: duration(seconds),
+        share: share_of(seconds, longest),
+        color: Shades::of_group(group),
+    });
+    let limits = today.budgets.iter().map(|budget| {
+        let (used, unsure) = limit_parts(budget);
+        let share = |secs| share_of(secs, budget.budget_secs);
+        LimitBar {
+            id: budget.id.clone(),
+            words: limit_in_words(budget),
+            used: share(used),
+            unsure: unsure.map(share),
+        }
+    });
+    let troubles = troubles(today, now);
+    PictureData {
+        known: true,
+        ring: ring.collect(),
+        mark: (!troubles.is_empty()).then_some('!'),
+        troubles,
+        pause: running_pause(today, now, utc_offset_min),
+        measured: Some(format!("Measured today: {}", duration(today.total_secs))),
+        times: times.collect(),
+        limits: limits.collect(),
+        more: more_lines(today, now),
+        words: render_usage_lines(today, now, utc_offset_min).join("\n"),
+        colors: PictureData::colors(),
+    }
+}
+
+/// What [`render_ring_without_numbers`] shows, for when there are no numbers because of `reason`.
+#[must_use]
+pub fn picture_data_without_numbers(reason: &str) -> PictureData {
+    PictureData {
+        known: false,
+        ring: Vec::new(),
+        mark: Some('?'),
+        troubles: Vec::new(),
+        pause: None,
+        measured: None,
+        times: Vec::new(),
+        limits: Vec::new(),
+        more: Vec::new(),
+        words: reason.to_owned(),
+        colors: PictureData::colors(),
+    }
 }
 
 #[cfg(test)]
@@ -810,5 +1042,141 @@ mod tests {
         ]
         .map(|text| position(&svg, text).expect(text));
         assert!(places.is_sorted(), "{svg}");
+    }
+
+    #[test]
+    fn the_picture_data_has_the_slices_of_the_ring() {
+        let svg = slices(&render_ring(&today(), NOW, Some(0), PictureLook::default()));
+        let data = picture_data(&today(), NOW, Some(0));
+        assert!(data.known);
+        let names: Vec<_> = data.ring.iter().map(|slice| slice.name).collect();
+        assert_eq!(names, ["social", "games", "unknown"]);
+        assert_eq!(data.ring.len(), svg.len());
+        let mut from = 0.0;
+        for (slice, (color, share)) in data.ring.iter().zip(&svg) {
+            assert!((slice.from - from).abs() < 1e-9, "{}", slice.name);
+            assert!((slice.share - share).abs() < 0.001, "{}", slice.name);
+            let dark = slice.color.map_or("url(#unknown)", |shades| shades.dark);
+            assert_eq!(dark, color);
+            from += slice.share;
+        }
+        assert!((from - 1.0).abs() < 1e-9);
+        assert_eq!(
+            data.ring[1].color,
+            Some(Shades {
+                dark: Group::Games.color(&DARK),
+                light: Group::Games.color(&LIGHT),
+            })
+        );
+        assert_eq!(data.mark, None);
+        assert_eq!(
+            data.colors.grey,
+            Shades {
+                dark: DARK.grey,
+                light: LIGHT.grey
+            }
+        );
+    }
+
+    #[test]
+    fn the_picture_data_has_the_words_and_bars_of_the_chart() {
+        let data = picture_data(&today(), NOW, Some(0));
+        assert_eq!(
+            data.words,
+            render_usage_lines(&today(), NOW, Some(0)).join("\n")
+        );
+        assert_eq!(data.measured.as_deref(), Some("Measured today: 2 h 30 min"));
+        let times: Vec<_> = data
+            .times
+            .iter()
+            .map(|time| {
+                (
+                    time.name,
+                    time.time.as_str(),
+                    time.share,
+                    time.color.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            times,
+            [
+                ("games", "1 h 30 min", 1.0, true),
+                ("social", "30 min", 1.0 / 3.0, true),
+                ("messaging", "30 min", 1.0 / 3.0, true),
+                ("unknown", "30 min", 1.0 / 3.0, false),
+            ]
+        );
+        // Both of the same group have the same color.
+        assert_eq!(data.times[1].color, data.times[2].color);
+        assert_eq!(data.limits.len(), 1);
+        let limit = &data.limits[0];
+        assert_eq!(limit.id, today().budgets[0].id);
+        assert_eq!(limit.words, ["1 h 30 min of 2 h 00 min used, 30 min left"]);
+        assert!((limit.used - 0.75).abs() < 1e-9);
+        assert_eq!(limit.unsure, None);
+        assert_eq!(data.more, more_lines(&today(), NOW));
+        assert_eq!(data.troubles, Vec::<String>::new());
+        assert_eq!(data.pause, None);
+    }
+
+    #[test]
+    fn the_picture_data_never_shows_a_bound_as_exact() {
+        let mut unsure = today();
+        unsure.budgets = vec![budget(Some(3_600), 1_800)];
+        let limit = picture_data(&unsure, NOW, Some(0)).limits.remove(0);
+        assert!((limit.used - 0.5).abs() < 1e-9);
+        assert!(
+            limit
+                .unsure
+                .is_some_and(|unsure| (unsure - 0.25).abs() < 1e-9)
+        );
+        assert_eq!(limit.words[1], "at most 1 h 00 min left");
+        // It does not go past the end of the budget.
+        unsure.budgets = vec![budget(Some(3_600), 80_000)];
+        let limit = picture_data(&unsure, NOW, Some(0)).limits.remove(0);
+        assert!(
+            limit
+                .unsure
+                .is_some_and(|unsure| (unsure - 0.5).abs() < 1e-9)
+        );
+        unsure.budgets = vec![budget(None, 1_800)];
+        let limit = picture_data(&unsure, NOW, Some(0)).limits.remove(0);
+        assert!(limit.used.abs() < 1e-9);
+        assert_eq!(limit.unsure, Some(1.0));
+    }
+
+    #[test]
+    fn the_picture_data_marks_what_the_ring_marks() {
+        let wrong = UsageToday {
+            firewall_enforced: None,
+            pause: PauseState::Until(NOW + 900),
+            ..today()
+        };
+        let data = picture_data(&wrong, NOW, Some(0));
+        assert_eq!(data.mark, Some('!'));
+        assert_eq!(data.troubles, troubles(&wrong, NOW));
+        assert!(
+            data.pause
+                .is_some_and(|pause| pause.starts_with("The filter is paused until "))
+        );
+        let nothing = UsageToday {
+            categories: Vec::new(),
+            total_secs: 0,
+            unknown_secs: 0,
+            ..today()
+        };
+        let data = picture_data(&nothing, NOW, Some(0));
+        assert!(data.known && data.ring.is_empty() && data.times.is_empty());
+
+        let unknown = picture_data_without_numbers("no answer from <the daemon>");
+        assert!(!unknown.known);
+        assert_eq!(unknown.mark, Some('?'));
+        assert_eq!(unknown.words, "no answer from <the daemon>");
+        assert!(unknown.ring.is_empty() && unknown.measured.is_none() && unknown.times.is_empty());
+        let json = serde_json::to_value(&unknown).expect("json");
+        assert_eq!(json["mark"], "?");
+        assert_eq!(json["known"], false);
+        assert_eq!(json["colors"]["grey"]["light"], LIGHT.grey);
     }
 }

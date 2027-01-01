@@ -1039,6 +1039,8 @@ field LeftAlone.way: Option<String>
 field LeftOut.columns: &'static [&'static str]
 field LeftOut.what: &'static str
 field LeftOut.why: &'static str
+field LimitBar.id: String
+field LimitBar.words: Vec<String>
 field LimitEnforcement.device_id: String
 field LimitSchedule.block_end_local: String
 field LimitSchedule.block_start_local: String
@@ -1233,6 +1235,12 @@ field PhoneRoles.messages: Option<Vec<String>>
 field PhoneRoles.phone: Option<Vec<String>>
 field PhoneRoles.settings: Option<Vec<String>>
 field PictureAnswer.host: &'a str
+field PictureData.mark: Option<char>
+field PictureData.measured: Option<String>
+field PictureData.more: Vec<String>
+field PictureData.pause: Option<String>
+field PictureData.troubles: Vec<String>
+field PictureData.words: String
 field PlanAndroidUsageResponse.event_types: [i32; 7]
 field PolicyBundle.device_id: Option<String>
 field PolicyBundle.policy_id: String
@@ -1344,6 +1352,7 @@ field ResolveRequestResp.request_id: String
 field ResolveRequestResp.status: String
 field RestoreReport.device_id: String
 field RestrictedApp.app: String
+field RingSlice.name: &'static str
 field RulesToRenew.device_id: Option<String>
 field RulesToRenew.user_id: String
 field RunningPause.device_id: String
@@ -1376,6 +1385,8 @@ field SettleJournalUploadRequest.answer: String
 field SettleJournalUploadResponse.journal: String
 field SetupClosure.closed_by: String
 field SetupClosure.closed_by_name: String
+field Shades.dark: &'static str
+field Shades.light: &'static str
 field SharedDomains.domains: Vec<String>
 field SharedSecs.names: Vec<String>
 field ShowAccessRequestsRequest.awaited: Option<Vec<String>>
@@ -1454,6 +1465,8 @@ field TamperEventRecord.metadata_json: String
 field TamperEventRecord.severity: String
 field TelemetryEvent.event_id: String
 field TelemetryEvent.metadata: serde_json::Value
+field TimeBar.name: &'static str
+field TimeBar.time: String
 field TimeUseDay.categories: Option<BTreeMap<String, u64>>
 field TimeUseDay.date: String
 field TimeUseDay.weekday: String

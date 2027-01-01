@@ -207,6 +207,13 @@ When running live (`vigil-daemon run --status-file /var/db/vigil/status.json --p
 
 The menu bar app also tells the daemon which app is in front, so that [time in apps](./architecture/platforms.md#time-in-apps-on-a-mac) can be measured. It needs no permission for that. It has to run in the account of the Protected User. Nothing starts it at login, so add it in that account under *System Settings → General → Login Items*. While it does not run, the time counts as not measured, which it says when somebody chooses to quit it in its menu. The daemon needs the socket that the generated `LaunchDaemon` names, so install the new one if you installed an earlier version.
 
+**Today's screen time in the menu bar.** The icon of the menu bar app is a small ring with today's time by category, and its menu
+has the larger chart: the time in each category, what is left of each daily limit, and what is not known. To turn it on, add
+`VIGIL_USAGE_ACCOUNT=` with the short name of the Protected User's account to `/etc/vigil/daemon.env`, and start the daemon
+again with `sudo launchctl kickstart -k system/com.exokomodo.vigil.daemon`. Only that account and root can read the numbers,
+which cover everybody who uses the Mac at its screen. Every other account sees the ring with a question mark, and "unknown".
+[What it shows](./architecture/platforms.md#todays-screen-time-on-a-mac) has the details.
+
 ---
 
 ## 6. Clean Unenrollment

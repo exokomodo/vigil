@@ -138,6 +138,71 @@ async fn the_named_account_gets_the_time_by_category() {
 }
 
 #[tokio::test]
+async fn the_picture_json_has_the_slices_and_never_numbers_without_an_answer() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let socket = tmp.path().join("usage.sock");
+    let output = usage_today(&socket, &["--picture-json"]).await;
+    assert!(!output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).expect("json without a daemon");
+    assert_eq!(json["known"], false);
+    assert_eq!(json["mark"], "?");
+    assert_eq!(json["ring"], serde_json::json!([]));
+    assert_eq!(json["measured"], Value::Null);
+    assert!(
+        json["words"]
+            .as_str()
+            .expect("words")
+            .contains("Vigil does not run"),
+        "{json}"
+    );
+
+    let me = std::fs::metadata(tmp.path()).expect("metadata").uid();
+    let (sender, _task) = serve(&socket, me, None);
+    let output = usage_today(&socket, &["--picture-json"]).await;
+    assert!(!output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(json["known"], false);
+    assert!(
+        json["words"]
+            .as_str()
+            .expect("words")
+            .contains("no numbers for today yet"),
+        "{json}"
+    );
+
+    sender.send_replace(Some(measured(&tmp.path().join("state")).await));
+    let output = usage_today(&socket, &["--picture-json"]).await;
+    assert!(output.status.success(), "{output:?}");
+    let json: Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(json["known"], true);
+    let names: Vec<_> = json["ring"]
+        .as_array()
+        .expect("slices")
+        .iter()
+        .map(|slice| slice["name"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(names, ["browsers", "other", "unknown"]);
+    assert_eq!(json["ring"][2]["color"], Value::Null);
+    assert!(
+        json["ring"][0]["color"]["light"]
+            .as_str()
+            .expect("a color")
+            .starts_with('#')
+    );
+    // Nothing confirms the firewall rules here.
+    assert_eq!(json["mark"], "!");
+    assert_eq!(json["measured"], "Measured today: 0 min");
+    assert_eq!(json["times"][0]["name"], "browsers");
+    assert_eq!(json["times"][0]["share"], 1.0);
+    let text = json.to_string();
+    for app in ["firefox", "keepassxc"] {
+        assert!(!text.contains(app), "{text}");
+    }
+    let both = usage_today(&socket, &["--picture-json", "--json"]).await;
+    assert!(!both.status.success());
+}
+
+#[tokio::test]
 async fn another_account_gets_no_numbers() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let socket = tmp.path().join("usage.sock");

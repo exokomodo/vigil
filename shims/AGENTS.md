@@ -98,7 +98,8 @@ Package Build" job builds for both on every pull request to `main` that touches 
 `crates/vigil-relay/` or `crates/vigil-core/`. That proves that it compiles, not that a network extension runs. The job also runs the tests in `shims/apple/Tests/`, which cover only code
 that needs no network extension. `vigil-menubar` shows what
 `vigil-daemon status` prints and must not work out a status of its own. Its words are in `Sources/VigilMenuText`, which the
-tests read. It asks through `runCommand` in `Sources/VigilMenuCommand`, which has a time limit. **Only its own menu item may ask before it quits**, never `applicationShouldTerminate`, which a restart passes through.
+tests read. It asks through `runCommand` in `Sources/VigilMenuCommand`, which has a time limit. It draws today's screen time from
+`vigil-daemon usage-today --picture-json` and adds up nothing: a sum, a slice or a word about the time goes into `usage_chart.rs`. **Only its own menu item may ask before it quits**, never `applicationShouldTerminate`, which a restart passes through.
 
 `shims/apple/ios/` is the Xcode project of the iPhone app. [`platforms.md`](../docs/architecture/platforms.md#the-iphone-app)
 lists its parts.
