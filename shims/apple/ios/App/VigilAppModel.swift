@@ -126,7 +126,7 @@ final class VigilAppModel: ObservableObject {
         readings = await Reading.all(policyVersion: status.policyVersion)
     }
 
-    private static func makeClient(facts: VigilDeviceFacts) -> VigilDeviceClient? {
+    nonisolated private static func makeClient(facts: VigilDeviceFacts) -> VigilDeviceClient? {
         guard let container = try? VigilSharedContainer.fromMainBundle() else {
             return nil
         }

@@ -306,6 +306,7 @@ final class TestServer: VigilHTTPTransport, @unchecked Sendable {
     var readsGrantUses = false
     var readsCategories = false
     var signsAnswers = true
+    var serverWallOverride: UInt64?
     var queuedResponses: [() -> VigilHTTPResponse] = []
     var journalStatusOverride: Int?
 
@@ -383,7 +384,10 @@ final class TestServer: VigilHTTPTransport, @unchecked Sendable {
         received.append(recorded)
         if !queuedResponses.isEmpty {
             let next = queuedResponses.removeFirst()
-            return next()
+            lock.unlock()
+            let response = next()
+            lock.lock()
+            return response
         }
 
         switch path {
@@ -403,7 +407,11 @@ final class TestServer: VigilHTTPTransport, @unchecked Sendable {
             if parsedBody["one_use_grants"] != nil && !readsGrantUses {
                 return .answer(status: 422, body: Data())
             }
-            return makeHeartbeatAnswerLocked(requestBody: body ?? Data(), signedBy: serverSigner, unixSecs: facts.wall)
+            return makeHeartbeatAnswerLocked(
+                requestBody: body ?? Data(),
+                signedBy: serverSigner,
+                unixSecs: serverWallOverride ?? facts.wall
+            )
         default:
             return .answer(status: 404, body: Data())
         }
@@ -439,7 +447,7 @@ final class TestServer: VigilHTTPTransport, @unchecked Sendable {
         return makeHeartbeatAnswerLocked(
             requestBody: requestBody,
             signedBy: signedBy ?? serverSigner,
-            unixSecs: unixSecs ?? facts.wall
+            unixSecs: unixSecs ?? serverWallOverride ?? facts.wall
         )
     }
 

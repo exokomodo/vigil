@@ -368,6 +368,40 @@ public struct VigilClientStatus: Equatable, Sendable {
     public let clockTampered: Bool
     public let clockVerified: Bool
     public let lastError: String?
+
+    public init(
+        enrolled: Bool,
+        released: Bool,
+        ended: Bool,
+        endReported: Bool,
+        endNotCounted: Bool,
+        deviceID: String?,
+        deviceShortIDHex: String?,
+        serverURL: String?,
+        moderatorName: String,
+        policyVersion: UInt64?,
+        hasVerifiedPolicy: Bool,
+        lastContactUnixSecs: UInt64?,
+        clockTampered: Bool,
+        clockVerified: Bool,
+        lastError: String?
+    ) {
+        self.enrolled = enrolled
+        self.released = released
+        self.ended = ended
+        self.endReported = endReported
+        self.endNotCounted = endNotCounted
+        self.deviceID = deviceID
+        self.deviceShortIDHex = deviceShortIDHex
+        self.serverURL = serverURL
+        self.moderatorName = moderatorName
+        self.policyVersion = policyVersion
+        self.hasVerifiedPolicy = hasVerifiedPolicy
+        self.lastContactUnixSecs = lastContactUnixSecs
+        self.clockTampered = clockTampered
+        self.clockVerified = clockVerified
+        self.lastError = lastError
+    }
 }
 
 public enum VigilClientError: Error, LocalizedError, Equatable, Sendable {
@@ -425,6 +459,9 @@ public final class VigilDeviceClient: @unchecked Sendable {
     private static let releasedDeviceAnswer = "device is unenrolled"
     private static let finalReportAttempts = 4
     private static let maxHolderChanges = 4
+    private static let maxHeartbeatsPerRun = 8
+    private static let maxJournalBatchesPerRun = 32
+    private static let maxFinalReportBatches = 32
     private static let daySecs: UInt64 = 86_400
     private static let maxRunSecs: UInt64 = 15
 
@@ -884,7 +921,7 @@ public final class VigilDeviceClient: @unchecked Sendable {
 
     private func sendHeartbeats() throws -> UInt64? {
         let beganAt = facts.monotonicSecs()
-        while true {
+        for _ in 0..<Self.maxHeartbeatsPerRun {
             let wait = try sendHeartbeat()
             stateLock.lock()
             let isReleased = released
@@ -901,6 +938,7 @@ public final class VigilDeviceClient: @unchecked Sendable {
                 return Self.shortestWaitSecs
             }
         }
+        return Self.shortestWaitSecs
     }
 
     private func sendHeartbeat() throws -> UInt64? {
@@ -1198,7 +1236,7 @@ public final class VigilDeviceClient: @unchecked Sendable {
 
     private func sendJournal(beganAt: UInt64) {
         guard let owner = try? journalOwner() else { return }
-        while true {
+        for _ in 0..<Self.maxJournalBatchesPerRun {
             guard let upload = journal.nextUpload(owner: owner) else { return }
             let answer: (status: Int, body: Data)
             do {
@@ -1518,8 +1556,9 @@ public final class VigilDeviceClient: @unchecked Sendable {
         if alreadyDone { return true }
 
         var counted = true
+        var finished = false
         do {
-            while true {
+            for _ in 0..<Self.maxFinalReportBatches {
                 let batch = try events.nextBatch()
                 let isLast = batch.events.count < VigilEventQueue.maxBatch
                 var sent = batch.events.map { $0.toWireObject() }
@@ -1541,6 +1580,7 @@ public final class VigilDeviceClient: @unchecked Sendable {
                 }
                 events.forget(batch)
                 if isLast || hasReleased {
+                    finished = true
                     break
                 }
             }
@@ -1548,6 +1588,7 @@ public final class VigilDeviceClient: @unchecked Sendable {
             log("the server does not know of the release yet: \(String(describing: type(of: error)))")
             return false
         }
+        guard finished else { return false }
 
         try? changeState { current in
             var next = current

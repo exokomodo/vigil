@@ -10,6 +10,12 @@ public struct VigilListFailure: Equatable, Sendable {
     public let digest: String
     public let attempts: Int
     public let problem: String
+
+    public init(digest: String, attempts: Int, problem: String) {
+        self.digest = digest
+        self.attempts = attempts
+        self.problem = problem
+    }
 }
 
 /// Manages compiled `lists.blk` files in the shared App Group `lists/` directory.

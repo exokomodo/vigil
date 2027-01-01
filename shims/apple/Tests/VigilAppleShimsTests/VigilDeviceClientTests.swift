@@ -263,11 +263,26 @@ final class VigilDeviceClientTests: XCTestCase {
 
     func testWallClockRollbackRaisesClockTamper() throws {
         _ = try client.enroll(with: enrollmentConfig())
-        // Move monotonic forward but roll wall clock backwards by 1 hour.
+        // Move monotonic forward and keep the server on real time, but roll the device wall clock back 1 hour.
         facts.monotonic += 60
         facts.wall -= 3_600
+        server.serverWallOverride = TestConstants.baseNow + 60
 
         _ = client.syncOnce()
+        let kinds = server.heartbeats.flatMap { $0.events }.compactMap { $0["kind"] as? String }
+        XCTAssertTrue(kinds.contains("CLOCK_TAMPER"))
+    }
+
+    func testRepeatedPastServerTimeTerminatesBoundedAndReportsClockTamper() throws {
+        _ = try client.enroll(with: enrollmentConfig())
+        facts.monotonic += 60
+        facts.wall -= 3_600
+        // Server also serves a rolled-back clock; syncOnce must stay bounded and never spin forever.
+        server.serverWallOverride = TestConstants.baseNow - 3_600
+
+        let wait = client.syncOnce()
+        XCTAssertNotNil(wait)
+        XCTAssertLessThanOrEqual(server.heartbeats.count, 8)
         let kinds = server.heartbeats.flatMap { $0.events }.compactMap { $0["kind"] as? String }
         XCTAssertTrue(kinds.contains("CLOCK_TAMPER"))
     }

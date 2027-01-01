@@ -80,6 +80,11 @@ public final class VigilPolicyStore: @unchecked Sendable {
     public struct ClockStatus: Equatable, Sendable {
         public let clockVerified: Bool
         public let clockTampered: Bool
+
+        public init(clockVerified: Bool, clockTampered: Bool) {
+            self.clockVerified = clockVerified
+            self.clockTampered = clockTampered
+        }
     }
 
     public static let shared = VigilPolicyStore()
