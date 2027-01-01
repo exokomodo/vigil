@@ -20,8 +20,13 @@ public struct CommandTookTooLong: LocalizedError {
 /// Runs `program` and waits until it has ended and nobody writes to its output any more, but no longer than `limit`
 /// seconds. After that it kills the command with everything that it started, and throws `CommandTookTooLong`.
 ///
+/// With `input`, the command reads it on its standard input, which then ends. That keeps a secret out of the arguments,
+/// which every account can see in the list of processes.
+///
 /// It blocks the thread that calls it, so never call it on the main one.
-public func runCommand(_ program: URL, _ arguments: [String], limit: TimeInterval) throws -> CommandAnswer {
+public func runCommand(
+    _ program: URL, _ arguments: [String], input: Data? = nil, limit: TimeInterval
+) throws -> CommandAnswer {
     let process = Process()
     process.executableURL = program
     process.arguments = arguments
@@ -29,6 +34,10 @@ public func runCommand(_ program: URL, _ arguments: [String], limit: TimeInterva
     let errors = Pipe()
     process.standardOutput = output
     process.standardError = errors
+    let inputPipe = input.map { _ in Pipe() }
+    if let inputPipe {
+        process.standardInput = inputPipe
+    }
     let ended = DispatchSemaphore(value: 0)
     process.terminationHandler = { _ in ended.signal() }
     defer {
@@ -37,7 +46,15 @@ public func runCommand(_ program: URL, _ arguments: [String], limit: TimeInterva
     }
 
     let deadline = DispatchTime.now() + limit
-    try process.run()
+    do {
+        try process.run()
+    } catch {
+        try? inputPipe?.fileHandleForWriting.close()
+        throw error
+    }
+    if let input, let inputPipe {
+        feed(input, to: inputPipe.fileHandleForWriting)
+    }
     let pid = process.processIdentifier
     // Foundation gives a command a process group of its own. Asked now, because the answer is gone when the command is.
     let hasOwnGroup = getpgid(pid) == pid
@@ -57,6 +74,33 @@ public func runCommand(_ program: URL, _ arguments: [String], limit: TimeInterva
         throw CommandTookTooLong(name: program.lastPathComponent, limit: limit)
     }
     return CommandAnswer(exitCode: process.terminationStatus, output: texts[0], errors: texts[1])
+}
+
+/// Writes `data` to `handle` beside the reading, so that a command that answers before it has read everything cannot hold
+/// up both, then closes it. A command that ends without reading it all must not end the app too.
+private func feed(_ data: Data, to handle: FileHandle) {
+    let descriptor = handle.fileDescriptor
+    #if canImport(Darwin)
+    _ = fcntl(descriptor, F_SETNOSIGPIPE, 1)
+    #endif
+    DispatchQueue.global(qos: .utility).async {
+        data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            guard let base = bytes.baseAddress else { return }
+            var written = 0
+            while written < bytes.count {
+                let count = write(descriptor, base + written, bytes.count - written)
+                if count > 0 {
+                    written += count
+                } else if count < 0, errno == EINTR {
+                    continue
+                } else {
+                    // The command closed its end, or ended.
+                    return
+                }
+            }
+        }
+        try? handle.close()
+    }
 }
 
 /// Everything from each of the pipes, or nil if one of them is still open at `deadline`.

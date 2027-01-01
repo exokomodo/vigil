@@ -23,6 +23,30 @@ final class RunCommandTests: XCTestCase {
         XCTAssertEqual(String(decoding: answer.errors, as: UTF8.self), "broken\n")
     }
 
+    func testInputReachesTheCommandOnItsStandardInput() throws {
+        let answer = try runCommand(
+            URL(fileURLWithPath: "/bin/sh"), ["-c", "read line; echo \"got $line\""], input: Data("2-ABCD-EFGH\n".utf8),
+            limit: 30
+        )
+        XCTAssertEqual(answer.exitCode, 0)
+        XCTAssertEqual(String(decoding: answer.output, as: UTF8.self), "got 2-ABCD-EFGH\n")
+    }
+
+    func testTheInputEndsSoThatACommandReadingAllOfItEnds() throws {
+        let answer = try runCommand(URL(fileURLWithPath: "/bin/cat"), [], input: Data("one\ntwo\n".utf8), limit: 30)
+        XCTAssertEqual(answer.exitCode, 0)
+        XCTAssertEqual(String(decoding: answer.output, as: UTF8.self), "one\ntwo\n")
+    }
+
+    func testACommandThatReadsNoneOfItsInputDoesNotEndTheApp() throws {
+        // More than a pipe holds, to a command that has ended: without care, writing the rest would kill this process.
+        let answer = try runCommand(
+            URL(fileURLWithPath: "/bin/sh"), ["-c", "exit 4"], input: Data(count: 1_000_000), limit: 30
+        )
+        XCTAssertEqual(answer.exitCode, 4)
+        Thread.sleep(forTimeInterval: 1)
+    }
+
     func testAnAnswerLargerThanAPipeIsRead() throws {
         let answer = try shell("head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2", limit: 30)
         XCTAssertEqual(answer.exitCode, 0)

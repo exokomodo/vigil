@@ -101,7 +101,8 @@ Package Build" job builds for both on every pull request to `main` that touches 
 that needs no network extension. `vigil-menubar` shows what
 `vigil-daemon status` prints and must not work out a status of its own. Its words are in `Sources/VigilMenuText`, which the
 tests read. It asks through `runCommand` in `Sources/VigilMenuCommand`, which has a time limit. It draws today's screen time from
-`vigil-daemon usage-today --picture-json` and adds up nothing: a sum, a slice or a word about the time goes into `usage_chart.rs`. **Only its own menu item may ask before it quits**, never `applicationShouldTerminate`, which a restart passes through.
+`vigil-daemon usage-today --picture-json` and adds up nothing: a sum, a slice or a word about the time goes into `usage_chart.rs`. It hands an offline code to
+`vigil-daemon offline-code --code -` on standard input, never in the arguments, and checks neither the code nor the challenge. **Only its own menu item may ask before it quits**, never `applicationShouldTerminate`, which a restart passes through.
 
 `shims/apple/ios/` is the Xcode project of the iPhone app. [`platforms.md`](../docs/architecture/platforms.md#the-iphone-app)
 lists its parts.

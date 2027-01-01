@@ -5,6 +5,7 @@
 // to `vigil-daemon status --json` with zero duplicated filtering or crypto logic.
 // The words are in `Sources/VigilMenuText`. `FrontReporter.swift` tells the daemon which app is in front.
 // Today's screen time comes from `vigil-daemon usage-today --picture-json`, and `ScreenTimeImages.swift` draws it.
+// `OfflineCodeWindow.swift` shows the challenge of `vigil-daemon offline-code` and hands it a code on standard input.
 
 import Foundation
 #if canImport(AppKit)
@@ -180,6 +181,9 @@ final class MenuBarController: NSObject {
     private var isAsking = false
     private var isAskingScreenTime = false
     private var wakeObserver: NSObjectProtocol?
+    private lazy var offlineCodeWindow: OfflineCodeWindow = OfflineCodeWindow(options: self.options) { [weak self] in
+        self?.refreshStatus()
+    }
 
     init(options: LaunchOptions) {
         self.options = options
@@ -243,6 +247,10 @@ final class MenuBarController: NSObject {
                 self.show(self.state)
             }
         }
+    }
+
+    @objc func showOfflineCode() {
+        offlineCodeWindow.show()
     }
 
     @objc func openConsole() {
@@ -339,6 +347,7 @@ final class MenuBarController: NSObject {
             menu.addItem(item("Open the Vigil Console", #selector(openConsole), key: "p"))
         }
         menu.addItem(item("Check Again", #selector(refreshStatus), key: "r"))
+        menu.addItem(item(OfflineCodeWords.menuItem, #selector(showOfflineCode), key: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(item("Quit Vigil's Menu…", #selector(askThenQuit), key: "q"))
         statusItem.menu = menu
@@ -392,7 +401,10 @@ final class MenuBarController: NSObject {
 /// The app shows no menus of its own at the top of the screen, but the keys to copy and to close work only through one.
 func makeKeyboardMenu() -> NSMenu {
     let commands = NSMenu()
+    commands.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
     commands.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    // For the code of an offline break-glass code.
+    commands.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
     commands.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
     commands.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
     let holder = NSMenuItem()

@@ -1596,6 +1596,7 @@ app and no entitlement from Apple.
 missing part with its step in a window. It asks every 30 seconds. Without an answer in 20 seconds it ends the command and says that the
 state is not known. While it runs,
 `run` also [measures the time in apps](#time-in-apps-on-a-mac), which the menu bar app [shows](#todays-screen-time-on-a-mac).
+Its menu also opens a window for [offline codes](#offline-codes-in-the-menu-bar-of-a-mac).
 
 **Known limits today.**
 
@@ -1704,6 +1705,28 @@ generated `LaunchDaemon` opens at `/var/run/vigil-foreground.sock` (`FrontReport
 
 Nobody has tried a locked screen, a Mac that is left alone, two people who are signed in at once, or control from another
 computer.
+
+### Offline codes in the menu bar of a Mac
+
+*Offline Break-Glass Code…* in the menu of the menu bar app opens a window that runs
+[`vigil-daemon offline-code --json`](#offline-codes-on-linux-and-macos) (`Sources/VigilMenuBar/OfflineCodeWindow.swift`, with its
+words in `Sources/VigilMenuText/OfflineCode.swift`).
+
+- **The challenge.** On opening, the window asks for the current challenge and shows it with the device ID and whether
+  filtering is paused, and until when. *Copy Challenge* puts both on the pasteboard, to send to the ally. *New Challenge* runs
+  `--new-challenge`.
+- **The code.** *Apply Code* runs `offline-code --code - --for-challenge=<challenge> --json` and writes the typed code to its
+  standard input, so that it never shows in the arguments that every account can see. The field is emptied when the code is
+  sent and when the window closes. The window then shows what the daemon answered in plain words: how long filtering is paused
+  and that reporting goes on, too many wrong codes and when to try again, or why the code was refused (a wrong code, a clock
+  that is not trusted, a challenge that is no longer the current one, Vigil having ended, and the rest). It asks for the
+  challenge again and tells the menu to check the status anew, whatever the answer.
+- **Unknown.** The command is ended after 15 seconds. If it cannot be found, fails without an answer, hangs, prints something
+  that cannot be read, answers another question, or reports success with a failed exit, the window says that the challenge, or
+  whether the code worked, is not known, with the technical reason. It never shows a challenge that the daemon did not give.
+- The app checks nothing. The challenge, the check of the code, the rate limit and the pause are the daemon's.
+- Only the Swift unit tests run it, on macOS in CI, with the answers of the daemon written out. Nobody has opened the window
+  on a Mac, and no test runs it against a real daemon.
 
 ### Today's screen time on a Mac
 
