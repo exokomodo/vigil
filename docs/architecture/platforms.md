@@ -1533,11 +1533,34 @@ machine, without a refusal in the audit log. The reverse proxy in front of it is
 the settings of the [server guide](../self-hosting.md#with-the-fedora-package), but without a certificate, because its package
 sets `httpd_can_network_connect` and, with `semanage`, the label of its own port 2019. nginx was refused the connection to port 8080.
 
+### Offline codes on Linux and macOS
+
+`vigil-daemon run` listens on a local Unix socket (`/run/vigil/offline.sock` on Linux, `/var/run/vigil-offline.sock` on
+macOS, overridable with `--offline-socket` or `VIGIL_OFFLINE_SOCKET`) so a local user without administrator rights can
+use [offline break-glass codes](./protocol.md#offline-codes) when the computer cannot reach the server
+(`crates/vigil-daemon/src/offline_code.rs`, `crates/vigil-daemon/src/agent/offline.rs`).
+
+- **`vigil-daemon offline-code`** (or `--challenge`) prints the device ID, the current 20-character Crockford Base32
+  challenge and its monotonic counter. Repeating the command shows the same pending challenge until its code is used,
+  `--new-challenge` replaces it, or the daemon restarts. The counter is saved to `state.json` before the challenge is
+  shown.
+- **`vigil-daemon offline-code --code <CODE>`** (or `--code -` to read from stdin) verifies the response code in constant
+  time inside the running daemon against the pinned `offline_secret`, monotonic replay floor, sliding hourly rate limit
+  (5 failed attempts per hour, saved before checking), and trusted monotonic clock. Neither the secret nor the typed code
+  is logged or echoed.
+- **Refusals.** Wrong codes, codes for superseded or replayed challenges, codes for another device, and attempts while
+  the clock is tampered (under `fail_closed_on_clock_tamper`) are refused. When the daemon is not running or not
+  enrolled, the command fails cleanly.
+- **Invariant #6 (pause relaxes blocking only).** A valid code queues `OFFLINE_UNLOCK_USED` on disk before relaxing DNS
+  and app-limit blocking, persists the active offline pause across restarts and online grant syncs, and reflects it in
+  `vigil-daemon status`. Anti-bypass DNS rules, firewall rules, heartbeats, tamper checks, and gap reporting continue
+  throughout, and blocking automatically resumes once trusted time passes the pause expiry.
+
 **Known limits today.**
 
 - That the DNS proxy answers does not show that the system sends its lookups there.
-- Active grants are not saved. After a restart they apply again from the first heartbeat on, except a
-  single-use grant whose use is over.
+- Active moderator-signed grants are not saved. After a restart they apply again from the first heartbeat on, except a
+  single-use grant whose use is over. An active pause from an offline code is saved in `state.json` until it expires.
 - The daemon cannot follow the server to another signing key. If the server's
   [lost keys were replaced](./trust-and-keys.md#lost-keys), it rejects the answers: it keeps enforcing and
   sending, but forgets no event, and gets no new policy, grant or release until it is enrolled again.
@@ -1560,7 +1583,7 @@ app and no entitlement from Apple.
   answer. A query without an answer is dropped and written to the system log, with repeats counted.
 - `crates/vigil-core/src/mobileconfig.rs` generates the configuration profile that locks both in place.
 
-**Commands.** These work beside `run`: `vigil-daemon status`, `print-macos-templates` and
+**Commands.** These work beside `run`: `vigil-daemon status`, `offline-code`, `print-macos-templates` and
 `macos-bundle`. The menu bar app in `shims/apple/Sources/VigilMenuBar` displays the output of `status`: the state in the menu, and every
 missing part with its step in a window. It asks every 30 seconds. Without an answer in 20 seconds it ends the command and says that the
 state is not known. While it runs,

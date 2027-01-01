@@ -8,6 +8,7 @@ mod connections;
 mod find_server;
 mod findings;
 mod list_delivery;
+mod offline;
 mod release;
 mod solo_exit;
 mod system_dns;
@@ -323,6 +324,17 @@ struct Identity {
     server_pk: ServerPublicKey,
 }
 
+impl Identity {
+    fn offline_verifier(&self) -> OfflineVerifier {
+        let short_id = device_short_id(&self.device_id);
+        OfflineVerifier::new(
+            self.device_id.clone(),
+            short_id,
+            self.offline_secret.clone(),
+        )
+    }
+}
+
 fn http_client() -> Client {
     http_client_builder().build().expect("HTTP client")
 }
@@ -383,6 +395,7 @@ pub struct DaemonAgent {
     /// Highest sequence number the server may have seen.
     heartbeat_seq: u64,
     offline_counter: u32,
+    pending_offline_challenge: Option<Challenge>,
     pending_events: Outbox,
     store: Option<Arc<StateStore>>,
     /// The person who leaves alone.
@@ -592,9 +605,7 @@ impl DaemonAgent {
         );
         agent.use_store(Some(store), state.grant_uses);
         agent.heartbeat_seq = last_seq;
-        agent.offline_counter = offline_counter;
-        let verifier = agent.offline_verifier.resuming_after(offline_counter);
-        agent.offline_verifier = verifier.with_tries(state.offline_tries);
+        let (offline_tries, saved_offline_pause) = (state.offline_tries, state.offline_pause);
         agent.pending_events = state.outbox;
         agent.answer_record = state.answer_record;
         agent.unreadable_grants = state.unreadable_grants;
@@ -628,6 +639,8 @@ impl DaemonAgent {
         agent.tell_browsers_about_ally_requests();
         let health = agent.clock.check(monotonic_now_secs, wall_now_unix_ts);
         agent.dns_proxy.set_clock_health(health);
+        agent.resume_offline(offline_counter, offline_tries, saved_offline_pause, health);
+        agent.follow_pause(monotonic_now_secs, wall_now_unix_ts);
         agent.report_restart(health.trusted_now(), stopped_cleanly, saved_at);
         agent.save(false);
         Ok(agent)
@@ -819,6 +832,7 @@ impl DaemonAgent {
         );
         let daemon_user = &opts.nft_config.daemon_user;
         let connections = Connections::new(&*firewall_backend, daemon_user, &opts.server_url);
+        let offline_verifier = identity.offline_verifier();
         Self {
             server_url: opts.server_url.trim_end_matches('/').to_owned(),
             http: http_client(),
@@ -830,11 +844,7 @@ impl DaemonAgent {
             pinned_moderator_pk: opts.pinned_moderator_pk,
             release_holders: opts.release_holders,
             server_pk: identity.server_pk,
-            offline_verifier: OfflineVerifier::new(
-                identity.device_id.clone(),
-                device_short_id(&identity.device_id),
-                identity.offline_secret.clone(),
-            ),
+            offline_verifier,
             offline_secret: identity.offline_secret,
             policy_guard: PolicyVersionGuard::default(),
             clock,
@@ -856,6 +866,7 @@ impl DaemonAgent {
             refused_policy: None,
             heartbeat_seq: 0,
             offline_counter: 0,
+            pending_offline_challenge: None,
             pending_events: Outbox::default(),
             store: None,
             solo_exits: Box::default(),
@@ -1015,7 +1026,7 @@ impl DaemonAgent {
     }
 
     /// When the last of the pauses that run at `now` ends.
-    fn paused_until(&self, now: u64) -> Option<u64> {
+    pub(super) fn paused_until(&self, now: u64) -> Option<u64> {
         let pauses = self.active_grants.iter().filter(|grant| {
             matches!(
                 grant.scope,
@@ -1031,6 +1042,7 @@ impl DaemonAgent {
             return;
         }
         let health = self.clock.peek(monotonic_secs, wall_unix_ts);
+        let pruned = self.prune_expired_offline_pauses(health.trusted_now());
         let pause = if health.is_tampered() {
             // Then it depends on the policy whether grants count.
             PauseState::Unknown
@@ -1041,7 +1053,7 @@ impl DaemonAgent {
                 None => PauseState::Unknown,
             }
         };
-        if self.pause != pause {
+        if self.pause != pause || pruned {
             self.pause = pause;
             self.save(false);
         }
@@ -1170,6 +1182,7 @@ impl DaemonAgent {
         state
             .offline_tries
             .clone_from(self.offline_verifier.tries());
+        state.offline_pause = self.active_offline_pause();
         state.clock_high_water = self.clock.high_water_unix_ts();
         state.clock_confirmed = Some(self.clock.confirmed_unix_ts());
         state.answer_record.clone_from(&self.answer_record);
@@ -3157,6 +3170,10 @@ impl DaemonAgent {
             self.save(false);
         }
 
+        let offline_pause = self.active_offline_pause();
+        if let Some(offline) = offline_pause {
+            verified_grants.push(offline);
+        }
         self.active_grants.clone_from(&verified_grants);
         self.dns_proxy.update_grants(verified_grants);
         self.browser_state
@@ -3235,8 +3252,8 @@ impl DaemonAgent {
     ///
     /// # Errors
     ///
-    /// Returns [`DaemonError::Offline`] on replay, rate-limit, or bad MAC, and [`DaemonError::State`] if the state
-    /// cannot be saved. Nothing is checked then.
+    /// Returns [`DaemonError::Offline`] on replay, rate-limit, or bad MAC, [`DaemonError::InvalidState`] if the
+    /// device is released, and [`DaemonError::State`] if the state cannot be saved. Nothing is checked or opened then.
     pub fn redeem_offline_code(
         &mut self,
         challenge: &Challenge,
@@ -3244,9 +3261,20 @@ impl DaemonAgent {
         now_secs: u64,
         monotonic_secs: u64,
     ) -> Result<OfflineAction, DaemonError> {
+        if self.released || self.unenrolled {
+            return Err(DaemonError::InvalidState(
+                "Vigil has ended on this device".to_owned(),
+            ));
+        }
         self.offline_verifier.begin_try(monotonic_secs)?;
         self.try_save(false)?;
         let action = self.offline_verifier.finish_try(challenge, response_code)?;
+        if self
+            .pending_offline_challenge
+            .is_some_and(|pending| pending.counter <= self.offline_verifier.last_consumed_counter())
+        {
+            self.pending_offline_challenge = None;
+        }
 
         self.pending_events.push(TelemetryEvent {
             event_id: format!("evt_{}", Uuid::new_v4().simple()),
@@ -3256,10 +3284,13 @@ impl DaemonAgent {
             metadata: action.report_metadata(challenge.counter),
         });
 
-        self.active_grants
-            .push(action.opening(&self.device_id, challenge.counter, now_secs));
+        let previous_grants = self.active_grants.clone();
+        self.install_offline_opening(action.opening(&self.device_id, challenge.counter, now_secs));
+        if let Err(err) = self.try_save(false) {
+            self.active_grants = previous_grants;
+            return Err(DaemonError::State(err));
+        }
         self.dns_proxy.update_grants(self.active_grants.clone());
-        self.save(false);
 
         Ok(action)
     }

@@ -41,6 +41,15 @@ use vigil_daemon::macos::protection_tier_label;
 #[cfg(target_os = "linux")]
 use vigil_daemon::notice_link::{self, serve_notices};
 use vigil_daemon::notices::{DEFAULT_NOTICE_SOCKET, NoticeFor};
+use vigil_daemon::offline_code::{
+    DEFAULT_OFFLINE_SOCKET, OFFLINE_SOCKET_ENV, OfflineCall, offline_calls,
+};
+#[cfg(unix)]
+use vigil_daemon::offline_code::{OfflineAnswer, OfflineQuestion};
+#[cfg(unix)]
+use vigil_daemon::offline_code::{
+    ask_offline, render_accepted_lines, render_challenge_lines, render_error_message, serve_offline,
+};
 #[cfg(target_os = "linux")]
 use vigil_daemon::saved_rules::{SavedRules, load_saved_rules};
 #[cfg(target_os = "linux")]
@@ -305,6 +314,11 @@ enum Commands {
         #[arg(long, default_value = DEFAULT_LEARNING_SOCKET)]
         learning_socket: PathBuf,
 
+        /// Socket for `vigil-daemon offline-code`. When omitted, `VIGIL_OFFLINE_SOCKET` is read from
+        /// the environment, falling back to the platform default.
+        #[arg(long)]
+        offline_socket: Option<PathBuf>,
+
         /// Socket of `vigil-closer`, the helper that can end a program.
         #[arg(long, default_value = "/run/vigil-closer.sock")]
         closer_socket: PathBuf,
@@ -410,6 +424,34 @@ enum Commands {
         /// Socket of the running daemon.
         #[arg(long, default_value = DEFAULT_LEARNING_SOCKET)]
         socket: PathBuf,
+    },
+
+    /// Display an offline break-glass challenge or enter an ally-issued code to pause filtering while offline.
+    OfflineCode {
+        /// Print the current offline challenge (default when `--code` is omitted).
+        #[arg(long, conflicts_with = "code")]
+        challenge: bool,
+
+        /// Issue a fresh challenge instead of reusing the current pending one.
+        #[arg(long, conflicts_with = "code")]
+        new_challenge: bool,
+
+        /// Ally-issued offline response code (`<action>-XXXX-XXXX`), or `-` to read it from stdin.
+        #[arg(long, allow_hyphen_values = true)]
+        code: Option<String>,
+
+        /// Optional challenge string that `--code` was generated for. Defaults to the current pending challenge.
+        #[arg(long, requires = "code", value_name = "CHALLENGE")]
+        for_challenge: Option<String>,
+
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+
+        /// Socket of the running daemon. When omitted, `VIGIL_OFFLINE_SOCKET` is read from the environment,
+        /// falling back to the platform default.
+        #[arg(long)]
+        socket: Option<PathBuf>,
     },
 
     /// Say whether Vigil works on this computer, and what to do if not. For Linux and macOS.
@@ -650,6 +692,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             usage_socket,
             learning_account,
             learning_socket,
+            offline_socket,
             closer_socket,
             rights_check_socket,
             heartbeat_secs,
@@ -700,6 +743,9 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 notice_socket: notice_socket.or_else(|| path_from_env("VIGIL_NOTICE_SOCKET")),
                 usage: usage_account.zip(Some(usage_socket)),
                 learning: learning_account.zip(Some(learning_socket)),
+                offline_socket: offline_socket
+                    .or_else(|| path_from_env(OFFLINE_SOCKET_ENV))
+                    .unwrap_or_else(|| PathBuf::from(DEFAULT_OFFLINE_SOCKET)),
                 closer_socket,
                 rights_check_socket,
                 heartbeat_interval: Duration::from_secs(heartbeat_secs.max(10)),
@@ -736,6 +782,19 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
         } => print_learning_week(json, show_private, &allow, &socket)
             .await
             .map(|()| ExitCode::SUCCESS),
+        Commands::OfflineCode {
+            challenge: _,
+            new_challenge,
+            code,
+            for_challenge,
+            json,
+            socket,
+        } => {
+            let socket = socket
+                .or_else(|| path_from_env(OFFLINE_SOCKET_ENV))
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_OFFLINE_SOCKET));
+            run_offline_code(new_challenge, code, for_challenge, json, &socket).await
+        }
         Commands::Status {
             json,
             state_dir,
@@ -887,6 +946,8 @@ struct RunOptions {
     usage: Option<(String, PathBuf)>,
     /// The same for `learning-week`.
     learning: Option<(String, PathBuf)>,
+    /// Socket for `offline-code`.
+    offline_socket: PathBuf,
     closer_socket: PathBuf,
     rights_check_socket: PathBuf,
     heartbeat_interval: Duration,
@@ -973,19 +1034,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
     }
     serve_dns(&agent, options.dns_bind).await?;
-    let links = BrowserLinks::default();
-    let (calls, site_calls, mut asked) = AskedOfAlly::new(options.learning.as_ref());
-    let (finders, mut found) = browser_findings::browser_findings();
-    let socket = options.browser_socket.as_deref();
-    let browser_link = serve_browsers(socket, &agent, &links, &calls, site_calls, finders);
-    // Looked for even if the socket could not be opened, because the extension does not work then.
-    let links = options.browser_socket.as_ref().map(|_| links);
-    let sessions = SessionReports::default();
-    let session_link = receive_foreground(options.foreground_socket.as_deref(), &sessions);
-    let user_links = UserLinks {
-        usage: link_usage(options.usage, options.learning, &agent),
-        notices: link_notices(options.notice_socket.as_deref(), &mut agent, calls),
-    };
+    let mut links = DaemonLinks::open(&options, &mut agent);
     let (status_file, portal_url) = (options.status_file, options.portal_url);
     let write_status = |agent: &DaemonAgent| {
         write_status(status_file.as_deref(), portal_url.as_deref(), agent);
@@ -996,17 +1045,21 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     let mut next_heartbeat = tokio::time::Instant::now() + FIRST_ANSWER_TIME;
     let mut rights = RightsCheck::new(options.rights_check_socket, options.heartbeat_interval);
     let mut failures = 0u32;
-    let mut closer = Closer::new(options.closer_socket, sessions.clone());
+    let mut closer = Closer::new(options.closer_socket, links.sessions.clone());
     loop {
         tokio::select! {
             () = &mut stop => break,
             _ = checkpoints.tick() => {
                 let uptime = started.elapsed().as_secs();
+                let prev_pause = agent.pause();
                 let utc_offset_min = tokio::select! {
                     () = &mut stop => break,
-                    offset = checkpoint(&mut agent, uptime, links.as_ref(), &sessions) => offset,
+                    offset = checkpoint(&mut agent, uptime, links.browsers.as_ref(), &links.sessions) => offset,
                 };
-                user_links.publish(&mut agent, utc_offset_min, uptime);
+                if agent.pause() != prev_pause {
+                    write_status(&agent);
+                }
+                links.user.publish(&mut agent, utc_offset_min, uptime);
                 closer.continue_with(&mut agent);
                 if let Some(wait) = until_notice_ends(&agent) {
                     checkpoints.reset_after(wait);
@@ -1019,13 +1072,17 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
                 }
                 continue;
             }
-            Some(call) = asked.next() => {
+            Some(call) = links.asked.next() => {
                 tokio::select! {
                     () = &mut stop => break,
                     () = take_ally_call(&mut agent, call, started, &mut next_heartbeat) => continue,
                 }
             }
-            Some(finding) = found.recv() => {
+            Some(call) = links.offline_rx.recv() => {
+                handle_offline_call(&mut agent, call, started, &links.user, &write_status);
+                continue;
+            }
+            Some(finding) = links.found.recv() => {
                 agent.take_finding(finding, started.elapsed().as_secs(), unix_now());
                 continue;
             }
@@ -1058,13 +1115,69 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         };
         if agent.is_released() {
             // The DNS proxy stays, and lets everything through. The report needs it to find the server.
-            drop((browser_link, session_link, user_links));
+            drop(links);
             return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
         }
         next_heartbeat = tokio::time::Instant::now() + delay;
     }
-    save_and_stop(&mut agent, &mut found, started);
+    save_and_stop(&mut agent, &mut links.found, started);
     Ok(Ended::Stopped)
+}
+
+/// Local IPC listeners and channels owned by `run_daemon` until stop or release.
+struct DaemonLinks {
+    _browser_task: JoinSet<()>,
+    _session_task: JoinSet<()>,
+    browsers: Option<BrowserLinks>,
+    sessions: SessionReports,
+    asked: AskedOfAlly,
+    found: mpsc::Receiver<BrowserFinding>,
+    offline_rx: mpsc::Receiver<OfflineCall>,
+    user: UserLinks,
+}
+
+impl DaemonLinks {
+    fn open(options: &RunOptions, agent: &mut DaemonAgent) -> Self {
+        let links = BrowserLinks::default();
+        let (calls, site_calls, asked) = AskedOfAlly::new(options.learning.as_ref());
+        let (finders, found) = browser_findings::browser_findings();
+        let socket = options.browser_socket.as_deref();
+        let browser_task = serve_browsers(socket, agent, &links, &calls, site_calls, finders);
+        // Looked for even if the socket could not be opened, because the extension does not work then.
+        let browsers = options.browser_socket.as_ref().map(|_| links);
+        let sessions = SessionReports::default();
+        let session_task = receive_foreground(options.foreground_socket.as_deref(), &sessions);
+        let (offline_sender, offline_rx) = offline_calls();
+        let user = UserLinks {
+            usage: link_usage(options.usage.clone(), options.learning.clone(), agent),
+            notices: link_notices(options.notice_socket.as_deref(), agent, calls),
+            offline: link_offline(&options.offline_socket, offline_sender),
+        };
+        Self {
+            _browser_task: browser_task,
+            _session_task: session_task,
+            browsers,
+            sessions,
+            asked,
+            found,
+            offline_rx,
+            user,
+        }
+    }
+}
+
+fn handle_offline_call(
+    agent: &mut DaemonAgent,
+    call: OfflineCall,
+    started: Instant,
+    user_links: &UserLinks,
+    write_status: &impl Fn(&DaemonAgent),
+) {
+    let uptime = started.elapsed().as_secs();
+    if agent.take_offline_call(call, uptime, unix_now()) {
+        write_status(agent);
+        user_links.publish(agent, local_utc_offset(), uptime);
+    }
 }
 
 async fn start_agent(store: StateStore, options: &RunOptions) -> Result<DaemonAgent, String> {
@@ -1693,11 +1806,13 @@ fn until_notice_ends(agent: &DaemonAgent) -> Option<Duration> {
 struct UserLinks {
     usage: Option<UsageLink>,
     notices: Option<NoticeLink>,
+    offline: JoinSet<()>,
 }
 
 impl UserLinks {
     /// Say what `agent` knows now.
     fn publish(&self, agent: &mut DaemonAgent, utc_offset_min: Option<i32>, uptime: u64) {
+        let _ = &self.offline;
         if let Some((today, _)) = &self.usage {
             today.send_replace(agent.usage_today(utc_offset_min, uptime, unix_now()));
         }
@@ -1747,6 +1862,29 @@ fn link_notices(
         tracing::warn!("--notice-socket is not available on this system");
     }
     None
+}
+
+/// Open the socket for `vigil-daemon offline-code` until the returned set is dropped. Everything else goes on
+/// without it if the directory is missing or not writable.
+#[cfg(unix)]
+fn link_offline(path: &Path, calls: mpsc::Sender<OfflineCall>) -> JoinSet<()> {
+    let mut tasks = JoinSet::new();
+    match browser_link::listen(path) {
+        Ok(listener) => {
+            tasks.spawn(serve_offline(listener, calls));
+        }
+        Err(err) => tracing::warn!(
+            error = %err,
+            path = %path.display(),
+            "no socket for offline-code; `vigil-daemon offline-code` will not reach this daemon"
+        ),
+    }
+    tasks
+}
+
+#[cfg(not(unix))]
+fn link_offline(_: &Path, _: mpsc::Sender<OfflineCall>) -> JoinSet<()> {
+    JoinSet::new()
 }
 
 /// Where to put what one account can read about today, and the task that answers it.
@@ -1877,6 +2015,102 @@ async fn print_learning_week(_: bool, _: bool, _: &[String], _: &Path) -> Result
     std::future::ready(Err("this is not available on this system".to_owned())).await
 }
 
+#[cfg(unix)]
+async fn run_offline_code(
+    new_challenge: bool,
+    code: Option<String>,
+    for_challenge: Option<String>,
+    json: bool,
+    socket: &Path,
+) -> Result<ExitCode, String> {
+    let question = match code {
+        None => OfflineQuestion::Challenge { new: new_challenge },
+        Some(raw) => {
+            let resolved = if raw == "-" {
+                let mut line = String::new();
+                std::io::stdin()
+                    .read_line(&mut line)
+                    .map_err(|e| format!("failed to read offline code from stdin: {e}"))?;
+                line.trim().to_owned()
+            } else {
+                raw.trim().to_owned()
+            };
+            if resolved.is_empty() {
+                return Err("offline code cannot be empty".to_owned());
+            }
+            OfflineQuestion::Redeem {
+                code: resolved,
+                challenge: for_challenge,
+            }
+        }
+    };
+
+    let answer = ask_offline(socket, &question).await.map_err(|err| {
+        format!(
+            "no answer from the daemon at {}: {err}. Make sure vigil-daemon is running and \
+             enrolled.",
+            socket.display()
+        )
+    })?;
+
+    if json {
+        let formatted = serde_json::to_string_pretty(&answer).map_err(|e| e.to_string())?;
+        println!("{formatted}");
+        return Ok(if answer.is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
+
+    let now = unix_now();
+    let offset = local_utc_offset();
+    match &answer {
+        OfflineAnswer::Challenge {
+            device_id,
+            challenge,
+            counter,
+            pause,
+        } => {
+            for line in render_challenge_lines(device_id, challenge, *counter, *pause, now, offset)
+            {
+                println!("{line}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        OfflineAnswer::Accepted {
+            action,
+            duration_secs,
+            paused_until,
+            ..
+        } => {
+            for line in render_accepted_lines(action, *duration_secs, *paused_until, now, offset) {
+                println!("{line}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        OfflineAnswer::RateLimited { .. } | OfflineAnswer::Refused { .. } => {
+            let message =
+                render_error_message(&answer).unwrap_or_else(|| "offline code refused".to_owned());
+            Err(message)
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn run_offline_code(
+    _: bool,
+    _: Option<String>,
+    _: Option<String>,
+    _: bool,
+    _: &Path,
+) -> Result<ExitCode, String> {
+    std::future::ready(Err(
+        "offline-code is not available on this system".to_owned()
+    ))
+    .await
+}
+
 /// After a restart in the middle of a release, answer lookups again. The system may still send them here, those for
 /// the server included.
 async fn answer_lookups_until_reported(agent: &DaemonAgent, address: SocketAddr) {
@@ -1999,6 +2233,7 @@ fn macos_snapshot(portal_url: Option<&str>, agent: &DaemonAgent) -> Result<Vec<u
     let policy_version = agent.active_policy().map(|policy| policy.policy_version);
     let mut report = current_macos_status(portal_url.map(str::to_owned), policy_version)?;
     report.operational.firewall_enforced = agent.last_firewall_check();
+    report.operational.pause = agent.pause();
     report
         .operational
         .set_last_heartbeat_ack(agent.last_heartbeat_ack_at(), unix_now());
@@ -2157,13 +2392,25 @@ fn print_macos_status(
     if let Some(version) = saved.as_ref().and_then(saved_policy_version) {
         report.policy_version = Some(version);
     }
+    let now = unix_now();
     report.operational.denied_categories = saved
         .as_ref()
         .and_then(|state| state.categories_reported.clone());
+    let pause = saved
+        .as_ref()
+        .map_or(PauseState::Unknown, |state| state.pause);
+    let pause = match pause {
+        PauseState::Unknown => report.operational.pause,
+        other => other,
+    };
+    report.operational.pause = match pause {
+        PauseState::Until(until) if until <= now => PauseState::Unknown,
+        other => other,
+    };
     let acked = saved
         .and_then(|state| state.last_heartbeat_ack_at)
         .or(report.operational.last_heartbeat_ack_at);
-    report.operational.set_last_heartbeat_ack(acked, unix_now());
+    report.operational.set_last_heartbeat_ack(acked, now);
     if let Some(kept) = uncounted_release(state_dir) {
         report.ended_without_counted_release(&kept);
     }
@@ -2473,6 +2720,61 @@ expires_at = 1
             settings(Some("")),
             settings(None),
         ]
+    }
+
+    #[test]
+    fn offline_code_cli_parses_challenge_and_redeem_flags() {
+        let cli = Cli::try_parse_from(["vigil-daemon", "offline-code"]).expect("default");
+        assert!(matches!(
+            cli.command,
+            Commands::OfflineCode {
+                challenge: false,
+                new_challenge: false,
+                code: None,
+                for_challenge: None,
+                json: false,
+                socket: None,
+            }
+        ));
+
+        let cli = Cli::try_parse_from([
+            "vigil-daemon",
+            "offline-code",
+            "--code",
+            "-",
+            "--for-challenge",
+            "AAAA-BBBB-CCCC-DDDD-EEEE",
+            "--json",
+            "--socket",
+            "/tmp/offline.sock",
+        ])
+        .expect("redeem from stdin");
+        let Commands::OfflineCode {
+            code,
+            for_challenge,
+            json,
+            socket,
+            ..
+        } = cli.command
+        else {
+            panic!("not offline-code");
+        };
+        assert_eq!(code.as_deref(), Some("-"));
+        assert_eq!(for_challenge.as_deref(), Some("AAAA-BBBB-CCCC-DDDD-EEEE"));
+        assert!(json);
+        assert_eq!(socket.as_deref(), Some(Path::new("/tmp/offline.sock")));
+
+        // `--challenge` and `--code` are mutually exclusive.
+        assert!(
+            Cli::try_parse_from([
+                "vigil-daemon",
+                "offline-code",
+                "--challenge",
+                "--code",
+                "2-0000-0000",
+            ])
+            .is_err()
+        );
     }
 
     #[test]

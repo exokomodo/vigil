@@ -125,10 +125,16 @@ impl OfflineAction {
 }
 
 impl UnlockGrant {
+    /// Whether this grant was created locally by a device for an offline code rather than signed by a moderator.
+    #[must_use]
+    pub fn is_offline(&self) -> bool {
+        self.issued_by_moderator_id == OFFLINE_ISSUER
+    }
+
     /// End this grant `secs` sooner if the device made it for an offline code, because trusted time was set back by as
     /// much. The other grants have their times from the moderator and keep them.
     pub fn set_back_offline(&mut self, secs: u64) {
-        if self.issued_by_moderator_id == OFFLINE_ISSUER {
+        if self.is_offline() {
             self.not_before = self.not_before.saturating_sub(secs);
             self.expires_at = self.expires_at.saturating_sub(secs);
         }
@@ -862,6 +868,8 @@ mod tests {
             issued_by_moderator_id: "mod_1".to_owned(),
             ..own.clone()
         };
+        assert!(own.is_offline());
+        assert!(!signed.is_offline());
         own.set_back_offline(600);
         signed.set_back_offline(600);
         assert_eq!((own.not_before, own.expires_at), (9_400, 13_000));
