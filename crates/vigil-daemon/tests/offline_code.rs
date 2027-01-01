@@ -13,6 +13,7 @@ use serde_json::Value;
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 use tokio::task::JoinHandle;
+use uuid::Uuid;
 use vigil_core::{
     Challenge, GrantScope, OfflineAction, OfflineError, OfflineSecret, TYPE_A, build_query,
     compute_response_code,
@@ -24,6 +25,10 @@ use vigil_daemon::offline_code::{
 use vigil_daemon::state::{PauseState, read_saved};
 use vigil_daemon::{DaemonAgent, DaemonError, DnsProxy};
 use vigil_server::gaps::GapCover;
+
+fn random_bytes<const N: usize>() -> [u8; N] {
+    std::array::from_fn(|_| Uuid::new_v4().as_bytes()[0])
+}
 
 fn block_a_domain(world: &World) {
     let mut policy = vigil_core::build_starter_policy(
@@ -178,24 +183,24 @@ async fn cli_refuses_wrong_codes_and_enforces_rate_limit() {
     assert_eq!(c1_repeat_json["challenge"], chal1_str);
 
     // Five wrong codes are refused and NEVER echo the typed input.
-    let wrong_secret = OfflineSecret::from_bytes([0x5A; 32]);
-    let wrong_secret_code =
-        compute_response_code(&wrong_secret, &device_id, &chal1, OfflineAction::Pause1h);
+    let other_key = OfflineSecret::from_bytes(random_bytes());
+    let wrong_key_code =
+        compute_response_code(&other_key, &device_id, &chal1, OfflineAction::Pause1h);
     let wrong_device_code =
         compute_response_code(&secret, "dev_other_device", &chal1, OfflineAction::Pause1h);
-    for bad in [
-        "2-0000-0000",
-        "secret-typed-input",
-        "9-AAAA-BBBB",
-        &wrong_secret_code,
-        &wrong_device_code,
+    for (label, bad) in [
+        ("zero_mac", "2-0000-0000"),
+        ("malformed_input", "typed-sentinel-value"),
+        ("invalid_action", "9-AAAA-BBBB"),
+        ("wrong_key", wrong_key_code.as_str()),
+        ("wrong_device", wrong_device_code.as_str()),
     ] {
         let out = run_cli(&socket, &["--code", bad, "--json"], None).await;
-        assert!(!out.status.success(), "must refuse {bad}");
+        assert!(!out.status.success(), "must refuse {label}");
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(!stdout.contains("secret-typed-input"), "{stdout}");
+        assert!(!stdout.contains("typed-sentinel-value"), "{stdout}");
         let json: Value = serde_json::from_slice(&out.stdout).expect("json");
-        assert_eq!(json["code"], "wrong_code", "{bad}: {json}");
+        assert_eq!(json["code"], "wrong_code", "{label}: {json}");
     }
 
     // 6th attempt within an hour is rate-limited even with the RIGHT code.
