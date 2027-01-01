@@ -258,6 +258,18 @@ const PARTS: &[Part] = &[
         ],
     },
     Part {
+        name: "dns_profiles",
+        from: "gateway_profiles g",
+        condition: of_device!("g.device_id"),
+        key: &["g.created_at", "g.id"],
+        fields: &[
+            plain("id", "g.id"),
+            plain("device_id", "g.device_id"),
+            plain("made_at", "g.created_at"),
+            plain("revoked_at", "g.revoked_at"),
+        ],
+    },
+    Part {
         name: "held_passcodes",
         from: "held_passcodes h",
         condition: of_device!("h.device_id"),
@@ -749,6 +761,7 @@ pub const LEFT_OUT: &[LeftOut] = &[
             "enrollment_tokens.*",
             "mdm_enrollment_secrets.*",
             "mdm_signing_certificates.*",
+            "gateway_profiles.secret_hash",
         ],
     },
     LeftOut {

@@ -231,6 +231,7 @@ const GOES: &[(&str, &str)] = &[
     ("usage_status", OF_DEVICE),
     ("device_policy_reports", OF_DEVICE),
     ("gateway_witness", OF_DEVICE),
+    ("gateway_profiles", OF_DEVICE),
     ("heartbeat_schedules", OF_DEVICE),
     ("heartbeat_deletions", OF_DEVICE),
     ("entry_deletions", OF_USER),

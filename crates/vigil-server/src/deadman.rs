@@ -19,6 +19,7 @@ use crate::backups;
 use crate::cross_check;
 use crate::db::{DbError, DeviceRecord, TamperEventRecord};
 use crate::end_dates::{delete_on_schedule, take_over_end_dates};
+use crate::gateway_profiles;
 use crate::held_passcodes::send_reminders;
 use crate::holds::tell_about_holds;
 use crate::moderator_password::announce_sign_in_changes;
@@ -58,7 +59,7 @@ pub(crate) fn state_for_travel_window(state: &str, window_active: bool) -> &str 
 }
 
 /// How long a device may be silent before it is reported.
-fn allowed_silence_secs(heartbeat_grace_sec: u64, window_active: bool) -> u64 {
+pub(crate) fn allowed_silence_secs(heartbeat_grace_sec: u64, window_active: bool) -> u64 {
     if window_active {
         heartbeat_grace_sec.max(TRAVEL_GRACE_SECS)
     } else {
@@ -389,6 +390,9 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
             let swept = sweep_deadman_switch(&state).await;
             if let Err(err) = &swept {
                 tracing::error!(error = %err, "dead-man's-switch sweep failed");
+            }
+            if let Err(err) = gateway_profiles::sweep(&state).await {
+                tracing::error!(error = %err, "the DNS gateway witness sweep failed");
             }
             state.metrics.record_sweep(
                 state.clock.now_unix_ts(),

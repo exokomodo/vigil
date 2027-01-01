@@ -91,6 +91,8 @@ async fn mod_upload_category_list(
         )?;
         Ok::<_, ApiError>(true)
     })?;
+    // A policy may have waited for this list, and the DNS profiles of devices use it too.
+    crate::gateway_profiles::resync(&state);
     let status = if is_new {
         StatusCode::CREATED
     } else {

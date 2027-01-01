@@ -72,8 +72,9 @@ depend on a private column is something that #38 would have to undo.
 Two parts of Vigil cannot be covered by #38, because the server itself takes part in them:
 
 - **The home DNS gateway.** The server has to read a lookup to answer it. It stores no lookup, and `/dns-query` links
-  none to a device. But the operator could record them, with the address they come from. Filtering on
-  the device avoids that.
+  none to a device. A query to the [secret profile of a device](./server.md#dns-profiles-of-devices) records only when the
+  device's last query was. But the operator could record the lookups, with the address they come from, and on a profile
+  the device they belong to. Filtering on the device avoids that.
 - **Apple MDM.** The server is one end of Apple's protocol. It sees the commands and the answers, and stores both in
   `mdm_commands`. An answer can be the list of installed apps.
 

@@ -325,6 +325,13 @@ fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
             signed_grant(key, "grt_issue", GrantScope::PauseFiltering),
         ),
         post(format!("{device}/name"), json!({ "name": "Desk" })),
+        post(format!("{device}/dns-profiles"), Value::Null),
+        post(format!("{device}/dns-profiles/rotate"), Value::Null),
+        Call {
+            method: Method::DELETE,
+            path: format!("/api/v1/{device}/dns-profiles"),
+            body: Value::Null,
+        },
         post(
             format!("mod/devices/{NEVER_HEARD}/close-setup"),
             Value::Null,
@@ -440,6 +447,10 @@ fn assert_nothing_changed(h: &Harness) {
     assert_eq!(db.list_active_grants(DEVICE, T0).expect("grants").len(), 0);
     assert_eq!(db.list_mdm_commands(UDID, 10).expect("commands").len(), 0);
     assert_eq!(db.list_check_ins_for_user(SAM, 10).expect("notes").len(), 0);
+    assert_eq!(
+        db.gateway_profiles_of(DEVICE).expect("profiles"),
+        Vec::new()
+    );
     let request = db.get_access_request(REQUEST).expect("request");
     assert_eq!(request.expect("request").status, "pending");
     let suggestions = db.list_block_suggestions(SAM, 10).expect("suggestions");
@@ -701,6 +712,7 @@ fn reading_calls() -> Vec<Call> {
         format!("mod/users/{SAM}/excluded-sites"),
         format!("mod/devices/{DEVICE}"),
         format!("mod/devices/{DEVICE}/key-holders"),
+        format!("mod/devices/{DEVICE}/dns-profiles"),
         format!("mod/mdm/devices/{UDID}"),
     ]
     .into_iter()

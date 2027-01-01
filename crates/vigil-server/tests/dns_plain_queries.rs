@@ -140,7 +140,7 @@ async fn a_refusal_names_no_domain_and_still_needs_a_known_profile() {
     assert!(outcome.blocked);
     assert_eq!(outcome.domain, "");
     let unknown = gateway.handle_query(Some("nobody"), &packet, NOW).await;
-    assert!(matches!(unknown, Err(DnsGatewayError::UnknownProfile(_))));
+    assert!(matches!(unknown, Err(DnsGatewayError::UnknownProfile)));
 }
 
 #[tokio::test]

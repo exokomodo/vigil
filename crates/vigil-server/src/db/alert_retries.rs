@@ -24,9 +24,10 @@ const STORED_BEFORE: [AlertKind; 6] = [
 ];
 
 /// Kinds that say that a device is silent. They are of no use any more once the device is released.
-const SILENCE_KINDS: [&str; 2] = [
+const SILENCE_KINDS: [&str; 3] = [
     TamperEventKind::CriticalDeadman.as_str(),
     TamperEventKind::GatewayWitnessMissing.as_str(),
+    AlertKind::Notice(NoticeKind::GatewayUsedWhileSilent).as_str(),
 ];
 
 /// One row for each alert and channel, from before the first attempt until the channel has it. It holds what

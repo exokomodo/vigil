@@ -18,7 +18,7 @@ use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, DbError, NewDevice};
 use vigil_server::dns_gateway::{
     DOH_CONTENT_TYPE, DnsGateway, DnsGatewayError, GatewayProfile, GatewayUpstreamResolver,
-    GatewayWitness,
+    GatewayWitness, new_secret_profile_id,
 };
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
@@ -68,11 +68,13 @@ fn harness() -> Harness {
 
     let policy = build_starter_policy(StarterProfileKind::Standard, "pol_1", "usr_1", None, T0, 30);
     let gateway = DnsGateway::new(GatewayProfile::new(policy.clone()), Arc::new(Echo));
-    let profile_id = random();
-    gateway.register_profile(
-        &profile_id,
-        GatewayProfile::new(policy).with_device_id(DEVICE),
-    );
+    let profile_id = new_secret_profile_id();
+    gateway
+        .register_profile(
+            &profile_id,
+            GatewayProfile::new(policy).with_device_id(DEVICE),
+        )
+        .expect("profile");
     let state = AppState::with_components(
         db,
         ServerKeypair::generate(),

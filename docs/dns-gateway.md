@@ -28,7 +28,7 @@ Only a standard query with one question goes through these steps. Any other quer
 | --- | --- | --- |
 | `POST /dns-query` | `Content-Type: application/dns-message` (raw wire bytes) | Uses the gateway's default policy profile. |
 | `GET /dns-query?dns=<base64url>` | Unpadded RFC 4648 base64url DNS wire query | Uses the gateway's default policy profile. |
-| `POST /dns-query/{profile_id}` | `Content-Type: application/dns-message` | Evaluates a named per-user or per-device profile and records `GatewayWitness` timestamps when bound to an enrolled device (see [section 3](#3-independent-network-witness-gatewaywitness)). |
+| `POST /dns-query/{profile_id}` | `Content-Type: application/dns-message` | Answers with the policy of the device whose secret profile this is, and records a `GatewayWitness` timestamp for it (see [section 3](#3-independent-network-witness-gatewaywitness)). Any other ID gets `404`. |
 | `GET /dns-query/{profile_id}?dns=<base64url>` | Unpadded base64url DNS wire query | Same per-profile evaluation and `GatewayWitness` tracking. |
 
 All DoH responses return `Content-Type: application/dns-message` and `Cache-Control: no-store, max-age=0`.
@@ -73,13 +73,13 @@ Because only DNS traffic traverses the WireGuard tunnel, full browsing bandwidth
 
 Even when a protected device's OS daemon is running, a user on a home network might attempt to bypass the router/gateway DNS while remaining online. `GatewayWitness` acts as an independent cross-check:
 
-1. Home-enrolled devices are registered in `SQLite` (`gateway_witness`) with a configurable `grace_sec` (e.g., `1800`–`3600` seconds).
-2. Each query to `/dns-query/{profile_id}` updates `last_dns_query_at` when that profile is bound to a `device_id`. Queries to `/dns-query` are never attributed to a device, and a header that names one is ignored, because it proves nothing.
-3. `GatewayWitness::sweep` compares `last_dns_query_at` against active device heartbeats in `devices`:
-   - If a device is offline, asleep, unenrolled, or in an approved `travel_window`, no witness alert fires.
-   - If a home-enrolled device **continues sending active heartbeats** while silent on the DNS gateway for more than `grace_sec`, `vigil-server` records a `GATEWAY_WITNESS_MISSING` (`HIGH_TAMPER`) telemetry event + `audit_log` entry and fans out alerts to **all assigned moderators** (primary + backup across Matrix, Signal, `ntfy`, Webhook, and SMTP).
+1. A moderator who may act for the user makes a profile for the device with `POST /api/v1/mod/devices/{device_id}/dns-profiles`, and rotates or revokes it on the same path. The answer has the secret address `/dns-query/dgw_...` once. Set it as the device's DNS-over-HTTPS resolver. The server keeps only a hash of it, so a lost address is rotated.
+2. Each query to that address updates `last_dns_query_at` for the device. Queries to `/dns-query` are never attributed to a device, and a header that names one is ignored, because it proves nothing.
+3. At every sweep the server compares `last_dns_query_at` with the device's heartbeats:
+   - If the profile answered a query after a heartbeat of the device was overdue, the device is on and in use while Vigil on it does not report. All moderators of the user get a `GATEWAY_USED_WHILE_SILENT` alert at `HIGH_TAMPER`, once for each silence.
+   - If the profile was made with `witness_grace_sec` and the device **continues sending heartbeats** while silent on the gateway for longer than that, `vigil-server` records a `GATEWAY_WITNESS_MISSING` (`HIGH_TAMPER`) event and alerts all moderators. A device that is offline, asleep, released, or in an approved travel window is not reported.
 
-The profile ID in the URL is the only thing that identifies the device, and whatever code registers the profile chooses it. A bound profile therefore needs a random ID that only its device knows: anyone who has the ID can make the device look active. The server does not check this. The shipped `vigil-server` registers no profiles and never runs the sweep, so it collects no such evidence today. Before the witness can be relied on, it needs a query that proves the device, such as a device-signed request.
+The profile ID in the URL is the only thing that identifies the device, because a DoH client sends nothing else. It is therefore 256 bits from the operating system's random source, and the gateway refuses to bind a device to any other ID. Anyone who has the address can still make the device look active, so keep it as secret as a password. [`server.md`](./architecture/server.md#dns-profiles-of-devices) has the details.
 
 ---
 

@@ -38,6 +38,10 @@ ENROLLMENT_REFUSED: further_refusals reason
 ENROLLMENT_TOKEN_CREATED: expected_tier expires_at
 EVENT_ID_CONFLICT: event_id kind
 EVENT_KIND_REJECTED: event_id reason reported_kind
+GATEWAY_PROFILE_CREATED: profile_id witness_grace_sec
+GATEWAY_PROFILE_REVOKED: profile_id
+GATEWAY_PROFILE_ROTATED: previous_profile_id profile_id witness_grace_sec
+GATEWAY_USED_WHILE_SILENT: heartbeat_grace_sec last_dns_query_at last_heartbeat_at
 GATEWAY_WITNESS_MISSING: gateway_grace_sec last_dns_query_at last_heartbeat_at silent_secs
 GRANT_FETCHED: grant_id
 GRANT_ISSUED: device_id scope

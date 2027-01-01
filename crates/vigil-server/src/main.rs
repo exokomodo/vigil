@@ -689,6 +689,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let first_look = Arc::clone(&state);
     tokio::spawn(async move { first_look.last_backup().await });
 
+    // The profiles of devices on the DNS gateway, before the first query can arrive. The sweep syncs them again.
+    vigil_server::gateway_profiles::resync(&state);
+
     let scheduler = spawn_deadman_scheduler(
         Arc::clone(&state),
         Duration::from_secs(args.sweep_interval_sec.max(5)),

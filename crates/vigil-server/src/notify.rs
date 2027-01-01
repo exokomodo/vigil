@@ -95,6 +95,8 @@ pub enum NoticeKind {
     DeviceMarkedSetUpAgain,
     /// Something arrived from a device after [`Self::DeviceMarkedSetUpAgain`].
     MarkedDeviceReported,
+    /// The secret DNS profile of a device was used while the device sent no heartbeats.
+    GatewayUsedWhileSilent,
     /// A moderator who enrolled devices of the user has no role any more that may act.
     EnrolledDevicesToCheck,
     /// A device was enrolled for the user.
@@ -199,6 +201,9 @@ impl NoticeKind {
             Self::MarkedDeviceReported => {
                 "A device is reporting, though an ally said that it was set up again"
             }
+            Self::GatewayUsedWhileSilent => {
+                "A silent device still looks up names through its DNS profile"
+            }
             Self::EnrolledDevicesToCheck => "The role of a moderator who enrolled devices changed",
             Self::DeviceEnrolled => "A device was set up",
             Self::RulesLoosened => "New rules loosen something",
@@ -291,6 +296,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::UnfinishedSetupClosed) => "UNFINISHED_SETUP_CLOSED",
             Self::Notice(NoticeKind::DeviceMarkedSetUpAgain) => "DEVICE_MARKED_SET_UP_AGAIN",
             Self::Notice(NoticeKind::MarkedDeviceReported) => "MARKED_DEVICE_REPORTED",
+            Self::Notice(NoticeKind::GatewayUsedWhileSilent) => "GATEWAY_USED_WHILE_SILENT",
             Self::Notice(NoticeKind::EnrolledDevicesToCheck) => "ENROLLED_DEVICES_TO_CHECK",
             Self::Notice(NoticeKind::DeviceEnrolled) => "DEVICE_ENROLLED",
             Self::Notice(NoticeKind::RulesLoosened) => "RULES_LOOSENED",
@@ -469,6 +475,15 @@ pub enum AlertDetails {
         silent_secs: u64,
         /// The gateway grace window that was exceeded.
         gateway_grace_sec: u64,
+    },
+    /// The secret DNS profile of a device answered a query after a heartbeat of the device was overdue.
+    GatewayUsedWhileSilent {
+        /// When the last heartbeat arrived, if one ever did.
+        last_heartbeat_at: Option<u64>,
+        /// When the gateway last saw a query of the device.
+        last_dns_query_at: u64,
+        /// How long the device may be silent.
+        heartbeat_grace_sec: u64,
     },
     /// An access request is waiting.
     AccessRequest {
@@ -845,6 +860,15 @@ impl AlertDetails {
                 "silent_secs": silent_secs,
                 "gateway_grace_sec": gateway_grace_sec,
             }),
+            Self::GatewayUsedWhileSilent {
+                last_heartbeat_at,
+                last_dns_query_at,
+                heartbeat_grace_sec,
+            } => serde_json::json!({
+                "last_heartbeat_at": last_heartbeat_at,
+                "last_dns_query_at": last_dns_query_at,
+                "heartbeat_grace_sec": heartbeat_grace_sec,
+            }),
             Self::AccessRequest { request_id, .. } => {
                 serde_json::json!({ "request_id": request_id })
             }
@@ -1101,6 +1125,12 @@ impl AlertDetails {
             Self::RecordDeletion(alert) => Some(alert.text()),
             Self::AllyDeletion(alert) => Some(alert.text()),
             Self::SignInSwitch(alert) => Some(alert.text()),
+            Self::GatewayUsedWhileSilent { .. } => Some(
+                "The device has sent no heartbeat for longer than it may, but the DNS gateway still answers \
+                 lookups through the secret profile of this device. It is probably on and in use while Vigil on it \
+                 does not report."
+                    .to_owned(),
+            ),
             Self::AllyAwaitsApproval => Some(NEW_ALLY_TEXT.to_owned()),
             Self::EndDates(text) => Some(text.clone()),
             _ => None,
@@ -2982,6 +3012,7 @@ mod tests {
             AlertKind::Notice(NoticeKind::AllyAwaitsApproval),
             AlertKind::Notice(NoticeKind::DeviceMarkedSetUpAgain),
             AlertKind::Notice(NoticeKind::MarkedDeviceReported),
+            AlertKind::Notice(NoticeKind::GatewayUsedWhileSilent),
             AlertKind::Notice(NoticeKind::ChannelTest),
         ] {
             let json = serde_json::to_value(kind).expect("serialize");
