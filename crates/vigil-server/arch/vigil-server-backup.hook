@@ -1,0 +1,12 @@
+# Pacman carries on when a script of a package fails, but not when this does. An upgrade runs the hook of the version that
+# is installed, while its server still runs.
+[Trigger]
+Operation = Upgrade
+Type = Package
+Target = vigil-server
+
+[Action]
+Description = Copying the database of vigil-server. If it could not be copied, nothing is upgraded...
+When = PreTransaction
+Exec = /bin/sh -c 'test ! -e /var/lib/vigil-server/vigil.db || exec runuser -u vigil-server -- /usr/bin/vigil-backup --keep'
+AbortOnFail

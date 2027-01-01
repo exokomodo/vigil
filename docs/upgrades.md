@@ -38,7 +38,8 @@ What a release brings, in plain words, is in its release notes. Those of the nex
 1. **Back up** the database and its key file (`vigil.db.keys`, or wherever `--key-file` or `VIGIL_SERVER_KEYS`
    points), separately. The database is of little use without the keys.
 2. **Upgrade `vigil-server`.** Stop it, replace the binary, and start it with the same `--db` and keys. The
-   [Debian package](./self-hosting.md#with-the-debian-package) and the
+   [Debian package](./self-hosting.md#with-the-debian-package), the
+   [Arch Linux package](./self-hosting.md#with-the-arch-linux-package) and the
    [Fedora package](./self-hosting.md#with-the-fedora-package) do that, and copy the database first. Devices
    are silent while it is down. That time is recorded as [server downtime](./architecture/server.md#server-downtime),
    so the gaps it causes are attributed to the server. Keep the stop short: after a long one, the first sweep can
@@ -126,7 +127,7 @@ fixture holds synthetic keys only, and the next heartbeat that the 0.2.0 device 
 | `crates/vigil-server/tests/schema_upgrades.rs` | Database upgrades keep rows and triggers, newer databases are refused, and a failed step rolls back |
 | `crates/vigil-daemon/src/state.rs` | An older `state.json` keeps its identity, counters and unsent events, and a newer one is refused |
 
-They run with `make test`, and in CI on every pull request that touches the code. `make test/deb/server` and `make test/rpm/server` also
+They run with `make test`, and in CI on every pull request that touches the code. `make test/deb/server`, `make test/arch/server` and `make test/rpm/server` also
 upgrade the 0.2.0 database, with the packages of the server.
 
 ### After each release

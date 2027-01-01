@@ -5,7 +5,7 @@
 #   scripts/build-server-deb.bash [--files] <directory with vigil-server> <output directory>
 #
 # With --files it packages nothing. It writes what every package installs to files/ in the output directory, and what
-# a package has to know about them to values, for build-rpm.bash.
+# a package has to know about them to values, for build-arch.bash and build-rpm.bash.
 set -euo pipefail
 umask 022
 

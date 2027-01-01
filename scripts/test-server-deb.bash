@@ -26,8 +26,8 @@ wait_for() {
   ok "${what}"
 }
 
-# --- On this machine: build the system, start it, and run the checks in it. test-server-rpm.bash
-# replaces what is only true of a .deb, here and below ---
+# --- On this machine: build the system, start it, and run the checks in it. test-server-arch.bash and
+# test-server-rpm.bash replace what is only true of a .deb, here and below ---
 
 image='FROM docker.io/library/debian:trixie
 RUN apt-get update && apt-get install -y --no-install-recommends curl dbus iproute2 jq sqlite3 systemd systemd-sysv \
@@ -65,7 +65,7 @@ outside() {
   mkdir "${work}/test"
   make_packages "$1" "${work}" "${work}/test"
   cp "$2/vigilctl" "${here}/${script}" "${here}"/../crates/vigil-server/tests/fixtures/v0.2.0/vigil.db "${work}/test/"
-  # test-server-rpm.bash reads this one.
+  # The others read this one.
   cp "${here}/test-server-deb.bash" "${work}/test/"
 
   podman run --detach --name "${name}" --privileged --systemd=always --network none \
