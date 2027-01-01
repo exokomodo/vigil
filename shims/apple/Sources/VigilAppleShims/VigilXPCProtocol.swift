@@ -55,6 +55,7 @@ public final class VigilPolicyStore: @unchecked Sendable {
         public let listsBlkPath: String?
         public let grantsJSON: String
         public let grantUsesJSON: String?
+        public let offlineOpeningJSON: String?
         public let trustedNow: UInt64
         public let clockTampered: Bool
 
@@ -64,6 +65,7 @@ public final class VigilPolicyStore: @unchecked Sendable {
             listsBlkPath: String? = nil,
             grantsJSON: String = "[]",
             grantUsesJSON: String? = nil,
+            offlineOpeningJSON: String? = nil,
             trustedNow: UInt64,
             clockTampered: Bool
         ) {
@@ -72,6 +74,7 @@ public final class VigilPolicyStore: @unchecked Sendable {
             self.listsBlkPath = listsBlkPath
             self.grantsJSON = grantsJSON
             self.grantUsesJSON = grantUsesJSON
+            self.offlineOpeningJSON = offlineOpeningJSON
             self.trustedNow = trustedNow
             self.clockTampered = clockTampered
         }
@@ -93,6 +96,7 @@ public final class VigilPolicyStore: @unchecked Sendable {
     private let ffi: VigilFFI
     private let readMonotonicSecs: @Sendable () -> UInt64
     private let readWallUnixSecs: @Sendable () -> UInt64
+    private let readBootID: @Sendable () -> String
 
     /// Verified policy (when loaded via `VigilDeviceClient` or shared App Group container).
     private var verifiedPolicy: VigilVerifiedPolicy?
@@ -102,6 +106,8 @@ public final class VigilPolicyStore: @unchecked Sendable {
     private var listsBlkPath: String?
     private var grants: [VigilVerifiedGrant] = []
     private var grantUsesJSON: String?
+    /// What an offline code opened. Never mixed into `grants`; re-checked by Rust on every snapshot.
+    private var offlineOpening: [String: Any]?
 
     /// `DeviceClock` state as returned by `vigil-ffi`. Never stored on disk across restarts.
     private var deviceClock: [String: Any]?
@@ -126,11 +132,13 @@ public final class VigilPolicyStore: @unchecked Sendable {
     public init(
         ffi: VigilFFI = .shared,
         monotonicSecs: @escaping @Sendable () -> UInt64 = { VigilPolicyStore.monotonicSeconds() },
-        wallUnixSecs: @escaping @Sendable () -> UInt64 = { UInt64(max(0, Date().timeIntervalSince1970)) }
+        wallUnixSecs: @escaping @Sendable () -> UInt64 = { UInt64(max(0, Date().timeIntervalSince1970)) },
+        bootID: @escaping @Sendable () -> String = { VigilPolicyStore.bootIdentifier() }
     ) {
         self.ffi = ffi
         self.readMonotonicSecs = monotonicSecs
         self.readWallUnixSecs = wallUnixSecs
+        self.readBootID = bootID
     }
 
     /// Point this store at a shared App Group container so Network Extensions automatically reload
@@ -203,6 +211,38 @@ public final class VigilPolicyStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         grantUsesJSON = json
+    }
+
+    func useOfflineOpening(_ opening: [String: Any]?) {
+        lock.lock()
+        defer { lock.unlock() }
+        offlineOpening = opening
+    }
+
+    /// Peek at trusted time and clock health via `vigil_ffi_peek_clock` without requiring a policy.
+    func peekClockStatus() -> (trustedNow: UInt64, clockTampered: Bool)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let clock = deviceClock else { return nil }
+        let req: [String: Any] = [
+            "clock": clock,
+            "monotonic_secs": readMonotonicSecs(),
+            "wall_unix_ts": readWallUnixSecs(),
+        ]
+        guard let reqJSON = try? VigilFFI.encodeJSON(req),
+              let raw = try? ffi.peekClock(requestJSON: reqJSON),
+              let reading = try? VigilFFI.dataOf(raw),
+              let now = VigilFFI.jsonUInt64(reading["trusted_now"]),
+              let tampered = VigilFFI.jsonBool(reading["clock_tampered"])
+        else {
+            return nil
+        }
+        if let nextClock = reading["clock"] as? [String: Any] {
+            deviceClock = nextClock
+        }
+        lastClockVerified = VigilFFI.jsonBool(reading["clock_verified"]) ?? lastClockVerified
+        lastClockTampered = tampered
+        return (now, tampered)
     }
 
     func stopEnforcing() {
@@ -341,15 +381,39 @@ public final class VigilPolicyStore: @unchecked Sendable {
             grantsArrayJSON = "[]"
         }
 
+        let activeOfflineOpeningJSON = validatedOfflineOpeningJSONLocked()
+
         return Snapshot(
             policyJSON: policyJSON,
             listsBlkB64: listsBlkB64,
             listsBlkPath: listsBlkPath,
             grantsJSON: grantsArrayJSON,
             grantUsesJSON: activeUsesJSON,
+            offlineOpeningJSON: activeOfflineOpeningJSON,
             trustedNow: trustedNow,
             clockTampered: tampered
         )
+    }
+
+    private func validatedOfflineOpeningJSONLocked() -> String? {
+        guard let opening = offlineOpening else { return nil }
+        let mono = readMonotonicSecs()
+        let boot = mono == 0 ? "" : readBootID()
+        let candidate: [String: Any] = [
+            "opening": opening,
+            "since_boot": [
+                "boot": boot,
+                "secs": mono,
+            ],
+        ]
+        guard let reqJSON = try? VigilFFI.encodeJSON(["offline_opening": candidate]),
+              let raw = try? ffi.showOfflineOpening(requestJSON: reqJSON),
+              let data = try? VigilFFI.dataOf(raw),
+              VigilFFI.jsonUInt64(data["left_secs"]) != nil
+        else {
+            return nil
+        }
+        return try? VigilFFI.encodeJSON(candidate)
     }
 
     private func reloadFromSharedContainerLockedIfChanged() {
@@ -481,6 +545,8 @@ public final class VigilPolicyStore: @unchecked Sendable {
             }
         }
         grants = verifiedGrantsList
+        let offlineSection = state["offline_codes"] as? [String: Any]
+        offlineOpening = offlineSection?["opening"] as? [String: Any]
     }
 
     private func clearEnforcedLocked() {
@@ -490,11 +556,34 @@ public final class VigilPolicyStore: @unchecked Sendable {
         listsBlkPath = nil
         grants = []
         grantUsesJSON = nil
+        offlineOpening = nil
     }
 
     /// Seconds on a clock that nobody can set and that keeps counting during sleep. 0 if it failed.
     public static func monotonicSeconds() -> UInt64 {
         return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000_000
+    }
+
+    /// Identifier for the current OS boot session, or empty string if unreadable (fail closed).
+    /// Prefers `kern.bootsessionuuid`; falls back to `kern.boottime` inside iOS app sandboxes.
+    public static func bootIdentifier() -> String {
+        var size: Int = 0
+        if sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 1 {
+            var buffer = [CChar](repeating: 0, count: size)
+            if sysctlbyname("kern.bootsessionuuid", &buffer, &size, nil, 0) == 0 {
+                let uuid = String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !uuid.isEmpty {
+                    return uuid
+                }
+            }
+        }
+        var mib: [Int32] = [CTL_KERN, KERN_BOOTTIME]
+        var bootTime = timeval()
+        var bootSize = MemoryLayout<timeval>.size
+        if sysctl(&mib, UInt32(mib.count), &bootTime, &bootSize, nil, 0) == 0, bootTime.tv_sec > 0 {
+            return "\(bootTime.tv_sec).\(bootTime.tv_usec)"
+        }
+        return ""
     }
 }
 

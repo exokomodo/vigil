@@ -42,7 +42,8 @@ final class VigilDeviceClientTests: XCTestCase {
         let testFacts = facts!
         policyStore = VigilPolicyStore(
             monotonicSecs: { testFacts.monotonicSecs() },
-            wallUnixSecs: { testFacts.wallUnixSecs() }
+            wallUnixSecs: { testFacts.wallUnixSecs() },
+            bootID: { testFacts.bootID() }
         )
         client = VigilDeviceClient(
             container: container,

@@ -181,6 +181,7 @@ public final class VigilFFI: Sendable {
         policyJSON: String,
         grantsJSON: String = "[]",
         grantUsesJSON: String? = nil,
+        offlineOpeningJSON: String? = nil,
         packet: Data,
         query: Data? = nil,
         relay: UInt64? = nil,
@@ -205,6 +206,9 @@ public final class VigilFFI: Sendable {
         if let grantUsesJSON {
             fields.append("\"grant_uses\":\(grantUsesJSON)")
         }
+        if let offlineOpeningJSON {
+            fields.append("\"offline_opening\":\(offlineOpeningJSON)")
+        }
         if let query {
             fields.append("\"query_b64\":\"\(query.base64EncodedString())\"")
         }
@@ -219,6 +223,7 @@ public final class VigilFFI: Sendable {
         policyJSON: String,
         grantsJSON: String = "[]",
         grantUsesJSON: String? = nil,
+        offlineOpeningJSON: String? = nil,
         payload: Data? = nil,
         hostname: String? = nil,
         dstIP: String? = nil,
@@ -255,6 +260,9 @@ public final class VigilFFI: Sendable {
         if let grantUsesJSON {
             fields.append("\"grant_uses\":\(grantUsesJSON)")
         }
+        if let offlineOpeningJSON {
+            fields.append("\"offline_opening\":\(offlineOpeningJSON)")
+        }
         let req = "{\(fields.joined(separator: ","))}"
         return try invokeDecoded(req, fn: vigil_ffi_evaluate_sni)
     }
@@ -284,6 +292,7 @@ public final class VigilFFI: Sendable {
         policyJSON: String,
         grantsJSON: String = "[]",
         grantUsesJSON: String? = nil,
+        offlineOpeningJSON: String? = nil,
         url: String,
         listsBlkB64: String? = nil,
         listsBlkPath: String? = nil,
@@ -305,6 +314,9 @@ public final class VigilFFI: Sendable {
         }
         if let grantUsesJSON {
             fields.append("\"grant_uses\":\(grantUsesJSON)")
+        }
+        if let offlineOpeningJSON {
+            fields.append("\"offline_opening\":\(offlineOpeningJSON)")
         }
         let req = "{\(fields.joined(separator: ","))}"
         return try invokeDecoded(req, fn: vigil_ffi_evaluate_url)

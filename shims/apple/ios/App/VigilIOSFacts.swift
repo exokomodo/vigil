@@ -54,6 +54,10 @@ final class VigilIOSFacts: VigilDeviceFacts, @unchecked Sendable {
         VigilPolicyStore.monotonicSeconds()
     }
 
+    func bootID() -> String {
+        VigilPolicyStore.bootIdentifier()
+    }
+
     func wallUnixSecs() -> UInt64 {
         UInt64(max(0, Date().timeIntervalSince1970))
     }
