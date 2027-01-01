@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs vigil-daemon as the LaunchDaemon that it generates, under the launchd of this Mac, with a real vigil-server. Checks
 # that it never holds up a restart, that it comes back as the same device, that nothing hangs on the menu bar app, that
-# a policy blocks with pf and the DNS settings of macOS until a release restores both, and that time in an app is measured.
+# a policy blocks with pf and the DNS settings of macOS until a release restores both, and that time in an app is measured
+# and shown in the menu bar.
 #
 #   scripts/e2e/macos.bash <directory with the three binaries> <vigil-menubar>
 #
@@ -248,6 +249,7 @@ VIGIL_MODERATOR_PK=$(cat moderator.pub)
 VIGIL_RELEASE_HOLDERS=$(cat second.pub)
 VIGIL_DEVICE_NAME='Test Mac'
 VIGIL_ENROLLMENT_TOKEN=${enrollment}
+VIGIL_USAGE_ACCOUNT=$(id -un)
 SETTINGS
 )
 vigil-daemon print-macos-templates --kind launchdaemon >daemon.plist
@@ -342,8 +344,8 @@ service_pid=$(service_says pid)
 pid=$!
 quits_when_asked "after it was opened"
 
-# In place of vigil-daemon, a program that never answers.
-printf '#!/bin/sh\necho $$ >"%s/asked"\nexec sleep 600\n' "${work}" >silent-daemon
+# In place of vigil-daemon, a program that never answers the status. It has no numbers of today either.
+printf '#!/bin/sh\n[ "$1" != usage-today ] || exit 1\necho $$ >"%s/asked"\nexec sleep 600\n' "${work}" >silent-daemon
 chmod 755 silent-daemon
 "${menubar}" --daemon-bin "${work}/silent-daemon" >menubar.log 2>&1 &
 pid=$!
@@ -358,6 +360,7 @@ step "Say that the state is not known when the daemon stops answering"
 "${program}" status --json | jq '.overall_healthy = true' >healthy.json
 cat >hanging-daemon <<EOF
 #!/bin/sh
+[ "\$1" != usage-today ] || exit 1
 if [ ! -e "${work}/answered" ]; then
   touch "${work}/answered"
   exec cat "${work}/healthy.json"
@@ -372,6 +375,9 @@ chmod 755 hanging-daemon
 pid=$!
 last_shows() { [[ $(grep '^Shows: ' menubar.log | tail -n 1) == "Shows: $1" ]]; }
 wait_for "it shows that all is well" 20 last_shows "Vigil ✓"
+says_unknown() { grep -q '^Ring: Screen time today: unknown$' menubar.log; }
+wait_for "its ring says that the time of today is unknown" 15 says_unknown
+! grep -q '^Ring: Measured' menubar.log || fail "the ring shows numbers that nobody gave"
 wait_for "it asks again, and gets no answer" 45 test -s asked
 last_shows "Vigil ✓" || fail "it did not wait for the answer"
 wait_for "it no longer shows its last state" 30 last_shows "Vigil ?"
@@ -555,9 +561,15 @@ is_not_measured() { (($(time_not_measured) >= missing + 30)); }
 step "Measure the time in an app"
 # Nobody types here, so without this the Mac would count as left alone. A video that plays does the same.
 caffeinate -d &
-"${menubar}" --daemon-bin "${program}" >menubar.log 2>&1 &
+"${menubar}" --daemon-bin "${program}" --print-title >menubar.log 2>&1 &
 pid=$!
 wait_for "the server has 30 s for Calculator, under its bundle ID" 100 calculator_counts
+measured_today() { "${program}" usage-today --json | jq -e '.total_secs >= 30' >/dev/null; }
+wait_for "usage-today has that time for the account that the settings name" 30 measured_today
+! sudo -u nobody "${program}" usage-today --json >/dev/null 2>&1 || fail "another account gets the numbers"
+ok "another account gets no numbers"
+shows_time() { grep -Eq '^Ring: Measured today: ([1-9]|[0-9]+ h)' menubar.log; }
+wait_for "the ring in the menu bar shows that time" 60 shows_time
 
 step "Say that the time is not measured once the menu bar app is gone"
 quits_when_asked "while it says which app is in front"

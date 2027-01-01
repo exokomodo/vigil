@@ -15,7 +15,12 @@ use vigil_core::{PolicyBundle, SiteRequestError, exact_site, normalize_domain, w
 use crate::state::{StateError, StateStore};
 
 /// Where `vigil-daemon run` offers the notes, if an account is named.
+#[cfg(not(target_os = "macos"))]
 pub const DEFAULT_LEARNING_SOCKET: &str = "/run/vigil/learning.sock";
+/// Where `vigil-daemon run` offers the notes, if an account is named. macOS has no `/run`, and the account for the screen
+/// time gets these too unless another is named.
+#[cfg(target_os = "macos")]
+pub const DEFAULT_LEARNING_SOCKET: &str = "/var/run/vigil-learning.sock";
 
 /// Most names in the notes, sites and lookups together.
 pub const MAX_NAMES: usize = 2_000;

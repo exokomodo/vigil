@@ -482,6 +482,9 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   behind it. All other time there is reported as time that could not be read. The daemon never learns the website. A
   server that does not read [`hours`](./protocol.md#old-and-new-versions) could not show how much is unknown. For such a
   server, and after a start until the first answer, the report counts all of that time as unread.
+  With `--picture-json` it prints the slices of the ring and the bars and words of the chart as numbers, for an app that
+  draws them itself, as the [menu bar app of a Mac](#todays-screen-time-on-a-mac) does. Without numbers it says why, with
+  the question mark, and fails.
   With `--svg ring` or `--svg chart` it prints a picture (`usage_chart.rs`), for example for
   [Waybar](../linux-hardening.md#todays-screen-time). If there are no numbers, the picture is a ring with a question
   mark. `--light` takes colors for a light background, and `--text-scale` makes the chart larger with its text. The
@@ -1587,7 +1590,7 @@ app and no entitlement from Apple.
 `macos-bundle`. The menu bar app in `shims/apple/Sources/VigilMenuBar` displays the output of `status`: the state in the menu, and every
 missing part with its step in a window. It asks every 30 seconds. Without an answer in 20 seconds it ends the command and says that the
 state is not known. While it runs,
-`run` also [measures the time in apps](#time-in-apps-on-a-mac).
+`run` also [measures the time in apps](#time-in-apps-on-a-mac), which the menu bar app [shows](#todays-screen-time-on-a-mac).
 
 **Known limits today.**
 
@@ -1610,8 +1613,7 @@ state is not known. While it runs,
   Mac.
 - After a release, `launchd` goes on starting the daemon, which finds no device and ends again. It changes nothing then. An
   administrator has to [remove the service](../macos-hardening.md#6-clean-unenrollment).
-- App limits and denied apps close nothing on a Mac, there is no picture of the screen time, and nothing looks for browsers
-  without Vigil's settings.
+- App limits and denied apps close nothing on a Mac, and nothing looks for browsers without Vigil's settings.
 - The repository has no Xcode project, extension target or entitlements for macOS.
 
 ### Blocking on macOS
@@ -1692,6 +1694,33 @@ generated `LaunchDaemon` opens at `/var/run/vigil-foreground.sock` (`FrontReport
 
 Nobody has tried a locked screen, a Mac that is left alone, two people who are signed in at once, or control from another
 computer.
+
+### Today's screen time on a Mac
+
+With `VIGIL_USAGE_ACCOUNT` in `/etc/vigil/daemon.env`, the daemon offers [today's time](#linux) to that account and root, as on
+Linux, at `/var/run/vigil-usage.sock`, because macOS has no `/run`. The notes of a learning week are at
+`/var/run/vigil-learning.sock` for the same reason. The menu bar app runs `vigil-daemon usage-today --picture-json` beside the
+status, every 30 seconds (`Sources/VigilMenuText/ScreenTime.swift`, `Sources/VigilMenuBar/ScreenTimeImages.swift`).
+
+- **The ring** takes the place of the icon, to the left of the state of protection. It has the slices, colors and marks of
+  the Linux ring: a slice for each group of categories, grey stripes for time that was not measured, a thin circle for a day
+  without any, and `!` in the middle if the rules or the reports are not confirmed. Each slice is drawn with the colors for
+  a dark or a light menu bar, whichever macOS uses at that moment.
+- **The menu** keeps the state of protection at the top, and has the larger chart below it: what is wrong and a pause first,
+  the time measured today, a bar for each category and for unknown time, a bar for each daily limit with what is left as
+  exact, a bound or unknown, and the rest of the day under *More About Today*. Its lines open the window, which has
+  everything in words, for the keyboard and for VoiceOver. VoiceOver reads the state of protection and the time measured for the
+  ring.
+- **Unknown.** The command is ended after 10 seconds. If it fails, hangs, prints something that cannot be read or numbers with
+  a failure, the ring is a dashed circle with a question mark, the menu says "Screen time today: unknown" and why, and the
+  window adds the technical reason. So does every account that `VIGIL_USAGE_ACCOUNT` does not name. After sleep the old ring
+  is replaced by the question mark until the next answer. A status that hangs does not hold up the ring, nor the other way
+  round.
+- The app only draws. The sums, the slices, the bars and their words come from `picture_data` in `usage_chart.rs`, the same as
+  in the Linux pictures. An answer whose parts do not add up to a ring, or whose colors are not colors, counts as no answer.
+
+`scripts/e2e/macos.bash` checks that the ring says "unknown" without numbers and shows the measured time with them, as text
+through `--print-title`. Nobody has looked at the ring or the menu on a Mac, in a light or a dark menu bar, or with VoiceOver.
 
 ## Windows
 

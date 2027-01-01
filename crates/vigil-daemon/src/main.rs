@@ -71,7 +71,10 @@ use vigil_daemon::usage::sample_foreground;
 use vigil_daemon::usage::{SessionReports, USAGE_SAMPLE_INTERVAL, local_utc_offset};
 use vigil_daemon::usage_chart::PictureLook;
 #[cfg(unix)]
-use vigil_daemon::usage_chart::{render_chart, render_ring, render_ring_without_numbers};
+use vigil_daemon::usage_chart::{
+    picture_data, picture_data_without_numbers, render_chart, render_ring,
+    render_ring_without_numbers,
+};
 use vigil_daemon::usage_today::{DEFAULT_USAGE_SOCKET, UsageToday};
 #[cfg(unix)]
 use vigil_daemon::usage_today::{
@@ -390,6 +393,11 @@ enum Commands {
         /// Print a picture as SVG. If there are no numbers, it is a ring with a question mark.
         #[arg(long, conflicts_with = "json")]
         svg: Option<PictureKind>,
+
+        /// Print the slices of the ring and the bars and words of the chart as JSON, for an app that draws them
+        /// itself, such as the menu bar app of a Mac. If there are no numbers, it says why.
+        #[arg(long, conflicts_with_all = ["json", "svg"])]
+        picture_json: bool,
 
         /// Draw the picture with colors for a light background.
         #[arg(long, requires = "svg")]
@@ -768,12 +776,21 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
         Commands::UsageToday {
             json,
             svg,
+            picture_json,
             light,
             text_scale,
             socket,
-        } => print_usage_today(json, svg, PictureLook { light, text_scale }, &socket)
-            .await
-            .map(|()| ExitCode::SUCCESS),
+        } => {
+            let form = match svg {
+                Some(kind) => UsageForm::Svg(kind, PictureLook { light, text_scale }),
+                None if picture_json => UsageForm::PictureJson,
+                None if json => UsageForm::Json,
+                None => UsageForm::Text,
+            };
+            print_usage_today(form, &socket)
+                .await
+                .map(|()| ExitCode::SUCCESS)
+        }
         Commands::LearningWeek {
             json,
             show_private,
@@ -1928,13 +1945,18 @@ fn link_usage(
     None
 }
 
+/// How `usage-today` prints what it gets.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(unix), allow(dead_code))] // Only Unix asks the daemon.
+enum UsageForm {
+    Text,
+    Json,
+    Svg(PictureKind, PictureLook),
+    PictureJson,
+}
+
 #[cfg(unix)]
-async fn print_usage_today(
-    json: bool,
-    picture: Option<PictureKind>,
-    look: PictureLook,
-    socket: &Path,
-) -> Result<(), String> {
+async fn print_usage_today(form: UsageForm, socket: &Path) -> Result<(), String> {
     let now = unix_now();
     let today = match ask_usage(socket).await {
         Ok(answer) => answer
@@ -1949,32 +1971,39 @@ async fn print_usage_today(
         Ok(today) => today,
         Err((reason, error)) => {
             // Whoever shows the picture may not look at the exit code.
-            if picture.is_some() {
-                print!("{}", render_ring_without_numbers(reason, look));
+            match form {
+                UsageForm::Svg(_, look) => print!("{}", render_ring_without_numbers(reason, look)),
+                UsageForm::PictureJson => print_json(&picture_data_without_numbers(reason))?,
+                UsageForm::Text | UsageForm::Json => {}
             }
             return Err(error);
         }
     };
     let offset = local_utc_offset();
-    match picture {
-        Some(PictureKind::Ring) => print!("{}", render_ring(&today, now, offset, look)),
-        Some(PictureKind::Chart) => print!("{}", render_chart(&today, now, offset, look)),
-        None if json => {
-            let json = serde_json::to_string(&today).map_err(|e| e.to_string())?;
-            println!("{json}");
+    match form {
+        UsageForm::Svg(PictureKind::Ring, look) => {
+            print!("{}", render_ring(&today, now, offset, look));
         }
-        None => println!("{}", render_usage_lines(&today, now, offset).join("\n")),
+        UsageForm::Svg(PictureKind::Chart, look) => {
+            print!("{}", render_chart(&today, now, offset, look));
+        }
+        UsageForm::PictureJson => print_json(&picture_data(&today, now, offset))?,
+        UsageForm::Json => print_json(&today)?,
+        UsageForm::Text => println!("{}", render_usage_lines(&today, now, offset).join("\n")),
     }
     Ok(())
 }
 
+/// `value` as JSON on one line.
+#[cfg(unix)]
+fn print_json(value: &impl serde::Serialize) -> Result<(), String> {
+    let json = serde_json::to_string(value).map_err(|e| e.to_string())?;
+    println!("{json}");
+    Ok(())
+}
+
 #[cfg(not(unix))]
-async fn print_usage_today(
-    _: bool,
-    _: Option<PictureKind>,
-    _: PictureLook,
-    _: &Path,
-) -> Result<(), String> {
+async fn print_usage_today(_: UsageForm, _: &Path) -> Result<(), String> {
     std::future::ready(Err("this is not available on this system".to_owned())).await
 }
 

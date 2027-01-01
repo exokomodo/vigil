@@ -13,8 +13,12 @@ use vigil_core::usage::local_day;
 use crate::app_limits::since_midnight;
 use crate::state::PauseState;
 
-/// Where `vigil-daemon run` offers it, if an account is named.
+/// Where `vigil-daemon run` offers it, if an account is named. macOS has no `/run`, and the menu bar app asks there.
+#[cfg(not(target_os = "macos"))]
 pub const DEFAULT_USAGE_SOCKET: &str = "/run/vigil/usage.sock";
+/// Where `vigil-daemon run` offers it, if an account is named. macOS has no `/run`, and the menu bar app asks there.
+#[cfg(target_os = "macos")]
+pub const DEFAULT_USAGE_SOCKET: &str = "/var/run/vigil-usage.sock";
 
 /// An answer that is older says nothing about now. A heartbeat to a server that does not answer can hold up the
 /// samples for a while.
@@ -624,6 +628,19 @@ pub(crate) use socket::{ask, offer, serve_account};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `launchd` and the install script make no directory for the sockets, so they go where macOS has one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_sockets_of_a_mac_are_in_a_directory_that_it_has() {
+        use crate::learning_week::DEFAULT_LEARNING_SOCKET;
+        for socket in [DEFAULT_USAGE_SOCKET, DEFAULT_LEARNING_SOCKET] {
+            let parent = std::path::Path::new(socket).parent().expect("a directory");
+            assert!(parent.is_dir(), "{socket}");
+            assert!(!socket.starts_with("/run/"), "{socket}");
+        }
+        assert_ne!(DEFAULT_USAGE_SOCKET, DEFAULT_LEARNING_SOCKET);
+    }
 
     const NOW: u64 = 1_798_200_000;
 
