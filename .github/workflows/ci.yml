@@ -483,6 +483,10 @@ jobs:
       - name: Build, install, upgrade and remove the package
         run: make test/arch PROFILE=debug SUDO=sudo
 
+      - name: Do the same with the package of the server
+        if: ${{ !cancelled() }}
+        run: make test/arch/server PROFILE=debug SUDO=sudo
+
   fedora-package:
     name: Fedora Package
     needs: changes

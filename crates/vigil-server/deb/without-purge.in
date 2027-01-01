@@ -1,4 +1,4 @@
-# The scripts of the .rpm run these functions with bash. The scripts of the Debian package do the work, so that
+# Pacman and the scripts of the .rpm run these functions with bash. The scripts of the Debian package do the work, so that
 # all packages keep the same promises. deb-without-purge.bash puts them in the places marked below. There is no purge, so
 # removing the package keeps all that `apt remove` keeps.
 

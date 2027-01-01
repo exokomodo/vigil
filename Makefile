@@ -96,6 +96,11 @@ build/arch: ## Package the same for Arch Linux in target/arch (Linux with makepk
 	$(CARGO) build -p vigil-daemon -p vigil-cli $(CARGO_FLAGS)
 	scripts/build-arch.bash "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/arch
 
+.PHONY: build/arch/server
+build/arch/server: ## Package vigil-server for Arch Linux in target/arch-server (Linux with makepkg only)
+	$(CARGO) build -p vigil-server $(CARGO_FLAGS)
+	scripts/build-arch.bash --server "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/arch-server
+
 # No program can finish an exit yet, so a unit test writes what one leaves behind.
 .PHONY: build/exit-states
 build/exit-states: ## Write the state of a person who leaves alone for the package tests, in target/exit-states
@@ -333,6 +338,12 @@ test/arch: build/arch build/exit-states ## Install, upgrade and remove the Arch 
 	$(CARGO) build -p vigil-server $(CARGO_FLAGS)
 	newest="$$(ls -t target/arch/*.pkg.tar.zst | sed -n 1p)"
 	$(SUDO) scripts/test-arch.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/exit-states
+
+.PHONY: test/arch/server
+test/arch/server: build/arch/server ## Install, upgrade and remove the server's Arch Linux package in a container (Linux with podman only)
+	$(CARGO) build -p vigil-cli $(CARGO_FLAGS)
+	newest="$$(ls -t target/arch-server/*.pkg.tar.zst | sed -n 1p)"
+	$(SUDO) scripts/test-server-arch.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)"
 
 # The same goes for this one.
 .PHONY: test/rpm

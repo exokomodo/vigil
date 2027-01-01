@@ -31,7 +31,7 @@ Decide who runs it:
   second one is told when somebody gets into the account of the first.
 
 You create an account for yourself with a token from the server, and invite the first moderator with a link. The installation is manual, unless you use the
-[Debian package](#with-the-debian-package) or the [Fedora package](#with-the-fedora-package).
+[Debian package](#with-the-debian-package), the [Arch Linux package](#with-the-arch-linux-package) or the [Fedora package](#with-the-fedora-package).
 
 ## 1. Install the server
 
@@ -89,6 +89,31 @@ sudo systemctl restart vigil-server vigil-backup.timer
 ```
 
 This needs the database at `/var/lib/vigil-server/vigil.db`. The package does not back up one that is elsewhere.
+
+### With the Arch Linux package
+
+There is no download, and the package is not in the AUR. Build it on a computer that runs Arch Linux, with Rust,
+Node.js and `base-devel`:
+
+```sh
+make build/arch/server
+sudo pacman -U target/arch-server/vigil-server-<version>-1-x86_64.pkg.tar.zst
+```
+
+It installs the same files as [the Debian package](#with-the-debian-package). Go on there with the second command. What
+follows it applies here too, except for this:
+
+- **If the database cannot be copied, nothing is upgraded.** A pacman hook makes the copy before any file changes. If
+  that fails, `pacman` stops, and the old version stays installed and runs on. Make room or repair what is named, and
+  run the same command again.
+- **When the package is installed over a database that is there already**, `pacman` cannot be stopped. If the copy
+  fails, the package is installed, says so, and does not start the server. Do not start it or restart the computer
+  before you have made room and installed the package again.
+- **There is no purge.** `pacman -R` stops the server, keeps the database, the key file, the settings, the tokens and
+  the backups, and says where they are.
+- **Licences** are in `/usr/share/licenses/vigil-server`.
+
+The other commands on this page install programs with `apt-get`. Use `pacman` in their place.
 
 ### With the Fedora package
 
@@ -1663,8 +1688,8 @@ and its approval, looser rules, a silent computer and its alerts, a release sign
 build of the day before.
 
 The Debian package came later. `make test/deb/server` installs, upgrades, removes and purges it in a Debian 13 container,
-also with a database of release 0.2.0. `make test/rpm/server` runs the same checks on the Fedora package in a Fedora
-container, except for purging. Nobody has followed the page with either yet.
+also with a database of release 0.2.0. `make test/arch/server` and `make test/rpm/server` run the same checks on the
+Arch Linux and Fedora packages in containers, except for purging. Nobody has followed the page with any of them yet.
 
 The [accounts](#3-create-the-accounts) were created in another way then. Nobody has followed the present steps from the first line to
 the last.

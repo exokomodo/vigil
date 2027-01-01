@@ -107,6 +107,8 @@ these matter day to day.
 | `make test/deb/server` | Builds that package, then installs, upgrades, removes and purges it in a container. Needs `podman`, with or without root, and a network to build the container. Not part of `make test` |
 | `make build/arch` | The same as a package for Arch Linux, in `target/arch/`. Needs `makepkg` and Node.js |
 | `make test/arch` | Builds that package and tests it in the same way. Needs `podman`, with or without root, and a network to build the container. Not part of `make test` |
+| `make build/arch/server` | The package of the server for Arch Linux, in `target/arch-server/`. Needs `makepkg` and Node.js |
+| `make test/arch/server` | Builds that package, then installs, upgrades and removes it in a container. Needs the same as `make test/arch`. Not part of `make test` |
 | `make build/rpm` | The same as a package for Fedora, in `target/rpm/`. Needs `rpmbuild` and Node.js |
 | `make test/rpm` | Builds that package and tests it in the same way, without SELinux. Needs `podman`, with or without root, `rpmbuild`, and a network to build the container. Not part of `make test` |
 | `make build/rpm/server` | The package of the server for Fedora, in `target/rpm-server/`. Needs `rpmbuild` and Node.js |
@@ -161,7 +163,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | Android Emulator | `test/e2e/android` |
 | Release Build | The release binaries for macOS, Linux and Windows, and the licence texts of their dependencies |
 | Debian Package | `test/deb` and `test/deb/server` |
-| Arch Linux Package | `test/arch` |
+| Arch Linux Package | `test/arch` and `test/arch/server` |
 | Fedora Package | `test/rpm` and `test/rpm/server` |
 | Analyze | CodeQL for Rust, TypeScript and the workflows |
 | Rust Advisories & Licences | `check/licenses` and `check/vuln/rust` |
