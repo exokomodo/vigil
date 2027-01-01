@@ -302,10 +302,24 @@ final class VigilDeviceClientTests: XCTestCase {
         XCTAssertEqual(releaseHandler.removedProtectionsCount, 0)
         XCTAssertFalse(client.status().ended)
 
-        // Co-signed holder change rotating holder2 -> holder3, then co-signed release by moderator + holder3.
+        // Holder change missing the new holder's own signature must be refused (`NewHolderDidNotSign`).
         server.holderChangeOffer = moderator.signHolderChange(
             newHolders: [moderator, holder3],
             others: [holder2],
+            version: 2,
+            threshold: 2
+        )
+        server.releaseOffer = nil
+        facts.advance(secs: 60)
+        _ = client.syncOnce()
+        XCTAssertEqual(releaseHandler.removedProtectionsCount, 0)
+        XCTAssertFalse(client.status().ended)
+
+        // Co-signed holder change rotating holder2 -> holder3 (signed by current holders AND new holder3),
+        // then co-signed release by moderator + holder3.
+        server.holderChangeOffer = moderator.signHolderChange(
+            newHolders: [moderator, holder3],
+            others: [holder2, holder3],
             version: 2,
             threshold: 2
         )
