@@ -4,6 +4,8 @@
 //! reach that socket. Only the account that an administrator named may ask, for a site that is blocked because nobody
 //! listed it, and only [`MAX_PER_HOUR`] times an hour. A request opens nothing. Only a grant or a policy that the ally
 //! signed does.
+//! Once the server has a request, the block page can hear what the ally answered ([`SiteDecision`]). The server says
+//! whether they did, and an approval counts only once this device has verified the grant that they signed for it.
 //! The reason is the person's own words, and is forgotten as soon as the server has it. Neither it nor a site may get
 //! into a log, a heartbeat or an event.
 
@@ -12,8 +14,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use vigil_core::{
-    AccessRequest, GrantScope, SiteRequestError, UnconfirmedRequest, check_reason, exact_site,
-    max_grant_lifetime_secs, whole_site,
+    AccessRequest, GrantScope, RequestState, SiteRequestError, UnconfirmedRequest, check_reason,
+    exact_site, max_grant_lifetime_secs, whole_site,
 };
 
 /// The most requests in an hour, and the most that wait for the server. The server takes as many in an hour from one
@@ -67,6 +69,27 @@ pub enum SiteState {
     Unavailable,
 }
 
+/// What the ally answered to a request that the server has, as far as this device can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteDecision {
+    /// Nobody has answered it.
+    Waiting,
+    /// This device has verified the grant that the ally signed for it, and that has not ended.
+    Approved,
+    /// The server says that the ally approved it, and this device does not have their signed grant yet. Nothing is open.
+    ApprovalMissing,
+    /// The server says that the ally refused it.
+    Refused,
+    /// The server says that nobody answered it in time.
+    Expired,
+    /// The approval is over.
+    Over,
+    /// This device cannot tell, because the server was not reached or does not list the request, or because the clock
+    /// cannot be trusted.
+    Unknown,
+}
+
 /// The answer for the block page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SiteAnswer {
@@ -78,6 +101,12 @@ pub struct SiteAnswer {
     pub asked_at: Option<u64>,
     /// Whether this very question made the request.
     pub is_new: bool,
+    /// What the ally answered. Only for a request that the server has, and only when the block page looks.
+    pub decision: Option<SiteDecision>,
+    /// When the approval begins, if it has not begun.
+    pub opens_at: Option<u64>,
+    /// When the approval ends. A single-use approval ends sooner once its use has begun.
+    pub open_until: Option<u64>,
 }
 
 impl SiteAnswer {
@@ -88,6 +117,30 @@ impl SiteAnswer {
             site,
             asked_at: None,
             is_new: false,
+            decision: None,
+            opens_at: None,
+            open_until: None,
+        }
+    }
+
+    /// The same, with what the ally answered, by how `state` stands on this device.
+    pub(crate) fn with_decision(self, state: &RequestState) -> Self {
+        let (decision, opens_at, open_until) = match *state {
+            RequestState::Waiting => (SiteDecision::Waiting, None, None),
+            RequestState::Refused => (SiteDecision::Refused, None, None),
+            RequestState::Expired => (SiteDecision::Expired, None, None),
+            RequestState::Over => (SiteDecision::Over, None, None),
+            RequestState::ApprovalMissing => (SiteDecision::ApprovalMissing, None, None),
+            RequestState::Unknown => (SiteDecision::Unknown, None, None),
+            RequestState::Approved {
+                begins_at, ends_at, ..
+            } => (SiteDecision::Approved, begins_at, Some(ends_at)),
+        };
+        Self {
+            decision: Some(decision),
+            opens_at,
+            open_until,
+            ..self
         }
     }
 }
@@ -249,19 +302,32 @@ impl SiteRequests {
         self.0.retain(|kept| kept != request);
     }
 
-    /// What became of the last request of `account` for `site`, as of `now`.
-    pub(crate) fn answer(&self, account: u32, site: &str, now: u64) -> SiteAnswer {
-        let last = self
-            .0
+    /// The last request of `account` for `site` that is shown as of `now`.
+    fn last(&self, account: u32, site: &str, now: u64) -> Option<&KeptSite> {
+        self.0
             .iter()
             .rfind(|kept| kept.account == account && kept.site == site)
-            .filter(|kept| kept.state == SiteState::Waiting || kept.is_recent(now, SHOWN_SECS));
+            .filter(|kept| kept.state == SiteState::Waiting || kept.is_recent(now, SHOWN_SECS))
+    }
+
+    /// What became of the last request of `account` for `site`, as of `now`.
+    pub(crate) fn answer(&self, account: u32, site: &str, now: u64) -> SiteAnswer {
+        let last = self.last(account, site, now);
         SiteAnswer {
-            state: last.map_or(SiteState::None, |last| last.state),
-            site: Some(site.to_owned()),
             asked_at: last.map(|last| last.asked_at),
-            is_new: false,
+            ..SiteAnswer::nothing(
+                last.map_or(SiteState::None, |last| last.state),
+                Some(site.to_owned()),
+            )
         }
+    }
+
+    /// The last request of `account` for `site`, to look for among those that the server lists. `None` unless the
+    /// server has it.
+    pub(crate) fn sent(&self, account: u32, site: &str, now: u64) -> Option<UnconfirmedRequest> {
+        self.last(account, site, now)
+            .filter(|kept| kept.state == SiteState::Sent)
+            .map(KeptSite::to_unconfirmed)
     }
 
     /// The requests that the server does not have.
@@ -418,6 +484,60 @@ mod tests {
         requests.settle(&new, SiteState::Sent);
         let saved = serde_json::to_string(&requests).expect("json");
         assert!(!saved.contains("reason"));
+    }
+
+    #[test]
+    fn only_a_request_that_the_server_has_is_looked_for_there() {
+        let mut requests = SiteRequests::default();
+        let new = ask(&mut requests, SAM, "a.test", NOW).expect("new");
+        assert_eq!(requests.sent(SAM, "a.test", NOW), None, "still waiting");
+        requests.settle(&new, SiteState::Sent);
+        let sent = requests.sent(SAM, "a.test", NOW).expect("sent");
+        assert_eq!(sent.requested_scope, "domain:a.test");
+        assert_eq!(sent.first_try_at, NOW);
+        assert_eq!(requests.sent(ALEX, "a.test", NOW), None, "another account");
+        assert_eq!(requests.sent(SAM, "b.test", NOW), None, "another site");
+        assert_eq!(requests.sent(SAM, "a.test", NOW + SHOWN_SECS), None);
+    }
+
+    #[test]
+    fn what_the_ally_answered_is_said_as_the_device_sees_it() {
+        let mut requests = SiteRequests::default();
+        let new = ask(&mut requests, SAM, "a.test", NOW).expect("new");
+        requests.settle(&new, SiteState::Sent);
+        let asked = requests.answer(SAM, "a.test", NOW);
+        assert_eq!(asked.decision, None, "nobody looked yet");
+        let approved = asked.clone().with_decision(&RequestState::Approved {
+            opens: vigil_core::Subject::WholeSite("a.test".to_owned()),
+            differs: false,
+            begins_at: Some(NOW + 60),
+            ends_at: NOW + 3_600,
+            waits_for_use: false,
+        });
+        assert_eq!(approved.decision, Some(SiteDecision::Approved));
+        assert_eq!(
+            (approved.opens_at, approved.open_until),
+            (Some(NOW + 60), Some(NOW + 3_600))
+        );
+        for (state, decision) in [
+            (RequestState::Waiting, SiteDecision::Waiting),
+            (RequestState::ApprovalMissing, SiteDecision::ApprovalMissing),
+            (RequestState::Refused, SiteDecision::Refused),
+            (RequestState::Expired, SiteDecision::Expired),
+            (RequestState::Over, SiteDecision::Over),
+            (RequestState::Unknown, SiteDecision::Unknown),
+        ] {
+            let answer = asked.clone().with_decision(&state);
+            assert_eq!(answer.decision, Some(decision));
+            assert_eq!((answer.opens_at, answer.open_until), (None, None));
+            assert_eq!(answer.state, SiteState::Sent);
+        }
+        let json = serde_json::to_value(&approved).expect("json");
+        assert_eq!(json["decision"], "approved");
+        assert_eq!(json["open_until"], NOW + 3_600);
+        let missing = asked.with_decision(&RequestState::ApprovalMissing);
+        let json = serde_json::to_value(&missing).expect("json");
+        assert_eq!(json["decision"], "approval_missing");
     }
 
     #[tokio::test]

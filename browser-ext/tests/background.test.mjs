@@ -2646,6 +2646,48 @@ test("a request for a site without an answer is not known, and not said to be se
   assert.equal(await odd.askSite("For work"), "unknown");
 });
 
+test("the block page opens an approved site only with a grant that this extension verified", async () => {
+  const approved = {
+    ...NOT_ASKED,
+    state: "sent",
+    asked_at: now() - 60,
+    decision: "approved",
+    opens_at: null,
+    open_until: now() + 60,
+  };
+  const unlisted = { type: "allow_domain", value: "*.unlisted.test" };
+  const stranger = newSigner();
+  const opens = async (answer, grants, changes = {}) => {
+    const { browser, url } = await startUnlisted({ answer });
+    await sendListed(browser, { asks_sites: true, grants });
+    browser.redirects.length = 0;
+    const sender = { url, frameId: 0, tab: { id: 7 }, ...changes };
+    const opened = await browser.ask({ type: "vigil:open_site" }, sender);
+    return [opened, browser.redirects.map(({ tabId, url }) => [tabId, url.href])];
+  };
+  assert.deepEqual(await opens(approved, [signedGrant(unlisted)]), [true, [[7, "https://unlisted.test/"]]]);
+  const once = signedGrant(unlisted, { single_use: true });
+  assert.deepEqual(await opens(approved, [once]), [true, [[7, "https://unlisted.test/"]]], "its use begins on the page");
+  const fromOlderDaemon = { ...NOT_ASKED, state: "sent", asked_at: approved.asked_at };
+  for (const [name, answer, grants, changes] of [
+    ["no grant here", approved, []],
+    ["a grant for another site", approved, [signedGrant({ type: "allow_domain", value: "other.test" })]],
+    ["a grant signed by a stranger", approved, [signedGrant(unlisted, {}, stranger)]],
+    ["a grant that ended", approved, [signedGrant(unlisted, { expires_at: now() - 1 })]],
+    ["a grant that has not begun", approved, [signedGrant(unlisted, { not_before: now() + 60 })]],
+    ["a grant for another device", approved, [signedGrant(unlisted, { device_id: "dev_2" })]],
+    ["the signed approval is missing", { ...approved, decision: "approval_missing" }, [signedGrant(unlisted)]],
+    ["nobody answered yet", { ...approved, decision: "waiting" }, [signedGrant(unlisted)]],
+    ["the daemon cannot tell", { ...approved, decision: "unknown" }, [signedGrant(unlisted)]],
+    ["the approval has ended", { ...approved, open_until: now() - 1 }, [signedGrant(unlisted)]],
+    ["an older daemon", fromOlderDaemon, [signedGrant(unlisted)]],
+    ["another tab", approved, [signedGrant(unlisted)], { tab: { id: 8 } }],
+    ["a frame", approved, [signedGrant(unlisted)], { frameId: 2 }],
+  ]) {
+    assert.deepEqual(await opens(answer, grants, changes), [false, []], name);
+  }
+});
+
 test("the block page can still ask after the background script was stopped", async () => {
   const { browser, url } = await startUnlisted();
   const second = await startListed({ local: browser.local, session: browser.session, message: { asks_sites: true } });

@@ -129,6 +129,9 @@
     #blocked-wait p:empty, #ask-status p:empty { margin: 0; }
     #ask-status:focus-visible, #site-status:focus-visible { outline-offset: 6px; }
     button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+    #site-follow:not([hidden]) { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
+    /* Once the ally approved the site, opening it is the thing to do. */
+    #open-site { background: var(--color-action-solid); color: var(--color-action-text); }
     label { display: block; margin-bottom: 0.4rem; }
     textarea {
       display: block;
@@ -177,6 +180,10 @@
         <p><strong>They will see</strong> the name of the site, your reason, the time and the device. Whoever runs your Vigil server can read this too. <strong>This request does not tell them</strong> the full address or what you searched for.</p>
         <p>The site stays blocked unless your ally approves it. An approval ends after 30 days at the latest. Nothing is sent until you press the button.</p>
         <button id="ask-site" type="button">Ask for this site</button>
+      </div>
+      <div id="site-follow" hidden>
+        <button id="open-site" type="button" hidden>Open the site</button>
+        <button id="check-site" type="button" hidden>Check again</button>
       </div>
     </section>
     <section id="blocked-ask" aria-labelledby="blocked-ask-title" hidden>

@@ -7,7 +7,7 @@
 
 import { blocksLabelledPages, isBlockedForLabel } from "./adult-label.js";
 import type { AllyQuestion, AllyReply } from "./ask-ally.js";
-import { usableReason, type SiteReply } from "./ask-site.js";
+import { isApproved, usableReason, type SiteReply } from "./ask-site.js";
 import { asksForFindings, DaemonLink, type Exceptions, type LinkHost, type NativePort, type PageHost } from "./daemon-link.js";
 import { usableEngines } from "./engines.js";
 import {
@@ -19,6 +19,7 @@ import {
   type ExtensionPolicy,
 } from "./filter.js";
 import { HeldFindings, recognisedIn } from "./findings.js";
+import { isHostName } from "./grants.js";
 import { helpFor } from "./help.js";
 import { LateRedirects } from "./late-redirects.js";
 import { areImageResults, areVideoResults, type PagePictures } from "./media-results.js";
@@ -821,11 +822,22 @@ async function digestOf(address: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/**
+ * The origin of the page that each tab had blocked last for being unlisted, so that the site opens as it was asked for once
+ * the ally approved it. It is kept only in memory, and only until the tab closes.
+ */
+const unlistedOrigins = new Map<number, string>();
+
 /** `url` is blocked with `blockedUrl`, maybe only after it had begun to open. "Go back" must not lead to it. */
 async function forgetOpenPage(tabId: number, url: string, blockedUrl: string): Promise<void> {
   lastBlocked.set(tabId, url);
   const blocked = pageAddress(url);
   const isUnlisted = new URL(blockedUrl).searchParams.get("reason") === UNLISTED_REASONS.not_listed;
+  if (isUnlisted) {
+    unlistedOrigins.set(tabId, new URL(url).origin);
+  } else {
+    unlistedOrigins.delete(tabId);
+  }
   await updateOpenPages(tabId, async ({ page, before }) => {
     const known = before === blocked ? undefined : before;
     const mayAsk = {
@@ -903,6 +915,44 @@ async function askSite(reason: unknown, sender: Sender): Promise<SiteReply> {
   }
   const host = new URL(address).searchParams.get("host") ?? "";
   return (await linkFor(await policy)?.askSite(host, words)) ?? null;
+}
+
+/**
+ * Opens the site that the block page in the tab of `sender` stands for, once the ally approved it. The daemon has to say
+ * that it verified their grant, and this extension has to have verified a grant that opens the host now as well, because
+ * somebody can take the place of the daemon. Then the tab goes to the start page of the site, because the rest of the
+ * address that was blocked is not kept. Returns whether it did.
+ */
+async function openSite(sender: Sender): Promise<boolean> {
+  const reply = await askSite(undefined, sender);
+  const tabId = sender.tab?.id;
+  if (tabId === undefined || !isApproved(reply, new Date())) {
+    return false;
+  }
+  const host = new URL(sender.url ?? "").searchParams.get("host") ?? "";
+  if (!grantOpens(host, await exceptions(false))) {
+    return false;
+  }
+  const origin = unlistedOrigins.get(tabId);
+  const isSame = origin !== undefined && new URL(origin).hostname === host;
+  chrome.tabs.update(tabId, { url: isSame ? `${origin}/` : `https://${host}/` });
+  return true;
+}
+
+/** Whether a grant that this extension verified opens `host` now. A single-use grant begins its use when the page opens. */
+function grantOpens(host: string, allowed: Exceptions | null): boolean {
+  if (!allowed || allowed.clock.clockTampered === true || !isHostName(host)) {
+    return false;
+  }
+  const now = allowed.clock.trustedNow;
+  return [...allowed.grants, ...allowed.unused].some(
+    ({ scope, not_before, expires_at }) =>
+      scope.type === "allow_domain" &&
+      typeof scope.value === "string" &&
+      domainMatchesPattern(host, scope.value) &&
+      not_before <= now &&
+      now <= expires_at,
+  );
 }
 
 function isAllyQuestion(question: string | undefined): question is AllyQuestion {
@@ -1019,6 +1069,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   void stepTabs.close(tabId);
   lateRedirects.close(tabId);
   lastBlocked.delete(tabId);
+  unlistedOrigins.delete(tabId);
   void updateOpenPages(tabId, () => null);
 });
 chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
@@ -1100,6 +1151,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case "vigil:site":
       void askSite(message.reason, sender)
         .catch((): SiteReply => "unknown")
+        .then(sendResponse);
+      return true;
+    case "vigil:open_site":
+      void openSite(sender)
+        .catch(() => false)
         .then(sendResponse);
       return true;
     case "vigil:go_back":

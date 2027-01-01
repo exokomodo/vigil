@@ -432,7 +432,7 @@ pub struct DaemonAgent {
     ally_requests: AllyRequests,
     /// The sites that the people here asked for, and the account that may.
     site_requests: SiteRequests,
-    site_asker: Option<u32>,
+    site_asking: ask_site::SiteAsking,
     /// The version of the usage report that the server reads, by its last answer, or 0 if it reads none.
     server_usage_version: u32,
     /// The grants for one use that the server still hears about.
@@ -883,7 +883,7 @@ impl DaemonAgent {
             analysis_watch: AnalysisWatch::default(),
             ally_requests: AllyRequests::default(),
             site_requests: SiteRequests::default(),
-            site_asker: None,
+            site_asking: ask_site::SiteAsking::default(),
             server_usage_version: 0,
             use_reports: UseReports::default(),
             server_reads_grant_uses: false,

@@ -75,7 +75,8 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
   - A listed site opens. An unlisted one and a denied one do not, and each has its own reason.
   - The extension follows a rule that only the signed policy has, and not if its settings name another key.
   - A press on ["Ask for this site"](#asking-the-ally-for-a-site) reaches the server once, also if the server was away. The
-    site opens after an ally approved it with `vigilctl`, and another one does not. There is no button for a denied site,
+    block page says that the ally has not answered yet. After an ally approved it with `vigilctl`, the block page that
+    stayed open offers to open the site, and opens it. Another site stays blocked. There is no button for a denied site,
     or for an account that was not named.
   - While the daemon is stopped, listed sites are blocked too, and they open again when it is back.
   - A blocked search is reported without the words and the site. The daemon writes neither a site, a search nor a reason in
@@ -2548,7 +2549,17 @@ Without such a daemon the page says how to ask the ally in another way, as befor
 - **The page says what is known.** "Your request was sent" stands there only once the server has it. Without a server
   the page says that the request goes out later and that the ally does not know yet. If the daemon gave no answer, it
   says that nobody knows whether it worked.
-- **The page cannot tell what the ally answered.** Once an approval has arrived, the site opens.
+- **The page says what the ally answered**, once the server has the request: that nobody answered yet, that they
+  approved it, that they said no, that nobody answered in time, that an approval is over, or that Vigil cannot tell
+  right now. It looks again 2 seconds after a press, then every 30 seconds while the answer may change, and on a press of
+  "Check again". Browsers do that less often in a tab that is not in view. The ally gives no reason for a refusal that
+  the page could show.
+- **An approval counts only with the signed grant.** The daemon says "approved" only once it has verified the grant of
+  the ally. Until then the page says that the approval has not reached the computer yet, and the site stays blocked.
+  "Open the site" appears with that answer, and `background.ts` opens the site only if the extension has verified a
+  grant that opens the host now as well. It opens the start page of the site, at the scheme of the page that was
+  blocked if it still knows that, in memory only, and otherwise at `https`. Older daemons do not say what the ally
+  answered, and the page then says that it cannot tell. Once an approval has arrived, the site opens as before.
 - **What stays on the computer.** The daemon forgets the reason when the server has taken or refused the request, and
   the site a day after it was asked for, at the next heartbeat that the server acknowledges. Neither goes into the log,
   an event or a heartbeat.

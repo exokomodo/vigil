@@ -2,7 +2,7 @@
 //
 // Populates `blocked.html` with block metadata via textContent (XSS-safe).
 import { readAllyAnswer, wordsForPress, wordsForStatus } from "./ask-ally.js";
-import { MAX_REASON_LENGTH, readSiteAnswer, REASON_MISSING, siteInWords, siteWordsForPress, siteWordsForStatus, usableReason, } from "./ask-site.js";
+import { isApproved, LOOK_AGAIN_MS, MAX_REASON_LENGTH, mayChange, NOT_TOLD, readSiteAnswer, REASON_MISSING, siteInWords, siteWordsForPress, siteWordsForStatus, STILL_BLOCKED, usableReason, } from "./ask-site.js";
 import { enginesIn } from "./engines.js";
 import { FINDING_OUT, recognisedIn, reportWords } from "./findings.js";
 import { ANY_COUNTRY, helpFor } from "./help.js";
@@ -10,6 +10,8 @@ import { kindWords, pagePrompt, timeLeft } from "./kind-words.js";
 import { describeReason, describeRule, isWarning, whatToDo } from "./reason.js";
 /** Something that moves under the pointer as the button appears is not meant for it. */
 const NEW_BUTTON_MS = 500;
+/** How soon the page looks what the ally answered after a new request. */
+const FIRST_LOOK_MS = 2_000;
 /** Whether this stands for a part of a page that stays. */
 const isFrame = window !== window.top;
 const params = new URLSearchParams(window.location.search);
@@ -205,7 +207,7 @@ async function tellVigilOfSite(reason) {
 }
 /** Shows the button, if Vigil on this computer can do that, and what became of the last request. Returns what that was. */
 async function showOffer(offered) {
-    const { look, ask, objection, wordsForStatus, wordsForPress } = offered;
+    const { look, ask, objection, wordsForStatus, wordsForPress, follow } = offered;
     const [section, offer, status, lead, text, button] = offered.ids.map((id) => document.getElementById(id));
     // Another page may lie over a frame, so that somebody presses what they do not see.
     if (!section || !offer || !status || !lead || !text || !button || isFrame) {
@@ -225,6 +227,7 @@ async function showOffer(offered) {
         return null;
     }
     show(last);
+    follow?.(found, show);
     section.hidden = false;
     const shownAt = performance.now();
     let isAsking = false;
@@ -240,14 +243,18 @@ async function showOffer(offered) {
         [lead.textContent, text.textContent] = ["", "Asking…"];
         const reply = await ask();
         show(wordsForPress(reply, new Date()));
+        follow?.(reply, show);
         button.removeAttribute("aria-disabled");
         isAsking = false;
         if (reply !== "unknown")
             return;
         // The answer may only be late.
-        const later = wordsForStatus(await look(), new Date());
-        if (later && !later.offersButton)
+        const found = await look();
+        const later = wordsForStatus(found, new Date());
+        if (later && !later.offersButton) {
             show(later);
+            follow?.(found, show);
+        }
     };
     button.addEventListener("click", (event) => {
         if (event.isTrusted && !isAsking && performance.now() - shownAt >= NEW_BUTTON_MS)
@@ -284,6 +291,7 @@ async function offerSite() {
         ask: () => tellVigilOfSite(reason.value),
         wordsForStatus: siteWordsForStatus,
         wordsForPress: siteWordsForPress,
+        follow: followSite(),
     });
     if (found === null || found === "unknown") {
         return;
@@ -294,6 +302,83 @@ async function offerSite() {
         name.textContent = siteInWords(found);
     // This says how to ask without the button.
     document.getElementById("blocked-exception")?.setAttribute("hidden", "");
+}
+/**
+ * Keeps the page up to date with what the ally answered to a request for the site. It looks again now and then while that
+ * may change, which browsers do less often in a tab that is not in view, and on a press of "Check again". Once the daemon
+ * says that the ally approved it, it offers to open the site, which the background script does only with a grant that
+ * this extension verified.
+ */
+function followSite() {
+    const follow = document.getElementById("site-follow");
+    const open = document.getElementById("open-site");
+    const check = document.getElementById("check-site");
+    let showWords = null;
+    let timer;
+    let isBusy = false;
+    let openShownAt = 0;
+    const update = (reply, show) => {
+        showWords = show;
+        clearTimeout(timer);
+        timer = undefined;
+        const now = new Date();
+        const canOpen = isApproved(reply, now);
+        const changes = mayChange(reply);
+        if (open && canOpen && open.hidden)
+            openShownAt = performance.now();
+        if (open)
+            open.hidden = !canOpen;
+        if (check)
+            check.hidden = !changes;
+        if (follow)
+            follow.hidden = !canOpen && !changes;
+        const isNew = reply !== null && reply !== "unknown" && reply.is_new;
+        if (isNew || changes)
+            timer = setTimeout(() => void look(), isNew ? FIRST_LOOK_MS : LOOK_AGAIN_MS);
+    };
+    // Sends nothing but a question for what became of the request.
+    const look = async () => {
+        if (isBusy || !showWords)
+            return;
+        isBusy = true;
+        check?.setAttribute("aria-disabled", "true");
+        const reply = await tellVigilOfSite();
+        check?.removeAttribute("aria-disabled");
+        isBusy = false;
+        const show = showWords;
+        show(siteWordsForStatus(reply, new Date()) ?? NOT_TOLD);
+        update(reply, show);
+    };
+    check?.addEventListener("click", (event) => {
+        if (event.isTrusted)
+            void look();
+    });
+    open?.addEventListener("click", (event) => {
+        if (!event.isTrusted || isBusy || performance.now() - openShownAt < NEW_BUTTON_MS)
+            return;
+        void openSite().then((isOpening) => {
+            if (isOpening)
+                return;
+            showWords?.(STILL_BLOCKED);
+            if (open)
+                open.hidden = true;
+            if (check)
+                check.hidden = false;
+            if (follow)
+                follow.hidden = false;
+            timer = setTimeout(() => void look(), LOOK_AGAIN_MS);
+        });
+    });
+    return update;
+}
+/** Asks the background script to open the site that was blocked, which it does only once the ally approved it. */
+async function openSite() {
+    try {
+        return (await chrome.runtime?.sendMessage({ type: "vigil:open_site" })) === true;
+    }
+    catch {
+        return false;
+    }
 }
 /** Puts the message on the clipboard, and nowhere else. */
 async function copyMessage() {

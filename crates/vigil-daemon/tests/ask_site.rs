@@ -17,8 +17,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use vigil_core::{
-    Blocklist, BlocklistBuilder, StarterProfileKind, UnlistedSites, UnlistedSitesMode,
-    build_starter_policy,
+    Blocklist, BlocklistBuilder, GrantScope, ModeratorKeypair, StarterProfileKind, UnlistedSites,
+    UnlistedSitesMode, build_starter_policy, sign_grant,
 };
 use vigil_daemon::ally_requests::ally_calls;
 use vigil_daemon::browser_findings::browser_findings;
@@ -127,17 +127,28 @@ impl Desk {
     }
 
     async fn question(&mut self, world: &World, question: &Value, passed: u64) -> Value {
+        self.question_and_urgency(world, question, passed).await.0
+    }
+
+    /// The answer, and whether the next heartbeat should come soon.
+    async fn question_and_urgency(
+        &mut self,
+        world: &World,
+        question: &Value,
+        passed: u64,
+    ) -> (Value, bool) {
         world.clock.set(T0 + passed);
         self.send(question).await;
         let call = timeout(PATIENCE, self.calls.recv()).await.expect("in time");
         let call = call.expect("a question");
-        self.agent
+        let is_urgent = self
+            .agent
             .take_site_call(call, UPTIME + passed, T0 + passed)
             .await;
         loop {
             let message = self.read().await.expect("an answer");
             if let Some(answer) = message.get("asked_site") {
-                return answer.clone();
+                return (answer.clone(), is_urgent);
             }
         }
     }
@@ -186,7 +197,15 @@ async fn a_press_asks_for_the_blocked_site_once() {
     ))
     .await;
     desk.wait_until_offered(true).await;
-    let none = json!({ "state": "none", "site": "*.shop.test", "asked_at": null, "is_new": false });
+    let none = json!({
+        "state": "none",
+        "site": "*.shop.test",
+        "asked_at": null,
+        "is_new": false,
+        "decision": null,
+        "opens_at": null,
+        "open_until": null,
+    });
     assert_eq!(desk.status(&world, SHOP, 10).await, none);
     assert_eq!(received(&world).len(), 0);
 
@@ -249,8 +268,15 @@ async fn another_account_can_neither_ask_nor_look() {
         tmp.path(),
     ))
     .await;
-    let unavailable =
-        json!({ "state": "unavailable", "site": null, "asked_at": null, "is_new": false });
+    let unavailable = json!({
+        "state": "unavailable",
+        "site": null,
+        "asked_at": null,
+        "is_new": false,
+        "decision": null,
+        "opens_at": null,
+        "open_until": null,
+    });
     // Nobody is named, and then somebody else is.
     for other in [None, Some(desk.account + 1)] {
         if let Some(other) = other {
@@ -435,4 +461,135 @@ async fn other_words_end_the_connection_and_reach_nobody() {
         assert!(desk.calls.try_recv().is_err());
         assert_eq!(received(&world).len(), 0);
     }
+}
+
+/// The request that the server has for the one site that was asked for.
+fn the_request(world: &World) -> AccessRequestRecord {
+    let mut got = received(world);
+    assert_eq!(got.len(), 1);
+    got.remove(0)
+}
+
+/// Refuse the request with `id`, as the ally does in the console.
+fn deny(world: &World, id: &str) {
+    let denied = world
+        .state
+        .db
+        .in_transaction(|tx| tx.deny_access_request(id, common::ALLY, T0 + 30));
+    denied.expect("deny");
+}
+
+/// A grant for the whole site of the shop, as the ally signs it when they approve the request.
+fn shop_grant(device_id: &str) -> vigil_core::UnlockGrant {
+    let scope = GrantScope::AllowDomain("*.shop.test".to_owned());
+    World::unsigned_grant(device_id, "grt_shop", scope)
+}
+
+#[tokio::test]
+async fn the_page_hears_of_an_approval_only_once_the_device_verified_the_grant() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut desk = Box::pin(Desk::named(
+        world.enroll(&tmp.path().join("state")).await,
+        tmp.path(),
+    ))
+    .await;
+    assert_answer(&desk.ask(&world, SHOP, 20).await, "sent", true);
+    let waiting = desk.status(&world, SHOP, 30).await;
+    assert_answer(&waiting, "sent", false);
+    assert_eq!(waiting["decision"], "waiting");
+    assert_eq!(waiting["open_until"], Value::Null);
+
+    let grant = shop_grant(desk.agent.device_id());
+    let envelope = sign_grant(&grant, &world.moderator).expect("sign");
+    world.approve_request(&the_request(&world).id, grant.clone(), envelope);
+    // The server says so, and this device does not have the grant yet, so nothing is open and a heartbeat should come.
+    let question = json!({ "site_status": SHOP });
+    let (missing, is_urgent) = desk.question_and_urgency(&world, &question, 60).await;
+    assert_eq!(missing["decision"], "approval_missing");
+    assert!(is_urgent);
+    assert!(desk.agent.dns_proxy().is_unlisted(SHOP));
+
+    assert!(desk.beat(&world, 70).await);
+    assert!(
+        !desk.agent.dns_proxy().is_unlisted(SHOP),
+        "the grant opens it"
+    );
+    // The site is not unlisted any more, and the page still hears what became of the request.
+    for host in [SHOP, "shop.test"] {
+        let (approved, is_urgent) = desk
+            .question_and_urgency(&world, &json!({ "site_status": host }), 80)
+            .await;
+        assert_answer(&approved, "sent", false);
+        assert_eq!(approved["decision"], "approved");
+        assert_eq!(approved["open_until"], grant.expires_at);
+        assert_eq!(approved["opens_at"], Value::Null);
+        assert!(!is_urgent);
+    }
+    // Neither the site nor the reason is in an event.
+    assert!(desk.beat(&world, 90).await);
+    let events = format!("{:?}", world.events());
+    assert!(!events.contains("shop") && !events.contains("For work"));
+}
+
+#[tokio::test]
+async fn an_approval_with_a_grant_that_the_device_cannot_verify_opens_nothing() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut desk = Box::pin(Desk::named(
+        world.enroll(&tmp.path().join("state")).await,
+        tmp.path(),
+    ))
+    .await;
+    assert_answer(&desk.ask(&world, SHOP, 20).await, "sent", true);
+    // Signed by somebody whose key the device did not pin, as a server that was taken over could store it.
+    let grant = shop_grant(desk.agent.device_id());
+    let envelope = sign_grant(&grant, &ModeratorKeypair::generate()).expect("sign");
+    world.approve_request(&the_request(&world).id, grant, envelope);
+    assert!(desk.beat(&world, 60).await);
+    assert!(desk.agent.dns_proxy().is_unlisted(SHOP));
+    let answer = desk.status(&world, SHOP, 70).await;
+    assert_eq!(answer["decision"], "approval_missing");
+    assert_eq!(answer["open_until"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_page_hears_of_a_refusal() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut desk = Box::pin(Desk::named(
+        world.enroll(&tmp.path().join("state")).await,
+        tmp.path(),
+    ))
+    .await;
+    assert_answer(&desk.ask(&world, SHOP, 20).await, "sent", true);
+    let id = the_request(&world).id;
+    deny(&world, &id);
+    let refused = desk.status(&world, SHOP, 40).await;
+    assert_answer(&refused, "sent", false);
+    assert_eq!(refused["decision"], "refused");
+    // It cannot be asked for again at once.
+    assert_answer(&desk.ask(&world, SHOP, 50).await, "sent", false);
+    assert_eq!(received(&world).len(), 1);
+}
+
+#[tokio::test]
+async fn what_cannot_be_looked_up_is_unknown() {
+    let mut world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut desk = Box::pin(Desk::named(
+        world.enroll(&tmp.path().join("state")).await,
+        tmp.path(),
+    ))
+    .await;
+    assert_answer(&desk.ask(&world, SHOP, 20).await, "sent", true);
+    world.set_link(Link::Down).await;
+    let unknown = desk.status(&world, SHOP, 30).await;
+    assert_answer(&unknown, "sent", false);
+    assert_eq!(unknown["decision"], "unknown");
+    // Once the server is reached again, it says.
+    world.set_link(Link::Up).await;
+    let id = the_request(&world).id;
+    deny(&world, &id);
+    assert_eq!(desk.status(&world, SHOP, 40).await["decision"], "refused");
 }
