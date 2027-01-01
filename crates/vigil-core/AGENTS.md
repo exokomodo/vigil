@@ -29,8 +29,9 @@ payload hash, and a policy outside its validity window.
 
 - Clients apply a policy through `verify_and_apply`. `verify_policy` alone does not protect against rollback.
 - State advances only after every check has passed. Keep that order.
-- The guard is only as good as the state it is built from. The daemon keeps it in memory today (#23), so do not
-  describe rollback protection as surviving a restart.
+- The guard is only as good as the state it is built from. The Linux daemon keeps the policy in force in its
+  state file and builds the guard from it at start, so a client that keeps no such state has no rollback
+  protection across a restart.
 - `src/clock.rs` has the same shape: trusted time never moves below the highest value seen. Take `trusted_now` as
   an argument and never read the system clock in this crate.
 
@@ -53,8 +54,10 @@ What a change breaks depends on how the signature is checked, and the two cases 
 | Policy, grant | Over the `payload_jcs` text that was received | The signature stays valid. An old client **silently ignores** the field |
 | Heartbeat | The server parses it, then canonicalizes the parsed struct again | The signature **fails** wherever one side does not know the field |
 
-An unknown enum variant fails to parse in both cases. For a heartbeat that rejects the whole message, so a device
-sending a new event kind to an old server looks as if it went silent.
+An unknown enum variant fails to parse in both cases. An event kind is the exception on a current server, which
+[keeps the heartbeat and stores the event under the kind it received](../../docs/architecture/protocol.md#events).
+A server from before that rule rejects the whole heartbeat, so a device sending a new event kind to it looks as if
+it went silent.
 
 To make a change compatibly:
 

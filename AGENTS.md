@@ -304,8 +304,8 @@ and ask.
 5. **Missing data is never "nothing happened".** Silence, a skipped sequence number, a failed read and an absent
    field are findings to record and show. Never default an unknown to healthy, never swallow an error in a
    reporting path, and in the console show "unknown" and not zero. A switched-off client looks exactly like a quiet
-   one otherwise. Silent periods go into the permanent gap ledger, and some health flags are still constants
-   (#22).
+   one otherwise. Silent periods go into the permanent gap ledger, and the Linux daemon measures its health flags
+   and reports what it cannot measure as not healthy.
 6. **A pause may relax blocking, never reporting.** Heartbeats, events and gap detection continue throughout.
    Otherwise asking for a pause becomes a way to go dark. A travel window only raises the grace of the dead-man's
    switch, to a fixed limit. Never let anything suspend it.

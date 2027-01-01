@@ -8,9 +8,10 @@ description: Add a new tamper or telemetry event kind, such as a new TamperEvent
 Trace a similar kind first, so you see every place it touches:
 `grep -rnE 'FirewallRuleTamper|FIREWALL_RULE_TAMPER' crates shims web/src docs`
 
-An older server rejects a heartbeat or event batch that carries a kind it does not know, and the
-daemon drops queued events when a send fails. So the server must be upgraded before any client that
-sends the new kind. Say this in the pull request. See the `protocol-change` skill.
+A server that does not know a kind keeps the heartbeat, stores the event under the kind it received
+and alerts about an unknown kind, so nobody sees what the event means. A server from before that rule
+rejects the whole heartbeat. So the server must be upgraded before any client that sends the new
+kind. Say this in the pull request. See the `protocol-change` skill.
 
 1. **Core enum.** In `crates/vigil-core/src/antibypass.rs`, add the variant to `TamperEventKind` with
    a doc comment, and its `SCREAMING_SNAKE_CASE` string to `TamperEventKind::as_str`. The serde name

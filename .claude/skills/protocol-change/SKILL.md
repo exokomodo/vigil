@@ -32,8 +32,9 @@ Ed25519 over a domain-separation prefix, then the message. Canonical JSON is RFC
   new field. A new restriction is therefore not enforced there. A new required field makes new
   devices reject every old, already signed envelope.
 - **Enum variants** (`TamperEventKind`, `GrantScope`, `ProtectionTier`, `TelemetrySeverity`). An old
-  reader fails to parse the whole message. An unknown `GrantScope` also stops the daemon's
-  `sync_active_grants` from applying the other grants.
+  reader fails to parse the whole message. Two readers do better: a current server keeps a heartbeat
+  whose event kind it does not know and stores that event under the kind it received, and the Linux
+  daemon skips a grant it cannot read, reports it and applies the others.
 - **Server time, device request, prefixes, canonicalization.** Any change breaks every peer that has
   not been updated.
 
