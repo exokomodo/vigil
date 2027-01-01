@@ -159,6 +159,9 @@ const PARTS = {
     });
     assert.ok(Math.abs(created_at - askedAt) < 60);
     await tell("ok", "a press sends the site, the reason, the time and the device, and nothing else");
+    await until("the page says that nobody answered", async () => /has not answered yet\.$/.test(await unlisted.eval(LEAD)));
+    assert.equal(await unlisted.eval(isShown("#open-site")), false);
+    await tell("ok", "the block page hears from the server that the ally has not answered yet");
     await openUnlisted(browser, "asked.test");
     const visited = await tell("visits");
     assert.ok(visited.includes("known.test"));
@@ -166,8 +169,15 @@ const PARTS = {
     await tell("ok", "asking opens nothing, and neither site got a request from the browser");
     await tell("approve", request.id);
     const approvedAt = Date.now();
-    await openWhenAllowed(browser, "http://asked.test/", 2 * DAEMON_MS);
-    await tell("ok", `the approved site opens, ${Math.round((Date.now() - approvedAt) / 1000)} s after the ally signed`);
+    // The block page looks again by itself, every 30 seconds.
+    await until("the block page offers to open the site", () => unlisted.eval(isShown("#open-site")), 2 * DAEMON_MS);
+    assert.equal(await unlisted.eval(LEAD), "Your ally approved it.");
+    await sleep(NEW_BUTTON_MS);
+    await unlisted.press("#open-site");
+    await unlisted.assertShown("http://asked.test/");
+    await tell("ok", `the block page opens the approved site, ${Math.round((Date.now() - approvedAt) / 1000)} s after the ally signed`);
+    await openWhenAllowed(browser, "http://asked.test/", DAEMON_MS);
+    await tell("ok", "the approved site opens in another tab too");
     await openUnlisted(browser, "later.test");
     await tell("ok", "and no other");
 

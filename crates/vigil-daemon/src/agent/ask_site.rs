@@ -1,15 +1,32 @@
-//! Sends what the person asked for on the block page of the browser extension, signed by the device.
+//! Sends what the person asked for on the block page of the browser extension, signed by the device, and tells the page
+//! what the ally answered.
 
 use serde::Deserialize;
-use vigil_core::{AccessRequest, ListedRequest, SendResult};
+use vigil_core::{
+    AccessRequest, ClockHealth, GrantsNow, ListedRequest, RequestState, SendResult, show_requests,
+};
 
 use super::DaemonAgent;
 use crate::ally_requests::AllyRequests;
 use crate::site_requests::{
-    SiteAnswer, SiteCall, SiteQuestion, SiteRequests, SiteState, site_of, usable_reason,
+    SiteAnswer, SiteCall, SiteDecision, SiteQuestion, SiteRequests, SiteState, site_of,
+    usable_reason,
 };
 
 const PATH: &str = "/api/v1/access-requests";
+
+/// For how many seconds the requests that the server listed are used again, so that block pages that look again and
+/// again do not each ask the server.
+const LISTED_FRESH_SECS: u64 = 15;
+
+/// Who may ask for sites, and what the server said last about the requests.
+#[derive(Debug, Default)]
+pub(super) struct SiteAsking {
+    /// The account that may ask for a site. An administrator named it.
+    asker: Option<u32>,
+    /// The requests that the server listed for this device last, with the monotonic second at which it did.
+    listed: Option<(u64, Vec<ListedRequest>)>,
+}
 
 /// The requests that the server has for this device.
 #[derive(Deserialize)]
@@ -26,14 +43,14 @@ impl DaemonAgent {
 
     /// Let `account` ask the ally for sites. An administrator named it.
     pub fn let_ask_for_sites(&mut self, account: u32) {
-        self.site_asker = Some(account);
+        self.site_asking.asker = Some(account);
         self.tell_browsers_about_site_requests();
     }
 
     /// Who may ask for a site now. `None` if this device cannot send that.
     fn may_ask_for_sites(&self) -> Option<u32> {
         let can_send = self.user_id.is_some() && !self.released && !self.unenrolled;
-        self.site_asker.filter(|_| can_send)
+        self.site_asking.asker.filter(|_| can_send)
     }
 
     /// Tell the extension whether it may offer the button.
@@ -44,29 +61,32 @@ impl DaemonAgent {
     }
 
     /// Answer the block page. A new request is saved first and then sent at once, if the server can be reached. Returns
-    /// whether there is a new one, so that the next heartbeat should come soon: it sends what still waits, and the answer
-    /// to it says how often the server wants the next ones while somebody waits.
+    /// whether the next heartbeat should come soon: after a new request, because it sends what still waits and the
+    /// answer to it says how often the server wants the next ones while somebody waits, and after an approval whose
+    /// grant this device does not have yet, because a heartbeat fetches it.
     pub async fn take_site_call(
         &mut self,
         call: SiteCall,
         monotonic_secs: u64,
         wall_unix_ts: u64,
     ) -> bool {
-        let now = self.clock.peek(monotonic_secs, wall_unix_ts).trusted_now();
-        let answered = self.answer_about_site(call.account, call.question, now);
+        let clock = self.clock.peek(monotonic_secs, wall_unix_ts);
+        let answered = self.answer_about_site(call.account, call.question, clock, monotonic_secs);
         let answered = answered.await;
-        let is_new = answered.is_new;
+        let is_urgent = answered.is_new || answered.decision == Some(SiteDecision::ApprovalMissing);
         // Whoever asked may be gone. What it asked for stays.
         let _ = call.answer.send(answered);
-        is_new
+        is_urgent
     }
 
     async fn answer_about_site(
         &mut self,
         account: u32,
         question: SiteQuestion,
-        now: u64,
+        clock: ClockHealth,
+        monotonic_secs: u64,
     ) -> SiteAnswer {
+        let now = clock.trusted_now();
         if self.may_ask_for_sites() != Some(account) {
             return SiteAnswer::nothing(SiteState::Unavailable, None);
         }
@@ -75,16 +95,18 @@ impl DaemonAgent {
             SiteQuestion::Ask { host, reason } => (host, Some(reason)),
         };
         // Whoever asks may say anything. A site that is blocked for another reason would stay blocked.
-        let site = Some(host.as_str())
+        let askable = Some(host.as_str())
             .filter(|host| self.dns_proxy.is_unlisted(host))
             .and_then(site_of)
             // The deny list can name `example.com` and not `www.example.com`. No request may name a denied site.
             .filter(|site| !self.dns_proxy.is_denied_page(site.trim_start_matches("*.")));
-        let Some(site) = site else {
-            return SiteAnswer::nothing(SiteState::NotAskable, None);
-        };
         let Some(reason) = reason else {
-            return self.site_requests.answer(account, &site, now);
+            return self
+                .status_of_site(account, &host, askable, clock, monotonic_secs)
+                .await;
+        };
+        let Some(site) = askable else {
+            return SiteAnswer::nothing(SiteState::NotAskable, None);
         };
         let Some(reason) = usable_reason(&reason) else {
             return SiteAnswer::nothing(SiteState::BadReason, Some(site));
@@ -98,6 +120,8 @@ impl DaemonAgent {
             self.site_requests.withdraw(&new);
             return SiteAnswer::nothing(SiteState::Unavailable, Some(site));
         }
+        // The list of the server does not have it yet.
+        self.site_asking.listed = None;
         match self.submit_access_request(&new.to_request(), now).await {
             SendResult::Sent => self.site_requests.settle(&new, SiteState::Sent),
             SendResult::Refused => self.site_requests.settle(&new, SiteState::Refused),
@@ -113,6 +137,75 @@ impl DaemonAgent {
             is_new: true,
             ..self.site_requests.answer(account, &site, now)
         }
+    }
+
+    /// What became of the last request of `account` for the site of `host`, which `askable` names if it can be asked
+    /// for. Once the ally approved a site, it is not unlisted any more, so a request that was made is looked for then
+    /// too. Without one, only a site that can be asked for has an answer.
+    async fn status_of_site(
+        &mut self,
+        account: u32,
+        host: &str,
+        askable: Option<String>,
+        clock: ClockHealth,
+        monotonic_secs: u64,
+    ) -> SiteAnswer {
+        let now = clock.trusted_now();
+        let Some(site) = askable.clone().or_else(|| site_of(host)) else {
+            return SiteAnswer::nothing(SiteState::NotAskable, None);
+        };
+        let answer = self.site_requests.answer(account, &site, now);
+        if answer.state == SiteState::None && askable.is_none() {
+            return SiteAnswer::nothing(SiteState::NotAskable, None);
+        }
+        let Some(sent) = self.site_requests.sent(account, &site, now) else {
+            return answer;
+        };
+        let listed = self.listed_requests_now(now, monotonic_secs).await;
+        let found = listed.and_then(|listed| sent.find_in(listed)).cloned();
+        // A server that was not reached, or that does not list it, says nothing about what the ally answered.
+        let state = found.map_or(RequestState::Unknown, |found| {
+            self.state_on_device(found, clock)
+        });
+        answer.with_decision(&state)
+    }
+
+    /// How `request` stands by the grants that this device verified. The server's word that it was approved opens
+    /// nothing.
+    fn state_on_device(&self, request: ListedRequest, clock: ClockHealth) -> RequestState {
+        let uses = self.dns_proxy.grant_ledger().uses().borrow().clone();
+        let now = GrantsNow {
+            grants: &self.active_grants,
+            uses: &uses,
+            clock,
+            opening: None,
+        };
+        show_requests(&[request], now)
+            .pop()
+            .map_or(RequestState::Unknown, |shown| shown.state)
+    }
+
+    /// The requests that the server lists for this device, fetched again unless they are fresh. `None` if the server does
+    /// not say.
+    async fn listed_requests_now(
+        &mut self,
+        now: u64,
+        monotonic_secs: u64,
+    ) -> Option<&[ListedRequest]> {
+        let is_fresh = self.site_asking.listed.as_ref().is_some_and(|(at, _)| {
+            *at <= monotonic_secs && monotonic_secs - *at < LISTED_FRESH_SECS
+        });
+        if !is_fresh {
+            let listed = self.listed_access_requests(now).await;
+            if listed.is_none() {
+                tracing::warn!("could not look what became of a request for a site");
+            }
+            self.site_asking.listed = listed.map(|listed| (monotonic_secs, listed));
+        }
+        self.site_asking
+            .listed
+            .as_ref()
+            .map(|(_, listed)| listed.as_slice())
     }
 
     /// Send the requests for sites that the server does not have, the oldest first, and forget the old ones it has. The
@@ -146,6 +239,7 @@ impl DaemonAgent {
                 }
             };
             self.site_requests.settle(&request, state);
+            self.site_asking.listed = None;
             self.save(false);
         }
     }

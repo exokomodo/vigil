@@ -249,12 +249,22 @@ impl UnconfirmedRequest {
     /// Whether it is among the requests that the server lists.
     #[must_use]
     pub fn has_arrived(&self, listed: &[ListedRequest]) -> bool {
+        self.find_in(listed).is_some()
+    }
+
+    /// The request that the server lists for it, the newest if several could be. `None` if the server does not list
+    /// one, which says nothing about what became of it.
+    #[must_use]
+    pub fn find_in<'a>(&self, listed: &'a [ListedRequest]) -> Option<&'a ListedRequest> {
         let earliest = self.first_try_at.saturating_sub(CLOCK_DIFFERENCE_SECS);
-        listed.iter().any(|request| {
-            request.requested_scope == self.requested_scope
-                && request.requested_ttl_s == self.requested_ttl_s
-                && request.created_at >= earliest
-        })
+        listed
+            .iter()
+            .filter(|request| {
+                request.requested_scope == self.requested_scope
+                    && request.requested_ttl_s == self.requested_ttl_s
+                    && request.created_at >= earliest
+            })
+            .max_by_key(|request| request.created_at)
     }
 }
 
@@ -757,6 +767,38 @@ mod tests {
         sent.first_try_at = NOW - 60;
         sent.requested_ttl_s = 60;
         assert!(!sent.has_arrived(&list));
+    }
+
+    #[test]
+    fn the_newest_request_that_could_be_the_one_sent_is_found() {
+        let sent = UnconfirmedRequest {
+            requested_scope: "domain:forum.example.com".to_owned(),
+            requested_ttl_s: HOUR,
+            first_try_at: NOW - 60,
+        };
+        let older = ListedRequest {
+            id: "req_older".to_owned(),
+            created_at: NOW - 90,
+            ..listed("denied")
+        };
+        let newer = ListedRequest {
+            id: "req_newer".to_owned(),
+            created_at: NOW - 10,
+            ..listed("pending")
+        };
+        let before = ListedRequest {
+            id: "req_before".to_owned(),
+            created_at: NOW - HOUR,
+            ..listed("approved")
+        };
+        for list in [
+            [older.clone(), newer.clone(), before.clone()],
+            [before.clone(), newer.clone(), older.clone()],
+        ] {
+            let found = sent.find_in(&list).map(|request| request.id.as_str());
+            assert_eq!(found, Some("req_newer"));
+        }
+        assert_eq!(sent.find_in(std::slice::from_ref(&before)), None);
     }
 
     #[test]

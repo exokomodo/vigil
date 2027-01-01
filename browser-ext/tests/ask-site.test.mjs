@@ -98,3 +98,70 @@ test("the page says before the press who sees what, and that it opens nothing", 
     assert.match(before, words);
   }
 });
+
+const { isApproved, mayChange, NOT_TOLD, STILL_BLOCKED } = dist;
+const secs = Math.floor(NOW.getTime() / 1000);
+const decided = (decision, changes = {}) => ({ ...answer("sent"), decision, ...changes });
+const approved = (changes = {}) => decided("approved", { opens_at: null, open_until: secs + 3600, ...changes });
+const UNDECIDED = ["waiting", "approval_missing", "refused", "expired", "over", "unknown"];
+
+test("what the ally answered is read only when it makes sense", () => {
+  assert.deepEqual(readSiteAnswer(approved()), approved());
+  for (const decision of UNDECIDED) {
+    assert.deepEqual(readSiteAnswer(decided(decision, { opens_at: 1, open_until: 2 })), decided(decision));
+  }
+  // A daemon from before it could say.
+  assert.deepEqual(readSiteAnswer(decided(null)), answer("sent"));
+  assert.deepEqual(readSiteAnswer({ ...decided("approved"), state: "waiting" }), answer("waiting"));
+  for (const wrong of [
+    decided("approved"),
+    decided("approved", { open_until: "later" }),
+    decided("approved", { open_until: -1 }),
+    decided("granted", { open_until: secs + 3600 }),
+    decided(5),
+  ]) {
+    assert.equal(readSiteAnswer(wrong).decision, "unknown", JSON.stringify(wrong));
+  }
+  assert.equal(readSiteAnswer(approved({ opens_at: "soon" })).opens_at, null);
+});
+
+test("the site counts as approved only while the daemon says that it has the signed grant", () => {
+  assert.equal(isApproved(approved(), NOW), true);
+  assert.equal(isApproved(approved({ opens_at: secs - 1 }), NOW), true);
+  assert.equal(isApproved(approved({ opens_at: secs + 60 }), NOW), false);
+  assert.equal(isApproved(approved({ open_until: secs - 1 }), NOW), false);
+  for (const reply of [...UNDECIDED.map((decision) => decided(decision)), answer("sent"), "unknown", null]) {
+    assert.equal(isApproved(reply, NOW), false, JSON.stringify(reply));
+  }
+});
+
+test("each answer of the ally has words, and only an approval says that the site is open", () => {
+  const words = [approved(), ...UNDECIDED.map((decision) => decided(decision))].map((reply) => {
+    const said = siteWordsForStatus(reply, NOW);
+    assert.equal(said.offersButton, false, "a second request waits a day");
+    return all(said);
+  });
+  assert.equal(new Set(words).size, words.length);
+  const [open, waiting, missing, refused, expired, over, unknown] = words;
+  assert.match(open, /approved it\. .*checked their signature\. The site is open, and the approval ends at/);
+  assert.match(waiting, /not answered yet.*stays blocked unless/);
+  assert.match(missing, /approved it\. .*not reached this computer yet.*stays blocked/);
+  assert.match(refused, /said no\. The site stays blocked/);
+  assert.match(expired, /did not answer in time\. The site stays blocked/);
+  assert.match(over, /is over\. The site is blocked again/);
+  assert.match(unknown, /can't tell right now what your ally answered.*stays blocked unless/);
+  for (const said of words.slice(1)) assert.doesNotMatch(said, /is open/);
+  assert.match(all(siteWordsForStatus(approved({ opens_at: secs + 3600, open_until: secs + 7200 }), NOW)), /opens at/);
+  assert.match(all(siteWordsForStatus(answer("sent"), NOW)), /can't tell what they answered/);
+  assert.doesNotMatch(all(NOT_TOLD), /is open|approved/);
+  assert.doesNotMatch(all(STILL_BLOCKED), /is open/);
+});
+
+test("the page looks again only while the answer may change", () => {
+  for (const reply of [decided("waiting"), decided("approval_missing"), decided("unknown"), answer("waiting"), "unknown", null]) {
+    assert.equal(mayChange(reply), true, JSON.stringify(reply));
+  }
+  for (const reply of [approved(), decided("refused"), decided("expired"), decided("over"), answer("sent"), nothing("none")]) {
+    assert.equal(mayChange(reply), false, JSON.stringify(reply));
+  }
+});

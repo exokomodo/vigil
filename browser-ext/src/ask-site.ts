@@ -1,7 +1,9 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
 // "Ask for this site": what the daemon can answer, and what the block page says about it. The answers are those of
-// crates/vigil-daemon/src/site_requests.rs. A request opens nothing. Only what the ally signs does.
+// crates/vigil-daemon/src/site_requests.rs. A request opens nothing. Only what the ally signs does, so the daemon calls a
+// request approved only once it has verified their grant, and the page opens the site only with a grant that this
+// extension verified too.
 
 import { timeOf, type AllyWords } from "./ask-ally.js";
 
@@ -19,6 +21,10 @@ const STATES = [
   "unavailable",
 ] as const;
 
+/** `SiteDecision` in crates/vigil-daemon/src/site_requests.rs: what the ally answered, as far as the daemon can tell. */
+const DECISIONS = ["waiting", "approved", "approval_missing", "refused", "expired", "over", "unknown"] as const;
+export type SiteDecision = (typeof DECISIONS)[number];
+
 export interface SiteAnswer {
   state: (typeof STATES)[number];
   /** What is asked for, such as `*.example.com` for a site with everything under it. */
@@ -27,7 +33,19 @@ export interface SiteAnswer {
   asked_at: number | null;
   /** Whether this very question made the request. */
   is_new: boolean;
+  /**
+   * What the ally answered, only for a request that the server has. `null` from a daemon that does not say, which is then
+   * as little known as `"unknown"`.
+   */
+  decision?: SiteDecision | null;
+  /** When an approval begins, if it has not begun, in Unix seconds. */
+  opens_at?: number | null;
+  /** When an approval ends, in Unix seconds. */
+  open_until?: number | null;
 }
+
+/** How often the block page looks again while the ally may still answer, in milliseconds. */
+export const LOOK_AGAIN_MS = 30_000;
 
 /**
  * `null` if the daemon was not asked, so that nothing was sent. `"unknown"` if it was, and gave no answer that can be
@@ -35,16 +53,59 @@ export interface SiteAnswer {
  */
 export type SiteReply = SiteAnswer | "unknown" | null;
 
+/** A time in Unix seconds, or null if there is none or it makes no sense. */
+function timeIn(value: unknown): number | null {
+  return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : null;
+}
+
 /** The answer in `message`, or `"unknown"`. */
 export function readSiteAnswer(message: unknown): SiteAnswer | "unknown" {
-  const { state, site, asked_at, is_new } = (message ?? {}) as Partial<Record<keyof SiteAnswer, unknown>>;
+  const { state, site, asked_at, is_new, decision, opens_at, open_until } = (message ?? {}) as Partial<
+    Record<keyof SiteAnswer, unknown>
+  >;
   const known = STATES.find((name) => name === state);
   if (known === undefined || typeof is_new !== "boolean") return "unknown";
   const name = typeof site === "string" ? site : null;
   if (known !== "waiting" && known !== "sent" && known !== "refused") {
     return { state: known, site: name, asked_at: null, is_new: false };
   }
-  return Number.isSafeInteger(asked_at) ? { state: known, site: name, asked_at: asked_at as number, is_new } : "unknown";
+  if (!Number.isSafeInteger(asked_at)) return "unknown";
+  const answer: SiteAnswer = { state: known, site: name, asked_at: asked_at as number, is_new };
+  if (known !== "sent" || decision === undefined || decision === null) return answer;
+  const said = DECISIONS.find((name) => name === decision) ?? "unknown";
+  const until = timeIn(open_until);
+  // An approval without an end that makes sense is none that can be told.
+  if (said === "approved" && until === null) return { ...answer, decision: "unknown" };
+  return said === "approved" ? { ...answer, decision: said, opens_at: timeIn(opens_at), open_until: until } : { ...answer, decision: said };
+}
+
+/**
+ * Whether the page looks again: while the ally may still answer, while the daemon may yet hear what they did, and while
+ * the daemon cannot be asked.
+ */
+export function mayChange(reply: SiteReply): boolean {
+  if (reply === null || reply === "unknown" || reply.state === "waiting") return true;
+  const { decision } = reply;
+  return reply.state === "sent" && (decision === "waiting" || decision === "approval_missing" || decision === "unknown");
+}
+
+/** What the page says when it looks again and Vigil does not answer. The request is still where it was. */
+export const NOT_TOLD: AllyWords = {
+  lead: "Vigil can't tell right now what became of your request.",
+  text:
+    "Vigil on this computer may not be running, or this browser lost its connection to it. " +
+    "The site stays blocked unless your ally approves it. This page looks again by itself while it stays open.",
+  offersButton: false,
+};
+
+/**
+ * Whether the daemon says that the ally approved the site and that it has their grant, so that the page offers to open it.
+ * The background script opens it only with a grant that this extension verified too.
+ */
+export function isApproved(reply: SiteReply, now: Date): boolean {
+  if (reply === null || reply === "unknown" || reply.decision !== "approved") return false;
+  const secs = now.getTime() / 1_000;
+  return (reply.opens_at ?? 0) <= secs && secs <= (reply.open_until ?? 0);
 }
 
 /** `site` in words, or null if the daemon named none. */
@@ -87,13 +148,7 @@ export function siteWordsForStatus(reply: SiteReply, now: Date): AllyWords | nul
         offersButton: false,
       };
     case "sent":
-      return {
-        lead: `You asked ${asked}.`,
-        text:
-          "It is where your ally can see it. This page can't tell what they answered. " +
-          "The site stays blocked unless they approve it. If they have, open it again.",
-        offersButton: false,
-      };
+      return wordsForDecision(reply, asked, now);
     case "refused":
       return {
         lead: `You asked ${asked}, but it did not reach your ally.`,
@@ -104,6 +159,57 @@ export function siteWordsForStatus(reply: SiteReply, now: Date): AllyWords | nul
       return null;
   }
 }
+
+const LOOKS_AGAIN = "This page looks again by itself while it stays open.";
+
+/** What the page says about a request that the server has, by what the ally answered. */
+function wordsForDecision(reply: SiteAnswer, asked: string, now: Date): AllyWords {
+  const shut = (lead: string, text: string): AllyWords => ({ lead, text, offersButton: false });
+  const askAgain = "You can ask again a day after you asked, or write or call.";
+  switch (reply.decision) {
+    case undefined:
+    case null:
+      // A daemon from before it could say.
+      return shut(
+        `You asked ${asked}.`,
+        "It is where your ally can see it. This page can't tell what they answered. " +
+          "The site stays blocked unless they approve it. If they have, open it again.",
+      );
+    case "waiting":
+      return shut(`You asked ${asked}. Your ally has not answered yet.`, `The site stays blocked unless they approve it. ${LOOKS_AGAIN}`);
+    case "approval_missing":
+      return shut(
+        "Your ally approved it.",
+        `Their signed approval has not reached this computer yet, so the site stays blocked for now. ${LOOKS_AGAIN}`,
+      );
+    case "approved": {
+      const until = timeOf(reply.open_until ?? 0, now);
+      if (isApproved(reply, now)) {
+        return shut("Your ally approved it.", `Vigil on this computer checked their signature. The site is open, and the approval ends ${until}.`);
+      }
+      const from = reply.opens_at === null || reply.opens_at === undefined ? null : timeOf(reply.opens_at, now);
+      return shut("Your ally approved it.", from === null ? `The approval ended ${until}.` : `The site opens ${from}. The approval ends ${until}.`);
+    }
+    case "refused":
+      return shut("Your ally said no.", `The site stays blocked. ${askAgain}`);
+    case "expired":
+      return shut("Your ally did not answer in time.", `The site stays blocked. ${askAgain}`);
+    case "over":
+      return shut("Your ally approved it, and that approval is over.", `The site is blocked again. ${askAgain}`);
+    case "unknown":
+      return shut(
+        `You asked ${asked}. Vigil can't tell right now what your ally answered.`,
+        `The Vigil server may be out of reach. The site stays blocked unless they approve it. ${LOOKS_AGAIN}`,
+      );
+  }
+}
+
+/** What the page says after a press of "Open the site" that opened nothing. */
+export const STILL_BLOCKED: AllyWords = {
+  lead: "Vigil can't open the site yet.",
+  text: "This browser has not verified the signed approval of your ally, or it has ended. Check again in a minute.",
+  offersButton: false,
+};
 
 /** What the page says after a press of the button. */
 export function siteWordsForPress(reply: SiteReply, now: Date): AllyWords {

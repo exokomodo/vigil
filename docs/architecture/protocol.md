@@ -652,7 +652,7 @@ made no request.
 | --- | --- |
 | `none` | Nobody asked for this site in the last day |
 | `waiting` | The server does not have it yet. It is sent later |
-| `sent` | The server has it. That does not say that the ally read it, or what they answered |
+| `sent` | The server has it. `decision` says what the ally answered, as far as the daemon can tell |
 | `refused` | The server does not take it, so no ally sees it. It is not tried again by itself |
 | `too_many` | There were 10 in the last hour, 10 wait, or the server has no room for another. Nothing is kept |
 | `bad_reason` | The reason is empty, longer than 500 characters or holds a signing key. Nothing is kept |
@@ -667,8 +667,29 @@ A request without an answer from the server may have arrived. Before the daemon 
 that the server acknowledged, it reads the requests that the server has for the device, so that the ally does not get
 one twice.
 
+The answer also has `decision`, `opens_at` and `open_until`, which are `null` except in the answer to `site_status` for a
+request that is `sent`. For that the daemon reads the same list of the server, `GET /access-requests` as the device, at most
+every 15 seconds, and finds the newest request there for the same scope and time, asked for at most 2 minutes before the
+first try. How it stands comes from `show_requests` in `vigil-core` (`src/access_request.rs`), with the grants that the
+daemon has verified:
+
+| `decision` | Meaning |
+| --- | --- |
+| `waiting` | Nobody has answered it |
+| `approved` | The daemon has verified the grant that the ally signed for it, and that has not ended. `open_until` is when it ends, and `opens_at` when it begins, if it has not begun |
+| `approval_missing` | The server says that the ally approved it, and the daemon does not have a grant with that ID that it could verify. Nothing is open. The next heartbeat comes within a minute, because it fetches the grant |
+| `refused` | The server says that the ally refused it. The server keeps no reason of the ally, so there is none to say |
+| `expired` | The server says that nobody answered it in time |
+| `over` | The approval is over |
+| `unknown` | The server was not reached, does not list it among the 20 latest requests of the device, or the clock cannot be trusted |
+
+Once the ally approved a site, it is not unlisted any more. The daemon still answers `site_status` for it, if this account
+asked for it in the last day. An extension opens the site only with a grant that it [verified itself](#what-a-page-may-do).
+
 **Old and new versions.** An older daemon ends the connection over the question, so an extension asks only after
-`"asks_sites": true`. An older extension ignores that field. The server needs nothing new.
+`"asks_sites": true`. An older extension ignores that field, and the fields that it does not know in the answer. An older
+daemon leaves out `decision`, and the extension then says that it cannot tell what the ally answered. The server needs
+nothing new.
 
 ## Heartbeats
 
