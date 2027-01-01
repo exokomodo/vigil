@@ -14,6 +14,7 @@ import { setupOwnSuggestions, setupSuggestionAnswers } from "./block-suggestions
 import { HttpError, LateAnswerError, reportFailure } from "./failure-messages.js";
 import { type CrossCheckFinding, evidenceLines, findingText, unavailableText } from "./findings.js";
 import { type RunningApproval, runningApprovalsHtml } from "./grant-pickup.js";
+import { setupDnsProfiles } from "./dns-profiles.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { setupModeratorHolds, setupOwnHolds } from "./holds.js";
 import { setupDeleteAccount, setupLeavingAllies } from "./delete-account.js";
@@ -483,6 +484,7 @@ function forgetModeratorSession(token: string): void {
   alertChannels.clear();
   keyChecks.clear();
   heldPasscodes.clear();
+  dnsProfiles.clear();
   soloExits.clear();
   suggestionAnswers.clear();
   requestWork.clear();
@@ -573,6 +575,7 @@ const allyInvitations = setupAllyInvitations(answerConsole);
 const readiness = setupReadiness({ request: apiFetch });
 const soloExits = setupSoloExits({ request: apiFetch, setStatus });
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
+const dnsProfiles = setupDnsProfiles(answerConsole);
 const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
   void loadModeratorKeyHolders(byId<HTMLSelectElement>("mod-checkin-user").value);
 });
@@ -770,6 +773,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     void ownKeyId.then(pauseDevice.setKeyId);
     void suggestionAnswers.show(users, data.entries_deleted);
     void heldPasscodes.load(data.moderator_id, users, distinct);
+    dnsProfiles.show(data.moderator_id, users, distinct);
     void soloExits.show(data.moderator_id, users, distinct);
     renderGaps("mod", data.digests ?? [], distinct, userRoles(users));
     parts.mod.show();
@@ -858,6 +862,7 @@ function renderModeratorUnavailable(): void {
   organization.clear();
   keyChecks.showUnavailable();
   heldPasscodes.showUnavailable();
+  dnsProfiles.showUnavailable();
   soloExits.showUnavailable();
   suggestionAnswers.showUnavailable();
   for (const id of ["streak", "score", "devices", "requests"]) {
@@ -2153,6 +2158,7 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(promptsEditor.form, promptsEditor.submit);
   onSubmit(exitWaitEditor.form, exitWaitEditor.submit);
   onSubmit(pauseDevice.form, pauseDevice.submit);
+  onSubmit(dnsProfiles.form, dnsProfiles.submit);
   onSubmit(releaseDevice.form, releaseDevice.submit);
   onSubmit(changeHolders.form, changeHolders.submit);
   onSubmit(addDevice.personForm, addDevice.submitPerson);

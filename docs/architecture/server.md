@@ -2906,6 +2906,12 @@ sets up for it, uses `/dns-query/{profile_id}` as its DNS-over-HTTPS resolver.
   also checked for heartbeats without queries, below. Without it, it is not, because a device that has the address
   may not use it everywhere. It comes as the one field of a JSON object, declared as `application/json`, of at most
   256 bytes. The body is read only after the moderator is known to be allowed to act; no body, or `null`, means the defaults.
+- **In the console**, `web/src/dns-profiles.ts` lists the profiles of the device that a moderator chooses, a viewer's
+  too, and gives an acting moderator buttons to make, replace and revoke one, the last two after a question. It shows
+  the secret address once, as text with a button that copies it: `doh_url` if the server has it, or else the page's own
+  origin and `doh_path`. It drops the address when another device is chosen, when the moderator hides it, and when the
+  session ends, and never puts it into storage, an input or a status message. Nothing reads the list until a device is
+  chosen, because each read counts as a view.
 
 ### Gateway witness
 

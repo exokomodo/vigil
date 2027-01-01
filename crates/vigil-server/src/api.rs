@@ -228,6 +228,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/parts.js", get(web::parts_js))
         .route("/assets/tabs.js", get(web::tabs_js))
         .route("/assets/held-passcodes.js", get(web::held_passcodes_js))
+        .route("/assets/dns-profiles.js", get(web::dns_profiles_js))
         .route("/assets/holds.js", get(web::holds_js))
         .route("/assets/delete-account.js", get(web::delete_account_js))
         .route("/assets/delete-record.js", get(web::delete_record_js))
