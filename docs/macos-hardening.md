@@ -184,8 +184,8 @@ Use `vigil-daemon` directly on macOS to inspect local posture, generate turnkey 
 vigil-daemon status
 vigil-daemon status --json --portal-url "https://vigil.example.test/?tab=user&user_id=usr_123"
 
-# 2. Print or generate a complete macOS hardening bundle (LaunchDaemon, Chrome/Firefox/Safari plists,
-#    install-macos.sh, and vigil-macos.mobileconfig)
+# 2. Print or generate a complete macOS hardening bundle (LaunchDaemon, VigilMenuBar LaunchAgent,
+#    Chrome/Firefox/Safari plists, install-macos.sh, and vigil-macos.mobileconfig)
 vigil-daemon print-macos-templates --kind all
 vigil-daemon macos-bundle \
   --out-dir ./macos-bundle \
@@ -193,19 +193,38 @@ vigil-daemon macos-bundle \
   --server-url "https://vigil.example.test"
 
 # Needs /etc/vigil/daemon.env from section 4
-# Apply browser DoH policies and register the LaunchDaemon (Moderator admin privileges required)
+# Apply browser DoH policies, register the LaunchDaemon, and install the VigilMenuBar LaunchAgent
 sudo ./macos-bundle/install-macos.sh
 open ./macos-bundle/vigil-macos.mobileconfig
 
-# 3. Build and run the thin Swift menu bar companion
-cd shims/apple && swift build --product vigil-menubar
-./shims/apple/.build/debug/vigil-menubar --once --daemon-bin ./target/debug/vigil-daemon
-./shims/apple/.build/debug/vigil-menubar --daemon-bin /usr/local/bin/vigil-daemon --portal-url "https://vigil.example.test/?tab=user&user_id=usr_123"
+# 3. Build and install the thin Swift menu bar companion
+cd shims/apple && swift build -c release --product vigil-menubar
+sudo install -m 0755 shims/apple/.build/release/vigil-menubar /usr/local/bin/vigil-menubar
+./shims/apple/.build/release/vigil-menubar --once --daemon-bin /usr/local/bin/vigil-daemon
 ```
 
 When running live (`vigil-daemon run --status-file /var/db/vigil/status.json --portal-url ...`), the daemon persists fresh `MacosStatusReport` snapshots cleanly for `vigil-menubar --status-file /var/db/vigil/status.json`. The menu opens the console only if it knows its address, from `--portal-url` of either program.
 
-The menu bar app also tells the daemon which app is in front, so that [time in apps](./architecture/platforms.md#time-in-apps-on-a-mac) can be measured. It needs no permission for that. It has to run in the account of the Protected User. Nothing starts it at login, so add it in that account under *System Settings → General → Login Items*. While it does not run, the time counts as not measured, which it says when somebody chooses to quit it in its menu. The daemon needs the socket that the generated `LaunchDaemon` names, so install the new one if you installed an earlier version.
+### Start `vigil-menubar` Automatically at Login (`LaunchAgent`)
+
+The menu bar app tells the daemon which app is in front, so that [time in apps](./architecture/platforms.md#time-in-apps-on-a-mac) can be measured, and shows today's screen time and status. It needs no permission for that and has to run in the graphical session of the Protected User.
+
+`vigil-daemon print-macos-templates --kind launchagent` and `vigil-daemon macos-bundle` generate `/Library/LaunchAgents/com.exokomodo.vigil.menubar.plist` with `RunAtLoad = true`, `KeepAlive = true`, and `LimitLoadToSessionType = Aqua` so macOS launches `vigil-menubar` at every graphical login and restarts it if it is closed or killed:
+
+```sh
+vigil-daemon print-macos-templates --kind launchagent > com.exokomodo.vigil.menubar.plist
+plutil -lint com.exokomodo.vigil.menubar.plist
+sudo install -m 0644 -o root -g wheel com.exokomodo.vigil.menubar.plist \
+  /Library/LaunchAgents/com.exokomodo.vigil.menubar.plist
+
+# Load immediately for the currently signed-in user (runs automatically on future logins)
+launchctl bootstrap "gui/$(id -u)" /Library/LaunchAgents/com.exokomodo.vigil.menubar.plist
+
+# Verify the LaunchAgent is running
+launchctl print "gui/$(id -u)/com.exokomodo.vigil.menubar" | head -n 20
+```
+
+`install-macos.sh` in the bundle installs this plist automatically and loads it for the user signed in at the console. While `vigil-menubar` is not running, foreground time counts as not measured, which it says when somebody chooses to quit it in its menu. The daemon needs the socket that the generated `LaunchDaemon` names, so install the new one if you installed an earlier version.
 
 **Today's screen time in the menu bar.** The icon of the menu bar app is a small ring with today's time by category, and its menu
 has the larger chart: the time in each category, what is left of each daily limit, and what is not known. To turn it on, add
@@ -220,12 +239,22 @@ which cover everybody who uses the Mac at its screen. Every other account sees t
 
 When enough key holders [signed a release](./architecture/trust-and-keys.md#release):
 
-1. `vigil-daemon` verifies every signature, logs `CLEAN_UNENROLL`, removes its firewall rules, and gives every network service its earlier DNS servers back.
-2. Moderator removes the `.mobileconfig` profile via MDM (or admin unlock) and unloads the `LaunchDaemon`:
+1. `vigil-daemon` verifies every signature, saves the release proof in `/var/db/vigil/release.json`, logs `CLEAN_UNENROLL`, removes its `pf` anchor, and gives every network service its earlier DNS servers back.
+2. Run `vigil-daemon restore-system` as root (`sudo`) to finish restoring the Mac:
 
 ```sh
-sudo launchctl bootout system /Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist
+sudo vigil-daemon restore-system
 ```
+
+`vigil-daemon restore-system` re-verifies the locally saved release proof (or finished solo-exit proof) itself and **refuses to run** while the Mac is still enrolled or if the proof is missing or invalid. Once verified, it:
+
+- removes Vigil's `pf` anchor and releases its `pf` token if still present;
+- restores macOS DNS servers across saved network locations if any service still points to `127.0.0.1`;
+- unloads (`launchctl bootout`) and removes `/Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist` and `/Library/LaunchAgents/com.exokomodo.vigil.menubar.plist` when they match Vigil's generated templates (if an administrator edited either plist by hand, it leaves the file intact and reports it);
+- removes unmodified Vigil-managed Chrome, Firefox, and Safari policy plists from `/Library/Preferences/` and `/Library/Managed Preferences/` (leaving modified or pre-existing files intact and reporting them);
+- appends a durable JSON line recording the release to `/var/log/vigil-releases.jsonl` (mode `0600`).
+
+3. If a locked `.mobileconfig` profile was installed, Moderator removes it via MDM (or admin unlock).
 
 ### Without a Release
 

@@ -30,8 +30,8 @@
 //! - Loading the firewall rules of the saved policy before the network is set up (`saved_rules`);
 //! - Setting up a Linux computer with the file from the console (`set_up`);
 //! - The exit of a person who leaves alone, and the clock that counts it (`solo_exit`). Nobody can start one yet;
-//! - Root's record of which device a Linux computer is (`enrolled_device`);
-//! - Putting back the settings of a Linux system after a release or an exit (`system_restore`);
+//! - Root's record of which device this computer is (`enrolled_device`);
+//! - Putting back the settings of a Linux (`system_restore`) or macOS (`macos_restore`) system after a release or an exit;
 //! - What `vigil-daemon status` reports about the running daemon (`status`, `linux_status`);
 //! - Samples of the foreground app and idle state, for usage reports (`usage`);
 //! - Pictures of that time for a desktop bar (`usage_chart`);
@@ -63,7 +63,7 @@ pub mod desktop_names;
 #[cfg(target_os = "linux")]
 mod dns_leftovers;
 pub mod dns_proxy;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub mod enrolled_device;
 pub mod extension_setup;
 pub mod extension_watch;
@@ -87,6 +87,8 @@ pub mod mac_dns;
 #[cfg(unix)]
 pub mod mac_front;
 pub mod macos;
+#[cfg(unix)]
+pub mod macos_restore;
 #[cfg(target_os = "linux")]
 pub mod notice_link;
 pub mod notices;
@@ -107,7 +109,7 @@ pub mod solo_exit;
 pub mod state;
 pub mod status;
 pub mod system_command;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub mod system_restore;
 pub mod templates;
 pub mod usage;
@@ -130,12 +132,14 @@ pub use firewall::{
     validate_daemon_user, validate_nftables_config,
 };
 pub use macos::{
-    InMemoryMacosBackend, MACOS_LAUNCHDAEMON_LABEL, MACOS_XPC_MACH_SERVICE, MacosError,
-    MacosPosture, MacosStatusReport, MacosWatchdog, MacosWatchdogBackend, SystemMacosBackend,
-    build_macos_status_report, render_launchdaemon_plist, render_macos_chrome_doh_plist,
-    render_macos_firefox_doh_plist, render_macos_install_script,
-    render_macos_safari_restrictions_plist, try_render_launchdaemon_plist,
-    try_render_macos_install_script,
+    DEFAULT_MACOS_MENUBAR_PATH, InMemoryMacosBackend, MACOS_LAUNCHAGENT_LABEL,
+    MACOS_LAUNCHAGENT_PLIST, MACOS_LAUNCHDAEMON_LABEL, MACOS_LAUNCHDAEMON_PLIST,
+    MACOS_XPC_MACH_SERVICE, MacosError, MacosPosture, MacosStatusReport, MacosWatchdog,
+    MacosWatchdogBackend, SystemMacosBackend, build_macos_status_report, matches_launchagent_plist,
+    matches_launchdaemon_plist, render_launchagent_plist, render_launchdaemon_plist,
+    render_macos_chrome_doh_plist, render_macos_firefox_doh_plist, render_macos_install_script,
+    render_macos_safari_restrictions_plist, try_render_launchagent_plist,
+    try_render_launchdaemon_plist, try_render_macos_install_script,
 };
 pub use state::{StateError, StateStore};
 pub use windows::{

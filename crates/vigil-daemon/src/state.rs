@@ -13,7 +13,7 @@ use vigil_core::{
     GrantUses, JournalError, OfflineTries, ReleaseError, ReleaseGrant, ReleaseKeyHolders,
     SignedEnvelope, SoloExitProof, UnlockGrant, UsageAggregator, UseReports, verify_release,
 };
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use vigil_core::{EnrolledDevice, ServerPublicKey};
 
 use crate::ally_requests::AllyRequests;
@@ -75,7 +75,7 @@ const TEMPORARY_EXIT_PROOF_FILE: &str = "solo-exit.json.tmp";
 const MAX_PROOF_BYTES: u64 = 256 * 1024;
 
 /// Far more than a state takes, with the reports of a long time without the server.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 const MAX_STATE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Errors from [`StateStore`].
@@ -766,7 +766,7 @@ pub fn read_exit_proof(dir: &Path) -> Result<Option<SoloExitProof>, StateError> 
 /// # Errors
 ///
 /// Returns [`StateError`] if the file exists but cannot be used.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn read_enrolled_device(dir: &Path) -> Result<Option<EnrolledDevice>, StateError> {
     /// The rest of the state does not matter here.
     #[derive(Deserialize)]
@@ -783,7 +783,7 @@ pub(crate) fn read_enrolled_device(dir: &Path) -> Result<Option<EnrolledDevice>,
 
 /// What the state in `dir` says about how Vigil ended for its device, if it did and the report is still to be sent. `None`
 /// for every other state, one that cannot be used or whose report did not count included.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn read_unreported_end(dir: &Path) -> Option<UnreportedEnd> {
     let path = dir.join(STATE_FILE);
     let raw = read_regular(&path, MAX_STATE_BYTES).ok()??;
@@ -814,14 +814,14 @@ pub(crate) fn read_unreported_end(dir: &Path) -> Option<UnreportedEnd> {
 }
 
 /// What [`read_unreported_end`] finds.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) struct UnreportedEnd {
     pub(crate) ended_by: SavedEnd,
     pub(crate) device: EnrolledDevice,
 }
 
 /// What the proof beside the state has to agree with.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) enum SavedEnd {
     /// The person left alone, with this exit.
     Exit { exit_id: String },

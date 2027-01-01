@@ -59,7 +59,11 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
     are blocked, for root too, and other connections are not. Changed DNS servers, flushed rules, `pf` switched off and an
     emptied main ruleset are put back and reported. A network service that is added later is covered. All of it stays while
     the daemon is stopped or killed.
-  - A release gives every network service its earlier DNS servers back, and `pf` is as before.
+  - A release gives every network service its earlier DNS servers back, and `pf` is as before. `vigil-daemon restore-system`
+    refuses to run while the Mac is enrolled, and after a verified release unloads and removes the generated `LaunchDaemon`
+    and `LaunchAgent` plists and records the release in `/var/log/vigil-releases.jsonl`.
+  - The generated `LaunchAgent` (`com.exokomodo.vigil.menubar`) starts the menu bar app under `launchd` and restarts it after
+    it is killed.
   - While Calculator is in front and the menu bar app runs, its [time](#time-in-apps-on-a-mac) reaches the server under its bundle ID. Once the
     menu bar app is gone, the time counts as not measured.
 
@@ -1586,7 +1590,7 @@ app and no entitlement from Apple.
   answer. A query without an answer is dropped and written to the system log, with repeats counted.
 - `crates/vigil-core/src/mobileconfig.rs` generates the configuration profile that locks both in place.
 
-**Commands.** These work beside `run`: `vigil-daemon status`, `offline-code`, `print-macos-templates` and
+**Commands.** These work beside `run`: `vigil-daemon status`, `offline-code`, `restore-system`, `print-macos-templates` and
 `macos-bundle`. The menu bar app in `shims/apple/Sources/VigilMenuBar` displays the output of `status`: the state in the menu, and every
 missing part with its step in a window. It asks every 30 seconds. Without an answer in 20 seconds it ends the command and says that the
 state is not known. While it runs,
@@ -1611,8 +1615,10 @@ state is not known. While it runs,
 - The generated `LaunchDaemon` starts `vigil-daemon run` with the settings in `/etc/vigil/daemon.env`. It listens on port 53,
   because macOS itself uses the port 5353 that `run` has by default. Without `--dns-bind`, `run` therefore does not start on a
   Mac.
-- After a release, `launchd` goes on starting the daemon, which finds no device and ends again. It changes nothing then. An
-  administrator has to [remove the service](../macos-hardening.md#6-clean-unenrollment).
+- After a release, `launchd` goes on starting the daemon until an administrator runs `sudo vigil-daemon restore-system`,
+  which re-verifies the saved release proof, restores `pf` and DNS if still present, unloads and removes unmodified
+  `LaunchDaemon`, `LaunchAgent` and managed browser policy plists (leaving edited or pre-existing files intact and reporting
+  them), and appends the release to `/var/log/vigil-releases.jsonl` ([Clean Unenrollment](../macos-hardening.md#6-clean-unenrollment)).
 - App limits and denied apps close nothing on a Mac, and nothing looks for browsers without Vigil's settings.
 - The repository has no Xcode project, extension target or entitlements for macOS.
 
@@ -1689,8 +1695,11 @@ generated `LaunchDaemon` opens at `/var/run/vigil-foreground.sock` (`FrontReport
   only. The usual browsers, mail, chat and video apps are known by their bundle IDs, and other apps are `uncategorized`.
 - **Nothing is closed on a Mac.** The time counts toward the limits in a policy, so the ally can hear that one was reached. The app goes on, and the
   ally hears that the part that closes apps is missing.
-- **Nothing starts the menu bar app at login.** Add it under System Settings, General, Login Items. The person can quit it at
-  any time, and then the time is not measured. The menu item to quit says so and asks once. A restart, a shutdown and a sign-out are never asked.
+- **Starting at login.** `vigil-daemon print-macos-templates --kind launchagent` and `macos-bundle` generate
+  `/Library/LaunchAgents/com.exokomodo.vigil.menubar.plist` with `RunAtLoad = true`, `KeepAlive = true`, and
+  `LimitLoadToSessionType = Aqua` so macOS launches the menu bar app at login and restarts it if closed or killed.
+  `install-macos.sh` installs and loads it automatically. The menu item to quit still asks once, and a restart, a shutdown
+  and a sign-out are never asked. While the app does not run, the time is not measured.
 
 Nobody has tried a locked screen, a Mac that is left alone, two people who are signed in at once, or control from another
 computer.

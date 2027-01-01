@@ -29,6 +29,19 @@ use crate::pf::MACOS_DAEMON_GROUP;
 /// Default macOS `LaunchDaemon` reverse-DNS label.
 pub const MACOS_LAUNCHDAEMON_LABEL: &str = "com.exokomodo.vigil.daemon";
 
+/// Default macOS `LaunchAgent` reverse-DNS label for `VigilMenuBar`.
+pub const MACOS_LAUNCHAGENT_LABEL: &str = "com.exokomodo.vigil.menubar";
+
+/// Installed path of the macOS `LaunchDaemon` plist.
+pub const MACOS_LAUNCHDAEMON_PLIST: &str =
+    "/Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist";
+
+/// Installed path of the macOS `LaunchAgent` plist for `VigilMenuBar`.
+pub const MACOS_LAUNCHAGENT_PLIST: &str = "/Library/LaunchAgents/com.exokomodo.vigil.menubar.plist";
+
+/// Default installed path of the `vigil-menubar` binary on macOS.
+pub const DEFAULT_MACOS_MENUBAR_PATH: &str = "/usr/local/bin/vigil-menubar";
+
 /// Default Mach service name exposed by the `LaunchDaemon` for System Extension XPC.
 pub const MACOS_XPC_MACH_SERVICE: &str = "com.exokomodo.vigil.daemon.xpc";
 
@@ -672,6 +685,107 @@ pub fn render_launchdaemon_plist(binary_path: &str, config_path: &str) -> String
     )
 }
 
+/// Validate paths and render the macOS `LaunchAgent` plist for `VigilMenuBar`.
+///
+/// # Errors
+///
+/// Returns [`MacosError::InvalidConfig`] if `menubar_path` or `daemon_binary_path` is empty or
+/// contains control characters.
+pub fn try_render_launchagent_plist(
+    menubar_path: &str,
+    daemon_binary_path: &str,
+) -> Result<String, MacosError> {
+    validate_plist_path("menubar_path", menubar_path)?;
+    validate_plist_path("daemon_binary_path", daemon_binary_path)?;
+    Ok(render_launchagent_plist(menubar_path, daemon_binary_path))
+}
+
+/// Render macOS `LaunchAgent` plist (`/Library/LaunchAgents/com.exokomodo.vigil.menubar.plist`)
+/// with `RunAtLoad = true`, `KeepAlive = true`, and `LimitLoadToSessionType = Aqua` so `VigilMenuBar`
+/// launches automatically at user login and restarts if closed.
+#[must_use]
+pub fn render_launchagent_plist(menubar_path: &str, daemon_binary_path: &str) -> String {
+    let menubar = xml_escape(menubar_path);
+    let daemon = xml_escape(daemon_binary_path);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{MACOS_LAUNCHAGENT_LABEL}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{menubar}</string>
+		<string>--daemon-bin</string>
+		<string>{daemon}</string>
+	</array>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>3</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+fn xml_unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// Extract the `<string>` items inside `<key>ProgramArguments</key><array>...</array>`.
+fn program_arguments_from_plist(plist: &str) -> Option<Vec<String>> {
+    let (_, after_key) = plist.split_once("<key>ProgramArguments</key>")?;
+    let after_array = after_key.trim_start().strip_prefix("<array>")?;
+    let (inner, _) = after_array.split_once("</array>")?;
+    let mut args = Vec::new();
+    let mut rest = inner;
+    while let Some((_, after_open)) = rest.split_once("<string>") {
+        let (value, after_close) = after_open.split_once("</string>")?;
+        args.push(xml_unescape(value));
+        rest = after_close;
+    }
+    Some(args)
+}
+
+/// Whether `text` matches the `LaunchDaemon` plist rendered by this version for the paths inside it.
+#[must_use]
+pub fn matches_launchdaemon_plist(text: &str) -> bool {
+    let Some(args) = program_arguments_from_plist(text) else {
+        return false;
+    };
+    let [_, _, _, bin, cfg] = args.as_slice() else {
+        return false;
+    };
+    try_render_launchdaemon_plist(bin, cfg)
+        .is_ok_and(|expected| text.trim_end() == expected.trim_end())
+}
+
+/// Whether `text` matches the `LaunchAgent` plist rendered by this version for the paths inside it.
+#[must_use]
+pub fn matches_launchagent_plist(text: &str) -> bool {
+    let Some(args) = program_arguments_from_plist(text) else {
+        return false;
+    };
+    let [menubar, flag, daemon] = args.as_slice() else {
+        return false;
+    };
+    flag == "--daemon-bin"
+        && try_render_launchagent_plist(menubar, daemon)
+            .is_ok_and(|expected| text.trim_end() == expected.trim_end())
+}
+
 /// Render macOS managed Chrome/Chromium plist (`/Library/Managed Preferences/com.google.Chrome.plist`)
 /// disabling built-in DNS/DoH, QUIC, proxies, and private and guest windows, with `SafeSearch` on (plus optional
 /// forced `WebExtension`).
@@ -1000,6 +1114,7 @@ DAEMON_BIN="{binary_path}"
 CONFIG_PATH="{config_path}"
 PROFILE_PATH="{profile_path}"
 PLIST_LABEL="{MACOS_LAUNCHDAEMON_LABEL}"
+AGENT_LABEL="{MACOS_LAUNCHAGENT_LABEL}"
 
 if [[ ! -x "$DAEMON_BIN" ]]; then
   echo "Warning: expected vigil-daemon binary at $DAEMON_BIN" >&2
@@ -1020,7 +1135,7 @@ if ! dscl . -read "/Groups/{MACOS_DAEMON_GROUP}" >/dev/null 2>&1; then
   dseditgroup -o create -r "Vigil daemon" {MACOS_DAEMON_GROUP}
 fi
 
-mkdir -p "$(dirname "$CONFIG_PATH")" /var/db/vigil /var/log/vigil "/Library/Managed Preferences"
+mkdir -p "$(dirname "$CONFIG_PATH")" /var/db/vigil /var/log/vigil "/Library/Managed Preferences" "/Library/LaunchAgents"
 
 install -m 0644 -o root -g wheel "$BUNDLE_DIR/com.google.Chrome.plist" "/Library/Preferences/com.google.Chrome.plist"
 install -m 0644 -o root -g wheel "$BUNDLE_DIR/org.mozilla.firefox.plist" "/Library/Preferences/org.mozilla.firefox.plist"
@@ -1030,7 +1145,17 @@ install -m 0644 -o root -g wheel "$BUNDLE_DIR/$PLIST_LABEL.plist" "/Library/Laun
 launchctl bootout "system/$PLIST_LABEL" >/dev/null 2>&1 || true
 launchctl bootstrap system "/Library/LaunchDaemons/$PLIST_LABEL.plist"
 
-echo "Installed browser DoH-disable preferences and $PLIST_LABEL."
+if [[ -f "$BUNDLE_DIR/$AGENT_LABEL.plist" ]]; then
+  install -m 0644 -o root -g wheel "$BUNDLE_DIR/$AGENT_LABEL.plist" "/Library/LaunchAgents/$AGENT_LABEL.plist"
+  CONSOLE_USER="$(stat -f '%Su' /dev/console 2>/dev/null || true)"
+  if [[ -n "$CONSOLE_USER" && "$CONSOLE_USER" != "root" && "$CONSOLE_USER" != "loginwindow" ]]; then
+    CONSOLE_UID="$(id -u "$CONSOLE_USER")"
+    launchctl bootout "gui/$CONSOLE_UID/$AGENT_LABEL" >/dev/null 2>&1 || true
+    launchctl bootstrap "gui/$CONSOLE_UID" "/Library/LaunchAgents/$AGENT_LABEL.plist" >/dev/null 2>&1 || true
+  fi
+fi
+
+echo "Installed browser DoH-disable preferences, $PLIST_LABEL, and $AGENT_LABEL."
 echo "Next step: install the locked MDM configuration profile with your accountability ally:"
 echo "  open \"$PROFILE_PATH\""
 "#
@@ -1081,6 +1206,38 @@ mod tests {
         assert!(daemon_plist.contains("<key>UserName</key>\n\t<string>root</string>"));
         assert!(daemon_plist.contains("<key>GroupName</key>\n\t<string>_vigil</string>"));
         assert!(daemon_plist.contains(MACOS_XPC_MACH_SERVICE));
+
+        let agent_plist = render_launchagent_plist(
+            "/usr/local/bin/vigil-menubar",
+            "/usr/local/bin/vigil-daemon",
+        );
+        assert!(agent_plist.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+        assert!(agent_plist.contains("<string>com.exokomodo.vigil.menubar</string>"));
+        assert!(agent_plist.contains("<string>/usr/local/bin/vigil-menubar</string>"));
+        assert!(agent_plist.contains("<string>--daemon-bin</string>"));
+        assert!(agent_plist.contains("<string>/usr/local/bin/vigil-daemon</string>"));
+        assert!(agent_plist.contains("<key>LimitLoadToSessionType</key>\n\t<string>Aqua</string>"));
+        assert!(agent_plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
+        assert!(agent_plist.contains("<key>KeepAlive</key>\n\t<true/>"));
+        assert!(matches_launchdaemon_plist(&daemon_plist));
+        assert!(matches_launchagent_plist(&agent_plist));
+
+        let custom_daemon =
+            render_launchdaemon_plist("/opt/vigil & co/vigil-daemon", "/etc/vigil/a<b.env");
+        let custom_agent = render_launchagent_plist(
+            "/opt/vigil & co/vigil-menubar",
+            "/opt/vigil & co/vigil-daemon",
+        );
+        assert!(matches_launchdaemon_plist(&custom_daemon));
+        assert!(matches_launchagent_plist(&custom_agent));
+        assert!(!matches_launchdaemon_plist(
+            &custom_daemon.replace('3', "10")
+        ));
+        assert!(!matches_launchagent_plist(
+            &custom_agent.replace("Aqua", "Background")
+        ));
+        assert!(!matches_launchdaemon_plist(&custom_agent));
+        assert!(!matches_launchagent_plist(&custom_daemon));
 
         let chrome = render_macos_chrome_doh_plist(Some("vigilextid;https://example.test/ext.xml"));
         assert!(chrome.contains("<key>DnsOverHttpsMode</key>\n\t<string>off</string>"));
@@ -1284,6 +1441,8 @@ mod tests {
         assert!(script.starts_with("#!/usr/bin/env bash"));
         assert!(script.contains("/opt/vigil/vigil-daemon"));
         assert!(script.contains("/Library/LaunchDaemons/"));
+        assert!(script.contains("/Library/LaunchAgents/"));
+        assert!(script.contains("com.exokomodo.vigil.menubar"));
         assert!(script.contains("dseditgroup -o create -r \"Vigil daemon\" _vigil"));
         assert!(script.contains("com.google.Chrome.plist"));
         assert!(script.contains("vigil-macos.mobileconfig"));
@@ -1301,6 +1460,14 @@ mod tests {
         }
         assert!(matches!(
             try_render_launchdaemon_plist("", "/etc/vigil/daemon.env"),
+            Err(MacosError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            try_render_launchagent_plist("", "/usr/local/bin/vigil-daemon"),
+            Err(MacosError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            try_render_launchagent_plist("/usr/local/bin/vigil-menubar", "/bad\npath"),
             Err(MacosError::InvalidConfig(_))
         ));
     }

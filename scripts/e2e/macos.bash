@@ -33,16 +33,21 @@ done
 label=com.exokomodo.vigil.daemon
 service="system/${label}"
 plist="/Library/LaunchDaemons/${label}.plist"
+agent_label=com.exokomodo.vigil.menubar
+agent_service="gui/$(id -u)/${agent_label}"
+agent_plist="/Library/LaunchAgents/${agent_label}.plist"
+release_log=/var/log/vigil-releases.jsonl
 program=/usr/local/bin/vigil-daemon
 settings=/etc/vigil/daemon.env
 state=/var/db/vigil
 logs=/var/log/vigil
 
 ! pgrep -xq Calculator || refuse "Quit Calculator first. This test opens and ends it."
-for path in "${plist}" "${program}" /etc/vigil "${state}" "${logs}"; do
+for path in "${plist}" "${agent_plist}" "${release_log}" "${program}" /etc/vigil "${state}" "${logs}"; do
   [[ ! -e ${path} && ! -L ${path} ]] || refuse "Vigil is or was installed here: there is ${path}. This test would remove it."
 done
 ! launchctl print "${service}" >/dev/null 2>&1 || refuse "Vigil runs here. This test would remove it."
+! launchctl print "${agent_service}" >/dev/null 2>&1 || refuse "Vigil menu bar runs here. This test would remove it."
 ! curl -s --max-time 2 -o /dev/null http://127.0.0.1:8080 || refuse "Something else answers on port 8080, which this test needs."
 
 bin=$(cd "$1" && pwd)
@@ -124,6 +129,7 @@ clean_up() {
     } >&2
   fi
   pkill -x Calculator
+  sudo launchctl bootout "${agent_service}" 2>/dev/null
   sudo launchctl bootout "${service}" 2>/dev/null
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     launchctl print "${service}" >/dev/null 2>&1 || break
@@ -143,20 +149,24 @@ clean_up() {
     status=1
   fi
   [[ -z ${made_group} ]] || sudo dseditgroup -o delete _vigil
-  sudo rm -rf "${plist}" "${program}" /etc/vigil "${state}" "${logs}"
+  sudo rm -rf "${plist}" "${agent_plist}" "${release_log}" "${program}" /etc/vigil "${state}" "${logs}"
   [[ -z ${made_program_directory} ]] || sudo rmdir "$(dirname "${program}")"
   [[ ! -s ${work}/asked ]] || kill -KILL "$(cat "${work}/asked")" 2>/dev/null
   for job in $(jobs -p); do
     kill -KILL "${job}" 2>/dev/null
   done
   rm -rf "${work}"
-  for path in "${plist}" "${program}" /etc/vigil "${state}" "${logs}"; do
+  for path in "${plist}" "${agent_plist}" "${release_log}" "${program}" /etc/vigil "${state}" "${logs}"; do
     [[ -e ${path} ]] || continue
     echo "This test could not remove ${path}." >&2
     status=1
   done
   if launchctl print "${service}" >/dev/null 2>&1; then
     echo "This test could not remove the service ${label}." >&2
+    status=1
+  fi
+  if launchctl print "${agent_service}" >/dev/null 2>&1; then
+    echo "This test could not remove the agent ${agent_label}." >&2
     status=1
   fi
   exit "${status}"
@@ -254,6 +264,8 @@ SETTINGS
 )
 vigil-daemon print-macos-templates --kind launchdaemon >daemon.plist
 plutil -lint -s daemon.plist || fail "the LaunchDaemon is not a valid property list"
+vigil-daemon print-macos-templates --kind launchagent --menubar-path "${menubar}" --binary-path "${program}" >menubar.plist
+plutil -lint -s menubar.plist || fail "the LaunchAgent is not a valid property list"
 if [[ ! -d $(dirname "${program}") ]]; then
   sudo install -d -m 755 -o root -g wheel "$(dirname "${program}")"
   made_program_directory=1
@@ -581,6 +593,29 @@ more=$(($(calculator_time) - used))
 ((more <= 45)) || fail "${more} s more count for Calculator, although nobody said that it was in front"
 ok "only ${more} s more count for Calculator"
 
+step "Start the menu bar app with its generated LaunchAgent"
+sudo install -m 644 -o root -g wheel menubar.plist "${agent_plist}"
+launchctl bootstrap "gui/$(id -u)" "${agent_plist}"
+agent_says() { launchctl print "${agent_service}" 2>/dev/null | sed -n "s/^[[:space:]]$1 = //p" | head -n 1; }
+agent_has_pid() { [[ -n $(agent_says pid) ]]; }
+wait_for "launchd starts the menu bar app" 20 agent_has_pid
+agent_pid=$(agent_says pid)
+kill -KILL "${agent_pid}"
+agent_runs_again() {
+  local pid
+  pid=$(agent_says pid)
+  [[ -n ${pid} && ${pid} != "${agent_pid}" ]]
+}
+wait_for "launchd restarts the menu bar app after it is killed" 30 agent_runs_again
+
+step "Refuse restore-system before a release"
+! sudo "${program}" restore-system --state-dir "${state}" >/dev/null 2>&1 ||
+  fail "restore-system ran while the Mac is still enrolled"
+[[ -f ${plist} && -f ${agent_plist} ]] || fail "restore-system removed a plist before a release"
+all_go_to_vigil || fail "restore-system changed DNS before a release"
+direct_dns_is_blocked example.org || fail "restore-system weakened pf before a release"
+ok "restore-system refused to touch an enrolled Mac"
+
 step "Release the Mac"
 vigilctl sign-release --device-id "${device_id}" --holders-version 1 --reason "end-to-end test" \
   --key moderator.key --out release.json >/dev/null
@@ -600,3 +635,17 @@ wait_for "macOS finds the name that was denied" 20 system_finds example.net
 wait_for "another resolver can be asked again" 20 asks_directly 9.9.9.9 example.org +notcp
 connects 1.1.1.1 443 || fail "1.1.1.1 is still blocked"
 ok "nothing is blocked any more"
+
+step "Restore the Mac with restore-system after the release"
+state_is_cleared() { ! sudo test -e "${state}/state.json"; }
+wait_for "the daemon has cleared its state" 30 state_is_cleared
+sudo "${program}" restore-system --state-dir "${state}"
+[[ ! -e ${plist} ]] || fail "restore-system left ${plist} behind"
+[[ ! -e ${agent_plist} ]] || fail "restore-system left ${agent_plist} behind"
+wait_for "launchd has let go of the daemon" 15 is_unloaded
+agent_is_unloaded() { ! launchctl print "${agent_service}" >/dev/null 2>&1; }
+wait_for "launchd has let go of the menu bar app" 15 agent_is_unloaded
+sudo test -s "${release_log}" || fail "restore-system did not write ${release_log}"
+sudo jq -e --arg d "${device_id}" '.device_id == $d and (.release_id | type == "string")' "${release_log}" >/dev/null ||
+  fail "the release log does not record this device's release"
+ok "restore-system unloaded and removed the plists and recorded the release"
