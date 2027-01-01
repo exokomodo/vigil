@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use vigil_core::{
     AnswerRecord, BrowserProblem, CategoryReport, CosignedEnvelope, DeviceClock, DevicePublicKey,
     GrantUses, JournalError, OfflineTries, ReleaseError, ReleaseGrant, ReleaseKeyHolders,
-    SignedEnvelope, SoloExitProof, UsageAggregator, UseReports, verify_release,
+    SignedEnvelope, SoloExitProof, UnlockGrant, UsageAggregator, UseReports, verify_release,
 };
 #[cfg(target_os = "linux")]
 use vigil_core::{EnrolledDevice, ServerPublicKey};
@@ -179,6 +179,9 @@ pub struct DaemonState {
     /// The offline codes that were tried and not accepted.
     #[serde(default, skip_serializing_if = "OfflineTries::is_empty")]
     pub offline_tries: OfflineTries,
+    /// Active filtering pause opened by an offline code, so it survives a restart and a grant sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_pause: Option<UnlockGrant>,
     /// Latest trusted time. After a restart without the server, it can come from the wall clock alone.
     pub clock_high_water: u64,
     /// Latest trusted time that goes back to an answer of the server. Files from before it was kept apart do not have
@@ -295,6 +298,7 @@ impl DaemonState {
             last_seq: 0,
             offline_counter: 0,
             offline_tries: OfflineTries::default(),
+            offline_pause: None,
             clock_high_water: 0,
             clock_confirmed: None,
             answer_record: AnswerRecord::default(),
@@ -1087,6 +1091,7 @@ mod tests {
         assert_eq!(loaded.answer_record, AnswerRecord::default());
         assert_eq!(loaded.grant_uses, GrantUses::default());
         assert_eq!(loaded.app_limits, AppLimitTracker::default());
+        assert_eq!(loaded.offline_pause, None);
 
         store.save(&loaded).expect("save");
         let again = store.load().expect("load").expect("state");

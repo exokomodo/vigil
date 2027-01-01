@@ -90,6 +90,7 @@ pub mod macos;
 #[cfg(target_os = "linux")]
 pub mod notice_link;
 pub mod notices;
+pub mod offline_code;
 pub mod outbox;
 pub mod pf;
 #[cfg(unix)]

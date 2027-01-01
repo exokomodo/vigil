@@ -14,7 +14,7 @@ use vigil_core::{
     verify_policy_with_unlisted_sites,
 };
 
-use crate::state::DaemonState;
+use crate::state::{DaemonState, PauseState};
 
 /// Name looked up to see whether the DNS proxy answers. Under `.invalid` (RFC 6761), so that it never
 /// resolves and is never a person's lookup.
@@ -42,6 +42,9 @@ pub struct OperationalStatus {
     /// What the daemon found out about the denied categories of the policy in force.
     #[serde(default)]
     pub denied_categories: Option<CategoryReport>,
+    /// Whether blocking is paused (from a signed grant or offline code).
+    #[serde(default)]
+    pub pause: PauseState,
 }
 
 impl OperationalStatus {
@@ -79,6 +82,11 @@ pub fn render_operational_lines(
         (None, Some(at)) => format!("unknown (recorded at {at}, after the current time)"),
         (None, None) => UNKNOWN.to_owned(),
     };
+    let pause = match op.pause {
+        PauseState::Unknown => UNKNOWN.to_owned(),
+        PauseState::None => "none".to_owned(),
+        PauseState::Until(until) => format!("paused until {until}"),
+    };
     vec![
         format!(
             "Service: {}",
@@ -95,6 +103,7 @@ pub fn render_operational_lines(
             "Denied categories: {}",
             denied_categories(op.denied_categories.as_ref(), policy_version)
         ),
+        format!("Pause: {pause}"),
     ]
 }
 
@@ -269,6 +278,7 @@ mod tests {
         };
         op.set_last_heartbeat_ack(Some(1_000), 1_042);
         op.denied_categories = Some(report(&[], Some(&[])));
+        op.pause = PauseState::None;
         op
     }
 
@@ -316,7 +326,14 @@ mod tests {
                 "Policy version: 7",
                 "Last acknowledged heartbeat: 42s ago",
                 "Denied categories: the list has the well-known sites of all",
+                "Pause: none",
             ]
+        );
+        let mut paused = known();
+        paused.pause = PauseState::Until(2_000);
+        assert_eq!(
+            render_operational_lines(&paused, Some(7))[6],
+            "Pause: paused until 2000"
         );
     }
 
@@ -343,6 +360,7 @@ mod tests {
                 "Policy version: unknown",
                 "Last acknowledged heartbeat: unknown",
                 "Denied categories: unknown",
+                "Pause: unknown",
             ]
         );
     }

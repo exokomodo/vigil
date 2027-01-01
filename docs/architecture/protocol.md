@@ -1444,9 +1444,11 @@ opening does not go by trusted time and counts also when the clock was tampered 
 - It opens what a pause opens, for domains, URLs and apps. Rules against ways around the filter stay in force, as in any
   pause.
 
-`DaemonAgent` implements both sides of the device flow (`issue_offline_challenge` and
-`redeem_offline_code` in `crates/vigil-daemon/src/agent.rs`), but no `vigil-daemon` command exposes
-them today.
+`DaemonAgent` implements both sides of the device flow (`issue_offline_challenge`,
+`current_offline_challenge`, `redeem_offline_code`, and `take_offline_call` in
+`crates/vigil-daemon/src/agent.rs` and `crates/vigil-daemon/src/agent/offline.rs`), and
+`vigil-daemon offline-code` exposes them on Linux and macOS over a local Unix socket
+([platforms.md](platforms.md#offline-codes-on-linux-and-macos)).
 
 ## Log chain
 
