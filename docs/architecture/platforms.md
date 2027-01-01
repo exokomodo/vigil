@@ -10,7 +10,7 @@ guide describes more than this page, this page reflects what the code does today
 | macOS | [DNS and firewall blocking](#blocking-on-macos) by the daemon, heartbeats, posture checks and profile generators. Network extension shims without a client. Tried on a Mac in CI, and never on a person's own |
 | Windows | Rule compiler and policy templates. No native enforcement backend |
 | Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats, time in apps, policy sync, grants, answers to allowed DNS queries, and TCP connections and other UDP of the apps after a decision. Tried in an emulator, and never on a phone |
-| iOS and iPadOS | An app with enrollment, policy/blocklist/grant/release sync, signed heartbeats, an on-device journal, Screen Time and packet tunnel shims, plus MDM on the server. Traffic forwarding is not wired yet (#572), so the tunnel and filter stay off; never tried on a phone |
+| iOS and iPadOS | An app with enrollment, policy/blocklist/grant/release sync, signed heartbeats, an on-device journal, [access requests](#asking-the-ally-on-ios), [offline break-glass codes](#offline-codes-on-ios), Screen Time and packet tunnel shims, plus MDM on the server. Traffic forwarding is not wired yet (#572), so the tunnel and filter stay off; never tried on a phone |
 | Browser extension | Working URL and search filter, configured by managed browser policy |
 
 ## What CI covers
@@ -20,10 +20,10 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Platform | Built | Tested | Not covered |
 | --- | --- | --- | --- |
 | Linux | Workspace, release binaries, Debian, Arch Linux and Fedora packages | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the packages in containers: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser, SELinux |
-| macOS | Release binaries, Swift package | All Rust tests, Swift unit tests (`VigilAppleShimsTests` against the real `libvigil_ffi`: enrollment, policy/blocklist/grant/release sync, heartbeats, journal backfill, fail-closed shared-store loading, upstream exchange), the daemon under `launchd`, blocking with `pf` and the DNS settings, a release, quitting the menu bar app, and the time in an app that it reports | A VPN, sleep, another network, the browser settings, a loaded network extension, a restart of the whole Mac |
+| macOS | Release binaries, Swift package | All Rust tests, Swift unit tests (`VigilAppleShimsTests` against the real `libvigil_ffi`: enrollment, policy/blocklist/grant/release sync, heartbeats, journal backfill, offline codes, access requests, fail-closed shared-store loading, upstream exchange), the daemon under `launchd`, blocking with `pf` and the DNS settings, a release, quitting the menu bar app, and the time in an app that it reports | A VPN, sleep, another network, the browser settings, a loaded network extension, a restart of the whole Mac |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server. The debug app [in an emulator](#the-android-app-in-an-emulator) with the real server | Release build, lint, a phone, setup from a QR code, gambling apps, grants for an app or for one use, a pause, a release, Android's own events about apps |
-| iOS and iPadOS | The app with its extensions and `libvigil_ffi.a`, for the simulator and for phones, not signed for a phone | The first screen of the app [in the simulator](#the-iphone-app-in-the-simulator), with one call into Rust; shared Swift client logic (`VigilDeviceClient`, `VigilJournal`, `VigilLists`, `VigilPolicyStore`) tested on macOS against the real `libvigil_ffi` | Any phone, the extensions, `BGAppRefreshTask` scheduling, signing |
+| iOS and iPadOS | The app with its extensions and `libvigil_ffi.a`, for the simulator and for phones, not signed for a phone | The first screen of the app [in the simulator](#the-iphone-app-in-the-simulator), with one call into Rust; shared Swift client logic (`VigilDeviceClient`, `VigilOfflineCodes`, `VigilAccessRequests`, `VigilJournal`, `VigilLists`, `VigilPolicyStore`) tested on macOS against the real `libvigil_ffi` | Any phone, the extensions, `BGAppRefreshTask` scheduling, signing |
 | Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, the extension running in Chromium and Firefox, also with the real daemon and server on Linux, and installed by policy in Chromium | The extension installed by policy in Firefox, or running in another browser |
 
 - `make test/deb` boots a small system with systemd and no network. It checks that the daemon runs under the
@@ -2260,10 +2260,11 @@ still checks each query and each answer, and the block for the apps stays. The l
 **Enforcement and device client.**
 
 - `VigilDeviceClient.swift`, `VigilEnrollmentConfig.swift`, `VigilDeviceKey.swift`, `VigilStorage.swift`,
-  `VigilEventQueue.swift`, `VigilLists.swift` and `VigilJournal.swift` in `shims/apple/Sources/VigilAppleShims/`
-  implement enrollment, policy/blocklist/grant/release sync, signed heartbeats with measured health flags, trusted
-  time (`vigil_ffi_resume_clock`, `vigil_ffi_check_clock`, `vigil_ffi_peek_clock`) and the hash-chained device
-  journal through `vigil-ffi`.
+  `VigilEventQueue.swift`, `VigilLists.swift`, `VigilJournal.swift`, `VigilOfflineCodes.swift` and
+  `VigilAccessRequests.swift` in `shims/apple/Sources/VigilAppleShims/` implement enrollment,
+  policy/blocklist/grant/release sync, signed heartbeats with measured health flags, trusted time
+  (`vigil_ffi_resume_clock`, `vigil_ffi_check_clock`, `vigil_ffi_peek_clock`), offline break-glass codes,
+  signed access requests and the hash-chained device journal through `vigil-ffi`.
 - The device Ed25519 key is generated with CryptoKit and stored in the shared Keychain with
   `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` and `kSecAttrSynchronizable = false` so the app and its
   extensions can use it after first unlock without ever including it in iCloud or local backups.
@@ -2313,6 +2314,42 @@ frequent heartbeats), and iOS decides when to wake the app:
   recorded while the app actually ran. Continuous heartbeats while locked will require an active network extension
   once #572 carries allowed traffic through the tunnel.
 
+### Asking the ally on iOS
+
+When enrolled, the **Ask** tab (`AskView.swift`, backed by `VigilAccessRequests.swift`) lets the user request a
+website (one host or the whole site) or a pause of the filter, for a bounded duration and with a reason, and see
+how each request stands. It uses the same Rust FFI functions (`vigil_ffi_prepare_access_request`,
+`vigil_ffi_settle_access_request`, `vigil_ffi_show_access_requests`) and `/api/v1/access-requests` wire contract as
+[Android](#asking-the-ally-on-android):
+
+- **Asking opens nothing.** A request is shown as approved only once this device has fetched and locally verified
+  its moderator-signed grant through `vigil_ffi_verify_grant`. If the server reports `approved` before the grant
+  arrives, the screen states that approval is missing and triggers a heartbeat sync.
+- **Offline queuing and privacy.** An unsent request stays in `request.json` inside the shared App Group container
+  until the server confirms receipt or the user drops it, and retries on reconnect (checking `GET /api/v1/access-requests`
+  first after `no_answer` to avoid duplicates). The reason is removed as soon as the server has it or the request is
+  dropped, and never enters logs or events.
+- **Unknown stays unknown.** When the server cannot be reached or trusted time is tampered, the list is shown as
+  unknown rather than empty or approved.
+
+### Offline codes on iOS
+
+When enrolled, the **Offline Code** tab (`OfflineCodeView.swift`, backed by `VigilOfflineCodes.swift`) works
+without internet access. It displays a 20-character Crockford Base32 challenge to read or copy for the ally (with a
+"New challenge" control that advances the persisted monotonic counter) and verifies the ally's code through
+`vigil_ffi_begin_offline_try` and `vigil_ffi_redeem_offline_code`.
+
+- **What a code opens is not a grant.** The active opening is stored under `offline_codes.opening` in the shared
+  App Group state, separate from verified grants, and reloaded by `VigilPolicyStore` so network extensions pass
+  `offline_opening` to Rust on DNS, SNI and URL checks while heartbeats, events and the journal continue.
+- **Rate limit, clock checks and reboot expiry.** Failed tries are persisted before checking each code (5 failed
+  tries per hour). Redemption refuses when clock tampering is detected (`vigil_ffi_peek_clock`) or when the OS boot
+  session identifier cannot be read (`start_unknown`). On Darwin, boot session identity prefers
+  `kern.bootsessionuuid` and falls back to `kern.boottime` inside the iOS sandbox; restarting the device ends any
+  active offline pause immediately.
+- **Reporting continues.** `OFFLINE_UNLOCK_USED` (`WARN`) is persisted in the shared event queue before the pause
+  activates and is delivered on the next heartbeat.
+
 ### The iPhone app
 
 `shims/apple/ios/Vigil.xcodeproj` builds the app and four extensions. The project is written by hand, and its folders are
@@ -2320,7 +2357,7 @@ synchronised groups of Xcode 16, so a new Swift file needs no change to it. No p
 
 | Part | Bundle ID | What it does today |
 | --- | --- | --- |
-| App | `com.exokomodo.vigil` | Shows honest unenrolled/enrolled/released status, enrolls from a pasted link, `setup.vigil` text or JSON QR payload (`vigil://` links supported), syncs policy/lists/grants/releases, sends signed heartbeats and journal uploads, schedules `BGAppRefreshTask`, and shows measured diagnostics |
+| App | `com.exokomodo.vigil` | Shows honest unenrolled/enrolled/released status, enrolls from a pasted link, `setup.vigil` text or JSON QR payload (`vigil://` links supported), provides **Status**, **Ask** and **Offline Code** tabs when enrolled, syncs policy/lists/grants/releases, sends signed heartbeats and journal uploads, schedules `BGAppRefreshTask`, and shows measured diagnostics |
 | Packet tunnel | `com.exokomodo.vigil.tunnel` | Contains `VigilPacketTunnelProvider`, wired to verify policy and blocklists from the shared App Group container and fail closed without one. Nothing turns it on yet (#572) |
 | Content filter | `com.exokomodo.vigil.netext` | Contains `VigilFilterDataProvider`, wired to verify policy and blocklists from the shared App Group container and fail closed without one. Nothing in the app turns it on yet (#572) |
 | Activity monitor | `com.exokomodo.vigil.monitor` | Logs that an interval started. Nothing registers one |

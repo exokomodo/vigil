@@ -296,6 +296,8 @@ public struct VigilCounts: Equatable, Sendable {
 public protocol VigilDeviceFacts: Sendable {
     /// Seconds on a monotonic clock that keeps counting during sleep.
     func monotonicSecs() -> UInt64
+    /// Identifier for the current OS boot session, or empty string if unreadable.
+    func bootID() -> String
     /// Current wall clock in Unix seconds.
     func wallUnixSecs() -> UInt64
     func platform() -> String
@@ -367,6 +369,7 @@ public struct VigilClientStatus: Equatable, Sendable {
     public let lastContactUnixSecs: UInt64?
     public let clockTampered: Bool
     public let clockVerified: Bool
+    public let offlinePauseLeftSecs: UInt64?
     public let lastError: String?
 
     public init(
@@ -384,6 +387,7 @@ public struct VigilClientStatus: Equatable, Sendable {
         lastContactUnixSecs: UInt64?,
         clockTampered: Bool,
         clockVerified: Bool,
+        offlinePauseLeftSecs: UInt64? = nil,
         lastError: String?
     ) {
         self.enrolled = enrolled
@@ -400,6 +404,7 @@ public struct VigilClientStatus: Equatable, Sendable {
         self.lastContactUnixSecs = lastContactUnixSecs
         self.clockTampered = clockTampered
         self.clockVerified = clockVerified
+        self.offlinePauseLeftSecs = offlinePauseLeftSecs
         self.lastError = lastError
     }
 }
@@ -476,21 +481,25 @@ public final class VigilDeviceClient: @unchecked Sendable {
     ]
 
     private let runLock = NSLock()
-    private let stateLock = NSLock()
+    let stateLock = NSLock()
 
     private let store: VigilJSONStore
     private let key: VigilDeviceKey
     private let transport: VigilHTTPTransport
-    private let facts: VigilDeviceFacts
-    private let events: VigilEventQueue
+    let facts: VigilDeviceFacts
+    let events: VigilEventQueue
     private let lists: VigilLists
     private let journal: VigilJournal
-    private let policyStore: VigilPolicyStore
+    let policyStore: VigilPolicyStore
     private let releaseHandler: VigilDeviceReleaseHandler
-    private let ffi: VigilFFI
-    private let log: @Sendable (String) -> Void
+    let ffi: VigilFFI
+    let log: @Sendable (String) -> Void
+    private var _accessRequests: VigilAccessRequests!
 
-    private var savedState: [String: Any]?
+    /// Access requests manager for asking the moderator for a pause or website and viewing verified answers.
+    public var accessRequests: VigilAccessRequests { _accessRequests }
+
+    var savedState: [String: Any]?
     private var waitingPolicy: VigilVerifiedPolicy?
     private var refusedPolicyText: String?
     private var reportedMissingList: (version: UInt64, reportedAt: UInt64)?
@@ -501,7 +510,7 @@ public final class VigilDeviceClient: @unchecked Sendable {
     private var usesUnreadable = false
     private var failures = 0
     private var reportedProblem: String?
-    private var released = false
+    var released = false
     private var storedPolicyRefused = false
     private var lastErrorMessage: String?
 
@@ -513,6 +522,8 @@ public final class VigilDeviceClient: @unchecked Sendable {
         events: VigilEventQueue,
         lists: VigilLists,
         journal: VigilJournal,
+        requestStore: VigilJSONStore? = nil,
+        awaitedAnswersStore: VigilJSONStore? = nil,
         policyStore: VigilPolicyStore = .shared,
         releaseHandler: VigilDeviceReleaseHandler? = nil,
         ffi: VigilFFI = .shared,
@@ -534,6 +545,19 @@ public final class VigilDeviceClient: @unchecked Sendable {
         )
         self.ffi = ffi
         self.log = log
+        let reqStore = requestStore ?? VigilJSONStore(fileStore: VigilInMemoryFileStore())
+        let ansStore = awaitedAnswersStore ?? VigilJSONStore(fileStore: VigilInMemoryFileStore())
+        self._accessRequests = VigilAccessRequests(
+            store: reqStore,
+            answersStore: ansStore,
+            send: { [weak self] path, body in
+                self?.sendSigned(path: path, body: body)
+            },
+            policyStore: policyStore,
+            wallUnixSecs: { facts.wallUnixSecs() },
+            ffi: ffi,
+            log: log
+        )
     }
 
     /// Convenience initializer wiring everything to a `VigilSharedContainer`.
@@ -558,6 +582,8 @@ public final class VigilDeviceClient: @unchecked Sendable {
             events: events,
             lists: lists,
             journal: journal,
+            requestStore: container.requestStore,
+            awaitedAnswersStore: container.awaitedAnswersStore,
             policyStore: policyStore,
             releaseHandler: releaseHandler,
             ffi: ffi,
@@ -581,6 +607,8 @@ public final class VigilDeviceClient: @unchecked Sendable {
         let endNotCounted = VigilFFI.jsonBool(state?["end_not_counted"]) ?? false
         let enrolled = state != nil && !ended
 
+        let offlineLeft = state.flatMap { offlineOpeningLeftSecsLocked(state: $0) }
+
         return VigilClientStatus(
             enrolled: enrolled,
             released: released,
@@ -596,8 +624,91 @@ public final class VigilDeviceClient: @unchecked Sendable {
             lastContactUnixSecs: VigilFFI.jsonUInt64(state?["last_contact_unix_ts"]),
             clockTampered: clockInfo.clockTampered,
             clockVerified: clockInfo.clockVerified,
+            offlinePauseLeftSecs: offlineLeft,
             lastError: lastErrorMessage
         )
+    }
+
+    /// Send a signed device request (`GET` when `body` is `nil`, `POST` otherwise).
+    /// Returns `nil` when the device is not enrolled or has been released.
+    public func sendSigned(path: String, body: Data?) -> VigilHTTPResponse? {
+        let method = body == nil ? "GET" : "POST"
+        let bodyB64 = body?.base64EncodedString() ?? ""
+        let serverURL: String
+        let deviceID: String
+        let devicePkB64: String
+
+        stateLock.lock()
+        if savedState == nil {
+            _ = try? resumeStoredLocked()
+        }
+        guard let state = savedState,
+              !(VigilFFI.jsonBool(state["ended"]) ?? false),
+              !released,
+              let url = VigilFFI.jsonString(state["server_url"]),
+              let id = VigilFFI.jsonString(state["device_id"]),
+              let pk = VigilFFI.jsonString(state["device_pk_b64"])
+        else {
+            stateLock.unlock()
+            return nil
+        }
+        serverURL = url
+        deviceID = id
+        devicePkB64 = pk
+        stateLock.unlock()
+
+        let headers: [String: String]
+        do {
+            headers = try buildSignedHeaders(
+                method: method,
+                path: path,
+                bodyB64: bodyB64,
+                wallUnixSecs: facts.wallUnixSecs(),
+                deviceID: deviceID,
+                devicePkB64: devicePkB64
+            )
+        } catch {
+            log("could not sign request: \(String(describing: type(of: error)))")
+            return nil
+        }
+        return transport.send(
+            serverURL: serverURL,
+            path: path,
+            method: method,
+            headers: headers,
+            body: body
+        )
+    }
+
+    /// Prepare and persist a new access request for the moderator (pause or website).
+    public func prepareAndQueueAccessRequest(askedFor: VigilAskedFor, secs: UInt64, reason: String) throws {
+        try accessRequests.ask(askedFor: askedFor, secs: secs, reason: reason)
+    }
+
+    /// Try to send any waiting access request. Returns `true` when it reached the server.
+    @discardableResult
+    public func sendWaitingAccessRequest(byItself: Bool = false) -> Bool {
+        accessRequests.sendWaiting(byItself: byItself)
+    }
+
+    /// Fetch the device's access requests from the server and evaluate outcomes against locally verified grants.
+    public func refreshAccessRequests() {
+        accessRequests.refresh()
+    }
+
+    /// Discard any waiting unsent access request and erase its reason from disk.
+    public func discardWaitingAccessRequest() {
+        accessRequests.discard()
+    }
+
+    /// Current access-request state for the UI (asks no server).
+    public func shownAccessRequests() -> VigilAccessRequestsShown {
+        accessRequests.shown()
+    }
+
+    /// Clear the "sent" indicator after the user has seen it.
+    public func forgetAccessRequestArrival() {
+        accessRequests.forgetArrival()
     }
 
     /// Load and verify the stored policy without touching the network.
@@ -782,6 +893,7 @@ public final class VigilDeviceClient: @unchecked Sendable {
             if isReleased {
                 return finishRelease()
             }
+            _ = accessRequests.sendWaiting(byItself: true)
             takeArrivedList()
             let wait = try sendHeartbeats()
             lastErrorMessage = nil
@@ -871,7 +983,7 @@ public final class VigilDeviceClient: @unchecked Sendable {
 
     // MARK: - Internal sync lifecycle
 
-    private func resumeStoredLocked() throws -> Bool {
+    func resumeStoredLocked() throws -> Bool {
         guard let loaded = try store.load() else { return false }
         let highWater = VigilFFI.jsonUInt64(loaded["high_water_unix_ts"]) ?? 0
         let confirmed = VigilFFI.jsonUInt64(loaded["confirmed_unix_ts"]) ?? 0
@@ -1541,8 +1653,10 @@ public final class VigilDeviceClient: @unchecked Sendable {
             next["ended"] = true
             next.removeValue(forKey: "policy")
             next.removeValue(forKey: "grant_envelopes")
+            next.removeValue(forKey: Self.offlineCodesStateKey)
             return next
         }
+        accessRequests.end()
         policyStore.stopEnforcing()
         log("Vigil has ended on this device")
         return true
@@ -1734,6 +1848,26 @@ public final class VigilDeviceClient: @unchecked Sendable {
         bodyB64: String,
         wallUnixSecs: UInt64
     ) throws -> [String: String] {
+        let deviceID = try readStateString("device_id")
+        let devicePkB64 = try readStateString("device_pk_b64")
+        return try buildSignedHeaders(
+            method: method,
+            path: path,
+            bodyB64: bodyB64,
+            wallUnixSecs: wallUnixSecs,
+            deviceID: deviceID,
+            devicePkB64: devicePkB64
+        )
+    }
+
+    private func buildSignedHeaders(
+        method: String,
+        path: String,
+        bodyB64: String,
+        wallUnixSecs: UInt64,
+        deviceID: String,
+        devicePkB64: String
+    ) throws -> [String: String] {
         var req: [String: Any] = [
             "method": method,
             "path": path,
@@ -1744,8 +1878,8 @@ public final class VigilDeviceClient: @unchecked Sendable {
             try ffi.prepareDeviceRequest(requestJSON: try VigilFFI.encodeJSON(req))
         )
         let signature = try signPrepared(prepared)
-        req["device_id"] = try readStateString("device_id")
-        req["device_pk_b64"] = try readStateString("device_pk_b64")
+        req["device_id"] = deviceID
+        req["device_pk_b64"] = devicePkB64
         req["signature_b64"] = signature
         let finished = try VigilFFI.dataOf(
             try ffi.finishDeviceRequest(requestJSON: try VigilFFI.encodeJSON(req))
@@ -2166,7 +2300,7 @@ public final class VigilDeviceClient: @unchecked Sendable {
         try changeLocked(edit)
     }
 
-    private func changeLocked(_ edit: ([String: Any]) throws -> [String: Any]) throws {
+    func changeLocked(_ edit: ([String: Any]) throws -> [String: Any]) throws {
         guard let state = savedState else {
             throw VigilClientError.notEnrolled
         }
@@ -2184,6 +2318,8 @@ public final class VigilDeviceClient: @unchecked Sendable {
         } else {
             policyStore.useGrantUsesJSON(nil)
         }
+        let offlineSection = state[Self.offlineCodesStateKey] as? [String: Any]
+        policyStore.useOfflineOpening(offlineSection?["opening"] as? [String: Any])
     }
 
     private static func withTimes(of reading: [String: Any], in state: [String: Any]) -> [String: Any] {

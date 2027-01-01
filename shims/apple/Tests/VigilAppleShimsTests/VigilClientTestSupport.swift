@@ -212,6 +212,7 @@ enum TestConstants {
 final class TestFacts: VigilDeviceFacts, @unchecked Sendable {
     private let lock = NSLock()
     private var _monotonic: UInt64 = 1_000
+    private var _bootName: String = "boot-1"
     private var _wall: UInt64 = TestConstants.baseNow
     private var _health = VigilMeasuredHealth(
         networkFilterActive: false,
@@ -222,6 +223,11 @@ final class TestFacts: VigilDeviceFacts, @unchecked Sendable {
     var monotonic: UInt64 {
         get { lock.lock(); defer { lock.unlock() }; return _monotonic }
         set { lock.lock(); defer { lock.unlock() }; _monotonic = newValue }
+    }
+
+    var bootName: String {
+        get { lock.lock(); defer { lock.unlock() }; return _bootName }
+        set { lock.lock(); defer { lock.unlock() }; _bootName = newValue }
     }
 
     var wall: UInt64 {
@@ -242,6 +248,7 @@ final class TestFacts: VigilDeviceFacts, @unchecked Sendable {
     }
 
     func monotonicSecs() -> UInt64 { monotonic }
+    func bootID() -> String { bootName }
     func wallUnixSecs() -> UInt64 { wall }
     func platform() -> String { "ios" }
     func deviceName() -> String { "Test iPhone" }
@@ -250,6 +257,23 @@ final class TestFacts: VigilDeviceFacts, @unchecked Sendable {
     func protectionTier() -> String { "TIER_1_STANDARD" }
     func measureHealth() -> VigilMeasuredHealth { health }
     func pause(secs: UInt64) { advance(secs: secs) }
+}
+
+final class TestLogBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String] = []
+
+    func append(_ line: String) {
+        lock.lock()
+        entries.append(line)
+        lock.unlock()
+    }
+
+    var lines: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries
+    }
 }
 
 final class TestReleaseHandler: VigilDeviceReleaseHandler, @unchecked Sendable {
@@ -313,6 +337,7 @@ final class TestServer: VigilHTTPTransport, @unchecked Sendable {
     var received: [RecordedRequest] = []
     var journalBatches: [[[String: Any]]] = []
     var eventReports: [[[String: Any]]] = []
+    var accessRequests: [[String: Any]] = []
     var unenrolled = false
 
     init(facts: TestFacts, moderatorPk: String) {
@@ -403,6 +428,39 @@ final class TestServer: VigilHTTPTransport, @unchecked Sendable {
         case "/api/v1/grants/active":
             let data = (try? JSONSerialization.data(withJSONObject: ["grants": grants], options: [.sortedKeys])) ?? Data()
             return .answer(status: 200, body: data)
+        case "/api/v1/access-requests":
+            if method == "POST" {
+                let id = "req_\(accessRequests.count + 1)"
+                let record: [String: Any] = [
+                    "id": id,
+                    "device_id": TestConstants.deviceID,
+                    "user_id": TestConstants.userID,
+                    "requested_scope": (parsedBody["requested_scope"] as? String) ?? "",
+                    "requested_ttl_s": VigilFFI.jsonUInt64(parsedBody["requested_ttl_s"]) ?? 0,
+                    "user_reason": (parsedBody["user_reason"] as? String) ?? "",
+                    "status": "pending",
+                    "grant_id": NSNull(),
+                    "approved_until": NSNull(),
+                    "created_at": serverWallOverride ?? facts.wall,
+                ]
+                accessRequests.insert(record, at: 0)
+                let data = (try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])) ?? Data()
+                return .answer(status: 201, body: data)
+            } else {
+                let listed: [[String: Any]] = accessRequests.map { item in
+                    [
+                        "id": item["id"] ?? "",
+                        "requested_scope": item["requested_scope"] ?? "",
+                        "requested_ttl_s": item["requested_ttl_s"] ?? 0,
+                        "status": item["status"] ?? "pending",
+                        "grant_id": item["grant_id"] ?? NSNull(),
+                        "approved_until": item["approved_until"] ?? NSNull(),
+                        "created_at": item["created_at"] ?? 0,
+                    ]
+                }
+                let data = (try? JSONSerialization.data(withJSONObject: ["requests": listed], options: [.sortedKeys])) ?? Data()
+                return .answer(status: 200, body: data)
+            }
         case "/api/v1/heartbeat":
             if parsedBody["one_use_grants"] != nil && !readsGrantUses {
                 return .answer(status: 422, body: Data())
@@ -529,4 +587,31 @@ func makeTestDNSQuery(domain: String) -> Data {
     packet.append(0x00)
     packet.append(contentsOf: [0x00, 0x01, 0x00, 0x01])
     return packet
+}
+
+/// Compute the moderator's offline response code for `challenge`, matching `compute_response_code`
+/// in `vigil-core` (for tests only; production code never computes or verifies offline HMACs in Swift).
+func computeTestOfflineCode(
+    challenge: String,
+    action: UInt8,
+    deviceID: String = TestConstants.deviceID,
+    secretByte: UInt8 = 7
+) -> String {
+    let key = SymmetricKey(data: Data(repeating: secretByte, count: 32))
+    let canonical = challenge.replacingOccurrences(of: "-", with: "")
+    var message = Data("exokomodo-vigil-v1-offline\(deviceID)\(canonical)".utf8)
+    message.append(action)
+    let mac = Data(HMAC<SHA256>.authenticationCode(for: message, using: key))
+    var bits: UInt64 = 0
+    for byte in mac.prefix(5) {
+        bits = (bits << 8) | UInt64(byte)
+    }
+    let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+    var encoded = ""
+    encoded.reserveCapacity(8)
+    for shift in stride(from: 35, through: 0, by: -5) {
+        let index = Int((bits >> UInt64(shift)) & 0x1F)
+        encoded.append(alphabet[index])
+    }
+    return "\(action)-\(encoded.prefix(4))-\(encoded.dropFirst(4))"
 }

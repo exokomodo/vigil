@@ -12,10 +12,36 @@ struct VigilApp: App {
 
     var body: some Scene {
         WindowGroup {
-            StatusView(model: model)
+            RootView(model: model)
                 .onOpenURL { url in
                     model.handleIncomingURL(url)
                 }
+        }
+    }
+}
+
+struct RootView: View {
+    @ObservedObject var model: VigilAppModel
+
+    var body: some View {
+        if model.status.enrolled && !model.status.ended {
+            TabView {
+                StatusView(model: model)
+                    .tabItem {
+                        Label("Status", systemImage: "shield")
+                    }
+                AskView(model: model)
+                    .tabItem {
+                        Label("Ask", systemImage: "hand.raised")
+                    }
+                OfflineCodeView(model: model)
+                    .tabItem {
+                        Label("Offline Code", systemImage: "key")
+                    }
+            }
+            .tint(VigilTheme.accent)
+        } else {
+            StatusView(model: model)
         }
     }
 }
@@ -86,10 +112,16 @@ struct StatusView: View {
                     .foregroundStyle(VigilTheme.ink)
                 Text("This device verifies signed rules and sends heartbeats when iOS lets it run. Network traffic filtering waits for packet forwarding.")
                     .foregroundStyle(VigilTheme.secondaryInk)
+                if let leftSecs = model.status.offlinePauseLeftSecs {
+                    Text("Offline pause active: \(VigilDurationFormat.hoursAndMinutes(leftSecs)) left. Heartbeats and reports continue.")
+                        .font(.subheadline)
+                        .foregroundStyle(VigilTheme.ok)
+                }
             }
             .listRowBackground(VigilTheme.surface)
 
             Section("Device status") {
+                LabeledContent("Your ally", value: allyDescription)
                 if let shortID = model.status.deviceShortIDHex {
                     LabeledContent("Device code", value: shortID)
                 }
@@ -138,6 +170,11 @@ struct StatusView: View {
             }
         }
         .listRowBackground(VigilTheme.surface)
+    }
+
+    private var allyDescription: String {
+        let name = model.status.moderatorName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Not given" : name
     }
 
     private var policyDescription: String {

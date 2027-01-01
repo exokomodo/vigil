@@ -193,11 +193,15 @@ public final class VigilSharedContainer: @unchecked Sendable {
     public let stateFileURL: URL
     public let journalFileURL: URL
     public let eventsFileURL: URL
+    public let requestFileURL: URL
+    public let awaitedAnswersFileURL: URL
     public let listsDirectoryURL: URL
 
     public let stateStore: VigilJSONStore
     public let journalStore: VigilJSONStore
     public let eventsStore: VigilJSONStore
+    public let requestStore: VigilJSONStore
+    public let awaitedAnswersStore: VigilJSONStore
 
     public init(directoryURL: URL) {
         let vigilDir = directoryURL.appendingPathComponent("vigil", isDirectory: true)
@@ -205,10 +209,14 @@ public final class VigilSharedContainer: @unchecked Sendable {
         self.stateFileURL = vigilDir.appendingPathComponent("device-state.json", isDirectory: false)
         self.journalFileURL = vigilDir.appendingPathComponent("journal.json", isDirectory: false)
         self.eventsFileURL = vigilDir.appendingPathComponent("events.json", isDirectory: false)
+        self.requestFileURL = vigilDir.appendingPathComponent("request.json", isDirectory: false)
+        self.awaitedAnswersFileURL = vigilDir.appendingPathComponent("awaited-answers.json", isDirectory: false)
         self.listsDirectoryURL = vigilDir.appendingPathComponent("lists", isDirectory: true)
         self.stateStore = VigilJSONStore(fileURL: stateFileURL)
         self.journalStore = VigilJSONStore(fileURL: journalFileURL)
         self.eventsStore = VigilJSONStore(fileURL: eventsFileURL)
+        self.requestStore = VigilJSONStore(fileURL: requestFileURL)
+        self.awaitedAnswersStore = VigilJSONStore(fileURL: awaitedAnswersFileURL)
 
         try? FileManager.default.createDirectory(at: vigilDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: listsDirectoryURL, withIntermediateDirectories: true)
