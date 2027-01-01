@@ -874,7 +874,7 @@ mod tests {
         };
         let user = user.as_str();
         let (by_user, by_device) = (Some(TargetMismatch::User), Some(TargetMismatch::Device));
-        for (policy_device, user_id, device_id, refused) in [
+        for (case, (policy_device, user_id, device_id, refused)) in [
             (Some("dev_a"), Some(user), Some("dev_a"), None),
             (None, Some(user), Some("dev_a"), None),
             (None, None, Some("dev_a"), None),
@@ -885,13 +885,12 @@ mod tests {
             (Some("dev_a"), Some("usr_other"), Some("dev_a"), by_user),
             (None, Some("usr_other"), Some("dev_a"), by_user),
             (Some("dev_b"), Some("usr_other"), Some("dev_a"), by_user),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let policy = for_device(policy_device);
-            assert_eq!(
-                apply(&policy, user_id, device_id),
-                refused,
-                "{policy_device:?} {user_id:?} {device_id:?}"
-            );
+            assert_eq!(apply(&policy, user_id, device_id), refused, "case {case}");
         }
     }
 
