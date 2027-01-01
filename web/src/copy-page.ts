@@ -55,6 +55,7 @@ const PARTS: Record<string, [string, string?]> = {
   ally_sign_in_changes: ["Changes to how your allies sign in", "New passwords, recovery codes and sign-ins turned off, of those who can see your record now."],
   devices: ["Your devices"],
   devices_set_up_again: ["Devices that were set up again"],
+  dns_profiles: ["DNS profiles of your devices", "The server keeps no address of a profile, so none is here."],
   held_passcodes: ["Passcodes that an ally holds", "Who holds which kind. The server does not have the passcodes."],
   silent_periods: ["Silent periods", "Times when a device was not heard from although a heartbeat was due."],
   pauses_of_content_analysis: ["Times without content analysis"],

@@ -97,6 +97,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `moderator_invitations.rs`, `ally_invitations.rs`, `db/moderator_invitations.rs` | [Invitations](#inviting-a-moderator) to an account as a moderator, from an operator, [from an ally](#an-ally-invites-another-one) or [from the person](#a-person-invites-somebody-themselves) |
 | `db/ally_approvals.rs` | Which allies a person brought themselves and [nobody has approved yet](#a-person-invites-somebody-themselves) |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
+| `gateway_profiles.rs`, `db/gateway_profiles.rs` | [Secret DNS profiles of devices](#dns-profiles-of-devices), and the sweep step that runs the [gateway witness](#gateway-witness) |
 | `mdm.rs` | Apple MDM check-in and commands |
 | `mdm_signature.rs` | Verification of the `Mdm-Signature` CMS signature on Apple MDM requests |
 | `rate_limit.rs` | In-memory limits for user, device and enrollment routes, moderator sign-in and invitations |
@@ -194,7 +195,8 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `mdm_enrollment_secrets` | Hashes of MDM enrollment secrets, with the device and Apple UDID each belongs to |
 | `mdm_signing_certificates` | Fingerprint of the identity certificate pinned to each MDM enrollment secret |
 | `mdm_commands` | Queued MDM commands and their results |
-| `gateway_witness` | Last DNS gateway query per home device |
+| `gateway_witness` | Last DNS gateway query of each device with a profile, and whether it is checked for heartbeats without queries |
+| `gateway_profiles` | [Secret DNS profiles of devices](#dns-profiles-of-devices): the hash of each secret ID, when it was made and revoked |
 | `quorum_requests` | Releases and changes of the release key holders, which need several signatures |
 | `quorum_approvals` | The signatures for those requests |
 | `device_release_holders` | The [release key holders](./trust-and-keys.md#who-can-release-a-device) that each device last reported |
@@ -254,7 +256,7 @@ All routes are registered in `build_router` in `api.rs`.
 | Operator | `/api/v1/operator/status`, `/api/v1/operator/moderators`, `/api/v1/operator/moderators/{moderator_id}/sign-in`, `/api/v1/operator/organizations`, `/api/v1/operator/invitations`, `/api/v1/operator/invitations/{invitation_id}`, `/api/v1/operator/logout` | Operator session, as `Authorization: Bearer` only. No other route accepts it |
 | Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session, in a header |
 | Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID, and `Mdm-Signature` by the identity certificate pinned to the secret. See [Apple MDM](#apple-mdm) |
-| DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit) |
+| DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit). A secret [profile ID](#dns-profiles-of-devices) in the path is the only proof of a device |
 | User sign-in | `/api/v1/user/login` | Single-use login code, in the body |
 | User sign-out | `/api/v1/user/logout`, `/api/v1/user/logout-all` | User session |
 | Whose session it is | `/api/v1/user/session` | User session. Returns only the ID that sign-in returned |
@@ -2553,7 +2555,7 @@ to `WARN`.
 
 Alerts are sent for a missing device, a sequence problem, the [weekly time-use digest](#weekly-time-use-digest),
 reported events at `WARN` or above, [new rules that loosen something](#what-each-version-changed), releases, changed release key holders,
-access requests, MDM removal, a silent home device on the DNS gateway, and user check-ins with the mood
+access requests, MDM removal, a silent home device on the DNS gateway, a silent device that [still uses its DNS profile](#gateway-witness), and user check-ins with the mood
 `tempted` or `struggled`, [requests to get in touch](./protocol.md#asking-an-ally-to-get-in-touch), [a held passcode that is due for a check](#held-passcodes), [a key check-up that is due](./trust-and-keys.md#reminders-of-a-check-up), [a weekly review that was missed](#reminder-of-a-missed-review), and [backups that stop](#when-backups-stop) or run again. Access requests, check-ins and the
 weekly digest are `INFO`, so they reach only channels set to that level. A request to get in touch is `WARN`, although it is
 stored as a check-in, so that it reaches a channel that nobody has changed.
@@ -2646,6 +2648,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Sequence problem | `incoming_seq`, `last_heartbeat_seq` |
 | Release that was [reported late](./trust-and-keys.md#what-the-server-records) | `reported_late`, `handed_over_at` |
 | Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |
+| [Silent device that uses its DNS profile](#gateway-witness) | `last_heartbeat_at`, `last_dns_query_at`, `heartbeat_grace_sec` |
 | Access request | `request_id` |
 | Check-in | `check_in_id` |
 | Request to get in touch | `check_in_id`, `asked_at`. If it arrived five minutes late or more, the body says how late |
@@ -2716,7 +2719,7 @@ Each delivery runs in a background task. The request or sweep that raised the al
 
 `alert_retries.rs` sends an alert again to each channel that did not take it, if nothing else would tell the ally:
 
-- a missing device, and a home device that is silent on the DNS gateway,
+- a missing device, a home device that is silent on the DNS gateway, and a silent device that still uses its DNS profile,
 - a removed MDM profile, and an accepted release,
 - a [lower protection tier](#a-lower-protection-tier),
 - a release or a change of key holders that was asked for, a signed release, and changed key holders,
@@ -2860,13 +2863,68 @@ In the shipped binary:
 - `/dns-query` uses a built-in profile: anti-bypass, SafeSearch and ECH stripping, forwarding to
   `9.9.9.9:53`. That profile has no blocklist, denied domains or denied categories.
 - `/dns-query` never attributes a query to a device. A header that names one is ignored.
-- `/dns-query/{profile_id}` returns 404, because profiles can be registered only from Rust code
-  (`DnsGateway::register_profile`). There is no route, flag or file for them.
+- `/dns-query/{profile_id}` answers for the device whose [secret profile](#dns-profiles-of-devices) that is, and
+  returns 404 for any other ID, a revoked profile and a released device. Profiles without a device can still be
+  registered from Rust code only (`DnsGateway::register_profile`).
 - DNS over TLS is a stream handler (`handle_dot_stream`) with no listener.
 - The WireGuard client config is a render function with no command or route.
-- `GatewayWitness` compares gateway queries with heartbeats and raises `GATEWAY_WITNESS_MISSING`. The
-  check and its enrollment function work in tests, but the binary never calls them. The mark that a device was
-  reported is stored together with the event, so a failed sweep reports it the next time.
+
+### DNS profiles of devices
+
+A moderator who may act for a user makes a profile for one of the user's devices. The device, or whatever the person
+sets up for it, uses `/dns-query/{profile_id}` as its DNS-over-HTTPS resolver.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/v1/mod/devices/{device_id}/dns-profiles` | Any assignment, a viewer too. The device's profiles without their secrets, whether the device is checked for heartbeats without queries, and when the gateway last answered one of its queries. It counts as a view of `devices` |
+| `POST` on the same path | An acting role, checked again in the transaction. Makes a profile and returns its secret path `doh_path`, and `doh_url` if the operator set `--public-address`. 409 if the device has one in use or was released |
+| `POST /api/v1/mod/devices/{device_id}/dns-profiles/rotate` | The same, in place of the profile in use, which stops answering at once. 409 if there is none |
+| `DELETE /api/v1/mod/devices/{device_id}/dns-profiles` | An acting role. Revokes the profile in use, which stops answering at once. 404 if there is none |
+
+- **The ID is the only proof of the device**, because a DoH client sends nothing else. Anyone who knows it can make the
+  device look active on the gateway, so it is `dgw_` and 256 bits from the operating system's random source, in
+  unpadded base64url, with nothing of the device in it. `is_secret_profile_id` accepts only that form, and the gateway
+  refuses to bind a device to any other ID, also one registered from Rust code (`DnsGatewayError::WeakProfileId`).
+- **Shown once.** Only the answer that makes it has the secret, with `Cache-Control: no-store`. The server stores its
+  SHA-256 in `gateway_profiles`, as it does for session tokens, and looks a query up by that hash. Nobody can read the
+  ID again, the moderators and the operator included: a lost one is rotated.
+- **At most one profile of a device is in use.** Revoked ones stay, so that the moderators can see what was handed out.
+  The audit log has `GATEWAY_PROFILE_CREATED`, `GATEWAY_PROFILE_ROTATED` and `GATEWAY_PROFILE_REVOKED`, with the
+  profile's row ID (`gwp_...`) and never the secret.
+- **What it answers.** The policy in force for the device, as `get_latest_policy` finds it and as the device would
+  verify it with the key of the moderator who signed it, and the compiled list that the policy names. A device without
+  a policy gets the built-in profile. If the policy in force does not verify, the profile is not served at all, so
+  that nothing looser answers in its place. If the list is missing, the gateway refuses the names it would check
+  there.
+- **When it changes.** The server loads the profiles before it serves, and syncs them again after a policy is
+  published, after a list is uploaded, and at every sweep, which also catches a change no route passed on. A route
+  that makes, rotates or revokes one changes the gateway at once. A query to the profile of a released device is
+  refused before the next sync.
+- **Each query counts as activity of the device.** It sets `last_dns_query_at` in `gateway_witness` and
+  [counts as contact](#closing-a-setup-that-never-finished). The server stores no lookup, and logs none.
+- **`witness_grace_sec`**, from 300 to 604,800 seconds, may be sent when a profile is made or rotated. Then the device is
+  also checked for heartbeats without queries, below. Without it, it is not, because a device that has the address
+  may not use it everywhere.
+
+### Gateway witness
+
+The sweep compares the gateway with the heartbeats of devices that have a profile, in both directions
+(`gateway_profiles::sweep`, after the dead-man's switch). Both read the time from `ServerClock`.
+
+- **Queries without heartbeats.** If the profile of a device answered a query after a heartbeat of the device was
+  overdue, the device is on and in use while Vigil on it does not report, which a dead battery cannot explain. The
+  silence is measured as the dead-man's switch measures it, with the same [travel window](#device-states), and never
+  for a released device or a closed setup. The server writes `GATEWAY_USED_WHILE_SILENT` to the audit log and sends
+  all moderators of the user a `GATEWAY_USED_WHILE_SILENT` alert at `HIGH_TAMPER`, with the times and the grace. It is
+  reported once for each silence: the entry is stored in the transaction that checks that none was stored since the
+  last heartbeat, and the alert is [sent again](#alerts-that-are-sent-again) until a channel has it. It is a notice and
+  not a tamper event, because a new event kind would change the wire format. The silence itself is in the
+  [gap ledger](#gap-ledger), and `gateway_saw_silent_device` attaches the query to it.
+- **Heartbeats without queries** (`GatewayWitness::sweep`), for a device checked with `witness_grace_sec`. If it sends
+  heartbeats but its profile answered no query for longer than that, counted from the last query or from when the
+  profile was made, whichever is later, the server records `GATEWAY_WITNESS_MISSING` at `HIGH_TAMPER` and alerts. The
+  mark that a device was reported is stored together with the event, so a failed sweep reports it the next time, and a
+  new query clears it.
 
 ### Weekly review
 

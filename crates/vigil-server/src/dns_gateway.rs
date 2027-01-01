@@ -16,6 +16,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::UdpSocket;
@@ -32,8 +33,9 @@ use vigil_core::{
 use crate::AppState;
 use crate::api::ApiError;
 use crate::closed_setups::note_contact;
-use crate::db::{Database, DbError, GatewayWitnessRecord, TamperEventRecord};
-use crate::notify::{AlertDetails, AlertMessage};
+use crate::db::{Database, DbError, GatewayWitnessRecord, TamperEventRecord, sha256_hex};
+use crate::deadman::allowed_silence_secs;
+use crate::notify::{AlertDetails, AlertMessage, NoticeKind};
 use crate::rate_limit::{RateLimit, SharedCounters};
 use crate::refusals::Refusal;
 
@@ -66,6 +68,52 @@ pub(crate) fn query_source(client: &Client) -> Option<IpAddr> {
     })
 }
 
+/// What every secret profile ID starts with.
+pub const SECRET_PROFILE_PREFIX: &str = "dgw_";
+
+/// Random bytes in a secret profile ID: 256 bits, so that nobody can guess one.
+const SECRET_PROFILE_BYTES: usize = 32;
+
+/// Fewest different characters in the random part of a secret profile ID. 43 random characters have about 31, and
+/// fewer than 12 turn up by chance about once in 10^21 IDs, so an ID with fewer was not drawn at random.
+const MIN_DISTINCT_CHARS: usize = 12;
+
+/// A new secret profile ID: [`SECRET_PROFILE_PREFIX`] and 256 random bits from the operating system, in unpadded
+/// base64url. Nothing about the device goes into it.
+#[must_use]
+pub fn new_secret_profile_id() -> String {
+    let mut bytes = [0u8; SECRET_PROFILE_BYTES];
+    OsRng.fill_bytes(&mut bytes);
+    format!("{SECRET_PROFILE_PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// Whether `profile_id` has the form of an ID from [`new_secret_profile_id`]: the prefix, then exactly 256 bits in
+/// unpadded base64url that do not look like a pattern. Only such an ID may stand for a device, because anyone who
+/// knows it can make the device look active on the gateway.
+#[must_use]
+pub fn is_secret_profile_id(profile_id: &str) -> bool {
+    let Some(random) = profile_id.strip_prefix(SECRET_PROFILE_PREFIX) else {
+        return false;
+    };
+    let Ok(bytes) = URL_SAFE_NO_PAD.decode(random) else {
+        return false;
+    };
+    if bytes.len() != SECRET_PROFILE_BYTES || URL_SAFE_NO_PAD.encode(&bytes) != random {
+        return false;
+    }
+    let mut seen = [false; 128];
+    for byte in random.bytes() {
+        seen[usize::from(byte & 0x7f)] = true;
+    }
+    seen.iter().filter(|&&s| s).count() >= MIN_DISTINCT_CHARS
+}
+
+/// What the server stores of a secret profile ID: its SHA-256 in lowercase hex. `None` if it is not one.
+#[must_use]
+pub fn secret_profile_hash(profile_id: &str) -> Option<String> {
+    is_secret_profile_id(profile_id).then(|| sha256_hex(profile_id.as_bytes()))
+}
+
 /// Errors produced by the self-hosted DNS gateway (`DoH` / `DoT`).
 #[derive(Debug, thiserror::Error)]
 pub enum DnsGatewayError {
@@ -77,9 +125,13 @@ pub enum DnsGatewayError {
     #[error("blocklist error: {0}")]
     Blocklist(#[from] BlocklistError),
 
-    /// Referenced profile ID is not registered on this gateway.
-    #[error("unknown DNS gateway profile '{0}'")]
-    UnknownProfile(String),
+    /// Referenced profile ID is not registered on this gateway. It is not repeated, because it may be a secret.
+    #[error("unknown DNS gateway profile")]
+    UnknownProfile,
+
+    /// A profile bound to a device has an ID that is not from [`new_secret_profile_id`].
+    #[error("a profile bound to a device needs a secret profile ID")]
+    WeakProfileId,
 
     /// Upstream DNS forwarder error or timeout.
     #[error("upstream DNS error: {0}")]
@@ -210,6 +262,8 @@ pub struct DnsGatewayOutcome {
 pub struct DnsGateway {
     default_profile: RwLock<GatewayProfile>,
     profiles: RwLock<HashMap<String, GatewayProfile>>,
+    /// Profiles of devices, by [`secret_profile_hash`] of their ID. The server keeps no ID itself.
+    device_profiles: RwLock<HashMap<String, GatewayProfile>>,
     safesearch_map: SafeSearchMap,
     upstream: RwLock<Arc<dyn GatewayUpstreamResolver>>,
 }
@@ -224,6 +278,7 @@ impl DnsGateway {
         Self {
             default_profile: RwLock::new(default_profile),
             profiles: RwLock::new(HashMap::new()),
+            device_profiles: RwLock::new(HashMap::new()),
             safesearch_map: SafeSearchMap::bundled(),
             upstream: RwLock::new(upstream),
         }
@@ -275,13 +330,75 @@ impl DnsGateway {
         *self.default_profile.write().expect("gateway default lock") = profile;
     }
 
-    /// Register or update a named [`GatewayProfile`] served on `/dns-query/{profile_id}`.
+    /// The policy of the default profile, which a device without a policy of its own gets too.
     #[allow(clippy::missing_panics_doc)]
-    pub fn register_profile(&self, profile_id: impl Into<String>, profile: GatewayProfile) {
+    pub fn default_policy(&self) -> PolicyBundle {
+        self.default_profile
+            .read()
+            .expect("gateway default lock")
+            .policy
+            .clone()
+    }
+
+    /// Register or update a named [`GatewayProfile`] served on `/dns-query/{profile_id}`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DnsGatewayError::WeakProfileId`] for a profile bound to a device whose ID is not
+    /// [secret](is_secret_profile_id). Nothing is registered then.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn register_profile(
+        &self,
+        profile_id: impl Into<String>,
+        profile: GatewayProfile,
+    ) -> Result<(), DnsGatewayError> {
+        let profile_id = profile_id.into();
+        if profile.device_id.is_some() {
+            let hash = secret_profile_hash(&profile_id).ok_or(DnsGatewayError::WeakProfileId)?;
+            self.register_device_profile(hash, profile);
+            return Ok(());
+        }
         self.profiles
             .write()
             .expect("gateway profiles lock")
-            .insert(profile_id.into(), profile);
+            .insert(profile_id, profile);
+        Ok(())
+    }
+
+    /// Serve `profile` for the secret profile ID whose [`secret_profile_hash`] is `secret_hash`, in place of any
+    /// other profile of the same device.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn register_device_profile(&self, secret_hash: impl Into<String>, profile: GatewayProfile) {
+        let mut profiles = self.device_profiles.write().expect("gateway profiles lock");
+        if let Some(device_id) = &profile.device_id {
+            profiles.retain(|_, p| p.device_id.as_ref() != Some(device_id));
+        }
+        profiles.insert(secret_hash.into(), profile);
+    }
+
+    /// Stop serving every profile of `device_id`.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn remove_device_profiles(&self, device_id: &str) {
+        self.device_profiles
+            .write()
+            .expect("gateway profiles lock")
+            .retain(|_, p| p.device_id.as_deref() != Some(device_id));
+    }
+
+    /// The devices whose profiles are served.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn devices_with_profiles(&self) -> Vec<String> {
+        let profiles = self.device_profiles.read().expect("gateway profiles lock");
+        profiles
+            .values()
+            .filter_map(|p| p.device_id.clone())
+            .collect()
+    }
+
+    /// The device that a profile ID stands for, if it is served and bound to one.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn device_of_profile(&self, profile_id: &str) -> Option<String> {
+        self.resolve_profile(Some(profile_id)).ok()?.device_id
     }
 
     /// Evaluate and resolve a raw DNS wire query under `profile_id` (or the default profile).
@@ -456,11 +573,18 @@ impl DnsGateway {
 
     fn resolve_profile(&self, profile_id: Option<&str>) -> Result<GatewayProfile, DnsGatewayError> {
         if let Some(id) = profile_id {
+            if let Some(hash) = secret_profile_hash(id) {
+                let profiles = self.device_profiles.read().expect("gateway profiles lock");
+                if let Some(profile) = profiles.get(&hash) {
+                    return Ok(profile.clone());
+                }
+            }
             let profiles = self.profiles.read().expect("gateway profiles lock");
             profiles
                 .get(id)
+                .filter(|p| p.device_id.is_none())
                 .cloned()
-                .ok_or_else(|| DnsGatewayError::UnknownProfile(id.to_owned()))
+                .ok_or(DnsGatewayError::UnknownProfile)
         } else {
             Ok(self
                 .default_profile
@@ -586,6 +710,14 @@ async fn execute_doh_query(
             "too many DNS queries from this address; try again in a minute".to_owned(),
         ));
     }
+    // A profile of a device that was released is not served, also before the next sync notices.
+    if let Some(device_id) = profile_id.and_then(|id| state.gateway.device_of_profile(id)) {
+        let device = state.db.get_device(&device_id)?;
+        if device.is_none_or(|d| d.unenrolled_at.is_some() || d.deadman_state == "unenrolled") {
+            state.gateway.remove_device_profiles(&device_id);
+            return Err(map_gateway_error(DnsGatewayError::UnknownProfile));
+        }
+    }
     let outcome = state
         .gateway
         .handle_query(profile_id, wire_query, now)
@@ -594,7 +726,9 @@ async fn execute_doh_query(
 
     // Only the profile says which device is asking. A request header would prove nothing.
     if let Some(dev_id) = outcome.matched_device_id.as_deref() {
-        let _ = state.db.record_gateway_dns_query(dev_id, now);
+        if let Err(err) = state.db.record_gateway_dns_query(dev_id, now) {
+            tracing::error!(error = %err, "could not record a query of a device at the gateway");
+        }
         if let Err(err) = note_contact(state, dev_id, now) {
             tracing::error!(error = %err, "could not record that a device was heard from");
         }
@@ -614,9 +748,7 @@ async fn execute_doh_query(
 
 fn map_gateway_error(err: DnsGatewayError) -> ApiError {
     match err {
-        DnsGatewayError::UnknownProfile(id) => {
-            ApiError::NotFound(format!("unknown profile '{id}'"))
-        }
+        DnsGatewayError::UnknownProfile => ApiError::NotFound("unknown profile".to_owned()),
         DnsGatewayError::Wire(e) => ApiError::BadRequest(format!("malformed DNS query: {e}")),
         other => ApiError::Internal(other.to_string()),
     }
@@ -843,7 +975,15 @@ impl GatewayWitness {
                 continue;
             }
 
-            let reference_dns_ts = w.last_dns_query_at.unwrap_or(device.enrolled_at);
+            // A profile made later gets its grace from when it was made, also if an older profile was used.
+            let profile_since = state
+                .db
+                .gateway_profile_in_use(&device.id)?
+                .map_or(0, |p| p.created_at);
+            let reference_dns_ts = w
+                .last_dns_query_at
+                .unwrap_or(device.enrolled_at)
+                .max(profile_since);
             let silent_secs = now.saturating_sub(reference_dns_ts);
             if silent_secs <= w.grace_sec || last_hb <= reference_dns_ts {
                 continue;
@@ -911,4 +1051,86 @@ impl GatewayWitness {
 
         Ok(findings)
     }
+
+    /// Alert when the secret profile of a device answered a query after a heartbeat of the device was overdue. The
+    /// device is then on and in use while Vigil on it does not report, which a dead battery cannot explain.
+    ///
+    /// The silence is measured as the dead-man's switch measures it, with the same travel window. Each silence is
+    /// reported once: the audit entry `GATEWAY_USED_WHILE_SILENT` is stored in the same transaction as the check that
+    /// none was stored since the last heartbeat, and the alert is of a kind that is sent again until a channel has it.
+    /// Returns the devices that were reported.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] if a query or write fails.
+    pub async fn sweep_used_while_silent(state: &AppState) -> Result<Vec<String>, DbError> {
+        let now = state.clock.now_unix_ts();
+        let mut reported = Vec::new();
+        for w in state.db.gateway_witnesses_heard()? {
+            let Some(last_query) = w.last_dns_query_at else {
+                continue;
+            };
+            let Some(device) = state.db.get_device(&w.device_id)? else {
+                continue;
+            };
+            if device.unenrolled_at.is_some()
+                || device.deadman_state == "unenrolled"
+                || device.is_setup_closed()
+            {
+                continue;
+            }
+            let heard_at = device.last_heartbeat_at.unwrap_or(device.enrolled_at);
+            let window_active = state.db.has_active_travel_window(&device.id, now)?;
+            let allowed = allowed_silence_secs(device.heartbeat_grace_sec, window_active);
+            let overdue_at = heard_at.saturating_add(allowed);
+            if now <= overdue_at || last_query <= overdue_at {
+                continue;
+            }
+            let metadata = serde_json::json!({
+                "last_heartbeat_at": device.last_heartbeat_at,
+                "last_dns_query_at": last_query,
+                "heartbeat_grace_sec": allowed,
+            });
+            let is_new = state.db.in_transaction(|tx| {
+                if !tx.is_still_silent(&device.id, device.last_heartbeat_seq)?
+                    || tx.has_audit_entry_after(GATEWAY_USED_WHILE_SILENT, &device.id, heard_at)?
+                {
+                    return Ok::<_, DbError>(false);
+                }
+                tx.append_audit_log(
+                    "system",
+                    "gateway-witness",
+                    GATEWAY_USED_WHILE_SILENT,
+                    Some(&device.id),
+                    &metadata,
+                    now,
+                )?;
+                Ok(true)
+            })?;
+            if !is_new {
+                continue;
+            }
+            let alert = AlertMessage::new(
+                TelemetrySeverity::HighTamper,
+                NoticeKind::GatewayUsedWhileSilent,
+                device.id.clone(),
+                device.user_id.clone(),
+                now,
+                &AlertDetails::GatewayUsedWhileSilent {
+                    last_heartbeat_at: device.last_heartbeat_at,
+                    last_dns_query_at: last_query,
+                    heartbeat_grace_sec: allowed,
+                },
+            );
+            let _ = state
+                .dispatcher
+                .dispatch_for_user(&state.db, &device.user_id, &alert)
+                .await;
+            reported.push(device.id);
+        }
+        Ok(reported)
+    }
 }
+
+/// The audit action of [`GatewayWitness::sweep_used_while_silent`].
+pub const GATEWAY_USED_WHILE_SILENT: &str = "GATEWAY_USED_WHILE_SILENT";

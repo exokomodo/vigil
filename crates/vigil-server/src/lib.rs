@@ -30,6 +30,7 @@ mod end_date_alerts;
 pub mod end_dates;
 mod excluded_sites;
 pub mod gaps;
+pub mod gateway_profiles;
 pub mod grant_limits;
 pub mod held_passcodes;
 pub mod holds;

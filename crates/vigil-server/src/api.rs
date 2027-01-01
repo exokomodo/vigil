@@ -498,6 +498,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::block_suggestions::routes())
         .merge(email_alerts::routes())
         .merge(category_lists::routes())
+        .merge(crate::gateway_profiles::routes())
         .merge(list_page::routes())
         .merge(crate::policy_compare::routes())
         .merge(crate::policy_history::routes())
@@ -1081,6 +1082,7 @@ async fn mod_publish_policy(
     state.db.insert_policy(&record)?;
     // The policy is in force from here on, also if the audit log cannot be written.
     announce_policy(&state, &record, &moderator.id);
+    crate::gateway_profiles::resync(&state);
     state.db.append_audit_log(
         "moderator",
         &moderator.id,

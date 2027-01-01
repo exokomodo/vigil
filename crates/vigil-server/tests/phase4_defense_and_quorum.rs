@@ -41,7 +41,8 @@ use vigil_server::deadman::sweep_deadman_switch;
 use vigil_server::destination::DestinationPolicy;
 use vigil_server::dns_gateway::{
     DOH_CONTENT_TYPE, DnsGateway, DnsGatewayError, GatewayProfile, GatewayUpstreamResolver,
-    GatewayWitness, WireGuardDnsConfig, handle_dot_stream, render_wireguard_dns_config,
+    GatewayWitness, WireGuardDnsConfig, handle_dot_stream, new_secret_profile_id,
+    render_wireguard_dns_config,
 };
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
@@ -578,20 +579,23 @@ async fn live_doh_dot_wireguard_and_gateway_witness_end_to_end() {
         .expect("dev id")
         .to_owned();
 
-    // Enroll home device with 1800s DNS gateway witness grace window and bind profile `home-laptop`.
+    // Enroll home device with 1800s DNS gateway witness grace window and bind a secret profile to it.
     GatewayWitness::enroll_home_device(&state.db, &device_id, 1_800, None)
         .expect("enroll gateway witness");
-    gateway.register_profile(
-        "home-laptop",
-        GatewayProfile::new(policy)
-            .with_blocklist(lists_blk)
-            .with_device_id(&device_id),
-    );
+    let home_laptop = new_secret_profile_id();
+    gateway
+        .register_profile(
+            &home_laptop,
+            GatewayProfile::new(policy)
+                .with_blocklist(lists_blk)
+                .with_device_id(&device_id),
+        )
+        .expect("profile");
 
-    // Send live DoH query on /dns-query/home-laptop at t0 -> records last_dns_query_at = t0.
+    // Send live DoH query on its secret profile at t0 -> records last_dns_query_at = t0.
     let q_home = build_query(301, "docs.rs", TYPE_A).expect("q_home");
     let home_doh = http
-        .post(format!("{base_url}/dns-query/home-laptop"))
+        .post(format!("{base_url}/dns-query/{home_laptop}"))
         .header("Content-Type", DOH_CONTENT_TYPE)
         .body(q_home)
         .send()

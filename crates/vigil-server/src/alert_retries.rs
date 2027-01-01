@@ -26,9 +26,10 @@ use crate::solo_exit_alerts::EXIT_KINDS;
 
 /// The kinds that are sent again. Others either come again by themselves, are about something that a device
 /// reported, or only wait for somebody in the console.
-pub const RETRIED_KINDS: [AlertKind; 19] = [
+pub const RETRIED_KINDS: [AlertKind; 20] = [
     AlertKind::Event(TamperEventKind::CriticalDeadman),
     AlertKind::Event(TamperEventKind::GatewayWitnessMissing),
+    AlertKind::Notice(NoticeKind::GatewayUsedWhileSilent),
     AlertKind::Event(TamperEventKind::MdmProfileRemoved),
     AlertKind::Event(TamperEventKind::CleanUnenroll),
     AlertKind::Event(TamperEventKind::ProtectionTierLowered),

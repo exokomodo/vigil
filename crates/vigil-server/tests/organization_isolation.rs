@@ -306,7 +306,7 @@ impl Harness {
 }
 
 /// Routes that read something by an ID.
-const READS: [&str; 23] = [
+const READS: [&str; 24] = [
     "mod/users/{user}/digest",
     "mod/users/{user}/gaps",
     "mod/users/{user}/usage",
@@ -326,6 +326,7 @@ const READS: [&str; 23] = [
     "mod/users/{user}/invitations",
     "mod/devices/{dev}",
     "mod/devices/{dev}/key-holders",
+    "mod/devices/{dev}/dns-profiles",
     "mod/requests/{req}",
     "mod/mdm/devices/{udid}",
     "mdm/profile/{dev}",
@@ -380,6 +381,8 @@ fn routes_with_ids() -> Vec<(Method, &'static str, Value)> {
             json!({ "new_device_id": "{dev}" }),
         ),
         ("mod/devices/{dev}/name", json!({ "name": "renamed" })),
+        ("mod/devices/{dev}/dns-profiles", none.clone()),
+        ("mod/devices/{dev}/dns-profiles/rotate", none.clone()),
         (
             "mod/devices/{dev}/solo-exit/seen",
             json!({ "exit_id": "{ext}" }),
@@ -425,8 +428,9 @@ fn routes_with_ids() -> Vec<(Method, &'static str, Value)> {
         (
             Method::DELETE,
             "mod/devices/{dev}/held-passcodes/administrator_password",
-            none,
+            none.clone(),
         ),
+        (Method::DELETE, "mod/devices/{dev}/dns-profiles", none),
     ]);
     routes.extend(invitation_routes());
     routes

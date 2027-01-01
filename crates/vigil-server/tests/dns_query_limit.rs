@@ -52,7 +52,9 @@ fn harness(per_minute: Option<u32>) -> Harness {
     let policy = || build_starter_policy(StarterProfileKind::Standard, "pol", "usr", None, T0, 30);
     let upstream = Arc::new(Echo::default());
     let gateway = DnsGateway::new(GatewayProfile::new(policy()), upstream.clone());
-    gateway.register_profile("home", GatewayProfile::new(policy()));
+    gateway
+        .register_profile("home", GatewayProfile::new(policy()))
+        .expect("profile");
     let clock = Arc::new(ManualServerClock::new(T0));
     let mut state = AppState::with_components(
         Database::open_in_memory(generate_master_key()).expect("db"),
