@@ -307,7 +307,8 @@ async fn a_new_profile_answers_with_the_policy_of_its_device_and_counts_as_its_a
     let h = Harness::new().await;
     let path = h.create_laptop_profile(None).await;
     let secret = path.strip_prefix("/dns-query/").expect("prefix");
-    assert!(is_secret_profile_id(secret), "{secret}");
+    // No message: a failure must not print the secret.
+    assert!(is_secret_profile_id(secret));
 
     assert_eq!(
         h.resolve(&path, ALLOWED).await,
@@ -413,6 +414,40 @@ async fn only_an_ally_who_may_act_makes_rotates_or_revokes_a_profile() {
         let (status, _) = h.create(&h.ally, LAPTOP, Some(body)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
+    // The body is read only after the caller is known to be allowed: a viewer with a broken
+    // body is refused as a viewer. It has to be small, declared as JSON, and an object.
+    let url = format!("{}/api/v1/mod/devices/{list}", h.server.base_url);
+    let raw = |session: &str, content_type: &str, body: Vec<u8>| {
+        h.http
+            .post(&url)
+            .bearer_auth(session)
+            .header("Content-Type", content_type)
+            .body(body)
+            .send()
+    };
+    let status = raw(&h.viewer, "application/json", b"{".to_vec())
+        .await
+        .expect("send")
+        .status();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let grace = br#"{"witness_grace_sec":600}"#.to_vec();
+    let status = raw(&h.ally, "text/plain", grace)
+        .await
+        .expect("send")
+        .status();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "not declared as JSON");
+    let status = raw(&h.ally, "application/json", b"[600]".to_vec())
+        .await
+        .expect("send")
+        .status();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "not an object");
+    let mut long = br#"{"witness_grace_sec":600}"#.to_vec();
+    long.resize(4096, b' ');
+    let status = raw(&h.ally, "application/json", long)
+        .await
+        .expect("send")
+        .status();
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     // Nothing to rotate or revoke yet, and only one profile at a time.
     let (status, _) = h.call(Some(&h.ally), Method::POST, &rotate, None).await;
     assert_eq!(status, StatusCode::CONFLICT);

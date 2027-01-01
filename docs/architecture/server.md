@@ -2904,7 +2904,8 @@ sets up for it, uses `/dns-query/{profile_id}` as its DNS-over-HTTPS resolver.
   [counts as contact](#closing-a-setup-that-never-finished). The server stores no lookup, and logs none.
 - **`witness_grace_sec`**, from 300 to 604,800 seconds, may be sent when a profile is made or rotated. Then the device is
   also checked for heartbeats without queries, below. Without it, it is not, because a device that has the address
-  may not use it everywhere.
+  may not use it everywhere. It comes as the one field of a JSON object, declared as `application/json`, of at most
+  256 bytes. The body is read only after the moderator is known to be allowed to act; no body, or `null`, means the defaults.
 
 ### Gateway witness
 

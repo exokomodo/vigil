@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -34,17 +34,22 @@ pub const MIN_WITNESS_GRACE_SECS: u64 = 300;
 /// Longest such grace: a week.
 pub const MAX_WITNESS_GRACE_SECS: u64 = 7 * 86_400;
 
+/// The largest body that making or rotating a profile accepts. `{"witness_grace_sec":604800}`
+/// is 28 bytes; anything much longer is refused before it is read.
+const MAX_ISSUE_BODY_BYTES: usize = 256;
+
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/api/v1/mod/devices/{device_id}/dns-profiles",
             get(mod_list_profiles)
                 .post(mod_create_profile)
-                .delete(mod_revoke_profile),
+                .delete(mod_revoke_profile)
+                .layer(DefaultBodyLimit::max(MAX_ISSUE_BODY_BYTES)),
         )
         .route(
             "/api/v1/mod/devices/{device_id}/dns-profiles/rotate",
-            post(mod_rotate_profile),
+            post(mod_rotate_profile).layer(DefaultBodyLimit::max(MAX_ISSUE_BODY_BYTES)),
         )
 }
 
@@ -124,6 +129,51 @@ async fn mod_rotate_profile(
     issue(&state, &headers, &device_id, &body, true)
 }
 
+/// Read what a moderator asked for, once they are known to be allowed to ask.
+///
+/// No body, or JSON `null`, means the defaults. A body has to be small, declared as JSON, one object with
+/// no field but `witness_grace_sec`, and a grace inside the limits.
+fn parse_issue_request(headers: &HeaderMap, body: &[u8]) -> Result<IssueRequest, ApiError> {
+    if body.is_empty() {
+        return Ok(IssueRequest::default());
+    }
+    if body.len() > MAX_ISSUE_BODY_BYTES {
+        return Err(ApiError::PayloadTooLarge(format!(
+            "a request is at most {MAX_ISSUE_BODY_BYTES} bytes"
+        )));
+    }
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"));
+    if !is_json {
+        return Err(ApiError::BadRequest(
+            "a request body must have Content-Type application/json".to_owned(),
+        ));
+    }
+    let json = body.trim_ascii();
+    if json == b"null" {
+        return Ok(IssueRequest::default());
+    }
+    // serde would also fill the struct from an array, so only an object gets that far.
+    if !json.starts_with(b"{") {
+        return Err(ApiError::BadRequest(
+            "a request body must be a JSON object".to_owned(),
+        ));
+    }
+    let Json(request) = Json::<IssueRequest>::from_bytes(body)
+        .map_err(|e| ApiError::BadRequest(format!("invalid request: {}", e.body_text())))?;
+    if let Some(grace) = request.witness_grace_sec
+        && !(MIN_WITNESS_GRACE_SECS..=MAX_WITNESS_GRACE_SECS).contains(&grace)
+    {
+        return Err(ApiError::BadRequest(format!(
+            "witness_grace_sec must be from {MIN_WITNESS_GRACE_SECS} to {MAX_WITNESS_GRACE_SECS}"
+        )));
+    }
+    Ok(request)
+}
+
 /// Make a profile for a device, in place of the one in use if `rotate`.
 fn issue(
     state: &AppState,
@@ -136,20 +186,7 @@ fn issue(
     let device = find_device(state, &moderator, device_id)?;
     ensure_moderator_signing_role(state, &moderator.id, &device.user_id)?;
     ensure_enrolled(&device)?;
-    let request: IssueRequest = if body.is_empty() {
-        IssueRequest::default()
-    } else {
-        serde_json::from_slice::<Option<IssueRequest>>(body)
-            .map_err(|e| ApiError::BadRequest(format!("invalid request: {e}")))?
-            .unwrap_or_default()
-    };
-    if let Some(grace) = request.witness_grace_sec
-        && !(MIN_WITNESS_GRACE_SECS..=MAX_WITNESS_GRACE_SECS).contains(&grace)
-    {
-        return Err(ApiError::BadRequest(format!(
-            "witness_grace_sec must be from {MIN_WITNESS_GRACE_SECS} to {MAX_WITNESS_GRACE_SECS}"
-        )));
-    }
+    let request = parse_issue_request(headers, body)?;
 
     let now = state.clock.now_unix_ts();
     let secret = new_secret_profile_id();
