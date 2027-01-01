@@ -27,6 +27,8 @@ extern "C" {
  * Verify a Moderator-signed policy envelope and enforce monotonic anti-rollback.
  * A device that knows its user_id and device_id must pass them. A policy that names another user or device is
  * refused, and so is one for a single device when device_id is left out.
+ * Refusal codes: another_user (another user, whatever the device), another_device, rollback (an older version, or
+ * the same version with another payload), not_in_force, wrong_key, invalid_signature.
  * Response data: { list_to_fetch, policy, payload_sha256_hex, moderator_key_id }. list_to_fetch is the digest of the
  * compiled list that the policy needs, or null.
  * Request JSON: { envelope, moderator_pk_b64, user_id?, device_id?, last_applied_version?, last_applied_sha256?, trusted_now? }

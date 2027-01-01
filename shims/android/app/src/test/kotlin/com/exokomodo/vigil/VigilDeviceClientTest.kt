@@ -325,6 +325,65 @@ class VigilDeviceClientTest {
     }
 
     @Test
+    fun `a newer policy for another user or another device is refused with its own code, and changes nothing`() {
+        enrollWithAlly(ally.policy(5, deviceId = Kat.deviceId))
+        for ((refused, code) in listOf(
+            ally.policy(6, userId = "usr_01OTHER") to "another_user",
+            ally.policy(6, userId = "usr_01OTHER", deviceId = Kat.deviceId) to "another_user",
+            ally.policy(6, deviceId = "dev_01OTHER") to "another_device",
+        )) {
+            server.policy = refused
+            server.received.clear()
+            client.run()
+            assertEquals(5L, inForce())
+            assertEquals(5L, state().getJSONObject("policy").getLong("version"))
+            assertEquals(code, refusalOf(refused)?.code)
+            assertTrue(reported().single().startsWith("POLICY_ROLLBACK_ATTEMPT"))
+            facts.pass(900)
+        }
+        // The policy for all of the user's devices is still taken.
+        server.policy = ally.policy(6)
+        client.run()
+        assertEquals(6L, inForce())
+    }
+
+    @Test
+    fun `an older policy is refused after a restart, because the version in force was saved`() {
+        enrollWithAlly(ally.policy(5))
+        restart()
+        client.enforceStored()
+        assertEquals(5L, inForce())
+        // A fresh process knows nothing but what it saved, and the server says there is something newer.
+        server.policy = ally.policy(6)
+        server.handedOut = ally.policy(4)
+        client.run()
+        assertEquals(5L, inForce())
+        assertEquals(5L, state().getJSONObject("policy").getLong("version"))
+        assertTrue(reported().single().startsWith("POLICY_ROLLBACK_ATTEMPT"))
+        assertEquals("rollback", refusalOf(ally.policy(4))?.code)
+        restart()
+        client.enforceStored()
+        assertEquals(5L, inForce())
+    }
+
+    /** Why Rust refuses [policy] against what the saved state pins. */
+    private fun refusalOf(policy: JSONObject) =
+        runCatching { VigilRuntimeState.verify(pinsOfState(), policy, Kat.now) }.exceptionOrNull() as? VigilRefusal
+
+    /** What the saved state pins, as the client builds it. */
+    private fun pinsOfState(): VigilPolicyPins {
+        val saved = state()
+        val policy = saved.getJSONObject("policy")
+        return VigilPolicyPins(
+            moderatorPkB64 = saved.getString("moderator_pk_b64"),
+            userId = saved.getString("user_id"),
+            deviceId = saved.getString("device_id"),
+            lastVersion = policy.getLong("version"),
+            lastSha256Hex = policy.getString("sha256_hex"),
+        )
+    }
+
+    @Test
     fun `a policy that has not begun is not applied before that, and is no tampering`() {
         enrollWithAlly()
         server.policy = ally.policy(2, beginsAt = Kat.now + 1_500)

@@ -153,6 +153,133 @@ final class VigilDeviceClientTests: XCTestCase {
         XCTAssertTrue(reportedKinds.contains("POLICY_ROLLBACK_ATTEMPT"))
     }
 
+    func testRefusesNewerPolicyForAnotherUserOrDeviceWithItsOwnCode() throws {
+        let v5 = moderator.signPolicy(version: 5, deviceID: TestConstants.deviceID)
+        server.initialPolicy = v5
+        server.latestPolicy = v5
+        _ = try client.enroll(with: enrollmentConfig())
+        XCTAssertEqual(client.status().policyVersion, 5)
+
+        let cases: [(policy: [String: Any], code: String)] = [
+            (moderator.signPolicy(version: 6, userID: "usr_01OTHER"), "another_user"),
+            (moderator.signPolicy(version: 6, userID: "usr_01OTHER", deviceID: TestConstants.deviceID), "another_user"),
+            (moderator.signPolicy(version: 6, deviceID: "dev_01OTHER"), "another_device"),
+        ]
+        for (index, refused) in cases.enumerated() {
+            server.latestPolicy = refused.policy
+            let before = server.heartbeats.count
+            facts.advance(secs: 60)
+            _ = client.syncOnce()
+            facts.advance(secs: 60)
+            _ = client.syncOnce()
+            XCTAssertEqual(client.status().policyVersion, 5, "case \(index)")
+            XCTAssertEqual(try storedPolicyVersion(), 5, "case \(index)")
+            XCTAssertEqual(try refusalCode(of: refused.policy), refused.code, "case \(index)")
+            let reported = server.heartbeats.dropFirst(before).flatMap { $0.events }
+                .compactMap { $0["kind"] as? String }
+            XCTAssertEqual(reported.filter { $0 == "POLICY_ROLLBACK_ATTEMPT" }.count, 1, "case \(index)")
+        }
+
+        // A policy for all of the user's devices is still taken.
+        server.latestPolicy = moderator.signPolicy(version: 6)
+        facts.advance(secs: 60)
+        _ = client.syncOnce()
+        XCTAssertEqual(client.status().policyVersion, 6)
+    }
+
+    func testRefusesOlderPolicyAfterRestartBecauseVersionInForceWasSaved() throws {
+        let v5 = moderator.signPolicy(version: 5)
+        server.initialPolicy = v5
+        server.latestPolicy = v5
+        _ = try client.enroll(with: enrollmentConfig())
+        XCTAssertEqual(client.status().policyVersion, 5)
+
+        // A new process knows only what was saved in the shared container.
+        makeClient()
+        client.enforceStored()
+        XCTAssertEqual(client.status().policyVersion, 5)
+
+        // The server says there is something newer and hands out an older, correctly signed policy.
+        server.latestPolicy = moderator.signPolicy(version: 6)
+        server.handedOutPolicy = moderator.signPolicy(version: 4, denyDomain: "nothing.example.test")
+        facts.advance(secs: 60)
+        _ = client.syncOnce()
+        facts.advance(secs: 60)
+        _ = client.syncOnce()
+        XCTAssertEqual(client.status().policyVersion, 5)
+        XCTAssertEqual(try storedPolicyVersion(), 5)
+        XCTAssertEqual(try refusalCode(of: server.handedOutPolicy!), "rollback")
+        let reported = server.heartbeats.flatMap { $0.events }.compactMap { $0["kind"] as? String }
+        XCTAssertEqual(reported.filter { $0 == "POLICY_ROLLBACK_ATTEMPT" }.count, 1)
+
+        // And again after a second restart.
+        makeClient()
+        client.enforceStored()
+        XCTAssertEqual(client.status().policyVersion, 5)
+    }
+
+    func testRefusesPolicyByAnotherKeyOrOutsideItsValidityWithItsOwnCode() throws {
+        _ = try client.enroll(with: enrollmentConfig())
+        let now = TestConstants.baseNow
+        XCTAssertEqual(try refusalCode(of: TestSigner().signPolicy(version: 2), trustedNow: now), "wrong_key")
+        let over = moderator.signPolicy(version: 2, beginsAt: now - 7_200, expiresAt: now - 3_600)
+        XCTAssertEqual(try refusalCode(of: over, trustedNow: now), "not_in_force")
+    }
+
+    func testNetworkExtensionStoreRefusesSavedPolicyForAnotherUser() throws {
+        server.initialPolicy = moderator.signPolicy(version: 1)
+        server.latestPolicy = server.initialPolicy
+        _ = try client.enroll(with: enrollmentConfig())
+        facts.advance(secs: 60)
+        _ = client.syncOnce()
+
+        let testFacts = facts!
+        let freshStore = { () -> VigilPolicyStore in
+            let store = VigilPolicyStore(
+                monotonicSecs: { testFacts.monotonicSecs() },
+                wallUnixSecs: { testFacts.wallUnixSecs() }
+            )
+            store.configureSharedContainer(self.container)
+            return store
+        }
+        XCTAssertNotNil(freshStore().snapshot())
+
+        // Someone puts a correctly signed policy for another user into the shared state.
+        var state = try XCTUnwrap(try container.stateStore.load())
+        var policy = try XCTUnwrap(state["policy"] as? [String: Any])
+        policy["envelope"] = moderator.signPolicy(version: 1, userID: "usr_01OTHER")
+        policy.removeValue(forKey: "sha256_hex")
+        state["policy"] = policy
+        try container.stateStore.save(state)
+        XCTAssertNil(freshStore().snapshot())
+    }
+
+    private func storedPolicyVersion() throws -> UInt64? {
+        let state = try XCTUnwrap(try container.stateStore.load())
+        return VigilFFI.jsonUInt64((state["policy"] as? [String: Any])?["version"])
+    }
+
+    /// The code with which Rust refuses `envelope` against what the saved state pins.
+    private func refusalCode(of envelope: [String: Any], trustedNow: UInt64? = nil) throws -> String? {
+        let state = try XCTUnwrap(try container.stateStore.load())
+        let stored = state["policy"] as? [String: Any]
+        do {
+            _ = try VigilDeviceClient.verifyPolicy(
+                ffi: .shared,
+                envelope: envelope,
+                moderatorPkB64: try XCTUnwrap(VigilFFI.jsonString(state["moderator_pk_b64"])),
+                userID: try XCTUnwrap(VigilFFI.jsonString(state["user_id"])),
+                deviceID: try XCTUnwrap(VigilFFI.jsonString(state["device_id"])),
+                lastVersion: VigilFFI.jsonUInt64(stored?["version"]) ?? 0,
+                lastSha256Hex: VigilFFI.jsonString(stored?["sha256_hex"]),
+                trustedNow: trustedNow
+            )
+            return nil
+        } catch let refusal as VigilFFIRefusal {
+            return refusal.code
+        }
+    }
+
     func testDownloadsVerifiesBlocklistAndActivatesWaitingPolicy() throws {
         let v1 = moderator.signPolicy(version: 1)
         server.initialPolicy = v1
