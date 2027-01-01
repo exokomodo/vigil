@@ -89,7 +89,7 @@ fn print_templates_and_macos_bundle_work() {
     let bin = env!("CARGO_BIN_EXE_vigil-daemon");
     let dir = unique_temp_dir("phase5-ux");
 
-    // 1. `print-macos-templates --kind all` renders LaunchDaemon & browser plists cleanly.
+    // 1. `print-macos-templates --kind all` renders LaunchDaemon, LaunchAgent & browser plists cleanly.
     let tmpl_out = Command::new(bin)
         .args(["print-macos-templates", "--kind", "all"])
         .output()
@@ -97,11 +97,34 @@ fn print_templates_and_macos_bundle_work() {
     assert!(tmpl_out.status.success());
     let tmpl_str = String::from_utf8_lossy(&tmpl_out.stdout);
     assert!(tmpl_str.contains("com.exokomodo.vigil.daemon"));
+    assert!(tmpl_str.contains("com.exokomodo.vigil.menubar"));
+    assert!(tmpl_str.contains("/Library/LaunchAgents/com.exokomodo.vigil.menubar.plist"));
     assert!(tmpl_str.contains("DnsOverHttpsMode"));
     assert!(tmpl_str.contains("EnterprisePoliciesEnabled"));
     assert!(tmpl_str.contains("PrivacyProxyEnabled"));
 
-    // 2. `macos-bundle` generates turnkey plist, mobileconfig, and executable install script.
+    // 1b. `print-macos-templates --kind launchagent` honors custom paths.
+    let agent_out = Command::new(bin)
+        .args([
+            "print-macos-templates",
+            "--kind",
+            "launchagent",
+            "--menubar-path",
+            "/opt/vigil/vigil-menubar",
+            "--binary-path",
+            "/opt/vigil/vigil-daemon",
+        ])
+        .output()
+        .expect("run print-macos-templates launchagent");
+    assert!(agent_out.status.success());
+    let agent_str = String::from_utf8_lossy(&agent_out.stdout);
+    assert!(agent_str.contains("<string>com.exokomodo.vigil.menubar</string>"));
+    assert!(agent_str.contains("<string>/opt/vigil/vigil-menubar</string>"));
+    assert!(agent_str.contains("<string>/opt/vigil/vigil-daemon</string>"));
+    assert!(agent_str.contains("<key>RunAtLoad</key>\n\t<true/>"));
+    assert!(agent_str.contains("<key>KeepAlive</key>\n\t<true/>"));
+
+    // 2. `macos-bundle` generates turnkey plists, mobileconfig, and executable install script.
     let bundle_dir = dir.join("bundle");
     let bundle_out = Command::new(bin)
         .args([
@@ -122,12 +145,18 @@ fn print_templates_and_macos_bundle_work() {
     );
 
     assert!(bundle_dir.join("com.exokomodo.vigil.daemon.plist").exists());
+    assert!(
+        bundle_dir
+            .join("com.exokomodo.vigil.menubar.plist")
+            .exists()
+    );
     assert!(bundle_dir.join("com.google.Chrome.plist").exists());
     assert!(bundle_dir.join("org.mozilla.firefox.plist").exists());
     assert!(bundle_dir.join("com.apple.Safari.plist").exists());
 
     let install_sh = fs::read_to_string(bundle_dir.join("install-macos.sh")).expect("install.sh");
     assert!(install_sh.contains("launchctl bootstrap system"));
+    assert!(install_sh.contains("/Library/LaunchAgents/"));
 
     let mobileconfig =
         fs::read_to_string(bundle_dir.join("vigil-macos.mobileconfig")).expect("mobileconfig");

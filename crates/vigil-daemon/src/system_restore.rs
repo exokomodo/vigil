@@ -8,20 +8,25 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 
 use serde::Serialize;
 use serde_json::Value;
 use vigil_core::{ExitEvidence, ReleaseError, SoloExitError, SoloExitProof};
 
+#[cfg(target_os = "linux")]
 use crate::dns_leftovers;
 use crate::enrolled_device::{self, DEVICE_RECORD};
+#[cfg(target_os = "linux")]
 use crate::extension_setup::EXTENSION_FILES;
+#[cfg(target_os = "linux")]
 use crate::firewall::FirewallBackend;
 use crate::state::{
     ReleaseProof, SavedEnd, StateError, holds_device, read_exit_proof, read_release_proof,
     read_unreported_end,
 };
+#[cfg(target_os = "linux")]
 use crate::templates::{
     CHROMIUM_BROWSERS, EARLIER_POLKIT_RULES, FIREFOX_BROWSERS, FLATPAK_BROWSERS,
     POLKIT_RULE_TEMPLATE, SearchEngine, earlier_firefox_policies, firefox_policy,
@@ -30,23 +35,30 @@ use crate::templates::{
 /// Where every release and every exit is recorded, one JSON object in a line. Purging the package keeps it.
 pub const RELEASE_LOG: &str = "/var/log/vigil-releases.jsonl";
 
+#[cfg(target_os = "linux")]
 pub(crate) const RESOLV_CONF: &str = "/etc/resolv.conf";
 
 /// Where the Linux guide keeps the resolver settings from before Vigil.
+#[cfg(target_os = "linux")]
 pub const RESOLV_CONF_BEFORE: &str = "/etc/vigil/resolv.conf.before";
 
 /// Added to the name of a Firefox policy that was there before Vigil's.
+#[cfg(target_os = "linux")]
 const BEFORE_SUFFIX: &str = ".before-vigil";
 
 /// The resolver settings of the Linux guide.
+#[cfg(target_os = "linux")]
 pub(crate) const VIGIL_RESOLV_CONF: [&str; 2] = ["nameserver 127.0.0.1", "options edns0"];
 
+#[cfg(target_os = "linux")]
 const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/50-vigil-lockdown.rules";
 
 /// The link that `systemctl enable` makes, and that starts the daemon with the computer.
+#[cfg(target_os = "linux")]
 const ENABLED_LINK: &str = "/etc/systemd/system/multi-user.target.wants/vigil-daemon.service";
 
 /// What stays without filtering anything, and how to remove it.
+#[cfg(target_os = "linux")]
 const LEFTOVERS: [(&str, &str); 10] = [
     (
         "/etc/systemd/system/vigil-daemon.service",
@@ -90,7 +102,7 @@ const LEFTOVERS: [(&str, &str); 10] = [
     ),
 ];
 
-const UNSENT_REPORT: &str = "it was NOT SENT, so your allies may only see that this computer is silent. The service filters \
+pub(crate) const UNSENT_REPORT: &str = "it was NOT SENT, so your allies may only see that this computer is silent. The service filters \
      nothing any more. It stays, starts with the computer and sends the report once the server answers. The guide says what \
      to do if the server is gone for good, under \"After a Release\"";
 
@@ -268,6 +280,18 @@ impl CheckedEnd {
         })
     }
 
+    /// The device that was released or left.
+    #[must_use]
+    pub fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    /// When the device accepted the release, or when the person finished the exit.
+    #[must_use]
+    pub const fn ended_at(&self) -> u64 {
+        self.ended_at
+    }
+
     /// Whether the daemon still has to tell the server about the end.
     #[must_use]
     pub const fn report_is_pending(&self) -> bool {
@@ -365,6 +389,7 @@ impl Step {
     }
 
     /// With a name for the terminal of root. Whoever can name a connection cannot control the terminal with it.
+    #[cfg(target_os = "linux")]
     pub(crate) fn only_for_root(self, name: &str) -> Self {
         Self {
             only_for_root: Some(name.replace(char::is_control, "?")),
@@ -372,7 +397,7 @@ impl Step {
         }
     }
 
-    fn failed(what: &str, err: &dyn std::error::Error) -> Self {
+    pub(crate) fn failed(what: &str, err: &dyn std::error::Error) -> Self {
         Self::new(what, Outcome::NotRestored, err.to_string())
     }
 }
@@ -412,12 +437,42 @@ impl RestoreReport {
     }
 }
 
+/// Whether [`RELEASE_LOG`] below `root` has `end` already, with the report as it is now. A log that cannot be read
+/// counts as one that does not.
+#[must_use]
+pub fn is_release_recorded(root: &Path, end: &CheckedEnd) -> bool {
+    let (name, id) = end.ended_by.id();
+    log_entries(root).any(|entry| {
+        let was_pending = entry["report_is_pending"] == true;
+        entry[name] == id && was_pending == end.report_is_pending
+    })
+}
+
+/// Append `report` to [`RELEASE_LOG`] below `root`, which only root can read.
+///
+/// # Errors
+///
+/// Returns [`io::Error`] if the file cannot be written.
+pub fn record_release_log(root: &Path, report: &RestoreReport) -> io::Result<()> {
+    let mut line = serde_json::to_vec(report)?;
+    line.push(b'\n');
+    let mut log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(root.join(RELEASE_LOG.trim_start_matches('/')))?;
+    log.write_all(&line)?;
+    log.sync_all()
+}
+
 /// Restores the settings below one root directory.
+#[cfg(target_os = "linux")]
 pub struct SystemRestore<'a> {
     root: &'a Path,
     firewall: &'a dyn FirewallBackend,
 }
 
+#[cfg(target_os = "linux")]
 impl<'a> SystemRestore<'a> {
     /// `root` is `/`, except in tests.
     #[must_use]
@@ -433,11 +488,7 @@ impl<'a> SystemRestore<'a> {
     /// does not.
     #[must_use]
     pub fn is_recorded(&self, end: &CheckedEnd) -> bool {
-        let (name, id) = end.ended_by.id();
-        log_entries(self.root).any(|entry| {
-            let was_pending = entry["report_is_pending"] == true;
-            entry[name] == id && was_pending == end.report_is_pending
-        })
+        is_release_recorded(self.root, end)
     }
 
     /// Restore what Vigil changed. A step that fails does not hold back the others.
@@ -479,15 +530,7 @@ impl<'a> SystemRestore<'a> {
     ///
     /// Returns [`io::Error`] if the file cannot be written.
     pub fn record(&self, report: &RestoreReport) -> io::Result<()> {
-        let mut line = serde_json::to_vec(report)?;
-        line.push(b'\n');
-        let mut log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(self.at(RELEASE_LOG))?;
-        log.write_all(&line)?;
-        log.sync_all()
+        record_release_log(self.root, report)
     }
 
     fn remove_firewall_table(&self) -> Step {
@@ -706,7 +749,7 @@ fn log_entries(root: &Path) -> impl Iterator<Item = Value> {
     entries.into_iter()
 }
 
-fn removed(path: &str, result: io::Result<()>) -> Step {
+pub(crate) fn removed(path: &str, result: io::Result<()>) -> Step {
     match result {
         Ok(()) => Step::new(path, Outcome::Restored, "removed"),
         Err(err) => Step::failed(path, &err),
@@ -721,18 +764,21 @@ pub(crate) fn exists(path: &Path) -> bool {
 }
 
 /// The lines of a settings file that are not empty or a comment.
+#[cfg(target_os = "linux")]
 fn settings(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with(['#', ';']))
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn is_vigil_resolv_conf(text: &str) -> bool {
     settings(text).eq(VIGIL_RESOLV_CONF) || settings(text).eq([VIGIL_RESOLV_CONF[0]])
 }
 
 /// Whether a Firefox policy has the setting that keeps lookups in Vigil's proxy. Other settings of Vigil are common
 /// in the files of administrators.
+#[cfg(target_os = "linux")]
 fn has_firefox_settings(policy: &Value) -> bool {
     policy["policies"]["DNSOverHTTPS"]["Enabled"] == false
 }

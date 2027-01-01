@@ -160,6 +160,16 @@ impl MacDns {
     ///
     /// Returns [`DnsSettingsError`] if a service still sends its lookups to Vigil. This can be called again.
     pub fn restore(&mut self) -> Result<(), DnsSettingsError> {
+        self.restore_counted().map(drop)
+    }
+
+    /// Like [`Self::restore`], returning `(restored_services, removed_saved_file)` so callers can distinguish
+    /// between a restore that changed settings and one that found nothing left to change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DnsSettingsError`] if a service still sends its lookups to Vigil. This can be called again.
+    pub fn restore_counted(&mut self) -> Result<(usize, bool), DnsSettingsError> {
         self.is_settled = false;
         let saved = match self.read_saved() {
             Ok(saved) => saved,
@@ -169,6 +179,7 @@ impl MacDns {
             }
         };
         let current = self.location()?;
+        let mut restored_total = 0;
         let mut not_restored = 0;
         if saved.locations.keys().any(|location| *location != current) {
             let existing = self.lines(&["-listlocations"])?;
@@ -177,38 +188,47 @@ impl MacDns {
             });
             for (location, services) in others {
                 self.networksetup(&["-switchtolocation", location])?;
-                let restored = self.restore_services(services);
+                let result = self.restore_services(services);
                 self.networksetup(&["-switchtolocation", &current])?;
-                not_restored += restored?;
+                let (changed, failed) = result?;
+                restored_total += changed;
+                not_restored += failed;
             }
         }
         let here = saved.locations.get(&current).cloned().unwrap_or_default();
-        not_restored += self.restore_services(&here)?;
+        let (changed, failed) = self.restore_services(&here)?;
+        restored_total += changed;
+        not_restored += failed;
         if not_restored > 0 {
             return Err(DnsSettingsError::NotRestored(not_restored));
         }
-        match fs::remove_file(self.state_dir.join(SAVED_FILE)) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => {
-                Err(DnsSettingsError::Saved(err.to_string()))
-            }
-            _ => Ok(()),
-        }
+        let removed_saved = match fs::remove_file(self.state_dir.join(SAVED_FILE)) {
+            Ok(()) => true,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+            Err(err) => return Err(DnsSettingsError::Saved(err.to_string())),
+        };
+        Ok((restored_total, removed_saved))
     }
 
-    /// Returns how many services of the location in use still send their lookups to Vigil.
+    /// Returns `(restored, not_restored)` for the services of the location in use that still sent their lookups to Vigil.
     fn restore_services(
         &self,
         before: &BTreeMap<String, Before>,
-    ) -> Result<usize, DnsSettingsError> {
+    ) -> Result<(usize, usize), DnsSettingsError> {
+        let mut restored = 0;
         let mut not_restored = 0;
         for service in self.services()? {
             if !is_vigil(&self.servers(&service)?) {
                 continue;
             }
             let servers = before.get(&service).cloned().flatten().unwrap_or_default();
-            not_restored += usize::from(!self.is_set_to(&service, &servers));
+            if self.is_set_to(&service, &servers) {
+                restored += 1;
+            } else {
+                not_restored += 1;
+            }
         }
-        Ok(not_restored)
+        Ok((restored, not_restored))
     }
 
     fn other_resolvers(&self) -> Result<usize, DnsSettingsError> {

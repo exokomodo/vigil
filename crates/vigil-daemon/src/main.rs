@@ -81,12 +81,13 @@ use vigil_daemon::usage_today::{
     ask_usage, known_account, no_answer_in_words, offer_usage, render_usage_lines,
 };
 use vigil_daemon::{
-    DaemonAgent, DaemonError, EnrollOptions, FirewallBackend, HeartbeatTickReport,
-    MACOS_LAUNCHDAEMON_LABEL, MacosStatusReport, MacosWatchdogBackend, NftablesConfig, StateStore,
-    SystemMacosBackend, UdpUpstreamResolver, build_macos_status_report, heartbeat_interval,
-    render_macos_chrome_doh_plist, render_macos_firefox_doh_plist,
-    render_macos_safari_restrictions_plist, retry_delay, try_render_launchdaemon_plist,
-    try_render_macos_install_script, try_render_nftables_ruleset,
+    DEFAULT_MACOS_MENUBAR_PATH, DaemonAgent, DaemonError, EnrollOptions, FirewallBackend,
+    HeartbeatTickReport, MACOS_LAUNCHAGENT_LABEL, MACOS_LAUNCHDAEMON_LABEL, MacosStatusReport,
+    MacosWatchdogBackend, NftablesConfig, StateStore, SystemMacosBackend, UdpUpstreamResolver,
+    build_macos_status_report, heartbeat_interval, render_macos_chrome_doh_plist,
+    render_macos_firefox_doh_plist, render_macos_safari_restrictions_plist, retry_delay,
+    try_render_launchagent_plist, try_render_launchdaemon_plist, try_render_macos_install_script,
+    try_render_nftables_ruleset,
 };
 
 /// How often the foreground is sampled, and events, counters and usage saved between heartbeats.
@@ -124,6 +125,15 @@ const fn default_platform() -> &'static str {
         "windows"
     } else {
         "linux"
+    }
+}
+
+/// Where the daemon keeps its state by default on this platform.
+const fn default_state_dir() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "/var/db/vigil"
+    } else {
+        "/var/lib/vigil"
     }
 }
 
@@ -350,15 +360,15 @@ enum Commands {
         file: PathBuf,
     },
 
-    /// Put back the resolver, the browser policies and the Polkit rule after this device was released. Needs root. The
-    /// systemd unit runs it, so it is needed by hand only if that did not work. Linux only.
+    /// Put back system settings (firewall, DNS, managed browser policies, and service configuration) after this device
+    /// was released or finished a solo exit. Needs root. Linux and macOS.
     RestoreSystem {
         /// State directory of the daemon, which has the release.
-        #[arg(long, default_value = "/var/lib/vigil")]
+        #[arg(long, default_value = default_state_dir())]
         state_dir: PathBuf,
 
         /// Do nothing, and do not fail, if the device was not released or this release was handled before. For the
-        /// systemd unit, which runs this whenever the daemon ends.
+        /// service supervisor, which runs this whenever the daemon ends.
         #[arg(long)]
         after_stop: bool,
 
@@ -494,9 +504,9 @@ enum Commands {
         portal_url: Option<String>,
     },
 
-    /// Print macOS `LaunchDaemon`, browser `DoH`-disable plists, and setup script templates.
+    /// Print macOS `LaunchDaemon`, `VigilMenuBar` `LaunchAgent`, browser `DoH`-disable plists, and setup script templates.
     PrintMacosTemplates {
-        /// Template kind: `launchdaemon`, `chrome`, `firefox`, `safari`, `install-script`, or `all`.
+        /// Template kind: `launchdaemon`, `launchagent`, `chrome`, `firefox`, `safari`, `install-script`, or `all`.
         #[arg(long, default_value = "all")]
         kind: String,
 
@@ -504,13 +514,17 @@ enum Commands {
         #[arg(long, default_value = "/usr/local/bin/vigil-daemon")]
         binary_path: String,
 
+        /// Path to `vigil-menubar` binary on macOS.
+        #[arg(long, default_value = DEFAULT_MACOS_MENUBAR_PATH)]
+        menubar_path: String,
+
         /// Path to the daemon settings file on macOS, with `VIGIL_SERVER_URL`, `VIGIL_MODERATOR_PK` and
         /// `VIGIL_ENROLLMENT_TOKEN`.
         #[arg(long, default_value = "/etc/vigil/daemon.env")]
         config_path: String,
     },
 
-    /// Generate a turnkey macOS hardening bundle (`LaunchDaemon`, browser plists, install script, `.mobileconfig`).
+    /// Generate a turnkey macOS hardening bundle (`LaunchDaemon`, `LaunchAgent`, browser plists, install script, `.mobileconfig`).
     MacosBundle {
         /// Output directory where generated macOS files will be written.
         #[arg(long)]
@@ -519,6 +533,10 @@ enum Commands {
         /// Installed `vigil-daemon` binary path referenced by templates.
         #[arg(long, default_value = "/usr/local/bin/vigil-daemon")]
         binary_path: String,
+
+        /// Installed `vigil-menubar` binary path referenced by the `LaunchAgent` plist.
+        #[arg(long, default_value = DEFAULT_MACOS_MENUBAR_PATH)]
+        menubar_path: String,
 
         /// Path to the daemon settings file referenced by templates.
         #[arg(long, default_value = "/etc/vigil/daemon.env")]
@@ -843,17 +861,26 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
         Commands::PrintMacosTemplates {
             kind,
             binary_path,
+            menubar_path,
             config_path,
-        } => handle_print_macos_templates(&kind, &binary_path, &config_path)
+        } => handle_print_macos_templates(&kind, &binary_path, &menubar_path, &config_path)
             .map(|()| ExitCode::SUCCESS),
         Commands::MacosBundle {
             out_dir,
             binary_path,
+            menubar_path,
             config_path,
             org,
             server_url,
-        } => handle_macos_bundle(&out_dir, &binary_path, &config_path, org, server_url)
-            .map(|()| ExitCode::SUCCESS),
+        } => handle_macos_bundle(
+            &out_dir,
+            &binary_path,
+            &menubar_path,
+            &config_path,
+            org,
+            server_url,
+        )
+        .map(|()| ExitCode::SUCCESS),
     }
 }
 
@@ -1664,10 +1691,10 @@ fn load_rules(_: &Path) -> Result<ExitCode, String> {
 }
 
 /// Restore the settings below `root` if the device was released or its person left alone, and say what became of each.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn restore_system(state_dir: &Path, after_stop: bool, root: &Path) -> Result<ExitCode, String> {
     use vigil_daemon::system_restore::{
-        CheckedEnd, Outcome, RELEASE_LOG, RestoreRefused, SystemRestore,
+        CheckedEnd, Outcome, RELEASE_LOG, RestoreRefused, is_release_recorded, record_release_log,
     };
 
     let end = match CheckedEnd::read(state_dir, root) {
@@ -1681,13 +1708,25 @@ fn restore_system(state_dir: &Path, after_stop: bool, root: &Path) -> Result<Exi
         Err(RestoreRefused::NoRelease(_)) if after_stop => return Ok(ExitCode::SUCCESS),
         end => end.map_err(|e| format!("nothing was changed: {e}"))?,
     };
-    let system = SystemRestore::new(root, &NftablesBackend);
-    if after_stop && system.is_recorded(&end) && !end.report_is_pending() {
+    if after_stop && is_release_recorded(root, &end) && !end.report_is_pending() {
         return Ok(ExitCode::SUCCESS);
     }
-    let report = system.run(&end, unix_now());
+    #[cfg(target_os = "linux")]
+    let report = {
+        let system = vigil_daemon::system_restore::SystemRestore::new(root, &NftablesBackend);
+        system.run(&end, unix_now())
+    };
+    #[cfg(target_os = "macos")]
+    let report = {
+        let system = vigil_daemon::macos_restore::MacosSystemRestore::new(
+            root,
+            state_dir,
+            Arc::new(vigil_daemon::system_command::SystemCommands),
+        );
+        system.run(&end, unix_now())
+    };
     // Until the server has the report, this looks at every stop, because an upgrade can bring browser policies back.
-    if after_stop && system.is_recorded(&end) && report.changed_nothing() {
+    if after_stop && is_release_recorded(root, &end) && report.changed_nothing() {
         return Ok(ExitCode::SUCCESS);
     }
     if let Some(explanation) = end.explanation() {
@@ -1708,9 +1747,7 @@ fn restore_system(state_dir: &Path, after_stop: bool, root: &Path) -> Result<Exi
             println!("  its name, which is not written down: {name}");
         }
     }
-    system
-        .record(&report)
-        .map_err(|e| format!("could not write {RELEASE_LOG}: {e}"))?;
+    record_release_log(root, &report).map_err(|e| format!("could not write {RELEASE_LOG}: {e}"))?;
     if !report.is_complete() {
         return Err(
             "some settings were not restored or could not be checked. After changing them, run: vigil-daemon restore-system"
@@ -1720,9 +1757,9 @@ fn restore_system(state_dir: &Path, after_stop: bool, root: &Path) -> Result<Exi
     Ok(ExitCode::SUCCESS)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn restore_system(_: &Path, _: bool, _: &Path) -> Result<ExitCode, String> {
-    Err("restore-system works on Linux only".to_owned())
+    Err("restore-system works on Linux and macOS only".to_owned())
 }
 
 #[cfg(target_os = "linux")]
@@ -2503,10 +2540,13 @@ fn resolve_device_name(flag: Option<String>, from_env: Option<String>) -> String
 fn handle_print_macos_templates(
     kind: &str,
     binary_path: &str,
+    menubar_path: &str,
     config_path: &str,
 ) -> Result<(), String> {
     let daemon_plist =
         try_render_launchdaemon_plist(binary_path, config_path).map_err(|e| e.to_string())?;
+    let agent_plist =
+        try_render_launchagent_plist(menubar_path, binary_path).map_err(|e| e.to_string())?;
     let chrome = render_macos_chrome_doh_plist(None);
     let firefox = render_macos_firefox_doh_plist(None);
     let safari = render_macos_safari_restrictions_plist();
@@ -2516,6 +2556,7 @@ fn handle_print_macos_templates(
 
     match kind {
         "launchdaemon" => println!("{daemon_plist}"),
+        "launchagent" => println!("{agent_plist}"),
         "chrome" => println!("{chrome}"),
         "firefox" => println!("{firefox}"),
         "safari" => println!("{safari}"),
@@ -2524,6 +2565,9 @@ fn handle_print_macos_templates(
             println!(
                 "=== /Library/LaunchDaemons/{MACOS_LAUNCHDAEMON_LABEL}.plist ===\n{daemon_plist}"
             );
+            println!(
+                "=== /Library/LaunchAgents/{MACOS_LAUNCHAGENT_LABEL}.plist ===\n{agent_plist}"
+            );
             println!("=== /Library/Preferences/com.google.Chrome.plist ===\n{chrome}");
             println!("=== /Library/Preferences/org.mozilla.firefox.plist ===\n{firefox}");
             println!("=== /Library/Preferences/com.apple.Safari.plist ===\n{safari}");
@@ -2531,7 +2575,7 @@ fn handle_print_macos_templates(
         }
         other => {
             return Err(format!(
-                "unknown macOS template '{other}' (expected launchdaemon, chrome, firefox, safari, install-script, or all)"
+                "unknown macOS template '{other}' (expected launchdaemon, launchagent, chrome, firefox, safari, install-script, or all)"
             ));
         }
     }
@@ -2541,6 +2585,7 @@ fn handle_print_macos_templates(
 fn handle_macos_bundle(
     out_dir: &Path,
     binary_path: &str,
+    menubar_path: &str,
     config_path: &str,
     org: String,
     server_url: String,
@@ -2549,8 +2594,11 @@ fn handle_macos_bundle(
         .map_err(|e| format!("create bundle dir {}: {e}", out_dir.display()))?;
 
     let plist_name = format!("{MACOS_LAUNCHDAEMON_LABEL}.plist");
+    let agent_plist_name = format!("{MACOS_LAUNCHAGENT_LABEL}.plist");
     let daemon_plist =
         try_render_launchdaemon_plist(binary_path, config_path).map_err(|e| e.to_string())?;
+    let agent_plist =
+        try_render_launchagent_plist(menubar_path, binary_path).map_err(|e| e.to_string())?;
     let chrome = render_macos_chrome_doh_plist(None);
     let firefox = render_macos_firefox_doh_plist(None);
     let safari = render_macos_safari_restrictions_plist();
@@ -2569,6 +2617,7 @@ fn handle_macos_bundle(
 
     for (name, body) in [
         (plist_name.as_str(), daemon_plist.as_str()),
+        (agent_plist_name.as_str(), agent_plist.as_str()),
         ("com.google.Chrome.plist", chrome.as_str()),
         ("org.mozilla.firefox.plist", firefox.as_str()),
         ("com.apple.Safari.plist", safari.as_str()),

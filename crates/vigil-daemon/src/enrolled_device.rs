@@ -45,6 +45,25 @@ fn path_below(root: &Path) -> PathBuf {
     root.join(DEVICE_RECORD.trim_start_matches('/'))
 }
 
+fn is_owned_by_current_user(uid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        uid == rustix::process::geteuid().as_raw()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let Ok(output) = std::process::Command::new("/usr/bin/id").arg("-u").output() else {
+            return false;
+        };
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .parse::<u32>()
+                .ok()
+                == Some(uid)
+    }
+}
+
 /// Read the record below `root`. `None` means that there is none.
 ///
 /// # Errors
@@ -56,7 +75,7 @@ pub fn read(root: &Path) -> Result<Option<EnrolledDevice>, StateError> {
     if record.is_some() {
         let metadata = fs::symlink_metadata(&path).map_err(|e| io_error(&path, e))?;
         // Whoever runs this is root, except in tests.
-        let is_own = metadata.uid() == rustix::process::geteuid().as_raw();
+        let is_own = is_owned_by_current_user(metadata.uid());
         if !is_own || metadata.mode() & 0o022 != 0 {
             return Err(StateError::UnreadableProof {
                 path,

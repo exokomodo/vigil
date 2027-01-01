@@ -72,6 +72,33 @@ impl PfBackend {
         }
     }
 
+    /// For restoring `pf` after a release, which needs no upstream address or server port.
+    #[must_use]
+    pub fn for_restore(commands: Arc<dyn Commands>, state_dir: PathBuf) -> Self {
+        Self::new(
+            commands,
+            state_dir,
+            SocketAddr::from(([127, 0, 0, 1], 53)),
+            443,
+        )
+    }
+
+    /// Remove Vigil's `pf` anchor and release its `pf` token if either is still present.
+    /// Returns `true` if anything was removed, or `false` if `pf` had nothing of Vigil's left.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FirewallError`] if `pfctl` fails or the saved token cannot be read or removed.
+    pub fn restore(&self) -> Result<bool, FirewallError> {
+        let has_rules = self.list(ANCHOR)?.is_some();
+        let has_token = self.state_dir.join(TOKEN_FILE).exists();
+        if !has_rules && !has_token {
+            return Ok(false);
+        }
+        self.flush_vigil_table()?;
+        Ok(true)
+    }
+
     fn pfctl(&self, args: &[&str], input: &str) -> Result<Said, FirewallError> {
         let said = self
             .commands
