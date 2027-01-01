@@ -10,7 +10,7 @@ guide describes more than this page, this page reflects what the code does today
 | macOS | [DNS and firewall blocking](#blocking-on-macos) by the daemon, heartbeats, posture checks and profile generators. Network extension shims without a client. Tried on a Mac in CI, and never on a person's own |
 | Windows | Rule compiler and policy templates. No native enforcement backend |
 | Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats, time in apps, policy sync, grants, answers to allowed DNS queries, and TCP connections and other UDP of the apps after a decision. Tried in an emulator, and never on a phone |
-| iOS and iPadOS | An app that protects nothing yet and says so, with Screen Time and packet tunnel shims, plus MDM on the server. No enrollment, heartbeat or policy sync |
+| iOS and iPadOS | An app with enrollment, policy/blocklist/grant/release sync, signed heartbeats, an on-device journal, Screen Time and packet tunnel shims, plus MDM on the server. Traffic forwarding is not wired yet (#572), so the tunnel and filter stay off; never tried on a phone |
 | Browser extension | Working URL and search filter, configured by managed browser policy |
 
 ## What CI covers
@@ -20,10 +20,10 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Platform | Built | Tested | Not covered |
 | --- | --- | --- | --- |
 | Linux | Workspace, release binaries, Debian, Arch Linux and Fedora packages | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the packages in containers: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser, SELinux |
-| macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers, the daemon under `launchd`, blocking with `pf` and the DNS settings, a release, quitting the menu bar app, and the time in an app that it reports | Most Swift code, a VPN, sleep, another network, the browser settings, a loaded network extension, a restart of the whole Mac |
+| macOS | Release binaries, Swift package | All Rust tests, Swift unit tests (`VigilAppleShimsTests` against the real `libvigil_ffi`: enrollment, policy/blocklist/grant/release sync, heartbeats, journal backfill, fail-closed shared-store loading, upstream exchange), the daemon under `launchd`, blocking with `pf` and the DNS settings, a release, quitting the menu bar app, and the time in an app that it reports | A VPN, sleep, another network, the browser settings, a loaded network extension, a restart of the whole Mac |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server. The debug app [in an emulator](#the-android-app-in-an-emulator) with the real server | Release build, lint, a phone, setup from a QR code, gambling apps, grants for an app or for one use, a pause, a release, Android's own events about apps |
-| iOS and iPadOS | The app with its extensions and `libvigil_ffi.a`, for the simulator and for phones, not signed for a phone | The first screen of the app [in the simulator](#the-iphone-app-in-the-simulator), with one call into Rust | Any phone, the extensions, signing |
+| iOS and iPadOS | The app with its extensions and `libvigil_ffi.a`, for the simulator and for phones, not signed for a phone | The first screen of the app [in the simulator](#the-iphone-app-in-the-simulator), with one call into Rust; shared Swift client logic (`VigilDeviceClient`, `VigilJournal`, `VigilLists`, `VigilPolicyStore`) tested on macOS against the real `libvigil_ffi` | Any phone, the extensions, `BGAppRefreshTask` scheduling, signing |
 | Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, the extension running in Chromium and Firefox, also with the real daemon and server on Linux, and installed by policy in Chromium | The extension installed by policy in Firefox, or running in another browser |
 
 - `make test/deb` boots a small system with systemd and no network. It checks that the daemon runs under the
@@ -261,8 +261,9 @@ the same way. The Apple shims bound what Rust flags along with a decision like t
 
 The C ABI has what a device client needs to enroll, sign requests and heartbeats, keep trusted time and check
 grants. The Linux daemon uses the same code in `vigil-core` for the enrollment answer, trusted time, the check of a
-grant and the choice of the next sequence number. **Of the shims, only the Android app calls these functions**. The Apple shims count trusted time forward from the time that came with the policy, on a
-monotonic clock, and do not notice that the wall clock was changed.
+grant and the choice of the next sequence number. Both the Android app (`VigilDeviceClient.kt`) and the Apple shims
+(`VigilDeviceClient.swift` and `VigilPolicyStore` in `VigilAppleShims`) call these functions, including
+`vigil_ffi_resume_clock`, `vigil_ffi_check_clock` and `vigil_ffi_peek_clock`.
 
 - **The device's private key does not cross the boundary.** A `prepare` function returns the bytes to sign. The
   platform signs them, and the `finish` function checks the signature against the public key before anything is sent.
@@ -2194,25 +2195,61 @@ still checks each query and each answer, and the block for the apps stays. The l
 
 ## iOS and iPadOS
 
-**Enforcement.**
+**Enforcement and device client.**
 
+- `VigilDeviceClient.swift`, `VigilEnrollmentConfig.swift`, `VigilDeviceKey.swift`, `VigilStorage.swift`,
+  `VigilEventQueue.swift`, `VigilLists.swift` and `VigilJournal.swift` in `shims/apple/Sources/VigilAppleShims/`
+  implement enrollment, policy/blocklist/grant/release sync, signed heartbeats with measured health flags, trusted
+  time (`vigil_ffi_resume_clock`, `vigil_ffi_check_clock`, `vigil_ffi_peek_clock`) and the hash-chained device
+  journal through `vigil-ffi`.
+- The device Ed25519 key is generated with CryptoKit and stored in the shared Keychain with
+  `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` and `kSecAttrSynchronizable = false` so the app and its
+  extensions can use it after first unlock without ever including it in iCloud or local backups.
+- Verified state, signed policy envelopes, verified `lists.blk` files, queued tamper events and the signed journal
+  are stored atomically in the shared App Group container (`group.<bundle-id>`), marked excluded from backups.
+- `VigilPacketTunnelProvider.swift`, `VigilFilterDataProvider.swift` and `VigilDNSProxyProvider.swift` reload the
+  shared App Group state through `VigilPolicyStore`, re-verify the policy signature and rollback floor in Rust
+  (`vigil_ffi_verify_policy`), verify `lists.blk` (`vigil_ffi_verify_blocklist_file`) and grants
+  (`vigil_ffi_verify_grant`), and fail closed (drop all traffic) whenever state is missing, damaged or unverified.
 - `VigilFamilyControlsBridge.swift` applies Screen Time shields, the adult-content filter and app-removal
-  prevention. It only adds shields.
-- `VigilPacketTunnelProvider.swift` is a local VPN that asks Rust about DNS and connections.
-- `VigilFilterDataProvider.swift` also builds for iOS. There it asks Rust about the host and the URL of each browser
-  flow, and drops a flow that has neither.
+  prevention. Public callers can only add shields; shields and network-extension configurations are cleared only
+  through `VigilDeviceClient` after `vigil_ffi_verify_release` accepts a release co-signed by the pinned key
+  holders.
 - For supervised devices, `vigil-server` acts as an MDM server. See [server.md](./server.md#apple-mdm).
 
 **Known limits today.**
 
-- No code enrolls the device, fetches a policy, verifies it or sends heartbeats. Without a policy the tunnel and
-  the filter drop all traffic and report it once.
-- The packet tunnel answers blocked DNS queries but has no code to forward allowed traffic.
+- The packet tunnel answers blocked DNS queries but still has no code to forward allowed traffic (#572). Until that
+  exists, nothing in the app turns on the tunnel or the content filter automatically.
+- Enrollment takes a pasted `vigil://enroll?...` link, console `setup.vigil` text or JSON QR payload (or opens
+  from a `vigil://` deep link). Live camera QR scanning is not wired yet.
 - No curfew is registered. Schedules have to come from a verified policy, and the C ABI cannot derive them yet.
-- Nothing in the shim removes or narrows a shield. The C ABI can verify a release, but the shim pins no release key
-  holders and does not call it.
-- Nobody has installed the app on a phone.
+- iOS does not expose whether the device is supervised or under MDM to the app, so `device_owner_or_mdm_active` is
+  left out of heartbeats and shows as unknown on the server.
+- Nobody has installed or run the app on a real phone yet.
 - Usage signals are planned in #33. Whether the strongest mode should require supervision is open in #37.
+
+### Background heartbeats and sleep on iOS
+
+Unlike Linux `systemd` timers or Android exact alarms, iOS does not grant an ordinary app a fixed background
+heartbeat interval. The app schedules `BGAppRefreshTask` requests through `BGTaskScheduler` with an
+`earliestBeginDate` of at least 15 minutes (or longer when the policy's `heartbeat_interval_sec` asks for less
+frequent heartbeats), and iOS decides when to wake the app:
+
+- **While the phone is awake and used regularly:** iOS typically grants background refreshes every 15 minutes to a
+  few hours, depending on battery level, thermal state, network connectivity and how often the user opens the app.
+- **While the phone is asleep overnight or in Low Power Mode:** iOS aggressively defers `BGAppRefreshTask`. An
+  iPhone left unplugged overnight can go 6 to 10+ hours without a single background refresh, and Low Power Mode
+  pauses background app refresh altogether until the mode is switched off or the phone is plugged in on Wi-Fi.
+- **After the user swipes the app away in the app switcher:** iOS stops delivering `BGAppRefreshTask` wakes until
+  the user opens the app again.
+- **What `vigil-server` should expect while an iPhone is asleep:** Expect multi-hour silent periods overnight and
+  during Low Power Mode. Short dead-man's switch grace windows will fire false missing-device alerts for a sleeping
+  iPhone unless the grace window or travel window accommodates overnight sleep. Because iOS cannot execute app code
+  while suspended, the on-device journal cannot record `heartbeat_tick` entries during sleep either; once iOS wakes
+  the app (or the user opens it) and a heartbeat is acknowledged, the journal backfills only the events and ticks
+  recorded while the app actually ran. Continuous heartbeats while locked will require an active network extension
+  once #572 carries allowed traffic through the tunnel.
 
 ### The iPhone app
 
@@ -2221,20 +2258,23 @@ synchronised groups of Xcode 16, so a new Swift file needs no change to it. No p
 
 | Part | Bundle ID | What it does today |
 | --- | --- | --- |
-| App | `com.exokomodo.vigil` | Says that it protects nothing and what to do, and shows developers what it can read |
-| Packet tunnel | `com.exokomodo.vigil.tunnel` | Contains `VigilPacketTunnelProvider`. Nothing turns it on |
-| Content filter | `com.exokomodo.vigil.netext` | Contains `VigilFilterDataProvider`. Nothing in the app turns it on |
+| App | `com.exokomodo.vigil` | Shows honest unenrolled/enrolled/released status, enrolls from a pasted link, `setup.vigil` text or JSON QR payload (`vigil://` links supported), syncs policy/lists/grants/releases, sends signed heartbeats and journal uploads, schedules `BGAppRefreshTask`, and shows measured diagnostics |
+| Packet tunnel | `com.exokomodo.vigil.tunnel` | Contains `VigilPacketTunnelProvider`, wired to verify policy and blocklists from the shared App Group container and fail closed without one. Nothing turns it on yet (#572) |
+| Content filter | `com.exokomodo.vigil.netext` | Contains `VigilFilterDataProvider`, wired to verify policy and blocklists from the shared App Group container and fail closed without one. Nothing in the app turns it on yet (#572) |
 | Activity monitor | `com.exokomodo.vigil.monitor` | Logs that an interval started. Nothing registers one |
 | Shield | `com.exokomodo.vigil.shield` | The text over an app or site that Screen Time blocks. Nothing blocks one yet |
 
 - All five may use the app group `group.com.exokomodo.vigil` and the keychain group `com.exokomodo.vigil.shared`. The app
-  checks that it can reach both. Nothing is stored in either yet.
+  checks that it can reach both, and writes pinned state, policy, lists, queued events and the journal to the app group
+  (excluded from backups) and the Ed25519 device key to the shared keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`)
+  only once enrollment begins.
 - The app, the packet tunnel and the content filter link `libvigil_ffi.a`. The two Screen Time extensions ask Rust nothing
   yet, so they do not contain it.
 - The app shows whether Rust answers, whether it reaches the two shared stores, whether a tunnel or a filter is set up, and
-  the Screen Time permission. It asks for no permission. What it cannot read is shown as unknown.
-- **Do not install it on a device that has the supervised profile.** The profile names this app for its content filter. If
-  iOS then starts the filter, it drops all traffic, because it has no policy.
+  the Screen Time permission. It asks for no permission on launch. What it cannot read is shown as unknown.
+- **Do not install it on a device that has the supervised profile without enrolling first.** The profile names this app
+  for its content filter. If iOS starts the filter before a verified policy is stored in the shared App Group container,
+  it drops all traffic.
 - There is no extension for the DNS proxy. Which of the providers carries the filter is open in #572.
 
 ### The iPhone app in the simulator
