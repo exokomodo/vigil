@@ -241,6 +241,21 @@ quits_when_asked() { # <when>
   ok "it quits by itself $1"
 }
 
+# Tell the app `pid` to end with SIGTERM, as launchd does after a sign-out or at a restart, and wait until it has.
+ends_on_sigterm() { # <when>
+  local began status=0
+  kill -TERM "${pid}" || fail "SIGTERM could not be sent $1"
+  began=${SECONDS}
+  until has_ended "${pid}"; do
+    ((SECONDS - began <= 5)) || fail "the menu bar app does not end on SIGTERM $1"
+    sleep 0.1
+  done
+  wait "${pid}" || status=$?
+  # 0 if it quit by itself, 143 if the signal ended it. Nothing else sends it a signal here.
+  ((status == 0 || status == 143)) || fail "the menu bar app ended with ${status} on SIGTERM $1"
+  ok "it ends on SIGTERM $1"
+}
+
 # --- Server and service ---
 
 step "Start the server"
@@ -365,6 +380,12 @@ wait_for "it asks a daemon that does not answer" 20 test -s asked
 quits_when_asked "while it waits for that answer"
 kill -KILL "$(cat asked)" 2>/dev/null || true
 rm asked
+"${menubar}" --daemon-bin "${work}/silent-daemon" >menubar.log 2>&1 &
+pid=$!
+wait_for "it asks a daemon that does not answer again" 20 test -s asked
+ends_on_sigterm "while it waits for that answer"
+kill -KILL "$(cat asked)" 2>/dev/null || true
+rm asked
 
 step "Say that the state is not known when the daemon stops answering"
 # It says once that all is well. After that it hangs, ignores the first signal, and something that it started keeps the
@@ -418,11 +439,15 @@ step "Force the menu bar app to quit"
 pid=$!
 sleep 3
 is_alive "${pid}" || fail "the menu bar app ended before anybody asked"
+seq=$(device last_heartbeat_seq)
 kill -KILL "${pid}"
 wait "${pid}" 2>/dev/null || true
 sleep 5 # longer than launchd waits before it would start a service again
 [[ $(service_says state) == running && $(service_says pid) == "${service_pid}" ]] || fail "the service did not go on"
 ok "the service runs as before, and never stopped"
+wait_for "it goes on reporting" 60 heartbeat_after "${seq}"
+[[ $(service_says pid) == "${service_pid}" ]] || fail "the service was started again while it reported"
+is_same_device
 
 # --- What a policy blocks ---
 
