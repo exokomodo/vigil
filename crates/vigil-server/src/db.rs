@@ -51,6 +51,7 @@ mod journal;
 mod kept_times;
 mod key_checks;
 mod log_chain;
+mod mdm_pushes;
 mod moderator_accounts;
 mod moderator_invitations;
 mod moderator_password;
@@ -78,6 +79,7 @@ pub use kept_times::{Deleted, EntriesDeleted, EntryKind, KeptData, KeptTime, Nex
 pub use key_checks::{AssignedKey, OpenKeyCheck};
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
+pub use mdm_pushes::{DueMdmPush, MdmPushResult, MdmPushState};
 pub use moderator_accounts::ModeratorAccount;
 pub use moderator_invitations::{
     AllyInvitation, InvitationTerms, InvitedRole, Inviter, MAX_UNAPPROVED, ModeratorInvitation,
@@ -1215,7 +1217,7 @@ impl WriteTransaction<'_> {
              WHERE udid = ?1 AND revoked_at IS NULL",
             params![udid, to_i64(now_ts)],
         )?;
-        Ok(())
+        self.end_mdm_pushes(udid)
     }
 
     /// Mark that a `GATEWAY_WITNESS_MISSING` alert was emitted for `device_id` at `alerted_at`.
@@ -1735,6 +1737,7 @@ impl Database {
         tx.execute_batch(fetched_lists::SCHEMA)?;
         tx.execute_batch(closed_setups::SCHEMA)?;
         tx.execute_batch(gateway_profiles::SCHEMA)?;
+        tx.execute_batch(mdm_pushes::SCHEMA)?;
         tx.execute_batch(set_up_again::SCHEMA)?;
         tx.execute_batch(record_views::SCHEMA)?;
         tx.execute_batch(block_suggestions::SCHEMA)?;

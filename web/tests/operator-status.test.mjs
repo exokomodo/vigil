@@ -21,6 +21,15 @@ function status(overrides = {}) {
     list_sources: [{ id: "bets", fetched_at: NOW - 3600, problem: null, next_try_at: null }],
     list_made_at: NOW - 3000,
     list_remake_failed: false,
+    apple_push: {
+      configured: true,
+      certificate: "valid",
+      certificate_expires_at: NOW + 200 * 86_400,
+      topic: "com.apple.mgmt.External.test",
+      pushes_accepted: 4,
+      pushes_failed: 1,
+      pushes_rejected: 0,
+    },
     ...overrides,
   };
 }
@@ -131,4 +140,19 @@ test("a list that could not be made again is said, with the age of the one in us
 test("sizes are short", () => {
   const size = (database_bytes) => line("Size of the database", { database_bytes }).text;
   assert.deepEqual([4096, 1_000_000, 2_340_000_000].map(size), ["less than 1 MB", "1 MB", "2.3 GB"]);
+});
+
+test("the push certificate is shown with its end, and an unknown or missing one stands out", () => {
+  const push = status().apple_push;
+  assert.equal(line("Waking Apple devices").badge, undefined);
+  assert.match(line("Waking Apple devices").text, /ends .*2027.* 4 taken by Apple, 1 failed and tried again, 0 to devices/);
+  const off = line("Waking Apple devices", { apple_push: { ...push, configured: false, certificate: "not_configured" } });
+  assert.deepEqual(off.badge, { tone: "warn", word: "Off" });
+  assert.match(off.text, /--apns-cert and --apns-key/);
+  const soon = line("Waking Apple devices", { apple_push: { ...push, certificate: "expires_soon" } });
+  assert.deepEqual(soon.badge, { tone: "warn", word: "Ends soon" });
+  assert.match(soon.text, /Renew it with Apple/);
+  assert.equal(line("Waking Apple devices", { apple_push: { ...push, certificate: "expired" } }).badge.tone, "bad");
+  assert.deepEqual(line("Waking Apple devices", { apple_push: { ...push, certificate: "later" } }).badge, { tone: "warn", word: "Unknown" });
+  assert.deepEqual(line("Waking Apple devices", { apple_push: undefined }).badge, { tone: "warn", word: "Unknown" });
 });

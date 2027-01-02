@@ -29,6 +29,7 @@ use vigil_core::{ContentCategory, TamperEventKind, TelemetrySeverity};
 
 use crate::alert_retries::{Attempt, is_retried};
 use crate::ally_deletion_alerts::{ALLY_KINDS, AllyAlert};
+use crate::apns::TokenRejection;
 use crate::db::{AlertChannelRecord, Database, SignInChange};
 use crate::destination::{
     CONNECT_TIMEOUT, Destination, DestinationError, DestinationPolicy, HttpEndpoint,
@@ -97,6 +98,10 @@ pub enum NoticeKind {
     MarkedDeviceReported,
     /// The secret DNS profile of a device was used while the device sent no heartbeats.
     GatewayUsedWhileSilent,
+    /// A managed Apple device did not connect after several pushes that Apple's push service took.
+    MdmPushUnanswered,
+    /// Apple's push service rejected the token of a managed Apple device, so the server cannot wake it.
+    MdmPushTokenRejected,
     /// A moderator who enrolled devices of the user has no role any more that may act.
     EnrolledDevicesToCheck,
     /// A device was enrolled for the user.
@@ -204,6 +209,10 @@ impl NoticeKind {
             Self::GatewayUsedWhileSilent => {
                 "A silent device still looks up names through its DNS profile"
             }
+            Self::MdmPushUnanswered => {
+                "A managed Apple device does not answer when the server wakes it"
+            }
+            Self::MdmPushTokenRejected => "Apple no longer delivers wake-ups to a managed device",
             Self::EnrolledDevicesToCheck => "The role of a moderator who enrolled devices changed",
             Self::DeviceEnrolled => "A device was set up",
             Self::RulesLoosened => "New rules loosen something",
@@ -297,6 +306,8 @@ impl AlertKind {
             Self::Notice(NoticeKind::DeviceMarkedSetUpAgain) => "DEVICE_MARKED_SET_UP_AGAIN",
             Self::Notice(NoticeKind::MarkedDeviceReported) => "MARKED_DEVICE_REPORTED",
             Self::Notice(NoticeKind::GatewayUsedWhileSilent) => "GATEWAY_USED_WHILE_SILENT",
+            Self::Notice(NoticeKind::MdmPushUnanswered) => "MDM_PUSH_UNANSWERED",
+            Self::Notice(NoticeKind::MdmPushTokenRejected) => "MDM_PUSH_TOKEN_REJECTED",
             Self::Notice(NoticeKind::EnrolledDevicesToCheck) => "ENROLLED_DEVICES_TO_CHECK",
             Self::Notice(NoticeKind::DeviceEnrolled) => "DEVICE_ENROLLED",
             Self::Notice(NoticeKind::RulesLoosened) => "RULES_LOOSENED",
@@ -484,6 +495,24 @@ pub enum AlertDetails {
         last_dns_query_at: u64,
         /// How long the device may be silent.
         heartbeat_grace_sec: u64,
+    },
+    /// A managed Apple device did not connect after pushes that Apple took.
+    MdmPushUnanswered {
+        /// Pushes that Apple took since the first waiting command was queued.
+        pushes_sent: u32,
+        /// When that command was queued.
+        waiting_since: u64,
+        /// When the device last checked in or connected.
+        last_checkin_at: u64,
+    },
+    /// Apple rejected the push token of a managed Apple device.
+    MdmPushTokenRejected {
+        /// The HTTP status of Apple's answer.
+        apns_status: u16,
+        /// Why.
+        reason: TokenRejection,
+        /// When the device last checked in or connected.
+        last_checkin_at: u64,
     },
     /// An access request is waiting.
     AccessRequest {
@@ -869,6 +898,24 @@ impl AlertDetails {
                 "last_dns_query_at": last_dns_query_at,
                 "heartbeat_grace_sec": heartbeat_grace_sec,
             }),
+            Self::MdmPushUnanswered {
+                pushes_sent,
+                waiting_since,
+                last_checkin_at,
+            } => serde_json::json!({
+                "pushes_sent": pushes_sent,
+                "waiting_since": waiting_since,
+                "last_checkin_at": last_checkin_at,
+            }),
+            Self::MdmPushTokenRejected {
+                apns_status,
+                reason,
+                last_checkin_at,
+            } => serde_json::json!({
+                "apns_status": apns_status,
+                "reason": reason.as_str(),
+                "last_checkin_at": last_checkin_at,
+            }),
             Self::AccessRequest { request_id, .. } => {
                 serde_json::json!({ "request_id": request_id })
             }
@@ -1131,6 +1178,17 @@ impl AlertDetails {
                  does not report."
                     .to_owned(),
             ),
+            Self::MdmPushUnanswered { pushes_sent, .. } => Some(format!(
+                "A command waits for this Apple device. Apple's push service took {pushes_sent} wake-ups for it, \
+                 and the device has not connected to fetch the command. It may be switched off or without a \
+                 network, or its management may have been changed. The server keeps trying."
+            )),
+            Self::MdmPushTokenRejected { reason, .. } => Some(format!(
+                "Apple's push service will no longer deliver wake-ups to this device ({}). That happens when its \
+                 management profile was removed or the device was erased. Commands wait until it checks in again \
+                 by itself.",
+                reason.as_str()
+            )),
             Self::AllyAwaitsApproval => Some(NEW_ALLY_TEXT.to_owned()),
             Self::EndDates(text) => Some(text.clone()),
             _ => None,
@@ -3013,6 +3071,8 @@ mod tests {
             AlertKind::Notice(NoticeKind::DeviceMarkedSetUpAgain),
             AlertKind::Notice(NoticeKind::MarkedDeviceReported),
             AlertKind::Notice(NoticeKind::GatewayUsedWhileSilent),
+            AlertKind::Notice(NoticeKind::MdmPushUnanswered),
+            AlertKind::Notice(NoticeKind::MdmPushTokenRejected),
             AlertKind::Notice(NoticeKind::ChannelTest),
         ] {
             let json = serde_json::to_value(kind).expect("serialize");

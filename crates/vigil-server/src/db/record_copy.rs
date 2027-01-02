@@ -665,6 +665,23 @@ const PARTS: &[Part] = &[
         ],
     },
     Part {
+        name: "apple_wake_ups",
+        from: "mdm_pushes p JOIN mdm_enrollments a ON a.udid = p.udid",
+        condition: of_device!("a.device_id"),
+        key: &["p.waiting_since", "p.udid"],
+        fields: &[
+            plain("udid", "p.udid"),
+            plain("waiting_since", "p.waiting_since"),
+            plain("attempts", "p.attempts"),
+            plain("taken_by_apple", "p.pushes_sent"),
+            plain("last_attempt_at", "p.last_attempt_at"),
+            plain("last_outcome", "p.last_outcome"),
+            plain("last_status", "p.last_status"),
+            plain("next_attempt_at", "p.next_attempt_at"),
+            plain("reported_at", "p.reported_at"),
+        ],
+    },
+    Part {
         name: "log",
         from: LOG,
         condition: "1",

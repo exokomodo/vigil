@@ -96,6 +96,7 @@ A development build on your own phone needs only the paid account. To give the a
 1. Back up the iPhone/iPad, then connect it via USB to a Mac running **Apple Configurator 2** (or enroll via Apple Business Manager / Automated Device Enrollment).
 2. Choose **Prepare → Manual Configuration**, check **Supervise devices**, and store the Supervision Identity certificate exclusively on the Moderator's Mac.
 3. Configure an **APNs MDM Push Certificate** (`com.apple.mgmt.External.<uuid>`) for your self-hosted `vigil-server` domain.
+4. Start `vigil-server` with `--apns-cert` (the push certificate as PEM) and `--apns-key` (its key as PEM), and allow it to reach `api.push.apple.com`. It then wakes the device with a push when a command is queued. Without them, a command waits until the device checks in by itself. The operator status shows when the certificate ends: renew it with Apple before then. See [waking a device with a push](architecture/server.md#waking-a-device-with-a-push).
 
 ### 4.2 Download & Install the Vigil MDM Enrollment Profile
 

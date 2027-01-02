@@ -317,6 +317,15 @@ column mdm_enrollments.status TEXT clear
 column mdm_enrollments.topic TEXT clear
 column mdm_enrollments.udid TEXT clear
 column mdm_enrollments.unlock_token_b64 TEXT clear
+column mdm_pushes.attempts INTEGER clear
+column mdm_pushes.last_attempt_at INTEGER clear
+column mdm_pushes.last_outcome TEXT clear
+column mdm_pushes.last_status INTEGER clear
+column mdm_pushes.next_attempt_at INTEGER clear
+column mdm_pushes.pushes_sent INTEGER clear
+column mdm_pushes.reported_at INTEGER clear
+column mdm_pushes.udid TEXT clear
+column mdm_pushes.waiting_since INTEGER clear
 column mdm_signing_certificates.certificate_sha256 TEXT clear
 column mdm_signing_certificates.pinned_at INTEGER clear
 column mdm_signing_certificates.secret_hash TEXT clear
@@ -611,6 +620,7 @@ field AnalysisGap.device_id: String
 field AnalysisGap.state: String
 field AndroidEvent.class: String
 field AndroidEvent.package: String
+field Answer.reason: Option<String>
 field AnswerKeyCheckReq.signature: String
 field AnswerNews.answered: Vec<String>
 field AnswerNews.awaited: Vec<String>
@@ -641,6 +651,7 @@ field AppSurfaceContext.app_category: Option<String>
 field AppSurfaceContext.app_id: String
 field AppSurfaceContext.domain_if_known: Option<String>
 field AppUse.app: Option<String>
+field ApplePushStatus.topic: Option<String>
 field AppsConfig.deny: Vec<String>
 field AskedSite.host: String
 field AskedSite.reason: String
