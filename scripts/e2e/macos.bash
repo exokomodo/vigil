@@ -366,7 +366,6 @@ step "Quit the menu bar app when macOS asks"
 grep -q '^Platform: macos' once.log || fail "the menu bar app shows another platform"
 ok "it can read what the daemon says"
 swiftc -o "${work}/quit-app" "${scripts}/quit-app.swift"
-service_pid=$(service_says pid)
 "${menubar}" --daemon-bin "${program}" >menubar.log 2>&1 &
 pid=$!
 quits_when_asked "after it was opened"
@@ -433,21 +432,6 @@ swiftc -o "${work}/has-window" "${scripts}/has-window.swift"
 pid=$!
 wait_for "the menu item to quit asks first" 20 "${work}/has-window" "${pid}"
 quits_when_asked "while that question is open"
-
-step "Force the menu bar app to quit"
-"${menubar}" --daemon-bin "${program}" >menubar.log 2>&1 &
-pid=$!
-sleep 3
-is_alive "${pid}" || fail "the menu bar app ended before anybody asked"
-seq=$(device last_heartbeat_seq)
-kill -KILL "${pid}"
-wait "${pid}" 2>/dev/null || true
-sleep 5 # longer than launchd waits before it would start a service again
-[[ $(service_says state) == running && $(service_says pid) == "${service_pid}" ]] || fail "the service did not go on"
-ok "the service runs as before, and never stopped"
-wait_for "it goes on reporting" 60 heartbeat_after "${seq}"
-[[ $(service_says pid) == "${service_pid}" ]] || fail "the service was started again while it reported"
-is_same_device
 
 # --- What a policy blocks ---
 
@@ -578,6 +562,23 @@ direct_dns_is_blocked example.org || fail "the rules did not outlive the daemon"
 all_go_to_vigil || fail "the DNS servers did not outlive the daemon"
 wait_for "it reports again after it was killed" 60 heartbeat_after "${seq}"
 system_finds www.example.com || fail "an allowed name is not found after the start"
+is_same_device
+
+step "Force the menu bar app to quit"
+# Here, because the policy asks for a heartbeat every 3 s. Without one, the daemon reports every 15 minutes.
+service_pid=$(service_says pid)
+"${menubar}" --daemon-bin "${program}" >menubar.log 2>&1 &
+pid=$!
+sleep 3
+is_alive "${pid}" || fail "the menu bar app ended before anybody asked"
+seq=$(device last_heartbeat_seq)
+kill -KILL "${pid}"
+wait "${pid}" 2>/dev/null || true
+sleep 5 # longer than launchd waits before it would start a service again
+[[ $(service_says state) == running && $(service_says pid) == "${service_pid}" ]] || fail "the service did not go on"
+ok "the service runs as before, and never stopped"
+wait_for "it goes on reporting" 60 heartbeat_after "${seq}"
+[[ $(service_says pid) == "${service_pid}" ]] || fail "the service was started again while it reported"
 is_same_device
 
 # --- Time in apps ---
