@@ -641,7 +641,8 @@ struct Received {
     path: String,
     topic: Option<String>,
     push_type: Option<String>,
-    body: Value,
+    /// The bytes as they came, compared whole and never parsed.
+    body: Vec<u8>,
 }
 
 #[derive(Clone, Default)]
@@ -668,7 +669,7 @@ async fn fake_apple_push(
         path: format!("/3/device/{token}"),
         topic: header("apns-topic"),
         push_type: header("apns-push-type"),
-        body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+        body: body.to_vec(),
     });
     // The first push is taken, the next says that the token is gone.
     if received.len() == 1 {
@@ -718,7 +719,10 @@ async fn the_real_client_pushes_over_http2_with_the_certificate_from_files() {
     assert_eq!(received[0].path, "/3/device/746f6b656e");
     assert_eq!(received[0].topic.as_deref(), Some(TOPIC));
     assert_eq!(received[0].push_type.as_deref(), Some("mdm"));
-    assert_eq!(received[0].body, json!({ "mdm": PUSH_MAGIC }));
+    assert_eq!(
+        String::from_utf8_lossy(&received[0].body),
+        format!(r#"{{"mdm":"{PUSH_MAGIC}"}}"#)
+    );
     let state = h.push_state().expect("waiting");
     assert_eq!((state.pushes_sent, state.last_status), (1, Some(200)));
 }
