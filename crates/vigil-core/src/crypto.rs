@@ -110,6 +110,8 @@ pub enum CryptoError {
         user_id: String,
         /// Device that the policy names, if it is not for all of the user's devices.
         device_id: Option<String>,
+        /// Which of the two is not this device's. The user, when both are not.
+        mismatch: TargetMismatch,
     },
 
     /// Policy has `unlisted_sites` and is signed as one without it, or the other way round.
@@ -129,6 +131,16 @@ pub enum CryptoError {
     Interrupts(#[from] InterruptsError),
 }
 
+/// Which part of a [`PolicyTarget`] a policy did not match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetMismatch {
+    /// The policy names another user.
+    User,
+    /// The policy is for the right user and names another device, or names one while this device does not know
+    /// its own.
+    Device,
+}
+
 /// The user and device that a policy has to be for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PolicyTarget<'a> {
@@ -143,12 +155,15 @@ impl PolicyTarget<'_> {
         let same_user = self.user_id.is_none_or(|id| id == policy.user_id);
         let same_device =
             policy.device_id.is_none() || policy.device_id.as_deref() == self.device_id;
-        if same_user && same_device {
-            return Ok(());
-        }
+        let mismatch = match (same_user, same_device) {
+            (true, true) => return Ok(()),
+            (false, _) => TargetMismatch::User,
+            (true, false) => TargetMismatch::Device,
+        };
         Err(CryptoError::PolicyForAnotherTarget {
             user_id: policy.user_id.clone(),
             device_id: policy.device_id.clone(),
+            mismatch,
         })
     }
 }
@@ -843,32 +858,39 @@ mod tests {
             let envelope = sign_policy(policy, &keypair).expect("sign");
             let target = PolicyTarget { user_id, device_id };
             let result = guard.verify_and_apply(&envelope, keypair.public_key(), target, None);
-            let applied = result.is_ok();
-            if let Err(err) = result {
-                assert!(matches!(err, CryptoError::PolicyForAnotherTarget { .. }));
-            }
             // A refused policy must not raise the version floor.
-            assert_eq!(guard.last_applied_version(), if applied { 7 } else { 0 });
-            applied
+            let floor = guard.last_applied_version();
+            match result {
+                Ok(_) => {
+                    assert_eq!(floor, 7);
+                    None
+                }
+                Err(CryptoError::PolicyForAnotherTarget { mismatch, .. }) => {
+                    assert_eq!(floor, 0);
+                    Some(mismatch)
+                }
+                Err(err) => panic!("unexpected refusal: {err}"),
+            }
         };
         let user = user.as_str();
-        for (policy_device, user_id, device_id, applied) in [
-            (Some("dev_a"), Some(user), Some("dev_a"), true),
-            (None, Some(user), Some("dev_a"), true),
-            (None, None, Some("dev_a"), true),
-            (None, Some(user), None, true),
-            (Some("dev_b"), Some(user), Some("dev_a"), false),
-            (Some("dev_b"), None, Some("dev_a"), false),
-            (Some("dev_b"), Some(user), None, false),
-            (Some("dev_a"), Some("usr_other"), Some("dev_a"), false),
-            (None, Some("usr_other"), Some("dev_a"), false),
-        ] {
+        let (by_user, by_device) = (Some(TargetMismatch::User), Some(TargetMismatch::Device));
+        for (case, (policy_device, user_id, device_id, refused)) in [
+            (Some("dev_a"), Some(user), Some("dev_a"), None),
+            (None, Some(user), Some("dev_a"), None),
+            (None, None, Some("dev_a"), None),
+            (None, Some(user), None, None),
+            (Some("dev_b"), Some(user), Some("dev_a"), by_device),
+            (Some("dev_b"), None, Some("dev_a"), by_device),
+            (Some("dev_b"), Some(user), None, by_device),
+            (Some("dev_a"), Some("usr_other"), Some("dev_a"), by_user),
+            (None, Some("usr_other"), Some("dev_a"), by_user),
+            (Some("dev_b"), Some("usr_other"), Some("dev_a"), by_user),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let policy = for_device(policy_device);
-            assert_eq!(
-                apply(&policy, user_id, device_id),
-                applied,
-                "{policy_device:?}"
-            );
+            assert_eq!(apply(&policy, user_id, device_id), refused, "case {case}");
         }
     }
 

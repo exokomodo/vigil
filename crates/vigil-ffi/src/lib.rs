@@ -2106,14 +2106,35 @@ mod tests {
         let one_device = sample_policy();
         let mut all_devices = sample_policy();
         all_devices.device_id = None;
-        for (case, (policy, user_id, device_id, accepted)) in [
-            (&one_device, Some("usr_1"), Some("dev_ffi_1"), true),
-            (&one_device, Some("usr_2"), Some("dev_ffi_1"), false),
-            (&one_device, Some("usr_1"), Some("dev_ffi_2"), false),
-            (&one_device, None, None, false),
-            (&all_devices, Some("usr_1"), Some("dev_ffi_2"), true),
-            (&all_devices, Some("usr_2"), Some("dev_ffi_2"), false),
-            (&all_devices, None, None, true),
+        for (case, (policy, user_id, device_id, refusal)) in [
+            (&one_device, Some("usr_1"), Some("dev_ffi_1"), None),
+            (
+                &one_device,
+                Some("usr_2"),
+                Some("dev_ffi_1"),
+                Some("another_user"),
+            ),
+            (
+                &one_device,
+                Some("usr_1"),
+                Some("dev_ffi_2"),
+                Some("another_device"),
+            ),
+            (
+                &one_device,
+                Some("usr_2"),
+                Some("dev_ffi_2"),
+                Some("another_user"),
+            ),
+            (&one_device, None, None, Some("another_device")),
+            (&all_devices, Some("usr_1"), Some("dev_ffi_2"), None),
+            (
+                &all_devices,
+                Some("usr_2"),
+                Some("dev_ffi_2"),
+                Some("another_user"),
+            ),
+            (&all_devices, None, None, None),
         ]
         .into_iter()
         .enumerate()
@@ -2127,9 +2148,80 @@ mod tests {
                     "device_id": device_id,
                 }),
             );
-            assert_eq!(answer["ok"], accepted, "case {case}");
-            assert!(accepted || answer["code"] == "another_device");
+            assert_eq!(answer["ok"], refusal.is_none(), "case {case}");
+            if let Some(code) = refusal {
+                assert_eq!(answer["code"], code, "case {case}");
+            }
         }
+    }
+
+    /// The floor that a caller stored from the last answer is the one that holds after a restart: the library keeps
+    /// nothing between calls, so a second call with that floor is what a restarted app makes.
+    #[test]
+    fn ffi_verify_policy_refuses_each_case_with_its_own_code() {
+        let mod_kp = ModeratorKeypair::generate();
+        let stranger = ModeratorKeypair::generate();
+        let at = |version: u64| PolicyBundle {
+            policy_version: version,
+            ..sample_policy()
+        };
+        let verify = |envelope: &SignedEnvelope, floor: u64, sha: Option<&str>| {
+            call_ffi(
+                vigil_ffi_verify_policy,
+                &serde_json::json!({
+                    "envelope": envelope,
+                    "moderator_pk_b64": mod_kp.public_key().to_base64url(),
+                    "user_id": "usr_1",
+                    "device_id": "dev_ffi_1",
+                    "last_applied_version": floor,
+                    "last_applied_sha256": sha,
+                    "trusted_now": 2_000,
+                }),
+            )
+        };
+
+        let v6 = sign_policy(&at(6), &mod_kp).expect("sign");
+        let applied = verify(&v6, 5, None);
+        assert_eq!(applied["ok"], true);
+        let floor = applied["data"]["policy"]["policy_version"]
+            .as_u64()
+            .expect("version");
+        let sha = applied["data"]["payload_sha256_hex"]
+            .as_str()
+            .expect("digest")
+            .to_owned();
+        assert_eq!(floor, 6);
+
+        // What the app stored survives a restart; an older policy is still refused, and so is another one at the
+        // same version.
+        let v5 = sign_policy(&at(5), &mod_kp).expect("sign");
+        let mut other_v6 = at(6);
+        other_v6.domains.deny.push("other.example.test".to_owned());
+        let other_v6 = sign_policy(&other_v6, &mod_kp).expect("sign");
+        let expired = sign_policy(
+            &PolicyBundle {
+                expires_at: 1_500,
+                ..at(7)
+            },
+            &mod_kp,
+        )
+        .expect("sign");
+        let by_stranger = sign_policy(&at(7), &stranger).expect("sign");
+        for (case, envelope, code) in [
+            ("older", &v5, "rollback"),
+            ("same version, other payload", &other_v6, "rollback"),
+            ("outside its validity", &expired, "not_in_force"),
+            ("another moderator key", &by_stranger, "wrong_key"),
+        ] {
+            let answer = verify(envelope, floor, Some(&sha));
+            assert_eq!(answer["ok"], false, "{case}");
+            assert_eq!(answer["code"], code, "{case}");
+        }
+
+        // The same policy again, and a newer one, pass.
+        assert_eq!(verify(&v6, floor, Some(&sha))["ok"], true);
+        let v7 = sign_policy(&at(7), &mod_kp).expect("sign");
+        assert_eq!(verify(&v7, floor, Some(&sha))["ok"], true);
     }
 
     #[test]

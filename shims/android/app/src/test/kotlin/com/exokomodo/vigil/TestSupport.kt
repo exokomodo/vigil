@@ -74,12 +74,16 @@ internal class TestAlly {
         apps: String? = null,
         /** Deny a category without a list. */
         deniesAdult: Boolean = false,
+        userId: String = Kat.USER_ID,
+        /** The one device that the policy is for, or `null` for all of the user's devices. */
+        deviceId: String? = null,
     ): JSONObject {
         val named = list?.let { ",\"list_bundle_sha256\":\"${it.digest}\"" }.orEmpty()
         val categories = if (list != null || deniesAdult) "\"categories\":{\"deny\":[\"adult\"]$named}," else ""
-        val payload = "{${apps?.let { "\"apps\":$it," }.orEmpty()}$categories\"domains\":{\"deny\":[\"$deny\"]},\"expires_at\":${beginsAt + 86_400}," +
+        val device = deviceId?.let { "\"device_id\":\"$it\"," }.orEmpty()
+        val payload = "{${apps?.let { "\"apps\":$it," }.orEmpty()}$categories$device\"domains\":{\"deny\":[\"$deny\"]},\"expires_at\":${beginsAt + 86_400}," +
             "\"issued_at\":${Kat.now},\"not_before\":$beginsAt,\"policy_id\":\"pol_test\"," +
-            "\"policy_version\":$version,\"user_id\":\"${Kat.USER_ID}\"}"
+            "\"policy_version\":$version,\"user_id\":\"$userId\"}"
         return envelope("policy", payload, signedBy)
     }
 

@@ -140,8 +140,8 @@ pub use cross_check::{
 pub use crypto::{
     CryptoError, GRANT_DOMAIN_PREFIX, ModeratorKeypair, ModeratorPublicKey, POLICY_DOMAIN_PREFIX,
     POLICY_V2_DOMAIN_PREFIX, PolicyRollbackError, PolicyTarget, PolicyVersionGuard, SignedEnvelope,
-    VerifiedGrant, VerifiedPolicy, check_policy_validity, refuse_unlisted_sites, sign_grant,
-    sign_policy, verify_grant, verify_policy, verify_policy_with_unlisted_sites,
+    TargetMismatch, VerifiedGrant, VerifiedPolicy, check_policy_validity, refuse_unlisted_sites,
+    sign_grant, sign_policy, verify_grant, verify_policy, verify_policy_with_unlisted_sites,
 };
 pub use device_clock::{
     Anchored, AnswerFinding, AnswerRecord, AnswerTaken, DeviceClock, MAX_FOLLOWED_BACK_SECS,

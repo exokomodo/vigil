@@ -277,7 +277,9 @@ grant and the choice of the next sequence number. Both the Android app (`VigilDe
 - **The caller stores the state**: the clock, the last sequence number, the latest trusted time, the uses of
   single-use grants and the pinned keys. Each function takes what it needs and returns what to store.
 - **A refusal has a code**, such as `expired` or `another_device`. If it has to be reported, the answer also has the
-  kind, severity and metadata of the event.
+  kind, severity and metadata of the event. `vigil_ffi_verify_policy` refuses a policy for another user with
+  `another_user`, one for another device of the same user with `another_device`, and an older version, or the same
+  version with another payload, with `rollback`.
 - **An answer to a heartbeat counts only for the heartbeat that was sent.** `vigil_ffi_verify_heartbeat_answer` gets the
   body that was sent and the saved `answer_record`, and goes by [the signature of the answer](./protocol.md#answer-to-a-heartbeat).
   What it returns in `findings` has to be reported. A caller that passes neither is served as before.
@@ -2293,8 +2295,11 @@ still checks each query and each answer, and the block for the apps stays. The l
   extensions can use it after first unlock without ever including it in iCloud or local backups.
 - Verified state, signed policy envelopes, verified `lists.blk` files, queued tamper events and the signed journal
   are stored atomically in the shared App Group container (`group.<bundle-id>`), marked excluded from backups.
+- `VigilDeviceClient` passes the user and device IDs that it saved at enrollment, and the version and digest of the
+  policy in force, to every `vigil_ffi_verify_policy` call, so a policy for another user or device, or an older one,
+  is refused also after a restart. `VigilDeviceClientTests` covers each refusal against the real `libvigil_ffi`.
 - `VigilPacketTunnelProvider.swift`, `VigilFilterDataProvider.swift` and `VigilDNSProxyProvider.swift` reload the
-  shared App Group state through `VigilPolicyStore`, re-verify the policy signature and rollback floor in Rust
+  shared App Group state through `VigilPolicyStore`, re-verify the policy signature, its user and device, and the rollback floor in Rust
   (`vigil_ffi_verify_policy`), verify `lists.blk` (`vigil_ffi_verify_blocklist_file`) and grants
   (`vigil_ffi_verify_grant`), and fail closed (drop all traffic) whenever state is missing, damaged or unverified.
 - `VigilFamilyControlsBridge.swift` applies Screen Time shields, the adult-content filter and app-removal

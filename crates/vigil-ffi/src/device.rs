@@ -13,9 +13,9 @@ use vigil_core::{
     ANSWER_SIGNATURE_FIELD, AnswerRecord, ClockHealth, CryptoError, DeviceClock, DevicePublicKey,
     EnrollmentAnswer, EnrollmentError, EnrollmentRequest, GrantNotUsable, GrantRefusal, GrantUses,
     HeartbeatPayload, ModeratorPublicKey, ProtectionTier, ReleaseKeyHolders, SendOrder,
-    ServerPublicKey, SignedEnvelope, SignedHeartbeat, TamperEventKind, TelemetrySeverity,
-    UnlockGrant, UseReports, attach_heartbeat_signature, check_device_grant, check_grant_usable,
-    check_release_holders, device_request_signing_message, device_short_id,
+    ServerPublicKey, SignedEnvelope, SignedHeartbeat, TamperEventKind, TargetMismatch,
+    TelemetrySeverity, UnlockGrant, UseReports, attach_heartbeat_signature, check_device_grant,
+    check_grant_usable, check_release_holders, device_request_signing_message, device_short_id,
     heartbeat_may_be_recorded, heartbeat_signing_message, next_heartbeat_wait, records_use,
     verify_heartbeat_answer,
 };
@@ -44,7 +44,14 @@ impl From<CryptoError> for FfiError {
                 "rollback"
             }
             CryptoError::PolicyExpiredOrNotYetValid { .. } => "not_in_force",
-            CryptoError::PolicyForAnotherTarget { .. } => "another_device",
+            CryptoError::PolicyForAnotherTarget {
+                mismatch: TargetMismatch::User,
+                ..
+            } => "another_user",
+            CryptoError::PolicyForAnotherTarget {
+                mismatch: TargetMismatch::Device,
+                ..
+            } => "another_device",
             _ => "unreadable",
         };
         Self::new(code, &err)
