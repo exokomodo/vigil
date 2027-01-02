@@ -53,8 +53,9 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
     This also holds while the server does not answer, and while there is none.
   - After the process is killed or told to end, `launchd` starts it again, and it goes on as the same device.
   - The menu bar app quits when macOS asks it to, also while it waits for an answer of the daemon, and while it asks
-    somebody who chose to quit it. If the daemon stops answering, the app says that the state is not known. After the app is
-    forced to quit, the service goes on without a break.
+    somebody who chose to quit it. It also ends on `SIGTERM` while it waits for that answer. If the daemon stops answering,
+    the app says that the state is not known. After the app is forced to quit, the service goes on without a break, and
+    goes on sending heartbeats as the same device.
   - With a policy, macOS itself does not find a denied name and finds an allowed one. Direct DNS and known encrypted resolvers
     are blocked, for root too, and other connections are not. Changed DNS servers, flushed rules, `pf` switched off and an
     emptied main ruleset are put back and reported. A network service that is added later is covered. All of it stays while
