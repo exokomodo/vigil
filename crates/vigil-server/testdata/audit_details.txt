@@ -78,6 +78,8 @@ MDM_COMMAND_RESPONSE: image_data_removed known_command status udid
 MDM_ENROLL_PROFILE_GENERATED: access_rights
 MDM_PROFILE_GENERATED: payload_removal_disallowed
 MDM_PROFILE_REMOVED: source udid
+MDM_PUSH_TOKEN_REJECTED: apns_status last_checkin_at reason waiting_since
+MDM_PUSH_UNANSWERED: last_checkin_at pushes_sent waiting_since
 MDM_REQUEST_REFUSED: further_refusals reason
 MDM_TOKEN_UPDATE: device_id has_unlock_token udid
 MODERATOR_APPROVED: moderator_id

@@ -4,7 +4,7 @@
 //! Implements the Apple Device Management Check-In and Command protocol:
 //! - `PUT /api/v1/mdm/checkin` (`Authenticate`, `TokenUpdate`, `CheckOut`)
 //! - `PUT /api/v1/mdm/connect` (`Idle`, `Acknowledged`, `Error`, `NotNow`)
-//! - `POST /api/v1/mod/mdm/devices/{udid}/commands` (Moderator command enqueue)
+//! - `POST /api/v1/mod/mdm/devices/{udid}/commands` (Moderator command enqueue, then a push: see [`crate::apns`])
 //! - `GET /api/v1/mod/mdm/devices/{udid}` (Moderator MDM enrollment & command queue inspection)
 //! - `GET /api/v1/mdm/enroll-profile/{device_id}` (Supervised `com.apple.mdm` `.mobileconfig` generator)
 
@@ -437,6 +437,7 @@ pub async fn mdm_checkin(
                 unlock_token_b64,
                 now,
             )?;
+            state.db.restart_mdm_pushes(udid, now)?;
             state.db.append_audit_log(
                 "device",
                 &secret.device_id,
@@ -558,6 +559,7 @@ pub async fn mdm_connect(
     ensure_mdm_signer(&state, &secret, &signer, now)?;
 
     state.db.touch_mdm_checkin(udid, now)?;
+    state.db.end_mdm_push_wait(udid)?;
 
     let command_uuid = dict
         .get("CommandUUID")
@@ -627,7 +629,8 @@ fn ensure_released(state: &AppState, device_id: Option<&str>) -> Result<(), ApiE
     Ok(())
 }
 
-/// Moderator endpoint: enqueue an Apple MDM command (`POST /api/v1/mod/mdm/devices/{udid}/commands`).
+/// Moderator endpoint: enqueue an Apple MDM command (`POST /api/v1/mod/mdm/devices/{udid}/commands`), and wake the
+/// device with a push if the server has a push certificate.
 ///
 /// # Errors
 ///
@@ -674,6 +677,8 @@ pub async fn mod_enqueue_mdm_command(
         }),
         now,
     )?;
+    // Without a push, the device fetches the command only when it checks in for another reason.
+    crate::apns::wake(&state, &udid).await?;
 
     Ok((StatusCode::CREATED, Json(record)))
 }

@@ -119,6 +119,35 @@ function listLine(status, format) {
         return { label, text, badge: { tone: "warn", word: "Some are old" } };
     return missing.length > 0 ? { label, text, badge: UNKNOWN } : { label, text };
 }
+/** The push certificate, when it ends, and how the pushes since the start went. */
+function applePushLine(push, format) {
+    const label = "Waking Apple devices";
+    if (push === undefined)
+        return { label, text: "The server did not say.", badge: UNKNOWN };
+    if (!push.configured) {
+        return {
+            label,
+            text: "There is no push certificate, so a managed Apple device gets a waiting command only when it checks in by itself. Start the server with --apns-cert and --apns-key.",
+            badge: { tone: "warn", word: "Off" },
+        };
+    }
+    const ends = push.certificate_expires_at === null ? "at an unknown time" : localTime(push.certificate_expires_at, format);
+    const counts = `Since the start: ${push.pushes_accepted} taken by Apple, ${push.pushes_failed} failed and tried again, ${push.pushes_rejected} to devices that Apple no longer reaches.`;
+    const lines = {
+        valid: { label, text: `The push certificate ends ${ends}. ${counts}` },
+        expires_soon: {
+            label,
+            text: `The push certificate ends ${ends}. Renew it with Apple before then, and restart the server with the new one. ${counts}`,
+            badge: { tone: "warn", word: "Ends soon" },
+        },
+        expired: {
+            label,
+            text: `The push certificate ended ${ends}, so Apple refuses its pushes. Renew it with Apple and restart the server with the new one. ${counts}`,
+            badge: { tone: "bad", word: "Expired" },
+        },
+    };
+    return lines[push.certificate] ?? { label, text: `The state of the push certificate is unknown. ${counts}`, badge: UNKNOWN };
+}
 export function statusLines(status, format = {}) {
     const { alerts } = status;
     const checks = Object.entries(status.checks).map(([check, state]) => ({
@@ -142,6 +171,7 @@ export function statusLines(status, format = {}) {
         },
         backupLine(status.last_backup, format),
         listLine(status, format),
+        applePushLine(status.apple_push, format),
         { label: "Size of the database", text: sizeText(status.database_bytes) },
         { label: "Running for", text: formatDuration(Math.max(0, status.server_unix_ts - status.started_at)) },
         { label: "Version", text: status.version },

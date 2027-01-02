@@ -217,6 +217,7 @@ const GOES: &[(&str, &str)] = &[
     ("user_sessions", OF_USER),
     ("user_login_codes", OF_USER),
     ("enrollment_tokens", OF_USER),
+    ("mdm_pushes", OF_APPLE_DEVICE),
     ("mdm_commands", OF_APPLE_DEVICE),
     ("mdm_enrollments", OF_APPLE_DEVICE),
     (

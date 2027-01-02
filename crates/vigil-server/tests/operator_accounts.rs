@@ -464,6 +464,15 @@ async fn the_status_is_about_the_server_and_nobody_else() {
             "list_sources": null,
             "list_made_at": null,
             "list_remake_failed": false,
+            "apple_push": {
+                "configured": false,
+                "certificate": "not_configured",
+                "certificate_expires_at": null,
+                "topic": null,
+                "pushes_accepted": 0,
+                "pushes_failed": 0,
+                "pushes_rejected": 0,
+            },
         })
     );
     assert_eq!(answer["last_backup"]["state"], "not_set_up");

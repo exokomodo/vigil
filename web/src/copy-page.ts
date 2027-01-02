@@ -84,6 +84,7 @@ const PARTS: Record<string, [string, string?]> = {
   weekly_summaries: ["Weekly summaries for your allies"],
   apple_management: ["Management of Apple devices"],
   apple_commands: ["Commands to Apple devices"],
+  apple_wake_ups: ["Wake-ups of Apple devices", "Pushes through Apple that ask a device to fetch a waiting command, until it does."],
   log: [
     "The log",
     "What was done, by whom and when. For visits and reviews by an ally there is only the day, in UTC.",

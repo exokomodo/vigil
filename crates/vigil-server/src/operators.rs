@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::api::{ApiError, extract_bearer_token, generate_random_token};
+use crate::apns::{self, ApplePushStatus};
 use crate::backups::LastBackupResp;
 use crate::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use crate::db::{Database, DbError, OperatorAccount, hash_password};
@@ -423,6 +424,8 @@ struct ServerStatusResp {
     list_made_at: Option<u64>,
     /// Whether the last attempt to make a newer one failed.
     list_remake_failed: bool,
+    /// Whether managed Apple devices are woken, and when the push certificate ends.
+    apple_push: ApplePushStatus,
 }
 
 fn list_sources(state: &AppState) -> Result<Option<Vec<ListSourceResp>>, DbError> {
@@ -482,5 +485,6 @@ async fn status(
             .list_fetcher
             .as_ref()
             .is_some_and(ListFetcher::remake_failed),
+        apple_push: apns::status(&state),
     }))
 }

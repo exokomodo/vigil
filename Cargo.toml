@@ -36,7 +36,7 @@ hmac = "0.13"
 lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1-rustls-tls"] }
 mio = { version = "1.2", default-features = false, features = ["net", "os-poll"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
 ring = "0.17"
 rusqlite = { version = "0.44", features = ["bundled"] }
 # Holds and signals a process without `unsafe`. Only `vigil-closer` needs it.

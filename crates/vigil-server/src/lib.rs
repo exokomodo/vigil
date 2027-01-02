@@ -12,6 +12,7 @@ pub mod ally_deletion_alerts;
 pub mod ally_deletion_routes;
 mod ally_invitations;
 pub mod api;
+pub mod apns;
 pub mod backups;
 pub mod block_suggestions;
 pub mod bootstrap;
@@ -86,6 +87,7 @@ use rand_core::{OsRng, RngCore};
 use tokio::net::TcpListener;
 use vigil_core::{CrossCheckRules, ServerKeypair};
 
+use crate::apns::ApplePush;
 use crate::backups::{BackupDir, LastBackup};
 use crate::bootstrap::BootstrapToken;
 use crate::clock::{ServerClock, SystemServerClock};
@@ -160,6 +162,8 @@ pub struct AppState {
     pub deletion_lists: Option<DeletionLists>,
     /// Fetches lists of sites. Without it, the server fetches none.
     pub list_fetcher: Option<ListFetcher>,
+    /// Wakes managed Apple devices when a command waits. Without it, they get commands at their next check-in.
+    pub apple_push: Option<Arc<ApplePush>>,
 }
 
 impl AppState {
@@ -209,6 +213,7 @@ impl AppState {
             backup_dir: None,
             deletion_lists: None,
             list_fetcher: None,
+            apple_push: None,
         }
     }
 
@@ -294,6 +299,13 @@ impl AppState {
     #[must_use]
     pub fn with_list_fetcher(mut self, fetcher: ListFetcher) -> Self {
         self.list_fetcher = Some(fetcher);
+        self
+    }
+
+    /// Wake managed Apple devices with `push` when a command waits for them.
+    #[must_use]
+    pub fn with_apple_push(mut self, push: ApplePush) -> Self {
+        self.apple_push = Some(Arc::new(push));
         self
     }
 

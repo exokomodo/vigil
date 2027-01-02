@@ -48,13 +48,13 @@ impl MdmSignatureError {
     }
 }
 
-const TAG_INTEGER: u8 = 0x02;
+pub(crate) const TAG_INTEGER: u8 = 0x02;
 const TAG_BIT_STRING: u8 = 0x03;
 const TAG_OCTET_STRING: u8 = 0x04;
-const TAG_OID: u8 = 0x06;
-const TAG_SEQUENCE: u8 = 0x30;
-const TAG_SET: u8 = 0x31;
-const TAG_CONTEXT_0: u8 = 0xA0;
+pub(crate) const TAG_OID: u8 = 0x06;
+pub(crate) const TAG_SEQUENCE: u8 = 0x30;
+pub(crate) const TAG_SET: u8 = 0x31;
+pub(crate) const TAG_CONTEXT_0: u8 = 0xA0;
 const TAG_CONTEXT_1: u8 = 0xA1;
 
 const OID_SIGNED_DATA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02];
@@ -352,17 +352,17 @@ fn verification_algorithm(
 
 /// One encoded value.
 #[derive(Clone, Copy)]
-struct Tlv<'a> {
-    tag: u8,
+pub(crate) struct Tlv<'a> {
+    pub(crate) tag: u8,
     /// The contents, without the end-of-contents octets of an indefinite length.
-    value: &'a [u8],
+    pub(crate) value: &'a [u8],
     /// The whole encoding, header included.
     raw: &'a [u8],
     depth: u8,
 }
 
 impl<'a> Tlv<'a> {
-    fn children(self) -> Result<Der<'a>, MdmSignatureError> {
+    pub(crate) fn children(self) -> Result<Der<'a>, MdmSignatureError> {
         if self.tag & 0x20 == 0 {
             return Err(MdmSignatureError::Malformed);
         }
@@ -371,17 +371,17 @@ impl<'a> Tlv<'a> {
 }
 
 /// A reader over a sequence of BER values. Indefinite lengths are accepted for constructed values.
-struct Der<'a> {
+pub(crate) struct Der<'a> {
     rest: &'a [u8],
     depth: u8,
 }
 
 impl<'a> Der<'a> {
-    const fn new(bytes: &'a [u8], depth: u8) -> Self {
+    pub(crate) const fn new(bytes: &'a [u8], depth: u8) -> Self {
         Self { rest: bytes, depth }
     }
 
-    const fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.rest.is_empty()
     }
 
@@ -393,7 +393,7 @@ impl<'a> Der<'a> {
         }
     }
 
-    fn any(&mut self) -> Result<Tlv<'a>, MdmSignatureError> {
+    pub(crate) fn any(&mut self) -> Result<Tlv<'a>, MdmSignatureError> {
         if self.depth > MAX_DEPTH {
             return Err(MdmSignatureError::Malformed);
         }
@@ -443,7 +443,7 @@ impl<'a> Der<'a> {
         })
     }
 
-    fn expect(&mut self, tag: u8) -> Result<Tlv<'a>, MdmSignatureError> {
+    pub(crate) fn expect(&mut self, tag: u8) -> Result<Tlv<'a>, MdmSignatureError> {
         let tlv = self.any()?;
         if tlv.tag == tag {
             Ok(tlv)
@@ -452,7 +452,7 @@ impl<'a> Der<'a> {
         }
     }
 
-    fn optional(&mut self, tag: u8) -> Result<Option<Tlv<'a>>, MdmSignatureError> {
+    pub(crate) fn optional(&mut self, tag: u8) -> Result<Option<Tlv<'a>>, MdmSignatureError> {
         if self.rest.first() == Some(&tag) {
             self.any().map(Some)
         } else {

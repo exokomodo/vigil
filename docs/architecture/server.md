@@ -100,6 +100,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `gateway_profiles.rs`, `db/gateway_profiles.rs` | [Secret DNS profiles of devices](#dns-profiles-of-devices), and the sweep step that runs the [gateway witness](#gateway-witness) |
 | `mdm.rs` | Apple MDM check-in and commands |
 | `mdm_signature.rs` | Verification of the `Mdm-Signature` CMS signature on Apple MDM requests |
+| `apns.rs`, `db/mdm_pushes.rs` | [Pushes that wake a managed Apple device](#waking-a-device-with-a-push) when a command waits for it |
 | `rate_limit.rs` | In-memory limits for user, device and enrollment routes, moderator sign-in and invitations |
 | `web.rs` | Serves the files built into the binary from `web/dist/` |
 
@@ -195,6 +196,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `mdm_enrollment_secrets` | Hashes of MDM enrollment secrets, with the device and Apple UDID each belongs to |
 | `mdm_signing_certificates` | Fingerprint of the identity certificate pinned to each MDM enrollment secret |
 | `mdm_commands` | Queued MDM commands and their results |
+| `mdm_pushes` | Each Apple device that the server [wants to wake](#waking-a-device-with-a-push): since when, how many attempts, Apple's last answer and when to try again |
 | `gateway_witness` | Last DNS gateway query of each device with a profile, and whether it is checked for heartbeats without queries |
 | `gateway_profiles` | [Secret DNS profiles of devices](#dns-profiles-of-devices): the hash of each secret ID, when it was made and revoked |
 | `quorum_requests` | Releases and changes of the release key holders, which need several signatures |
@@ -1292,8 +1294,10 @@ ends the sessions and the [open invitations](#inviting-a-moderator) from that ac
 The operator signs in at `/operator`. `GET /api/v1/operator/status` returns the server's version, start and time, whether [deleting on
 schedule](#what-is-deleted-on-schedule) works, the
 [check states](#health-and-metrics), the time of the last sweep, the size of the database, the counts of delivered, failed,
-dropped and waiting alerts, the [age of the last backup](#age-of-the-last-backup), the state of [the list of deleted records and accounts](#the-list-for-backups), and for each [list of sites that the server
-fetches](#lists-that-the-server-fetches) when that last worked and why not since. What is not known is null or
+dropped and waiting alerts, the [age of the last backup](#age-of-the-last-backup), the state of [the list of deleted records and accounts](#the-list-for-backups), for each [list of sites that the server
+fetches](#lists-that-the-server-fetches) when that last worked and why not since, and in `apple_push` whether a [push
+certificate](#waking-a-device-with-a-push) was named, its topic, when it ends, whether it is `valid`, `expires_soon` (within 30
+days) or `expired`, and the counts of accepted, failed and rejected pushes since the start. What is not known is null or
 `unknown`. It names no user, device or moderator and does not count them. Free disk space is not in it.
 Only [the list of moderators](#turning-off-a-moderators-sign-in) names anybody.
 
@@ -2555,7 +2559,7 @@ to `WARN`.
 
 Alerts are sent for a missing device, a sequence problem, the [weekly time-use digest](#weekly-time-use-digest),
 reported events at `WARN` or above, [new rules that loosen something](#what-each-version-changed), releases, changed release key holders,
-access requests, MDM removal, a silent home device on the DNS gateway, a silent device that [still uses its DNS profile](#gateway-witness), and user check-ins with the mood
+access requests, MDM removal, an Apple device that [does not answer pushes or whose push token Apple rejects](#waking-a-device-with-a-push), a silent home device on the DNS gateway, a silent device that [still uses its DNS profile](#gateway-witness), and user check-ins with the mood
 `tempted` or `struggled`, [requests to get in touch](./protocol.md#asking-an-ally-to-get-in-touch), [a held passcode that is due for a check](#held-passcodes), [a key check-up that is due](./trust-and-keys.md#reminders-of-a-check-up), [a weekly review that was missed](#reminder-of-a-missed-review), and [backups that stop](#when-backups-stop) or run again. Access requests, check-ins and the
 weekly digest are `INFO`, so they reach only channels set to that level. A request to get in touch is `WARN`, although it is
 stored as a check-in, so that it reaches a channel that nobody has changed.
@@ -2721,6 +2725,7 @@ Each delivery runs in a background task. The request or sweep that raised the al
 
 - a missing device, a home device that is silent on the DNS gateway, and a silent device that still uses its DNS profile,
 - a removed MDM profile, and an accepted release,
+- an Apple device that does not answer pushes, or whose push token Apple rejects,
 - a [lower protection tier](#a-lower-protection-tier),
 - a release or a change of key holders that was asked for, a signed release, and changed key holders,
 - new rules that loosen something, or may do so,
@@ -3066,8 +3071,38 @@ return 403, because nothing says whose device it is.
 
 A `CheckOut` stores an `MDM_PROFILE_REMOVED` event, marks the linked device `degraded` and alerts.
 
-The server stores push tokens but does not send Apple push notifications, so a queued command waits
-until the device next connects.
+### Waking a device with a push
+
+A device fetches commands only when it connects. So when a moderator queues a command, `apns.rs` asks Apple's push
+service to wake the device: `POST /3/device/{token}` to `https://api.push.apple.com`, over HTTP/2, with the push
+certificate as the TLS client identity, `apns-topic` set to the topic in the certificate, `apns-push-type: mdm`, and
+`{"mdm": "<PushMagic>"}` as the body. The token and push magic are those of the device's last `TokenUpdate`. The server
+connects to Apple for this, so a self-hosted server has to be allowed to reach that host.
+
+- **The certificate stays in files.** `--apns-cert` names the PEM certificate and `--apns-key` its key. The server reads
+  them once at the start and never stores either in the database. It reads the topic from the `UID` of the certificate's
+  subject, and when it ends. It does not start with one of the two options without the other, or with files that
+  cannot be used. `--apns-endpoint` names another address of the service, https, or http for loopback only, which the
+  tests use.
+- **Without a certificate the server starts**, and says in its log and in the [operator's status](#operator-accounts)
+  that managed Apple devices are not woken. A queued command then waits until the device connects for another reason.
+  The wish to wake it is still stored, so a certificate named later wakes it.
+- **The operator is warned before it ends.** The log at the start, and the status, say when it ends, and call it
+  `expires_soon` 30 days before and `expired` after.
+- **A failed push is tried again.** `mdm_pushes` has a row for each device that is waited for, made when a command is
+  queued. The first attempt is made at once. The [sweep](#dead-mans-switch) makes the next after a minute, and each later
+  wait is twice as long, up to an hour. Pushes that Apple took go on in the same rhythm until the device connects. The
+  row ends when it connects, checks out, or has no undelivered command left. A new token from `TokenUpdate` starts the
+  count again.
+- **A device that does not answer is a finding.** After 4 pushes that Apple took without the device connecting, the server
+  writes `MDM_PUSH_UNANSWERED` to the audit log, with the count and the times, and alerts the user's moderators at
+  `WARN`. It keeps pushing and does not report the same wait again.
+- **A rejected token is a finding.** When Apple answers `410`, or `400` with `BadDeviceToken` or `DeviceTokenNotForTopic`,
+  or the stored token is not base64, the server writes `MDM_PUSH_TOKEN_REJECTED` with the status and reason, alerts at
+  `HIGH_TAMPER` and stops pushing to that token. `410` is what Apple answers after the profile was removed or the device
+  erased.
+- **Other failures are the server's.** No answer, `403` for a refused certificate, `429` and Apple's `5xx` are tried
+  again and counted for the operator, and tell no moderator.
 
 ## Health and metrics
 

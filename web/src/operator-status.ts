@@ -23,6 +23,20 @@ export interface ServerStatus {
   list_made_at: number | null;
   /** Whether the last attempt to make a newer one failed. */
   list_remake_failed: boolean;
+  /** Missing from a server older than this console. */
+  apple_push?: ApplePushStatus;
+}
+
+/** Whether managed Apple devices are woken with a push when a command waits. */
+export interface ApplePushStatus {
+  configured: boolean;
+  /** "not_configured", "valid", "expires_soon" or "expired". */
+  certificate: string;
+  certificate_expires_at: number | null;
+  topic: string | null;
+  pushes_accepted: number;
+  pushes_failed: number;
+  pushes_rejected: number;
 }
 
 export interface ListSourceStatus {
@@ -169,6 +183,35 @@ function listLine(status: ServerStatus, format: TimeFormat): StatusLine {
   return missing.length > 0 ? { label, text, badge: UNKNOWN } : { label, text };
 }
 
+/** The push certificate, when it ends, and how the pushes since the start went. */
+function applePushLine(push: ApplePushStatus | undefined, format: TimeFormat): StatusLine {
+  const label = "Waking Apple devices";
+  if (push === undefined) return { label, text: "The server did not say.", badge: UNKNOWN };
+  if (!push.configured) {
+    return {
+      label,
+      text: "There is no push certificate, so a managed Apple device gets a waiting command only when it checks in by itself. Start the server with --apns-cert and --apns-key.",
+      badge: { tone: "warn", word: "Off" },
+    };
+  }
+  const ends = push.certificate_expires_at === null ? "at an unknown time" : localTime(push.certificate_expires_at, format);
+  const counts = `Since the start: ${push.pushes_accepted} taken by Apple, ${push.pushes_failed} failed and tried again, ${push.pushes_rejected} to devices that Apple no longer reaches.`;
+  const lines: Record<string, StatusLine> = {
+    valid: { label, text: `The push certificate ends ${ends}. ${counts}` },
+    expires_soon: {
+      label,
+      text: `The push certificate ends ${ends}. Renew it with Apple before then, and restart the server with the new one. ${counts}`,
+      badge: { tone: "warn", word: "Ends soon" },
+    },
+    expired: {
+      label,
+      text: `The push certificate ended ${ends}, so Apple refuses its pushes. Renew it with Apple and restart the server with the new one. ${counts}`,
+      badge: { tone: "bad", word: "Expired" },
+    },
+  };
+  return lines[push.certificate] ?? { label, text: `The state of the push certificate is unknown. ${counts}`, badge: UNKNOWN };
+}
+
 export function statusLines(status: ServerStatus, format: TimeFormat = {}): StatusLine[] {
   const { alerts } = status;
   const checks = Object.entries(status.checks).map(([check, state]) => ({
@@ -192,6 +235,7 @@ export function statusLines(status: ServerStatus, format: TimeFormat = {}): Stat
     },
     backupLine(status.last_backup, format),
     listLine(status, format),
+    applePushLine(status.apple_push, format),
     { label: "Size of the database", text: sizeText(status.database_bytes) },
     { label: "Running for", text: formatDuration(Math.max(0, status.server_unix_ts - status.started_at)) },
     { label: "Version", text: status.version },

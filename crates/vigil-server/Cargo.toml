@@ -30,6 +30,8 @@ uuid.workspace = true
 vigil-core = { path = "../vigil-core" }
 
 [dev-dependencies]
+# `http2` serves the stand-in for Apple's push service, which speaks nothing else.
+axum = { workspace = true, features = ["http2"] }
 tempfile.workspace = true
 # `test-util` pauses the clock in tests.
 tokio = { workspace = true, features = ["test-util"] }

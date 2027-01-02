@@ -9,6 +9,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use tokio::net::TcpListener;
 use vigil_core::{CrossCheckRules, RemovalStarter};
 use vigil_server::ally_deletion;
+use vigil_server::apns::{APPLE_PUSH_ENDPOINT, ApplePush, CertificateState, PushCertificateError};
 use vigil_server::backups::BackupDir;
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_ENV, BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::{ServerClock, SystemServerClock};
@@ -153,9 +154,30 @@ struct Args {
     )]
     fetch_lists: bool,
 
+    #[command(flatten)]
+    apns: ApnsOptions,
+
     /// Without a command, run the server.
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+/// The push certificate that wakes managed Apple devices.
+#[derive(Debug, clap::Args)]
+struct ApnsOptions {
+    /// PEM file with the Apple MDM push certificate, which wakes managed Apple devices when a command waits for them.
+    /// Needs `--apns-key`. The server reads it at the start and never stores it. Without it, managed Apple devices get
+    /// commands only when they check in for another reason.
+    #[arg(long = "apns-cert", value_name = "PATH")]
+    cert: Option<PathBuf>,
+
+    /// PEM file with the private key of the certificate in `--apns-cert`.
+    #[arg(long = "apns-key", value_name = "PATH")]
+    key: Option<PathBuf>,
+
+    /// Address of Apple's push service. Must be https, or http for a loopback address.
+    #[arg(long = "apns-endpoint", value_name = "URL", default_value = APPLE_PUSH_ENDPOINT)]
+    endpoint: String,
 }
 
 #[derive(Debug, Subcommand)]
@@ -665,6 +687,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.fetch_lists {
         state = state.with_list_fetcher(ListFetcher::bundled()?);
     }
+    state = with_apple_push(state, &args.apns, now)?;
     let mail_account = MailAccount::from_operator(
         std::env::var_os(MAIL_ACCOUNT_ENV),
         args.mail_account_file.as_deref(),
@@ -748,6 +771,61 @@ async fn stop_requested() {
     interrupt.await;
 }
 
+/// `state` with the push certificate that the operator named, if they named one.
+fn with_apple_push(state: AppState, options: &ApnsOptions, now: u64) -> Result<AppState, String> {
+    let cert = options.cert.as_deref();
+    let key = options.key.as_deref();
+    let push = load_apple_push(cert, key, &options.endpoint, now).map_err(|e| e.to_string())?;
+    Ok(match push {
+        Some(push) => state.with_apple_push(push),
+        None => state,
+    })
+}
+
+/// The push certificate that the operator named, or none, said in the log either way.
+fn load_apple_push(
+    cert: Option<&Path>,
+    key: Option<&Path>,
+    endpoint: &str,
+    now: u64,
+) -> Result<Option<ApplePush>, PushCertificateError> {
+    let (cert, key) = match (cert, key) {
+        (Some(cert), Some(key)) => (cert, key),
+        (None, None) => {
+            tracing::warn!(
+                "no Apple push certificate (--apns-cert and --apns-key): managed Apple devices will not be woken by \
+                 push, and get waiting commands only when they check in for another reason"
+            );
+            return Ok(None);
+        }
+        _ => return Err(PushCertificateError::Incomplete),
+    };
+    let push = ApplePush::from_files(cert, key, endpoint)?;
+    let certificate = push.certificate();
+    let days_left = certificate.not_after.saturating_sub(now) / 86_400;
+    match CertificateState::at(certificate.not_after, now) {
+        CertificateState::Expired => tracing::error!(
+            topic = certificate.topic,
+            expires_at = certificate.not_after,
+            "the Apple push certificate has expired: Apple refuses its pushes, so managed Apple devices are not \
+             woken until it is renewed"
+        ),
+        CertificateState::ExpiresSoon => tracing::warn!(
+            topic = certificate.topic,
+            expires_at = certificate.not_after,
+            days_left,
+            "the Apple push certificate expires soon; renew it with Apple before then"
+        ),
+        CertificateState::Valid | CertificateState::NotConfigured => tracing::info!(
+            topic = certificate.topic,
+            expires_at = certificate.not_after,
+            days_left,
+            "managed Apple devices are woken by push"
+        ),
+    }
+    Ok(Some(push))
+}
+
 /// The rules in `path`, or the bundled ones without it.
 fn load_cross_check_rules(path: Option<&Path>) -> Result<CrossCheckRules, String> {
     let Some(path) = path else {
@@ -787,5 +865,27 @@ mod tests {
         for unclear in ["--fetch-lists", "--fetch-lists=no", "--no-fetch-lists"] {
             assert!(fetches(&[unclear]).is_err(), "{unclear}");
         }
+    }
+
+    #[test]
+    fn a_push_certificate_needs_its_key_and_none_is_no_error() {
+        let path = Path::new("/nonexistent/apns.pem");
+        assert!(matches!(
+            load_apple_push(Some(path), None, APPLE_PUSH_ENDPOINT, 0),
+            Err(PushCertificateError::Incomplete)
+        ));
+        assert!(matches!(
+            load_apple_push(None, Some(path), APPLE_PUSH_ENDPOINT, 0),
+            Err(PushCertificateError::Incomplete)
+        ));
+        assert!(matches!(
+            load_apple_push(None, None, APPLE_PUSH_ENDPOINT, 0),
+            Ok(None)
+        ));
+        let endpoint = |options: &[&str]| {
+            let line = ["vigil-server"].iter().chain(options);
+            Args::try_parse_from(line).map(|args| args.apns.endpoint)
+        };
+        assert_eq!(endpoint(&[]).expect("default"), APPLE_PUSH_ENDPOINT);
     }
 }
