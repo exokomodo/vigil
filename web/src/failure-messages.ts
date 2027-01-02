@@ -798,6 +798,39 @@ const WORDINGS = {
     view: "mod",
     unsure: "it was recorded that you hold the passcode",
   },
+  load_dns_profiles: {
+    failed: "The DNS addresses of this device could not be loaded, so it is not known whether one is in use.",
+    view: "mod",
+  },
+  create_dns_profile: {
+    failed: "No DNS address was made.",
+    view: "mod",
+    unsure: "an address was made",
+    byStatus: {
+      403: "No DNS address was made. Your role for this person can only read.",
+      404: "No DNS address was made, because Vigil does not know this device any more. Press Refresh Dashboard.",
+      409: "No DNS address was made. The device has one in use already, or it was released. Choose the device again to see how it stands.",
+    },
+  },
+  rotate_dns_profile: {
+    failed: "The DNS address was not replaced.",
+    view: "mod",
+    unsure: "the address was replaced",
+    byStatus: {
+      403: "The DNS address was not replaced. Your role for this person can only read.",
+      404: "The DNS address was not replaced, because Vigil does not know this device any more. Press Refresh Dashboard.",
+      409: "The DNS address was not replaced. The device has none in use, or it was released. Choose the device again to see how it stands.",
+    },
+  },
+  revoke_dns_profile: {
+    failed: "The DNS address was not revoked.",
+    view: "mod",
+    unsure: "the address was revoked",
+    byStatus: {
+      403: "The DNS address was not revoked. Your role for this person can only read.",
+      404: "The device has no DNS address in use, so there was nothing to revoke. Choose the device again to see how it stands.",
+    },
+  },
 } satisfies Record<string, Wording>;
 
 export type Action = keyof typeof WORDINGS;

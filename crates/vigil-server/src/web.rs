@@ -37,6 +37,7 @@ const STATUS_JS: &str = include_str!("../../../web/dist/status.js");
 const PARTS_JS: &str = include_str!("../../../web/dist/parts.js");
 const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
 const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.js");
+const DNS_PROFILES_JS: &str = include_str!("../../../web/dist/dns-profiles.js");
 const DELETE_ACCOUNT_JS: &str = include_str!("../../../web/dist/delete-account.js");
 const DELETE_RECORD_JS: &str = include_str!("../../../web/dist/delete-record.js");
 const HOLDS_JS: &str = include_str!("../../../web/dist/holds.js");
@@ -248,6 +249,11 @@ pub async fn passcode_js() -> Response {
 /// Serve the module that guides a moderator through holding a passcode.
 pub async fn held_passcodes_js() -> Response {
     script(HELD_PASSCODES_JS)
+}
+
+/// Serve the module with which a moderator makes, replaces and revokes the secret DNS address of a device.
+pub async fn dns_profiles_js() -> Response {
+    script(DNS_PROFILES_JS)
 }
 
 /// Serve the module with which an ally has their own account deleted.

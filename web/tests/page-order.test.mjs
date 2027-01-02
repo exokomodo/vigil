@@ -69,6 +69,7 @@ test("each closed part has the sections that belong to its question, and the res
       "Pause a Device",
       "Offline Break-Glass Code",
       "Passcodes You Hold for Someone",
+      "Secret DNS Address of a Device",
       "Recent Telemetry & Tamper Events",
     ],
     [

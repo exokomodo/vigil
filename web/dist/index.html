@@ -336,6 +336,37 @@
           <div id="held-flow" class="held-flow" hidden></div>
         </div>
 
+        <div class="card">
+          <h2>Secret DNS Address of a Device</h2>
+          <p>Vigil's DNS gateway can answer a device's DNS queries with the rules in force for that device, at an address made only for it. The gateway blocks what the rules block, and tells you when the device is silent but still uses the address. The address is a secret, and it is shown only once, when it is made.</p>
+          <p class="muted">Set it as the DNS-over-HTTPS address of the device, or of the browser or router that it uses. Nothing sets it by itself yet.</p>
+          <form id="dns-form" method="post" class="form-stack">
+            <label>Device
+              <select id="dns-device" name="dns_device"><option value="">Sign in to load devices…</option></select>
+            </label>
+            <div id="dns-state"><p class="muted">Choose a device to see its secret DNS address.</p></div>
+            <p id="dns-role-note" class="muted" hidden></p>
+            <div id="dns-actions" class="form-stack" hidden>
+              <label>Also tell me when the device sends heartbeats but no DNS queries for
+                <select id="dns-grace" name="witness_grace">
+                  <option value="">Do not tell me</option>
+                  <option value="3600">1 hour</option>
+                  <option value="21600">6 hours</option>
+                  <option value="86400">1 day</option>
+                  <option value="604800">1 week</option>
+                </select>
+              </label>
+              <p class="muted field-note">This goes with the address that you make or replace now. Choose it only if the device should always use this address.</p>
+              <div class="actions">
+                <button id="dns-create-btn" type="submit" class="btn btn-primary" hidden>Make a Secret Address</button>
+                <button id="dns-rotate-btn" type="button" class="btn" hidden>Replace the Address</button>
+                <button id="dns-revoke-btn" type="button" class="btn" hidden>Revoke the Address</button>
+              </div>
+            </div>
+          </form>
+          <div id="dns-secret" class="held-flow" hidden></div>
+        </div>
+
         <div class="card" data-past>
           <h2>Recent Telemetry &amp; Tamper Events</h2>
           <div class="table-box">
